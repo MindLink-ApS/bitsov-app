@@ -102,7 +102,7 @@ import { EmojiPicker } from './EmojiPicker';
 import { initials, lastLine } from './trackPreview';
 import { hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice, requestIn } from './bolt11';
 import { CopyInvoice, OwnRequestCard, OwnText, RequestCard } from './RequestCards';
-import { type ChatRequest, clearTried, createPaymentRecords, markTried, type PaymentRecords } from './paymentRecords';
+import { type ChatRequest, createPaymentRecords, endAttempt, startAttempt, type PaymentRecords } from './paymentRecords';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
 import type { PaymentReceipt, PaymentRecord, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
 import {
@@ -446,8 +446,8 @@ export type Actions = {
   invoice: (t: TrackRef, msat: number, note: string) => Promise<Outcome<unknown>>;
   /** The host's read-only decode of an invoice: the only payee and amount shown. */
   readInvoice: (bolt11: string) => Promise<Outcome<InvoiceAmount>>;
-  /** The latest check of a pending result, a new object each time. */
-  lastCheck: () => { fenceCleared: boolean } | null;
+  /** The latest check of a pending result, a new object each time; `since`: when it began. */
+  lastCheck: () => { fenceCleared: boolean; since: number } | null;
   /** Read only: the box's own payment record for each of these invoices. */
   paymentRecords: (bolt11: string[]) => Promise<PaymentRecord[]>;
   /** `maxMsat`: the cap a review already showed, sent as is; without one, the all-in cap. */
@@ -759,6 +759,7 @@ export function ControlCenter(props: Props) {
   // A check or dismissal, from any card, that settled what a payment is. `pendingId`:
   // the record the host still holds for it, which only stopping retries or End releases.
   const [lastReconciliation, setLastReconciliation] = createSignal<Reconciliation | null>(null);
+  const [lastCheck, setLastCheck] = createSignal<{ fenceCleared: boolean; since: number } | null>(null);
   // The host's one current paid-undelivered record, as its own last answer named it. Only a card for
   // this record holds new sends in the app; anything else lets Send reach the host, which decides.
   const [hostPending, setHostPending] = createSignal<string | null>(null);
@@ -2468,6 +2469,7 @@ export function ControlCenter(props: Props) {
     reconcile: async () => {
       const generation = paymentGeneration;
       const revision = pendingRevision();
+      const since = Date.now();
       const r = await act(() => source.spendReconcile());
       // Whatever the check answered, the book may now know a payment logged here.
       void checkPaymentOutcomes();
@@ -2477,6 +2479,7 @@ export function ControlCenter(props: Props) {
         return { ok: false, error: { code: 'spend_unknown', message: tr('caANewerPaymentStartedCheckPendingResultAgain') } };
       }
       const facts = checkFacts(r);
+      setLastCheck({ fenceCleared: facts.fenceCleared, since });
       if (facts.paymentKnown) {
         if (facts.fenceCleared) setReconciled((v) => v + 1);
         setLastReconciliation({ ...facts, text: r.ok ? r.value : r.error.message, pendingId: r.ok ? null : r.error.pending_id ?? null });
@@ -2790,16 +2793,17 @@ export function ControlCenter(props: Props) {
       return r;
     },
     readInvoice: (bolt11) => act(() => source.invoiceAmount(bolt11)),
-    lastCheck: lastReconciliation,
+    lastCheck,
     paymentRecords: (bolt11) => source.paymentRecords(bolt11),
     pay: async (t, bolt11, msat, maxMsat) => {
       paymentGeneration++;
       const box = props.ownId;
       const hash = invoicePaymentHash(bolt11);
       // Before it leaves: a restart in the middle never offers this request again as unpaid.
-      if (hash && box) markTried(box, hash);
+      const attempt = hash && box ? startAttempt(box, hash) : null;
       const r = await act(() => source.pay(bolt11, msat, maxMsat ?? allIn(msat)));
-      if (hash && box && (r.ok ? r.value.status === 'settled' || r.value.status === 'failed' : provenUnpaid(r.error.code))) clearTried(box, hash);
+      // Proof about this attempt only: another window's try at the same request keeps its own mark.
+      if (hash && box && attempt) endAttempt(box, hash, attempt, (r.ok ? r.value.status === 'failed' : provenUnpaid(r.error.code)) ? 'not_paid' : 'open');
       void loadBudget();
       if (r.ok) {
         addArtifact(t, { type: 'payment', receipt: r.value, invoice: bolt11, at: r.value.paid_at_ms });
@@ -4468,7 +4472,7 @@ function Conversation(props: {
                     )}
                   </Match>
                   <Match when={artifact()}>
-                    {(a) => <ArtifactView records={records} now={props.now} to={props.track.kind === 'peer' ? moneyWho() : null} callActions={props.actions} moneyBlocked={props.moneyBlocked} a={a()} nameOf={props.nameOf} offlineOf={(id) => props.peer?.node_id === id && props.peer.connected === false} delivery={a().type === 'file' ? props.deliveries[(a() as { receipt: { message_id: string } }).receipt.message_id] : undefined} onRetry={(id, approved) => props.actions.retryDelivery(props.track, id, approved)} onStop={(pendingId) => props.actions.stopRetrying(props.track, pendingId)} onRestore={(id) => props.actions.restoreUnsent(props.track, id)} onDiscard={(id) => props.actions.discardUnsent(props.track, id)} />}
+                    {(a) => <ArtifactView records={records} now={props.now} to={props.track.kind === 'peer' ? props.track.id : null} callActions={props.actions} moneyBlocked={props.moneyBlocked} a={a()} nameOf={props.nameOf} offlineOf={(id) => props.peer?.node_id === id && props.peer.connected === false} delivery={a().type === 'file' ? props.deliveries[(a() as { receipt: { message_id: string } }).receipt.message_id] : undefined} onRetry={(id, approved) => props.actions.retryDelivery(props.track, id, approved)} onStop={(pendingId) => props.actions.stopRetrying(props.track, pendingId)} onRestore={(id) => props.actions.restoreUnsent(props.track, id)} onDiscard={(id) => props.actions.discardUnsent(props.track, id)} />}
                   </Match>
                 </Switch>
               </>
@@ -4655,7 +4659,7 @@ function MessageView(props: {
             </Show>
           </div>
         }>
-          {(r) => <OwnRequestCard msat={r().msat} purpose={r().purpose} expiresAtMs={r().expiresAtMs} hash={r().paymentHash} name={moneyName(props.nameOf, props.m.recipient)} now={props.now ?? Date.now()} records={props.records} />}
+          {(r) => <OwnRequestCard msat={r().msat} purpose={r().purpose} expiresAtMs={r().expiresAtMs} hash={r().paymentHash} to={props.m.recipient} now={props.now ?? Date.now()} records={props.records} />}
         </Show>}
       >
         {(inv) => <RequestCard inv={inv()} name={moneyName(props.nameOf, props.m.sender)} now={props.now ?? Date.now()} blocked={!!props.moneyBlocked}
@@ -6169,7 +6173,7 @@ function DoorView(props: { card: DoorCard; at: number; nameOf: (id: string) => s
   );
 }
 
-function ArtifactView(props: { records?: PaymentRecords; now?: number; /** Who a request made here is for. */ to?: string | null; callActions?: Actions; moneyBlocked: boolean; a: Artifact; delivery?: Delivery; nameOf: (id: string) => string; /** The same offline signal the header call buttons get, so Call back re-reads the price when they are back. */ offlineOf?: (id: string) => boolean; onRetry?: (id: string, approvedMsat?: number) => Promise<unknown>; onStop?: (pendingId: string | null) => Promise<unknown>; onRestore?: (id: string) => void; onDiscard?: (id: string) => void }) {
+function ArtifactView(props: { records?: PaymentRecords; now?: number; /** The contact a request made here is for, by id. */ to?: string | null; callActions?: Actions; moneyBlocked: boolean; a: Artifact; delivery?: Delivery; nameOf: (id: string) => string; /** The same offline signal the header call buttons get, so Call back re-reads the price when they are back. */ offlineOf?: (id: string) => boolean; onRetry?: (id: string, approvedMsat?: number) => Promise<unknown>; onStop?: (pendingId: string | null) => Promise<unknown>; onRestore?: (id: string) => void; onDiscard?: (id: string) => void }) {
   return (
     <Switch>
       <Match when={props.a.type === 'call-line' && props.a}>
@@ -6249,7 +6253,7 @@ function ArtifactView(props: { records?: PaymentRecords; now?: number; /** Who a
           });
           return (
             <div class="artifact out" data-artifact="invoice">
-              <OwnRequestCard msat={inv().amount_msat} purpose={inv().note} expiresAtMs={inv().expires_at_ms} hash={invoicePaymentHash(inv().bolt11)} name={props.to ?? null} now={props.now ?? Date.now()} records={props.records}>
+              <OwnRequestCard msat={inv().amount_msat} purpose={inv().note} expiresAtMs={inv().expires_at_ms} hash={invoicePaymentHash(inv().bolt11)} to={props.to ?? null} now={props.now ?? Date.now()} records={props.records}>
               <Show when={qr()}>
                 <svg class="qr" viewBox={`0 0 ${qr()!.extent} ${qr()!.extent}`} shape-rendering="crispEdges" role="img" aria-label={tr('chatInvoiceAsAQRCode')}>
                   <rect width={qr()!.extent} height={qr()!.extent} fill="#ffffff" />

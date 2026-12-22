@@ -5,6 +5,7 @@ import './requestCards.css';
 import { cleanPurpose, requestIn } from './bolt11';
 import { AmountWithExact } from './ExactAmount';
 import { amount, clock, day, sats, satUnit } from './format';
+import { peerPlainName } from './state';
 import { type PaymentRecords, payerState } from './paymentRecords';
 import type { InvoiceAmount } from './types';
 
@@ -44,7 +45,7 @@ export function RequestCard(props: {
   const ask = async () => {
     if (asking()) return;
     setAsking(true);
-    try { await props.records?.refresh(); } finally { setAsking(false); }
+    try { await props.records?.refresh(hash()); } finally { setAsking(false); }
   };
   /** Paid from another window or device since the last read: the card says so, and no review opens. */
   const pay = async () => {
@@ -85,7 +86,7 @@ export function RequestCard(props: {
  * A request the owner sent, or made and has not sent yet: what was asked, and
  * whether this box was paid. Nothing says who paid: a Lightning payment does not tell.
  */
-export function OwnRequestCard(props: { msat: number; purpose: string | null; expiresAtMs: number; hash: string | null; name: string | null; now: number; records?: PaymentRecords; children?: JSX.Element }) {
+export function OwnRequestCard(props: { msat: number; purpose: string | null; expiresAtMs: number; hash: string | null; /** The contact's id; null in no one's chat. Named by the owner's name for them, never their own. */ to: string | null; now: number; records?: PaymentRecords; children?: JSX.Element }) {
   const record = () => (props.hash ? props.records?.record(props.hash) : undefined);
   /** Paid to this box. An invoice of someone else's, sent on, is never "paid" here. */
   const paid = () => {
@@ -97,7 +98,7 @@ export function OwnRequestCard(props: { msat: number; purpose: string | null; ex
   const checking = () => expired() && !!props.records && !!props.hash && record() === undefined;
   return (
     <div class="request-card own" data-own-request data-request-msat={props.msat} data-own-request-status={paid() ? 'paid' : checking() ? 'checking' : expired() ? 'expired' : 'open'}>
-      <span class="kind">{props.name ? tr('chatYourRequestTo', props.name) : tr('chatYourRequest')}</span>
+      <span class="kind">{props.to ? tr('chatYourRequestTo', peerPlainName(props.to)) : tr('chatYourRequest')}</span>
       <span class="sats big"><AmountWithExact msat={props.msat} round="down" nowrap /></span>
       <Show when={props.purpose}><span class="purpose" data-request-purpose>{tr('chatFor')} {props.purpose}</span></Show>
       <Switch>

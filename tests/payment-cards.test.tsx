@@ -1,7 +1,9 @@
 import { render } from 'solid-js/web';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ControlCenter } from '../src/control/Shell';
-import { payerState, POLL_MS, resetPaymentRecords, markTried } from '../src/control/paymentRecords';
+import { createRoot, createSignal } from 'solid-js';
+import { createPaymentRecords, endAttempt, payerState, POLL_MS, resetPaymentRecords, startAttempt } from '../src/control/paymentRecords';
+import { UNPAID_CODES } from '../src/control/paymentOutcome';
 import { sampleBolt11, sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import type { Source } from '../src/control/source';
 import { lastLine } from '../src/control/trackPreview';
@@ -169,7 +171,9 @@ describe('the request someone sent the owner', () => {
   });
 
   it('a payment cut off by a restart is not offered again until a check clears it', async () => {
-    markTried(SAMPLE_OWN_ID, HASH);
+    startAttempt(SAMPLE_OWN_ID, HASH);
+    // The start after it: no call of that run can still be on its way.
+    vi.setSystemTime(NOW + 10 * 60_000);
     const { source } = box(received(), new Map());
     await open(source);
     await vi.waitFor(() => expect($('[data-request-unresolved]')).not.toBeNull());
@@ -208,6 +212,38 @@ describe('the request someone sent the owner', () => {
     expect(pay).not.toHaveBeenCalled();
   });
 
+  // The review is open here when another window's payment leaves: this one is refused, and proves only that.
+  it.each(['grant_refused', 'spend_locked', 'budget_exhausted', 'not_dispatched'])('another window\'s payment in flight outlives a refusal here: %s', async (code) => {
+    const book = new Map<string, PaymentRecord>();
+    const pay = vi.fn(async () => { throw { code, message: 'Refused. Nothing was sent.' }; });
+    const { source } = box(received(), book, { pay: pay as never });
+    await open(source);
+    await vi.waitFor(() => expect($('[data-request-pay]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-request-pay]')!.click();
+    await vi.waitFor(() => expect($('[data-pay-confirm]')).not.toBeNull());
+    startAttempt(SAMPLE_OWN_ID, HASH, 'the-other-window');
+    $<HTMLButtonElement>('[data-pay-confirm]')!.click();
+    await vi.waitFor(() => expect(pay).toHaveBeenCalledTimes(1));
+    await vi.advanceTimersByTimeAsync(POLL_MS + 100);
+    expect($('[data-request-unresolved]')).not.toBeNull();
+    expect($('[data-request-pay]')).toBeNull();
+    // The box's record decides it.
+    book.set(HASH, row(HASH, 'settled', 'sent', PAID_AT));
+    await vi.advanceTimersByTimeAsync(POLL_MS + 100);
+    await vi.waitFor(() => expect(text('[data-request-paid]')).toBe('Paid at 14:02.'));
+  });
+
+  it('a refusal with no other attempt leaves Pay as it was', async () => {
+    const pay = vi.fn(async () => { throw { code: 'grant_refused', message: 'Refused. Nothing was sent.' }; });
+    await open(box(received(), new Map(), { pay: pay as never }).source);
+    await vi.waitFor(() => expect($('[data-request-pay]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-request-pay]')!.click();
+    await vi.waitFor(() => expect($('[data-pay-confirm]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-pay-confirm]')!.click();
+    await vi.waitFor(() => expect(pay).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect($('[data-request-pay]')).not.toBeNull());
+  });
+
   it('expired and unpaid says so in plain words, in Danish too, with no Pay and no invoice text', async () => {
     setLanguagePref('da');
     vi.setSystemTime(NOW + 2 * HOUR);
@@ -243,6 +279,105 @@ describe('the request someone sent the owner', () => {
   });
 });
 
+describe('attempts and reads', () => {
+  const hashOf = (n: number) => n.toString(16).padStart(64, '0');
+  /** The record module alone, as one window. */
+  function window_(requests: { hash: string; own?: boolean }[], read: (hash: string) => PaymentRecord) {
+    const [checked, setChecked] = createSignal<{ fenceCleared: boolean; since: number } | null>(null);
+    const reads: string[][] = [];
+    const made = createRoot((end) => ({ end, records: createPaymentRecords({
+      box: () => SAMPLE_OWN_ID,
+      requests: () => requests.map(({ hash, own }) => ({ bolt11: hash, hash, own: own === true, expiresAtMs: NOW + HOUR })),
+      read: async (list) => { reads.push(list); return list.map(read); },
+      live: () => true, checked,
+    }) }));
+    dispose = made.end;
+    return { records: made.records, reads, check: async (since: number) => { setChecked({ fenceCleared: true, since }); await vi.advanceTimersByTimeAsync(10); } };
+  }
+
+  it('no unpaid answer of a second attempt takes the first one away', () => {
+    expect(UNPAID_CODES.length).toBeGreaterThan(40);
+    const { records } = window_([{ hash: HASH }], (h) => row(h, 'none', null));
+    startAttempt(SAMPLE_OWN_ID, HASH, 'first');
+    for (const code of UNPAID_CODES) {
+      endAttempt(SAMPLE_OWN_ID, HASH, startAttempt(SAMPLE_OWN_ID, HASH), 'not_paid');
+      expect(records.tried(HASH), code).toBe(true);
+    }
+    // An answer for an attempt this request never had changes nothing.
+    endAttempt(SAMPLE_OWN_ID, HASH, 'someone-else', 'not_paid');
+    expect(records.tried(HASH)).toBe(true);
+    endAttempt(SAMPLE_OWN_ID, HASH, 'first', 'not_paid');
+    expect(records.tried(HASH)).toBe(false);
+  });
+
+  it('a settled answer keeps the mark until the box\'s record says paid: another window never sees neither', async () => {
+    let state: PaymentRecord = row(HASH, 'none', null);
+    const { records } = window_([{ hash: HASH }], () => state);
+    endAttempt(SAMPLE_OWN_ID, HASH, startAttempt(SAMPLE_OWN_ID, HASH), 'open');
+    await records.refresh();
+    expect(records.tried(HASH)).toBe(true);
+    state = row(HASH, 'settled', 'sent', PAID_AT);
+    await records.refresh(HASH);
+    expect([records.tried(HASH), records.settled(HASH)?.at]).toEqual([false, PAID_AT]);
+  });
+
+  it('"failed" at the box may be an earlier attempt\'s: it clears no attempt by itself', async () => {
+    const { records } = window_([{ hash: HASH }], (h) => row(h, 'failed', 'sent'));
+    startAttempt(SAMPLE_OWN_ID, HASH);
+    await records.refresh();
+    expect(records.tried(HASH)).toBe(true);
+  });
+
+  it('a check speaks only for attempts that had ended before it began', async () => {
+    const { records, check } = window_([{ hash: HASH }], (h) => row(h, 'none', null));
+    // Just started in another window: its call may reach the box after this check.
+    startAttempt(SAMPLE_OWN_ID, HASH, 'on-its-way');
+    await check(Date.now());
+    expect(records.tried(HASH)).toBe(true);
+    // Answered, but only after the check began.
+    const since = Date.now();
+    await vi.advanceTimersByTimeAsync(1000);
+    endAttempt(SAMPLE_OWN_ID, HASH, 'on-its-way', 'open');
+    await check(since);
+    expect(records.tried(HASH)).toBe(true);
+    await check(Date.now());
+    expect(records.tried(HASH)).toBe(false);
+  });
+
+  it('a new attempt opens a request that was closed unpaid', async () => {
+    vi.setSystemTime(NOW + 2 * HOUR);
+    const { records, reads } = window_([{ hash: HASH }], (h) => row(h, 'none', null));
+    await records.refresh();
+    const before = reads.length;
+    await records.refresh();
+    expect(reads).toHaveLength(before);
+    startAttempt(SAMPLE_OWN_ID, HASH);
+    await records.refresh();
+    expect(reads.length).toBeGreaterThan(before);
+  });
+
+  it('answers every card in a chat with more requests than one read takes, newest first', async () => {
+    const all = Array.from({ length: 120 }, (_, i) => ({ hash: hashOf(i) }));
+    const { records, reads } = window_(all, (h) => row(h, 'none', null));
+    await records.refresh();
+    expect(all.every(({ hash }) => records.record(hash)?.state === 'none')).toBe(true);
+    expect(reads.slice(0, 3).map((r) => r.length)).toEqual([50, 50, 20]);
+    expect(reads[0][0]).toBe(hashOf(119));
+    // Pay asks for that one only.
+    const before = reads.length;
+    await records.refresh(hashOf(3));
+    expect(reads.slice(before)).toEqual([[hashOf(3)]]);
+  });
+
+  it('the repeated read asks only for what can change by itself', async () => {
+    const { reads } = window_([...Array.from({ length: 60 }, (_, i) => ({ hash: hashOf(i) })), { hash: HASH, own: true }], (h) => row(h, 'none', null));
+    await vi.advanceTimersByTimeAsync(100);
+    const before = reads.length;
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(reads.slice(before)).toEqual([[HASH]]);
+  });
+});
+
 describe('what a card may say', () => {
   const none = row(HASH, 'none', null);
   it.each([
@@ -253,7 +388,8 @@ describe('what a card may say', () => {
     ['no payment', { record: none }, 'payable'],
     ['no payment, expired', { record: none, expired: true }, 'expired'],
     ['in flight, expired', { record: row(HASH, 'open', 'sent'), expired: true }, 'unresolved'],
-    ['failed for good after a try', { record: row(HASH, 'failed', 'sent'), tried: true }, 'payable'],
+    ['failed for good', { record: row(HASH, 'failed', 'sent') }, 'payable'],
+    ['an earlier one failed, a later try has no answer', { record: row(HASH, 'failed', 'sent'), tried: true }, 'unresolved'],
     ['tried, box has none', { record: none, tried: true }, 'unresolved'],
     ['this session is waiting', { record: none, session: 'pending' }, 'unresolved'],
     ['this session failed', { record: none, session: 'failed' }, 'payable'],
