@@ -80,6 +80,17 @@ describe('optimistic send', () => {
     expect(mount.textContent).not.toMatch(/network hiccup[\s\S]*paid/);
   });
 
+  it('the box\'s own text about a refused send waits under Details', async () => {
+    const { source, pending } = deferredSource();
+    await open(source);
+    await press('no path');
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    pending[0].fail({ code: 'not_dispatched', message: 'Not sent - nothing was paid. Payment failed: no path' });
+    await vi.waitFor(() => expect($('[data-failed-reason]')).not.toBeNull());
+    expect($('[data-failed-reason] [data-soft-summary]')!.textContent).toBe('Not sent - nothing was paid.');
+    expect($('[data-failed-reason] [data-soft-detail]')!.textContent).toContain('Payment failed: no path');
+  });
+
   it('a room send no member could take gives the words back to send again, saying nothing was paid', async () => {
     const { source, pending } = deferredSource();
     await open(source);

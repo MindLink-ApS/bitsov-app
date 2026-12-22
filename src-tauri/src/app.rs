@@ -6601,9 +6601,18 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
         return Err(refuse_spend(state));
     }
     let text = response.text().await.map_err(|_| spend_journal::unknown("The response was interrupted."))?;
-    if act::readiness_refusal(status.as_u16(), &text) {
+    // A first attempt whose own record may hold a payment is never read as unpaid
+    // below, whatever the refusal says. (A delivery retry's record is of course
+    // paid; there the refusal says that nothing new was.)
+    let may_hold_payment = retry.is_none() && act::may_hold_payment(&text);
+    if !may_hold_payment && act::readiness_refusal(status.as_u16(), &text) {
         unpaid_cleanup(state, &journal, &pending)?;
         return Err(act::readiness_error(status.as_u16(), &text));
+    }
+    // This box's disk is full: a direct payment is refused before the wallet is asked.
+    if is_direct_payment(path) && act::disk_low_refusal(status.as_u16(), &text) {
+        unpaid_cleanup(state, &journal, &pending)?;
+        return Err(ActionError::new("not_dispatched", act::DISK_LOW));
     }
     // A call refusal proves unpaid only for a fresh attempt (new operation id or
     // none). An existing kind-400 operation can return call_id_used after ring
@@ -6622,7 +6631,7 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
     };
     // Proven non-dispatch (#115): nothing left the wallet. Clear the journal
     // and release the app reservation; any other error stays spend_unknown.
-    if act::not_dispatched_refusal(status.as_u16(), &text) {
+    if !may_hold_payment && act::not_dispatched_refusal(status.as_u16(), &text) {
         // Node rc19.2 and later answer a fresh 1:1 call signal this way, with
         // the rule's reason. "No live call" is how End learns the node has ended
         // the call by itself (its minute cap, a failed minute, an unpaid expiry,
@@ -6668,14 +6677,19 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
             return Err(call_signal_refused(reason)?);
         }
     }
+    // The call is at its time limit: this minute was refused before it was paid.
+    if fresh_attempt && block && act::call_duration_cap_refusal(status.as_u16(), &text) {
+        unpaid_cleanup(state, &journal, &pending)?;
+        return Err(ActionError::new("call_duration_cap", act::CALL_DURATION_CAP));
+    }
     // G1: the node refused under its grant before reserving or paying anything.
-    if let Some(refusal) = grant::refusal(status.as_u16(), &text) {
+    if let Some(refusal) = (!may_hold_payment).then(|| grant::refusal(status.as_u16(), &text)).flatten() {
         unpaid_cleanup(state, &journal, &pending)?;
         let known = state.node_grant.lock().unwrap().clone();
         if refusal.ends_grant() { drop_grant(state); }
         return Err(refusal.error(known.as_ref()));
     }
-    if status == reqwest::StatusCode::CONFLICT && body.get("max_total_msat").is_some()
+    if !may_hold_payment && status == reqwest::StatusCode::CONFLICT && body.get("max_total_msat").is_some()
         && serde_json::from_str::<serde_json::Value>(&text).ok().is_some_and(|v| v["code"] == "price_cap_exceeded") {
         release(state)?;
         // Not a price change: the contact asks for admission again.
@@ -10495,22 +10509,25 @@ async fn porch_post(state: &NodeState, auth: Auth, body: serde_json::Value, max_
     }
     let text = response.text().await.map_err(|_| spend_journal::unknown("The response was interrupted."))?;
     let code = status.as_u16();
-    let nothing_paid = if act::readiness_refusal(code, &text) {
+    // As for a send (`money_post_with`): a record that may hold a payment is never
+    // read as unpaid, whatever the refusal says.
+    let may_hold_payment = act::may_hold_payment(&text);
+    let nothing_paid = if !may_hold_payment && act::readiness_refusal(code, &text) {
         Some(act::readiness_error(code, &text))
-    } else if act::not_dispatched_refusal(code, &text) {
+    } else if !may_hold_payment && act::not_dispatched_refusal(code, &text) {
         Some(ActionError::new("not_dispatched", act::not_dispatched_message(&text)))
-    } else if let Some(refusal) = grant::refusal(code, &text) {
+    } else if let Some(refusal) = (!may_hold_payment).then(|| grant::refusal(code, &text)).flatten() {
         let known = state.node_grant.lock().unwrap().clone();
         if refusal.ends_grant() { drop_grant(state); }
         Some(refusal.error(known.as_ref()))
-    } else if act::readmission_capped_refusal(code, &text) {
+    } else if !may_hold_payment && act::readmission_capped_refusal(code, &text) {
         Some(porch::refused("porch_readmission"))
-    } else if status == reqwest::StatusCode::CONFLICT
+    } else if !may_hold_payment && status == reqwest::StatusCode::CONFLICT
         && serde_json::from_str::<serde_json::Value>(&text).ok().is_some_and(|v| v["code"] == "price_cap_exceeded") {
         Some(ActionError::new("price_cap_exceeded", "The node refused the changed price before any payment. Refresh the quote."))
     } else {
         match porch::answer(code, &text) {
-            Some(porch::Answer::Refused(e)) => Some(e),
+            Some(porch::Answer::Refused(e)) => (!may_hold_payment).then_some(e),
             Some(porch::Answer::Paid { paid_msat, error }) => {
                 if paid_msat > max_msat {
                     pending.over_budget = true;
@@ -17475,6 +17492,154 @@ mod control_act_tests {
             }
             assert!(budget_now(&node.state).unsettled_msat > 0);
             assert_eq!(no_pending_spend(&node.state).unwrap_err().code, "spend_unknown");
+        }
+    }
+
+    /// Node `ApiError::NotDispatched("disk_low")`, as `/payments/pay` and `/payments/keysend` answer it.
+    const DISK_LOW: &str = r#"{"error":"Insufficient free disk space for new paid work or channel opens","code":"disk_low","retry_allowed":true,"max_routing_fee_msat":5000}"#;
+
+    #[tokio::test]
+    async fn a_full_disk_refuses_a_direct_payment_without_locking_the_next() {
+        let full = Arc::new(AtomicBool::new(true));
+        let seen = full.clone();
+        let node = fake(AuthMode::Local, Arc::new(move |m, p, b| {
+            if p == "/payments/keysend" && seen.load(Ordering::SeqCst) { (503, DISK_LOW.into()) } else { happy()(m, p, b) }
+        }));
+        spend_advance(&node.state, true).await.unwrap();
+        let pk = format!("03{}", "cd".repeat(32));
+        let err = do_payment_keysend(&node.state, &pk, 5000, None, 10000).await.unwrap_err();
+        assert_eq!((err.code, err.message.as_str()), ("not_dispatched",
+            "Not sent - nothing was paid. Your box is low on disk space. Free up space, then try again."));
+        assert!(pending(&node).is_none() && book(&node).is_empty(), "nothing held");
+        assert_eq!(node.posts().len(), 1, "never repeated by itself");
+        full.store(false, Ordering::SeqCst);
+        do_payment_keysend(&node.state, &pk, 5000, None, 10000).await.unwrap();
+    }
+
+    /// Only the exact refusal on a direct payment is proof. Anything near it keeps the lock.
+    #[tokio::test]
+    async fn near_a_disk_refusal_a_direct_payment_stays_unknown() {
+        for (status, reply) in [
+            (503, "unavailable".to_string()),
+            (503, r#"{"error":"unavailable","code":503}"#.into()),
+            (503, r#"{"error":"Insufficient free disk space for new paid work or channel opens","code":503}"#.into()),
+            (503, r#"{"error":"box locked","code":503,"kind":"box_locked"}"#.into()),
+            (500, DISK_LOW.into()), (502, DISK_LOW.into()),
+            (503, r#"{"code":"disk_low"}"#.into()),
+            (503, r#"{"code":"disk_low","retry_allowed":false}"#.into()),
+            (503, DISK_LOW.replace("\"retry_allowed\"", "\"state\":\"paying\",\"retry_allowed\"")),
+            (503, DISK_LOW.replace("\"retry_allowed\"", "\"payment_hash\":\"ab\",\"retry_allowed\"")),
+        ] {
+            let body = reply.clone();
+            let node = fake(AuthMode::Local, Arc::new(move |m, p, b| {
+                if p == "/payments/keysend" { (status, body.clone()) } else { happy()(m, p, b) }
+            }));
+            spend_advance(&node.state, true).await.unwrap();
+            let pk = format!("03{}", "cd".repeat(32));
+            let err = do_payment_keysend(&node.state, &pk, 5000, None, 10000).await.unwrap_err();
+            assert_eq!(err.code, "spend_unknown", "{status} {reply}");
+            assert!(pending(&node).is_some(), "{status} {reply}");
+            assert!(budget_now(&node.state).unsettled_msat > 0, "{status} {reply}");
+        }
+    }
+
+    /// The node's reply for one message operation: `refusal` with the operation's own record.
+    fn with_operation(b: &str, refusal: &str, record: serde_json::Value) -> String {
+        let sent: serde_json::Value = serde_json::from_str(b).unwrap();
+        let mut reply: serde_json::Value = serde_json::from_str(refusal).unwrap();
+        reply["operation_id"] = sent["operation_id"].clone();
+        reply["accepted"] = false.into();
+        for (key, value) in record.as_object().unwrap() { reply[key] = value.clone(); }
+        reply.to_string()
+    }
+
+    #[tokio::test]
+    async fn a_full_disk_or_a_box_catching_up_refuses_a_message_in_plain_words() {
+        for (refusal, words) in [
+            (DISK_LOW, "Not sent - nothing was paid. Your box or theirs is low on disk space. Check yours, then try again."),
+            (r#"{"code":"peer_not_ready","reason":"not_synced","error":"recipient is not ready to receive payments: not_synced"}"#,
+                "Not sent - nothing was paid. Their box is still catching up. Try again shortly."),
+            (r#"{"code":"peer_not_ready","reason":"chain_unavailable","error":"recipient is not ready to receive payments: chain_unavailable"}"#,
+                "Not sent - nothing was paid. Their box cannot reach Bitcoin right now. Try again later."),
+        ] {
+            let (ops, _) = ops_node();
+            let node = fake(AuthMode::Local, Arc::new(move |m, p, b| {
+                if p == "/messages/compose" {
+                    (503, with_operation(b, refusal, serde_json::json!({"state": "released", "payment_hash": null, "retry_allowed": true, "settled_msat": 0, "paid": false})))
+                } else { ops(m, p, b) }
+            }));
+            approve_calls(&node).await;
+            let err = do_message_send(&node.state, A, false, "hi", 7000, None).await.unwrap_err();
+            assert_eq!((err.code, err.message.as_str()), ("not_dispatched", words));
+            assert!(pending(&node).is_none());
+            assert_eq!(budget_now(&node.state).unsettled_msat, 0);
+        }
+    }
+
+    /// The node wraps any refusal of a message in the operation's own record. After a paid
+    /// message was refused for admission, the refusal is about the admission: the message is paid.
+    #[tokio::test]
+    async fn a_refusal_that_names_a_payment_is_never_read_as_unpaid() {
+        for (status, refusal) in [
+            (503, DISK_LOW),
+            (503, r#"{"code":"not_ready","money_ready":false,"error":"offline"}"#),
+            (503, r#"{"code":"not_ready","reason":"chain_unavailable","error":"offline"}"#),
+            (400, r#"{"code":"not_dispatched","error":"session recovery handover is pending; retry shortly"}"#),
+            (409, r#"{"code":"budget_exceeded","reason":"duplicate_payment","error":"used"}"#),
+            (409, r#"{"code":"budget_exceeded","reason":"total","remaining_msat":0,"error":"used"}"#),
+            (409, r#"{"code":"price_cap_exceeded","error":"capped"}"#),
+        ] {
+            for record in [
+                serde_json::json!({"state": "rejected_retryable", "payment_hash": "ab", "retry_allowed": true, "settled_msat": 2000, "paid": true}),
+                serde_json::json!({"state": "payment_unknown", "payment_hash": "ab", "retry_allowed": false, "settled_msat": 0, "paid": null}),
+                serde_json::json!({"state": "prepared", "payment_hash": null, "retry_allowed": true, "settled_msat": 0, "paid": null}),
+            ] {
+                let (ops, _) = ops_node();
+                let answer = record.clone();
+                let node = fake(AuthMode::Local, Arc::new(move |m, p, b| {
+                    if p == "/messages/compose" { (status, with_operation(b, refusal, answer.clone())) } else { ops(m, p, b) }
+                }));
+                approve_calls(&node).await;
+                let err = do_message_send(&node.state, A, false, "hi", 7000, None).await.unwrap_err();
+                assert!(matches!(err.code, "spend_unknown" | "payment_unknown"), "{refusal} {record}: {}", err.code);
+                assert!(!err.message.to_lowercase().contains("nothing was paid"), "{}", err.message);
+                assert!(pending(&node).is_some(), "{refusal} {record}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_call_time_limit_refuses_a_minute_without_locking_payments() {
+        let run = |kind: u64, status: u16, reply: &'static str| async move {
+            let node = fake(AuthMode::Local, Arc::new(move |m, p, b| {
+                if p == "/messages/compose" { (status, reply.into()) } else { happy()(m, p, b) }
+            }));
+            spend_advance(&node.state, true).await.unwrap();
+            if kind == 404 { admit_minutes(&node.state, A, CALL_ID); }
+            let charge = Charge { target: A.into(), room: false, confirm: None, readmission_possible: false,
+                confirmed: false, operation: true, envelope_ids: Some(true), failure_final_on: None, call_window: false, not_after_ms: None, first_contact_total: None };
+            let err = money_post_with(&node.state, Auth::Window(approval_generation(&node.state).unwrap()), "/messages/compose",
+                serde_json::json!({"recipient": A, "is_room": false, "kind": kind, "plaintext": OFFER}),
+                15000, Some(charge), None).await.unwrap_err();
+            (err.code, pending(&node).is_none(), budget_now(&node.state).unsettled_msat)
+        };
+        for reply in [
+            r#"{"error":"call duration cap reached","code":400,"reason":"call_duration_cap"}"#,
+            r#"{"error":"call duration cap reached","code":400,"reason":"call_duration_cap","state":"released","payment_hash":null,"settled_msat":0,"paid":false}"#,
+        ] {
+            assert_eq!(run(404, 400, reply).await, ("call_duration_cap", true, 0), "{reply}");
+        }
+        for (kind, status, reply) in [
+            (403, 400, r#"{"error":"call duration cap reached","code":400,"reason":"call_duration_cap"}"#),
+            (404, 409, r#"{"error":"call duration cap reached","code":400,"reason":"call_duration_cap"}"#),
+            (404, 400, r#"{"error":"call duration cap reached","code":400}"#),
+            (404, 400, r#"{"error":"x","code":400,"reason":"call_duration_cap","state":"payment_unknown","paid":null}"#),
+            (404, 400, r#"{"error":"x","code":400,"reason":"call_duration_cap","state":"prepared","paid":null}"#),
+            (404, 400, r#"{"error":"x","code":400,"reason":"call_duration_cap","state":"paid","settled_msat":2000,"paid":true}"#),
+        ] {
+            let (code, clear, unsettled) = run(kind, status, reply).await;
+            assert_eq!((code, clear), ("spend_unknown", false), "{kind} {status} {reply}");
+            assert!(unsettled > 0, "{kind} {status} {reply}");
         }
     }
 
@@ -28096,6 +28261,36 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             assert_eq!(fetches(&node).len(), 1);
             assert_eq!((budget_now(&node.state).spent_msat, budget_now(&node.state).unsettled_msat), (0, 0), "{reason}");
             assert!(spend_journal(&node.state).unwrap().pending().unwrap().is_none(), "{reason}");
+        }
+    }
+
+    /// The node wraps a read's refusal in the message operation's own record. Where that record may hold a
+    /// payment, no refusal of a read says that nothing was paid.
+    #[tokio::test]
+    async fn a_refused_read_whose_record_may_hold_a_payment_stays_unknown() {
+        for (status, refusal) in [
+            (503, r#"{"code":"not_ready","money_ready":false,"error":"offline"}"#),
+            (400, r#"{"code":"not_dispatched","error":"session recovery handover is pending; retry shortly"}"#),
+            (409, r#"{"code":"budget_exceeded","reason":"total","remaining_msat":0,"error":"used"}"#),
+            (409, r#"{"code":"price_cap_exceeded","reason":"readmission_required","error":"capped"}"#),
+            (409, r#"{"code":"price_cap_exceeded","error":"capped"}"#),
+            (409, r#"{"code":409,"reason":"porch_unreachable","error":"porch_unreachable: gone"}"#),
+        ] {
+            for (record, unpaid) in [
+                (serde_json::json!({"state": "rejected_retryable", "payment_hash": "ab", "retry_allowed": true, "settled_msat": 1000, "paid": true}), false),
+                (serde_json::json!({"state": "payment_unknown", "payment_hash": "ab", "retry_allowed": false, "settled_msat": 0, "paid": null}), false),
+                (serde_json::json!({"state": "released", "payment_hash": null, "retry_allowed": true, "settled_msat": 0, "paid": false}), true),
+            ] {
+                let mut reply: serde_json::Value = serde_json::from_str(refusal).unwrap();
+                for (key, value) in record.as_object().unwrap() { reply[key] = value.clone(); }
+                let body = reply.to_string();
+                let (node, peer, _) = porch_node(Arc::new(move |_, _, _| (status, body.clone())));
+                porch_budget(&node, &peer).await;
+                let err = do_porch_read(&node.state, &peer, "/index.md", 6_000).await.unwrap_err();
+                assert_eq!(err.code != "spend_unknown", unpaid, "{reply}: {}", err.code);
+                assert_eq!(pending(&node).is_none(), unpaid, "{reply}");
+                assert_eq!(budget_now(&node.state).unsettled_msat == 0, unpaid, "{reply}");
+            }
         }
     }
 

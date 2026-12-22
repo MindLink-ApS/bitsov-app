@@ -62,6 +62,7 @@ export function callEndLine(v: CallView, name: string): CallEndLine {
   const limit = stop?.limit?.code;
   if (limit === 'budget_exhausted') return extra(tr('caCallEndedContactLimit'), stop?.raw);
   if (limit === 'ceiling_exhausted') return extra(tr('caCallEndedTotalLimit'), stop?.raw);
+  if (limit === 'week_exhausted') return extra(tr('caCallEndedWeekLimit'), stop?.raw);
   if (limit === 'grant_exhausted') return extra(tr('caCallEndedGrantLimit'), stop?.raw);
   // The paid minutes were used up (the node's call limit, or the hold's end): said as that, never as a lost connection.
   if (timeUsedUp(v)) return extra(tr('caCallEndTimeUsedUp', String(v.timeUsedUp)), stop?.raw ?? v.error);

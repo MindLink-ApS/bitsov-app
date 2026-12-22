@@ -15,6 +15,9 @@ const type = (selector: string, value: string) => {
 };
 async function open() {
   const source = sampleSource({ firstLiveMs: 1e9 });
+  // A 1,250-sat payment needs an app all-in limit that holds it, or the check before its review says so (as the host would).
+  const book = source.budgetStatus.bind(source);
+  source.budgetStatus = async () => ({ ...(await book()), ceiling_msat: 2_000_000 });
   source.spendStatus = async () => ({ state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 600000, pending: null, window_ms: 600000 });
   source.keysend = vi.fn(async (_key, amount) => ({ method: 'keysend' as const, status: 'settled' as const, amount_msat: amount, paid_at_ms: Date.now() }));
   mount = document.createElement('div'); document.body.appendChild(mount);
