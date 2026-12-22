@@ -293,6 +293,10 @@ pub struct NodeStatusResponse {
     /// Owner-only `/status`: this box's own Lightning node key.
     #[serde(default)]
     pub lightning_node_pubkey: Option<String>,
+    /// Owner-only: the running binary's release, as `konsensus --version`
+    /// prints it (`0.3.0-rc25`). `version` above is the protocol number.
+    #[serde(default)]
+    pub node_version: Option<String>,
 }
 
 // ---- organism reads (O1 v2: genome N1 + N2) ----------------------------------
@@ -670,8 +674,28 @@ pub struct NodeOverview {
     /// refused before its review. Absent when the box does not say.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lightning_node_pubkey: Option<String>,
+    /// The running box's own release (`node_release`); absent when the box
+    /// does not say it or says something outside the shape.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_version: Option<String>,
     /// Unix ms when the host read it, for the freshness line.
     pub read_at: u64,
+}
+
+/// A node release as the node prints it, `0.3.0` or `0.3.0-rc25`, and nothing else:
+/// three plain numbers, then at most one short lower-case tag. Anything else is none.
+pub fn node_release(reported: Option<&str>) -> Option<String> {
+    let value = reported?;
+    let (core, tag) = match value.split_once('-') {
+        Some((core, tag)) => (core, Some(tag)),
+        None => (value, None),
+    };
+    let numbers: Vec<&str> = core.split('.').collect();
+    let number = |n: &&str, max: usize| !n.is_empty() && n.len() <= max && n.bytes().all(|b| b.is_ascii_digit());
+    let core_ok = numbers.len() == 3 && number(&numbers[0], 4) && number(&numbers[1], 4) && number(&numbers[2], 6);
+    let tag_ok = tag.is_none_or(|t| !t.is_empty() && t.len() <= 16
+        && t.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.'));
+    (core_ok && tag_ok).then(|| value.to_string())
 }
 
 /// The custody label for the node's reported `custody_mode` (node
@@ -789,6 +813,7 @@ impl NodeOverview {
             },
             max_call_minutes: status.max_call_minutes.filter(|m| (1..=CALL_MAX_BLOCKS).contains(&u64::from(*m))),
             lightning_node_pubkey: status.lightning_node_pubkey.as_deref().and_then(ln_key),
+            node_version: node_release(status.node_version.as_deref()),
             read_at,
         }
     }
@@ -1606,6 +1631,56 @@ mod tests {
             })).unwrap();
             assert_eq!(NodeOverview::from_status(status, 1).network.as_deref(), want);
         }
+    }
+
+    /// The node's owner `/status` as it answers (konsensus-api `HealthResponse`, rc25): the
+    /// protocol number is `version`, the release is `node_version`.
+    #[test]
+    fn overview_carries_the_running_box_release_from_its_own_status() {
+        let status: NodeStatusResponse = serde_json::from_value(serde_json::json!({
+            "status": "ok",
+            "node_id": "ab".repeat(32),
+            "connected_peers": 2,
+            "connected_peer_ids": ["cd".repeat(32), "ef".repeat(32)],
+            "e2ee_sessions": 1,
+            "pending_deliveries": 0,
+            "lightning_available": true,
+            "lightning_payment_capable": true,
+            "lightning_balance_msat": 1_000_000,
+            "uptime_secs": 61,
+            "version": 2,
+            "node_version": "0.3.0-rc25",
+            "lightning_backend": "ldk",
+            "chain_backend": "esplora",
+            "chain_view": {"trust_level": "third_party", "explorer_default": true},
+            "chain_sync": null,
+            "block_height": 230_000,
+            "max_call_minutes": 10,
+            "network": "signet",
+            "api_capabilities": ["energy_v1"]
+        })).unwrap();
+        let overview = NodeOverview::from_status(status, 1);
+        assert_eq!(overview.node_version.as_deref(), Some("0.3.0-rc25"));
+        assert_eq!(overview.version.as_deref(), Some("api v2"));
+        let json = serde_json::to_value(&overview).unwrap();
+        assert_eq!(json["node_version"], "0.3.0-rc25");
+    }
+
+    #[test]
+    fn a_box_release_passes_only_in_its_own_shape() {
+        for good in ["0.3.0", "0.3.0-rc25", "1.0.0-beta.2", "12.34.567890"] {
+            assert_eq!(node_release(Some(good)).as_deref(), Some(good), "{good}");
+        }
+        for bad in ["", "v0.3.0", "0.3", "0.3.0.1", "0.3.0-", "0.3.0-RC25", "0.3.0-rc25 ", " 0.3.0", "0.3.0-rc25-x",
+                    "0.3.0+abc", "0.3.0-a/b", "12345.0.0", "0.3.0-aaaaaaaaaaaaaaaaa", "api v2", "0.3.0-é"] {
+            assert_eq!(node_release(Some(bad)), None, "{bad:?}");
+        }
+        assert_eq!(node_release(None), None);
+        // An older box that does not say its release: none, never a guess.
+        let status: NodeStatusResponse = serde_json::from_value(serde_json::json!({"status": "ok", "node_id": "x", "version": 2})).unwrap();
+        assert_eq!(NodeOverview::from_status(status, 1).node_version, None);
+        let json = serde_json::to_value(NodeOverview::from_status(serde_json::from_value(serde_json::json!({"status": "ok", "node_id": "x"})).unwrap(), 1)).unwrap();
+        assert!(json.get("node_version").is_none());
     }
 
     #[test]
