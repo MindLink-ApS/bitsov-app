@@ -1388,6 +1388,10 @@ button.danger { background: var(--err); color: var(--err-ink); border: none; }
 .welcome-cards button { margin-top: auto; align-self: flex-start; }
 .ts-help { display: grid; gap: var(--s-2); justify-items: start; padding: var(--s-3) 0; color: var(--ink); }
 .ts-help .row { gap: var(--s-2); }
+/* The second of two equal ways: looks like the soft buttons of the first, and still opens a field. */
+.meet-own-address > summary.as-button { display: inline-flex; align-items: center; list-style: none; cursor: pointer; background: var(--raised); color: var(--ink); border: 1px solid var(--line-strong); border-radius: var(--r-chip); padding: 7px 14px; font-size: var(--t-sm); font-weight: 500; }
+.meet-own-address > summary.as-button::-webkit-details-marker { display: none; }
+.meet-own-address[open] > summary.as-button { margin-bottom: var(--s-3); }
 .meet-choice h3 { font-size: var(--t-md); margin-top: var(--s-5); }
 .meet-open { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); }
 .meet-cards { width: min(480px, 100%); margin: var(--s-5) auto 0; }

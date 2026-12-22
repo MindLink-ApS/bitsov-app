@@ -11461,7 +11461,9 @@ function NewTrack(props: {
   const [ownIdCopied, setOwnIdCopied] = createSignal<'ok' | 'fail' | null>(null);
   const [addr, setAddr] = createSignal('');
   // What the person typed is theirs: a start address read later never replaces it.
-  let addrTyped = false;
+  const [addrTyped, setAddrTyped] = createSignal(false);
+  /** The person opened the field to write the address: the other way is put away until they close it. */
+  const [addrSelf, setAddrSelf] = createSignal(false);
   // A refusal waits until they leave the field or press the button.
   const [addrChecked, setAddrChecked] = createSignal(false);
   const addrLineId = createUniqueId();
@@ -11475,12 +11477,12 @@ function NewTrack(props: {
   // A memo: the app's status is read every few seconds, and the same box again changes nothing here.
   const ownBox = createMemo(() => props.ownId);
   createEffect(on(ownBox, (box) => {
-    if (addrTyped) return;
+    if (addrTyped()) return;
     setAddr('');
     if (!box) return;
     const own = <T,>(read: Promise<T>) => read.catch(() => null);
     void Promise.all([own(props.source.introductionMine()), own(props.source.inviteAddressMine())]).then(([mineCard, mac]) => {
-      if (!active || addrTyped || untrack(() => props.ownId) !== box) return;
+      if (!active || addrTyped() || untrack(() => props.ownId) !== box) return;
       cardAddr = mineCard?.endpoint ?? null;
       startWith(startAddress(cardAddr, mac));
       setAddrRead(true);
@@ -11721,10 +11723,10 @@ function NewTrack(props: {
   const acceptWaits = createMemo(() => { const r = redeemed(); return !!r && !props.remote && addressKind(r.addr) === 'private' && !inviterConnected(); });
   const tailscale = createTailscaleWatch(props.source, () => addrWaits() || acceptWaits(), (state) => {
     // On: the box's address on it is there now, and the invitation goes on by itself. Never over what was typed.
-    if (state !== 'on' || !addrWaits() || addrTyped) return;
+    if (state !== 'on' || !addrWaits() || addrTyped()) return;
     const box = props.ownId;
     void props.source.inviteAddressMine().then((mac) => {
-      if (!active || addrTyped || !mac || !addrWaits() || props.ownId !== box) return;
+      if (!active || addrTyped() || !mac || !addrWaits() || props.ownId !== box) return;
       startWith(startAddress(cardAddr, mac));
     }, () => {});
   });
@@ -11742,7 +11744,7 @@ function NewTrack(props: {
     onCleanup(() => { current = false; clearInterval(timer); });
   }));
   const tailscaleHelps = () => tailscale.state() === 'missing' || tailscale.state() === 'off';
-  const Tailscale = () => <TailscaleHelp beside={addrWhy() === 'meetAddressHome' && addrWaits()} source={props.source} state={tailscale.state()} look={tailscale.look} />;
+  const Tailscale = () => <TailscaleHelp beside={addrWaits()} source={props.source} state={tailscale.state()} look={tailscale.look} />;
   /** What to do with their code, what the same code shows, and what it does not. */
   const Compare = (p: { id: string; name: string }) => (
     <>
@@ -11806,7 +11808,7 @@ function NewTrack(props: {
   const Waits = () => <Show when={props.moneyBlocked && props.blockedWhy}>{(why) => <p class="hint" role="status" data-meet-waits>{tr(why())}</p>}</Show>;
   const AddressField = () => (
     <>
-      <input data-addr placeholder={tr('caYourNodeSReachableAddressHostPort')} value={addr()} onInput={(e) => { addrTyped = e.currentTarget.value.trim() !== ''; setAddrChecked(false); setAddr(e.currentTarget.value); }} onBlur={() => setAddrChecked(true)} aria-label={tr('caYourNodeSAddress')} aria-invalid={addrRefused() ? 'true' : undefined} aria-describedby={addrLineId} />
+      <input data-addr placeholder={tr('caYourNodeSReachableAddressHostPort')} value={addr()} onInput={(e) => { setAddrTyped(e.currentTarget.value.trim() !== ''); setAddrChecked(false); setAddr(e.currentTarget.value); }} onBlur={() => setAddrChecked(true)} aria-label={tr('caYourNodeSAddress')} aria-invalid={addrRefused() ? 'true' : undefined} aria-describedby={addrLineId} />
       <Show when={addrRefused()} fallback={<Show when={addressNote(addr())}>{(line) => <p class="hint" id={addrLineId} data-addr-note>{line()}</p>}</Show>}>
         {(line) => <p class="err-note" id={addrLineId} role="alert" data-addr-refused>{line()}</p>}
       </Show>
@@ -11879,6 +11881,8 @@ function NewTrack(props: {
                 ? tr('inviteOwnAcceptLines', a().address, day(a().expiry_unix * 1000))
                 : tr('inviteOwnCancelLines', who(name()))}
           </p>
+          {/* Whether it can be reached from outside is not known here, so nothing is promised. */}
+          <Show when={a().kind === 'invite_create' && addressKind(a().address) === 'public'}><p class="hint" data-meet-public>{tr('meetPublicAddress')}</p></Show>
           <Show when={cancels() && remaking()}><p class="hint" data-meet-remake-next>{tr('meetRemakeNext')}</p></Show>
           {/* The sheet names the person by this code, for a cancel too. */}
           <Show when={cancels()}><PersonCode id={a().peer} /></Show>
@@ -12401,10 +12405,11 @@ function NewTrack(props: {
               </Show>
               <Show when={old() || (props.ownInvites && !tailscale.looked()) ? null : addrWhy()}>{(why) => (
                 <Show when={tailscaleHelps()} fallback={<><p data-meet-address-why>{tr(why())}</p>{AddressField()}</>}>
-                  <Show when={why() === 'meetAddressHome'}><p data-meet-address-why>{tr('meetSameWifi')}</p></Show>
-                  <Tailscale />
-                  <details data-meet-address-self>
-                    <summary>{tr(why() === 'meetAddressHome' ? 'meetOtherAddress' : 'meetTypeAddress')}</summary>
+                  {/* Two ways that stand as equals. The person's own choice puts the other one away. */}
+                  <p data-meet-address-why>{tr(addrSelf() || addrTyped() ? why() : why() === 'meetAddressHome' ? 'meetSameWifi' : 'meetTwoWays')}</p>
+                  <Show when={!addrSelf() && !addrTyped()}><Tailscale /></Show>
+                  <details class="meet-own-address" data-meet-address-self open={addrSelf()} onToggle={(e) => setAddrSelf(e.currentTarget.open)}>
+                    <summary class="as-button">{tr('meetTypeAddress')}</summary>
                     {AddressField()}
                   </details>
                 </Show>

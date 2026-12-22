@@ -137,7 +137,7 @@ it.each([null, 'on'] as const)('no address and nothing to say about Tailscale (%
 it.each(['missing', 'off'] as const)('on the same wifi nothing waits for Tailscale (%s): one press goes on with the home address', async (state) => {
   mac.tailscale = state; mac.card = HOME;
   const source = await invite();
-  await vi.waitFor(() => expect(text('[data-meet-address-why]')).toBe('On the same wifi? Press Next. Otherwise you both need Tailscale.'));
+  await vi.waitFor(() => expect(text('[data-meet-address-why]')).toBe('On the same wifi? Press Next. Otherwise choose one of the two:'));
   expect($<HTMLButtonElement>('[data-invite-create-submit]')!.disabled).toBe(false);
   press('[data-invite-create-submit]');
   await vi.waitFor(() => expect($('[data-invite-own-confirm]')).not.toBeNull());
@@ -155,6 +155,74 @@ it('an address the person types is theirs, also when Tailscale comes on', async 
   expect(source.inviteOwnAsk).not.toHaveBeenCalled();
   press('[data-invite-create-submit]');
   await vi.waitFor(() => expect(source.inviteOwnAsk).toHaveBeenCalledWith(expect.objectContaining({ addr: HOME })));
+});
+
+const PUBLIC = '203.0.113.5:9736';
+const openSelf = (open: boolean) => { const d = $<HTMLDetailsElement>('[data-meet-address-self]')!; d.open = open; d.dispatchEvent(new Event('toggle')); };
+
+it.each([
+  ['en', 'missing', null, 'Your friend’s Mac must be able to find yours. Choose one of the two:', 'Write the address yourself'],
+  ['da', 'missing', null, 'Din vens Mac skal kunne finde din. Vælg en af de to:', 'Skriv adressen selv'],
+  ['da', 'off', null, 'Din vens Mac skal kunne finde din. Vælg en af de to:', 'Skriv adressen selv'],
+  ['da', 'missing', HOME, 'Er I på samme wifi, så tryk Videre. Ellers vælg en af de to:', 'Skriv adressen selv'],
+] as const)('Tailscale and an own address stand as equals (%s, %s, %s)', async (lang, state, card, why, own) => {
+  setLanguagePref(lang);
+  mac.tailscale = state; mac.card = card;
+  await invite();
+  await vi.waitFor(() => expect($('[data-tailscale]')).not.toBeNull());
+  expect(text('[data-meet-address-why]')).toBe(why);
+  expect(text('[data-meet-address-self] > summary')).toBe(own);
+  // Neither is the one to press.
+  expect($('[data-tailscale] .primary')).toBeNull();
+  expect($('[data-meet-address-self] > summary')!.classList.contains('as-button')).toBe(true);
+});
+
+it('choosing to write the address puts Tailscale away; closing again brings it back, but not over what is written', async () => {
+  mac.tailscale = 'missing';
+  const source = await invite();
+  await vi.waitFor(() => expect($('[data-tailscale]')).not.toBeNull());
+  openSelf(true);
+  expect($('[data-tailscale]')).toBeNull();
+  expect(text('[data-meet-address-why]')).toBe('The app does not know your box’s address. Type it here.');
+  openSelf(false);
+  expect($('[data-tailscale]')).not.toBeNull();
+  openSelf(true);
+  type('[data-addr]', PUBLIC);
+  openSelf(false);
+  await look();
+  expect($('[data-tailscale]')).toBeNull();
+  press('[data-invite-create-submit]');
+  await vi.waitFor(() => expect(source.inviteOwnAsk).toHaveBeenCalledWith(expect.objectContaining({ addr: PUBLIC })));
+});
+
+it('an address set on the box goes straight on: no word about Tailscale, and nobody looks for it', async () => {
+  mac.tailscale = 'missing'; mac.card = PUBLIC;
+  const source = await invite();
+  await vi.waitFor(() => expect($('[data-invite-own-confirm]')).not.toBeNull());
+  expect(source.inviteOwnAsk).toHaveBeenCalledWith(expect.objectContaining({ addr: PUBLIC }));
+  expect(source.tailscaleState).not.toHaveBeenCalled();
+  expect($('[data-tailscale]')).toBeNull();
+});
+
+it.each([
+  ['en', 'Your Mac must be on and awake for your friend to reach it. The address may change.'],
+  ['da', 'Din Mac skal være tændt og vågen, når din ven vil nå den. Adressen kan skifte.'],
+] as const)('a public address says what it takes, before the approval (%s)', async (lang, line) => {
+  setLanguagePref(lang);
+  mac.card = PUBLIC;
+  await invite();
+  await vi.waitFor(() => expect(text('[data-invite-own-confirm] [data-meet-public]')).toBe(line));
+});
+
+it('an address on a private network says nothing of the kind, and neither does an invitation from someone else', async () => {
+  mac.address = SHARED;
+  await invite();
+  await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_create"]')).not.toBeNull());
+  expect($('[data-meet-public]')).toBeNull();
+  dispose!(); mount.remove();
+  await meet(inviteText('bitsov://invite/tok', ANNA, 'Anna'), PUBLIC);
+  await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_accept"]')).not.toBeNull());
+  expect($('[data-meet-public]')).toBeNull();
 });
 
 it('says so when the app or the page did not open', async () => {

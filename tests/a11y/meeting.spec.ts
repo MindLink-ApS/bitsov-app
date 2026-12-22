@@ -169,8 +169,14 @@ test('Tailscale: what this Mac lacks is said with one button, and the invitation
   await page.locator('[data-welcome-meet="paste"]').click();
   await page.locator('[data-meet-paste]').fill(BO);
   await expect(page.locator('[data-tailscale="missing"]')).toBeVisible();
-  await inView(page, '[data-ts-get]', '[data-ts-installed]');
+  await inView(page, '[data-ts-get]', '[data-ts-installed]', '[data-meet-address-self] > summary');
   await shot('1-mangler');
+  await page.locator('[data-meet-address-self] > summary').click();
+  await expect(page.locator('[data-tailscale]')).toHaveCount(0);
+  await inView(page, '[data-addr]');
+  await shot('1b-skriv-selv');
+  await page.locator('[data-meet-address-self] > summary').click();
+  await expect(page.locator('[data-tailscale="missing"]')).toBeVisible();
   await mac('off');
   await expect(page.locator('[data-ts-open]')).toBeVisible();
   await inView(page, '[data-ts-open]');
