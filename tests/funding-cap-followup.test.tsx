@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import { setLanguagePref } from '../src/i18n';
+import { setDenom } from '../src/control/prefs';
 import { WalletPage } from '../src/control/WalletPage';
 import { Fund } from '../src/App';
 import {
@@ -450,11 +451,13 @@ describe('a late answer about an older deposit', () => {
     await guarded.fundStart(5_000);
     const reading = reconcileFundingHolds(source, NODE);
     await tick();
-    // A new deposit target replaces the old one while the read is out.
+    // A new deposit target replaces the old one while the read is out. The old one still counts until a
+    // reading asked after it was replaced: it may have been paid before that.
     await guarded.fundStart(8_000);
-    expect(openInvoiceMsat()).toBe(8_000_000);
+    expect(openInvoiceMsat()).toBe(13_000_000);
     answer(funded);
     await reading;
+    await readWallet(async () => walletOf(10_000));
     expect(openInvoiceMsat()).toBe(8_000_000);
   });
 });
@@ -520,5 +523,77 @@ describe('a request that takes all the room and fails without proof', () => {
     expect(fetched).toHaveLength(1);
     // Another box with no deposit of its own here is still refused at the ceiling.
     await expect(fundingSource(() => source, () => ({ nodeId: '12'.repeat(32), exempt: true }), () => 50_000).fundingAddress()).rejects.toMatchObject({ code: BETA_CAP_REACHED });
+  });
+});
+
+describe('the last invoice under the ceiling', () => {
+  it('stays when the unit or the language changes; only a new amount or "New request" clears it', async () => {
+    const wallet = channelWallet(30_000);
+    const source = {
+      wallet: async () => wallet,
+      invoiceCreate: async (msat: number) => ({ bolt11: 'lnbc200u1unitstay', amount_msat: msat, note: null, expires_at_ms: Date.now() + 600_000 }),
+    } as unknown as Source;
+    const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000);
+    const invoice = async (msat: number) => ({ ok: true as const, value: await guarded.invoiceCreate(msat, '') });
+    const unused = async (): Promise<never> => { throw new Error('unexpected'); };
+    host = document.createElement('div'); document.body.append(host);
+    dispose = render(() => <WalletPage tab="receive" onTab={() => {}} onClose={() => {}}
+      wallet={wallet} moneyBlocked={false} spend={null} spendGate={null}
+      now={Date.now()} ownId={NODE} histories={[]} threadMessages={[]} nameOf={id => id}
+      actions={{ readInvoice: unused, pay: unused, keysend: unused, invoice: invoice as never, approve: unused }}
+      reads={{ messages: async () => [], fundingAddress: unused, invoiceStatus: async () => ({ state: 'waiting', amount_msat: null }) }} onRefresh={() => {}}
+      fundGate={fundingGate(NODE, wallet, false, 50_000)} />, host);
+    await flush();
+    const input = () => host!.querySelector<HTMLInputElement>('[data-receive-amount], input[inputmode]');
+    input()!.value = '20000';
+    input()!.dispatchEvent(new Event('input', { bubbles: true }));
+    await flush();
+    host.querySelector<HTMLFormElement>('form.wallet-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(host!.querySelector('[data-receive-invoice] [data-bolt11]')?.textContent).toBe('lnbc200u1unitstay'));
+    // Its hold fills the room under the ceiling: it could not be made again.
+    expect(fundingGate(NODE, wallet, false, 50_000).full).toBe(true);
+    try {
+      setDenom('btc');
+      await flush();
+      expect(host.querySelector('[data-receive-invoice] [data-bolt11]')?.textContent).toBe('lnbc200u1unitstay');
+      setLanguagePref('da');
+      await flush();
+      expect(host.querySelector('[data-receive-invoice] [data-bolt11]')?.textContent).toBe('lnbc200u1unitstay');
+    } finally { setDenom('sats'); setLanguagePref('en'); }
+    await flush();
+    expect(host.querySelector('[data-receive-invoice]')).not.toBeNull();
+    // "New request" clears it (and with no room left, the form stays away).
+    host.querySelector<HTMLButtonElement>('[data-receive-new]')!.click();
+    await flush();
+    expect(host.querySelector('[data-receive-invoice]')).toBeNull();
+  });
+
+  it('a new amount typed by the person clears the shown invoice', async () => {
+    const wallet = channelWallet(10_000);
+    const source = {
+      wallet: async () => wallet,
+      invoiceCreate: async (msat: number) => ({ bolt11: 'lnbc50u1typed', amount_msat: msat, note: null, expires_at_ms: Date.now() + 600_000 }),
+    } as unknown as Source;
+    const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000);
+    const invoice = async (msat: number) => ({ ok: true as const, value: await guarded.invoiceCreate(msat, '') });
+    const unused = async (): Promise<never> => { throw new Error('unexpected'); };
+    host = document.createElement('div'); document.body.append(host);
+    dispose = render(() => <WalletPage tab="receive" onTab={() => {}} onClose={() => {}}
+      wallet={wallet} moneyBlocked={false} spend={null} spendGate={null}
+      now={Date.now()} ownId={NODE} histories={[]} threadMessages={[]} nameOf={id => id}
+      actions={{ readInvoice: unused, pay: unused, keysend: unused, invoice: invoice as never, approve: unused }}
+      reads={{ messages: async () => [], fundingAddress: unused, invoiceStatus: async () => ({ state: 'waiting', amount_msat: null }) }} onRefresh={() => {}}
+      fundGate={fundingGate(NODE, wallet, false, 50_000)} />, host);
+    await flush();
+    const input = () => host!.querySelector<HTMLInputElement>('[data-receive-amount], input[inputmode]')!;
+    input().value = '5000';
+    input().dispatchEvent(new Event('input', { bubbles: true }));
+    await flush();
+    host.querySelector<HTMLFormElement>('form.wallet-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(host!.querySelector('[data-receive-invoice]')).not.toBeNull());
+    input().value = '6000';
+    input().dispatchEvent(new Event('input', { bubbles: true }));
+    await flush();
+    expect(host.querySelector('[data-receive-invoice]')).toBeNull();
   });
 });

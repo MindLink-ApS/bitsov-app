@@ -24,7 +24,7 @@ function rng(seed: number) {
   return (n: number) => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x % n; };
 }
 
-type Payable = { kind: 'invoice' | 'gift'; id: string; msat: number; expiresAtMs: number; paid: boolean; learned: boolean };
+type Payable = { kind: 'invoice' | 'gift' | 'deposit'; id: string; msat: number; expiresAtMs: number; paid: boolean; learned: boolean };
 type Box = { id: string; sats: number; items: Payable[]; source: Source };
 type Deferred = { box: Box; run: number; settle: () => void };
 
@@ -80,16 +80,36 @@ function world(seed: number) {
         if (o === 2) return fail({ code: 'node', message: '/sponsor/request request failed: operation timed out' });
         ok({ payment_hash: id, amount_msat: msat, expires_at: Math.floor(expiresAtMs / 1000) });
       }),
-      sponsorRequestStatus: async (hash: string) => {
-        const g = box.items.find((i) => i.kind === 'gift' && i.id === hash);
-        return { payment_hash: hash, state: g?.paid ? 'received' : 'waiting', amount_msat: g?.msat ?? 0 };
-      },
-      fundState: async () => null,
+      // A deposit target: a new one replaces the box's earlier one; it waits a day.
+      fundStart: (sats: number) => later(box, (ok, fail) => {
+        const o = outcome();
+        if (o === 3) return fail('/onboarding/start failed (409): onboarding already started');
+        for (const i of box.items) if (i.kind === 'deposit' && !i.paid) i.expiresAtMs = Math.min(i.expiresAtMs, Date.now());
+        const item: Payable = { kind: 'deposit', id: `d${counter += 1}`, msat: sats * 1000, expiresAtMs: Date.now() + 86_400_000, paid: false, learned: false };
+        box.items.push(item);
+        if (o === 2) return fail('/onboarding/start request failed: operation timed out');
+        ok(fundOf(box));
+      }),
+      // Answers about payments come late too, from the box that was asked.
+      sponsorRequestStatus: (hash: string) => later(box, (ok) => ok(statusOf(box, hash))),
+      fundState: () => later(box, (ok) => ok(fundOf(box))),
     } as unknown as Source;
     return box;
   });
-
-  const guard = () => fundingSource(() => boxes[current].source, () => ({ nodeId: boxes[current].id, exempt: true }), () => CAP);
+  function statusOf(box: Box, hash: string) {
+    const g = box.items.find((i) => i.kind === 'gift' && i.id === hash);
+    return { payment_hash: hash, state: g?.paid ? 'received' : 'waiting', amount_msat: g?.msat ?? 0 };
+  }
+  function fundOf(box: Box) {
+    const d = [...box.items].reverse().find((i) => i.kind === 'deposit');
+    return d ? { current_step: 'awaiting_funding', tier: 'full', funding_address: 'bc1q', funding_amount_sats_required: d.msat / 1000,
+      funding_amount_sats_received: d.paid ? d.msat / 1000 : 0, funding_evidence: null, funded: d.paid } : null;
+  }
+  /** As the app has it: one source that reaches whichever box is current when a method is called. */
+  const live = new Proxy({} as Source, {
+    get: (_t, key: keyof Source) => (...a: unknown[]) => (boxes[current].source[key] as (...x: unknown[]) => unknown)(...a),
+  });
+  const guard = () => fundingSource(() => live, () => ({ nodeId: boxes[current].id, exempt: true }), () => CAP);
   let guarded = guard();
   const payable = (box: Box) => box.items.filter((i) => !i.paid && i.expiresAtMs > Date.now()).reduce((s, i) => s + i.msat, 0);
   const check = (step: string) => {
@@ -103,6 +123,7 @@ function world(seed: number) {
   const steps: Record<string, () => Promise<void> | void> = {
     invoice: () => start(guarded.invoiceCreate((1 + pick(30)) * 1_000_000, '')),
     gift: () => start(guarded.sponsorRequest(`bitsov://introduce#${(5 + pick(20)) * 1_000_000}.${counter += 1}`)),
+    deposit: () => start(guarded.fundStart(1_000 * (1 + pick(20)))),
     read: () => start(guarded.wallet()),
     answer: () => { if (deferred.length) deferred.splice(pick(deferred.length), 1)[0].settle(); },
     pay: () => {
@@ -118,7 +139,10 @@ function world(seed: number) {
       const [b, i] = done[pick(done.length)];
       i.learned = true;
       if (i.kind === 'invoice') logActivity([{ id: `i:${i.id}`, at: Date.now(), kind: 'invoice', direction: 'in', msat: i.msat, who: null, status: 'paid', bolt11: i.id, expiresAt: i.expiresAtMs }] as never);
-      else if (b === boxes[current]) await guarded.sponsorRequestStatus(i.id);
+      else if (i.kind === 'gift') start(guarded.sponsorRequestStatus(i.id));
+      // The ordinary wallet refresh asks the box about its holds (a deposit funded, a gift received).
+      else start(guarded.wallet());
+      void b;
     },
     box: () => { current = 1 - current; },
     // The app stops and starts again, possibly in the middle of a request or between a settlement and the
@@ -158,7 +182,7 @@ function world(seed: number) {
         i.learned = true;
         logActivity([{ id: `i:${i.id}`, at: Date.now(), kind: 'invoice', direction: 'in', msat: i.msat, who: null, status: 'paid', bolt11: i.id, expiresAt: i.expiresAtMs }] as never);
       }
-      for (const b of boxes) await reconcileFundingHolds(b.source, b.id);
+      for (const b of boxes) await reconcileFundingHolds({ sponsorRequestStatus: async (h: string) => statusOf(b, h), fundState: async () => fundOf(b) } as never, b.id);
       await readWallet(() => Promise.resolve(walletOf(boxes[current].sats)));
       const stuck = (JSON.parse(localStorage.getItem('bitsov.funding-holds') ?? '[]') as { id: string; settledSeq?: number }[]).filter((h) => h.settledSeq !== undefined);
       if (stuck.length) throw new Error(`seed ${seed}: settled holds left after a reading: ${stuck.map((h) => h.id).join(', ')}\n${log.join('\n')}`);

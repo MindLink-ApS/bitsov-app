@@ -102,7 +102,8 @@ export function heldSats(wallet: WalletOverview | null | undefined): number | nu
  * - Holds are kept on this device for all boxes, so another box's holds can only count too much,
  *   and only until they expire.
  */
-type HoldKind = 'invoice' | 'gift' | 'deposit' | 'sending';
+/** `retired`: a deposit target a newer one replaced; it counts until the next reading. */
+type HoldKind = 'invoice' | 'gift' | 'deposit' | 'sending' | 'retired';
 /**
  * `gen`: this hold's own generation; a reconciliation marks only the generation it asked about.
  * `settledSeq`: the last reading asked when its settlement became known; only a later reading releases it.
@@ -237,22 +238,30 @@ export function openInvoiceMsat(now = Date.now(), except?: (h: Hold) => boolean)
 export async function reconcileFundingHolds(
   source: Pick<Source, 'sponsorRequestStatus'> & Partial<Pick<Source, 'fundState'>>,
   nodeId: string | null | undefined,
+  /** The box the app talks to now. `source` may reach whichever box is current when it is called, so an answer
+   *  that arrives after the box changed is thrown away: it may be another box's. */
+  current: () => string | null | undefined = () => nodeId,
 ): Promise<void> {
   const box = norm(nodeId);
   if (!box) return;
+  const still = () => norm(current()) === box;
   // Each answer settles only the exact hold (id and generation) it was asked about, so a hold
   // replaced while the read was out is never settled by the older answer.
   const same = (h: Hold) => (x: Hold) => x.id === h.id && x.gen === h.gen;
   for (const h of holds().filter((x) => x.kind === 'gift' && x.hash && x.nodeId === box)) {
     try {
+      if (!still()) return;
       const st = await source.sponsorRequestStatus(h.hash!);
+      if (!still()) return;
       if (st?.state === 'received' && st.payment_hash === h.hash) markSettled(same(h));
     } catch { /* unread: the hold stays until it expires */ }
   }
   const deposit = holds().find((x) => x.kind === 'deposit' && x.nodeId === box);
   if (deposit && source.fundState) {
     try {
+      if (!still()) return;
       const st = await source.fundState();
+      if (!still()) return;
       if (st && st.funded === true) markSettled(same(deposit));
     } catch { /* unread: the hold stays until it expires */ }
   }
@@ -388,8 +397,12 @@ export function fundingSource(
       // A gift seen arriving is settled: the next wallet reading asked after this holds it, and releases its hold.
       if (key === 'sponsorRequestStatus') {
         return async (hash: string) => {
+          const box = norm(scope().nodeId);
           const st = await get().sponsorRequestStatus(hash);
-          if (st?.state === 'received' && st.payment_hash === hash) markSettled((h) => h.kind === 'gift' && h.hash === hash);
+          // An answer that arrives after the box changed may be another box's: it settles nothing.
+          if (norm(scope().nodeId) === box && st?.state === 'received' && st.payment_hash === hash) {
+            markSettled((h) => h.kind === 'gift' && h.hash === hash && h.nodeId === box);
+          }
           return st;
         };
       }
@@ -397,42 +410,51 @@ export function fundingSource(
       // saved holds, whichever screen is open (at most every 20 s).
       if (key === 'wallet') {
         return async () => {
-          // One box for the whole call: the box chosen when it began.
-          const src = get();
-          const box = scope().nodeId;
-          const reading = await readWallet(() => src.wallet());
+          const box = norm(scope().nodeId);
+          const reading = await readWallet(() => get().wallet());
           if (!reading.wallet) throw reading.error;
           const w = reading.wallet;
-          if (holds().length && Date.now() - lastReconcile >= 20_000) {
+          if (norm(scope().nodeId) === box && holds().length && Date.now() - lastReconcile >= 20_000) {
             lastReconcile = Date.now();
-            void reconcileFundingHolds(src, box);
+            void reconcileFundingHolds(get(), box, () => scope().nodeId);
           }
           return w;
         };
       }
       if (!fundingMethods.has(key)) return value.bind(get());
       return async (...args: unknown[]) => {
-        // One box for the whole call: its room is read from, and its request sent to, the box chosen when it began.
-        const src = get();
+        // The source reaches whichever box is current when it is called, so nothing can pin a box. Instead the
+        // call keeps the box it began with, and any answer that arrives after the box changed is thrown away.
         const { nodeId, exempt } = scope();
+        const call = (): Promise<unknown> => Promise.resolve(Reflect.apply(get()[key] as (...a: unknown[]) => unknown, get(), args));
         if (!exempt && !wordsSaved(nodeId)) throw { code: WORDS_NOT_SAVED, message: t('fundWordsFirst') };
         const limit = cap();
-        if (limit === null) return Reflect.apply(src[key] as (...a: unknown[]) => unknown, src, args);
+        if (limit === null) return call();
         const box = norm(nodeId);
+        const sameBox = () => norm(scope().nodeId) === box;
+        const changed = () => ({ code: BETA_CAP_UNREAD, message: t('fundCapUnread') });
+        // Every read and request reaches the box current when it is sent: check it then, as well as on the answer
+        // (the box may change and change back while an answer is out).
+        const ask = <T,>(send: () => Promise<T>): Promise<T> => (sameBox() ? send() : Promise.reject(changed()));
         // The address of a deposit target this box already holds room for: its room is taken, so no new room is asked.
         if (key === 'fundingAddress' && holds().some((h) => h.kind === 'deposit' && h.nodeId === box)) {
-          return Reflect.apply(src[key] as (...a: unknown[]) => unknown, src, args);
+          const address = await ask(call);
+          if (!sameBox()) throw changed();
+          return address;
         }
-        // A new deposit target replaces this box's earlier one, so the earlier one's hold is not counted against it.
+        // A new deposit target replaces this box's earlier one (see below).
         const replaced = (h: Hold) => key === 'fundStart' && h.kind === 'deposit' && h.nodeId === box;
         const pending = `sending:${key}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
         // Read the room and take the hold, one call at a time.
         let giftEndsMs: number | null = null;
         const amount = await inQueue(async () => {
           // The room comes from a reading asked after the last release; a stale one is read again.
-          let reading = await readWallet(() => src.wallet());
-          for (let tries = 0; tries < 3 && reading.wallet && !readingCurrent(reading.askedSeq); tries++) reading = await readWallet(() => src.wallet());
-          const gate = fundingGate(nodeId, reading.wallet, true, limit, openInvoiceMsat(Date.now(), replaced), reading.askedSeq);
+          let reading = await readWallet(() => ask(() => get().wallet()));
+          for (let tries = 0; tries < 3 && reading.wallet && !readingCurrent(reading.askedSeq); tries++) reading = await readWallet(() => ask(() => get().wallet()));
+          // A reading that ended on another box is not this box's room.
+          if (!sameBox()) throw changed();
+          // An earlier deposit target of this box still counts: it may have been paid after the reading above was asked.
+          const gate = fundingGate(nodeId, reading.wallet, true, limit, openInvoiceMsat(), reading.askedSeq);
           if (gate.heldSats === null) throw { code: BETA_CAP_UNREAD, message: t('fundCapUnread') };
           if (gate.full) throw { code: BETA_CAP_REACHED, message: t(gate.openFull ? 'fundCapOpen' : 'fundCapReached') };
           const room = gate.roomMsat!;
@@ -446,7 +468,8 @@ export function fundingSource(
           // A gift's amount is the giver's, not ours: read it first, and ask only if it fits the room.
           // The room above was read together with the holds it counted, so a release while the offer is read cannot make it larger than true.
           if (key === 'sponsorRequest') {
-            const offer = await src.introductionRead(String(args[0]));
+            const offer = await ask(() => get().introductionRead(String(args[0])));
+            if (!sameBox()) throw changed();
             const gift = offer?.starter?.gift_msat;
             if (typeof gift !== 'number' || !Number.isSafeInteger(gift) || gift <= 0) throw { code: 'invalid', message: t('fundGiftUnread') };
             if (gift > room) throw { code: BETA_CAP_REACHED, message: t('fundCapGiftTooBig', capNumber(Math.ceil(gift / 1000)), capNumber(room / 1000)) };
@@ -467,7 +490,12 @@ export function fundingSource(
         });
         let result: unknown;
         try {
-          result = await Reflect.apply(src[key] as (...a: unknown[]) => unknown, src, args);
+          // The box changed while this call waited its turn: nothing is sent, and its room goes back.
+          if (!sameBox()) { if (amount > 0) dropProvenNothing(pending); throw changed(); }
+          result = await ask(call);
+          // Answered after the box changed: which box made it is unknown. Its hold stays, for no box in particular,
+          // its full time from now, and the answer is not used.
+          if (!sameBox()) throw changed();
         } catch (e) {
           // Nothing was made: the room goes back. Otherwise the hold stays until it expires, counted from now:
           // the box may have made the request at any point until this answer, so its lifetime starts here at the
@@ -481,7 +509,9 @@ export function fundingSource(
         } finally {
           inFlight.delete(pending);
         }
-        const keep: Hold[] = holds().filter((h) => h.id !== pending && !replaced(h));
+        // A new deposit target ends the box's earlier one: settled now, released by the next reading asked after it.
+        const keep: Hold[] = holds().filter((h) => h.id !== pending)
+          .map((h) => (replaced(h) ? { ...h, kind: 'retired' as const, id: `${h.id}:${h.gen ?? ''}`, settledSeq: h.settledSeq ?? askSeq } : h));
         if (key === 'invoiceCreate' && amount > 0) {
           const inv = result as { bolt11?: unknown; amount_msat?: unknown; expires_at_ms?: unknown } | null;
           if (inv && typeof inv.bolt11 === 'string') {

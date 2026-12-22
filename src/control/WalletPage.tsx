@@ -600,8 +600,11 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
     return m !== null && props.gate.capSats !== null && capInvoiceMsat(m, props.gate) < m ? props.gate.roomMsat! / 1000 : null;
   };
 
-  // A new amount or note is a new request: the shown invoice was for the old one.
-  createEffect(on([amount, note, how], () => { setInvoice(null); setError(null); }, { defer: true }));
+  // A new amount or note typed by the person is a new request: the shown invoice was for the old one. A unit or
+  // language change only rewrites the draft, so the invoice stays (under the ceiling it could not be made again).
+  const edited = () => { setInvoice(null); setError(null); };
+  const typeAmount = (v: string) => { edited(); setAmount(v); };
+  createEffect(on(how, () => setError(null), { defer: true }));
   createEffect(() => {
     addressRetry();
     if (how() !== 'onchain' || address() || props.moneyBlocked || held()) return;
@@ -674,7 +677,7 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
         <button type="button" role="tab" aria-selected={how() === 'lightning'} data-receive-how="lightning" onClick={() => setHow('lightning')}>{t('receiveLightning')}</button>
         <button type="button" role="tab" aria-selected={how() === 'onchain'} data-receive-how="onchain" onClick={() => setHow('onchain')}>{t('receiveOnChain')}</button>
       </div>
-      <AmountInput data="data-receive-amount" label={t('receiveAmount')} value={amount()} onInput={setAmount} cleared={amountCleared()} optional={how() === 'onchain'} />
+      <AmountInput data="data-receive-amount" label={t('receiveAmount')} value={amount()} onInput={typeAmount} cleared={amountCleared()} optional={how() === 'onchain'} />
       <Show
         when={how() === 'lightning'}
         fallback={
@@ -713,7 +716,7 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
         }
       >
         <form class="wallet-form" onSubmit={create}>
-          <input data-receive-memo placeholder={t('receiveWhatFor')} value={note()} onInput={(e) => setNote(e.currentTarget.value)} aria-label={t('uiWhatItIsFor')} />
+          <input data-receive-memo placeholder={t('receiveWhatFor')} value={note()} onInput={(e) => { edited(); setNote(e.currentTarget.value); }} aria-label={t('uiWhatItIsFor')} />
           <Show when={!invoice()}>
             <button type="submit" class="primary soft money" data-receive-create disabled={props.moneyBlocked || noChannel() || busy() || msat() === null}>
               {busy() ? t('receiveCreating') : t('uiCreateInvoice')}
