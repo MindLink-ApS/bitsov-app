@@ -29,11 +29,17 @@ export type SendPrecheckInput = {
    * be sent. The box checks its day and week itself before anything is signed.
    */
   oneApproval?: boolean;
+  /** The host's decode of the invoice: its network and the node it pays. Absent for a direct payment. */
+  bill?: { network: string; payee: string } | null;
+  /** The box's own network and Lightning key, as it reports them; unknown skips that check. */
+  homeNetwork?: string | null;
+  ownLightningKey?: string | null;
 };
 
 export type SendPrecheckCode =
   | 'not_ready' | 'paused' | 'cooldown' | 'spendable' | 'per_payment' | 'speed' | 'speed_wait'
-  | 'rate_minute' | 'rate_hour' | 'unsettled' | 'failures' | 'grant_left' | 'week_left' | 'day_left' | 'invoice';
+  | 'rate_minute' | 'rate_hour' | 'unsettled' | 'failures' | 'grant_left' | 'week_left' | 'day_left' | 'invoice'
+  | 'wrong_network' | 'own_bill';
 export type SendPrecheck = { code: SendPrecheckCode; line: string };
 
 export const INVOICE_PAYMENTS_TARGET = 'app:invoice-payments';
@@ -46,6 +52,9 @@ export function sendPrecheck(i: SendPrecheckInput): SendPrecheck | null {
   const fail = (code: SendPrecheckCode, line: string): SendPrecheck => ({ code, line });
   const b = i.budget;
   const g = !i.oneApproval && b?.node_grant && b.node_grant.expires_at_ms > i.nowMs ? b.node_grant : null;
+  // 0. A bill no box here could pay: another network, or this very box's own.
+  if (i.bill && i.homeNetwork && i.bill.network !== i.homeNetwork) return fail('wrong_network', t('chatThisInvoiceIsForAnotherBitcoinNetwork'));
+  if (i.bill && i.ownLightningKey && i.bill.payee.toLowerCase() === i.ownLightningKey.toLowerCase()) return fail('own_bill', t('payBeforeOwn'));
   // 1. The box is ready, not paused, no cooldown.
   if (!i.ready) return fail('not_ready', t('precheckNotReady'));
   const br = g?.breakers;

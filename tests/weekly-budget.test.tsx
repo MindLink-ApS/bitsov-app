@@ -289,8 +289,11 @@ describe('the weekly budget card', () => {
     setLanguagePref(lang);
     const until = Date.now() + 3 * 86_400_000;
     const calls = show(true, {}, until);
-    const line = $('[data-weekly-paused]')!.textContent!;
-    expect(line).toMatch(lang === 'da' ? /sat på pause, fordi en enhed blev tilføjet eller fjernet\. De virker igen tidligst .+/ : /paused because a device was added or removed\. They work again at the earliest .+/);
+    const line = $('[data-weekly-paused]')!.textContent!.trim();
+    // Counted only while the box runs and the Mac is awake: hours, never a date.
+    expect(line).toBe(lang === 'da'
+      ? 'Godkendelser fra dine enheder er sat på pause, fordi en enhed blev tilføjet eller fjernet. Din Mac skal være tændt og vågen i omkring 72 timer endnu, før de virker igen.'
+      : 'Approvals from your devices are paused because a device was added or removed. Your Mac must be on and awake for about another 72 hours before they work again.');
     expect($('[data-weekly-ask]')).toBeNull();
     expect(calls).toEqual([]);
     // The box's own console stays the last resort, under Other ways.
@@ -609,7 +612,7 @@ describe('weekly budget in the app', () => {
     const host = stubHost(SELF, 1, { registered: true, pendingAtStart: true, cooldownUntil: Math.floor(Date.now() / 1000) + 3 * 86_400 });
     await openApp();
     await waitFor(() => expect($('[data-weekly-paused]')).not.toBeNull());
-    expect($('[data-weekly-paused]')!.textContent).toMatch(/paused because a device was added or removed\. They work again at the earliest .+/);
+    expect($('[data-weekly-paused]')!.textContent).toMatch(/paused because a device was added or removed\. Your Mac must be on and awake for about another 72 hours before they work again\./);
     expect($('[data-weekly-ask]')).toBeNull();
     expect(host.used('owner_approval_request')).toHaveLength(0);
   });

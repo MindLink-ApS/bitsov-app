@@ -1,9 +1,8 @@
-import { pausedUntilText } from '../src/control/WeeklyBudget';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import App from '../src/App';
 import * as bolt11Module from '../src/control/bolt11';
-import { BECH32_CHARSET, bech32Checksum, cleanPurpose, payeeView, readChatInvoice } from '../src/control/bolt11';
+import { BECH32_CHARSET, bech32Checksum, cleanPurpose, payeeKnown, readChatInvoice } from '../src/control/bolt11';
 import { compress, G, N, pointMul, sha256, toBig } from './secp';
 import type { InvoiceAmount, PaymentRecord, SpendView } from '../src/control/types';
 import { resetContactsForTests, setPetname } from '../src/control/petnames';
@@ -233,9 +232,9 @@ describe('reading a chat invoice', () => {
 
   it('names the payee as the contact only when their Lightning node id is known and matches', () => {
     const robin = pubOf(ROBIN_KEY);
-    expect(payeeView(robin, robin.toUpperCase(), 'Robin')).toEqual({ verified: true, text: 'Robin' });
-    expect(payeeView(robin, null, 'Robin')).toEqual({ verified: false, text: `Lightning node ${robin.slice(0, 8)}…${robin.slice(-4)}, not verified as Robin` });
-    expect(payeeView(pubOf(STRANGER_KEY), robin, 'Robin').verified).toBe(false);
+    expect(payeeKnown(robin, robin.toUpperCase(), 'Robin')).toEqual({ kind: 'theirs', name: 'Robin' });
+    expect(payeeKnown(robin, null, 'Robin')).toEqual({ kind: 'unknown', name: 'Robin' });
+    expect(payeeKnown(pubOf(STRANGER_KEY), robin, 'Robin').kind).toBe('not_theirs');
   });
 
   it.each([null, 'unknown', 'future-network'])('fails closed for unknown home network %s', home => {
@@ -511,15 +510,15 @@ describe('a request in chat', () => {
     await openShell();
     await vi.waitFor(() => expect($('[data-request-card]')).not.toBeNull());
     const short = `${stranger.slice(0, 8)}…${stranger.slice(-4)}`;
-    expect(text('[data-request-card] [data-payee]')).toBe(`Pays Lightning node ${short}, not verified as Robin.`);
-    expect($('[data-request-card] [data-payee]')!.getAttribute('data-payee')).toBe('unverified');
+    expect(text('[data-request-card] [data-payee]')).toBe(`The app can’t tell who this bill is from. It pays ${short}.`);
+    expect($('[data-request-card] [data-payee]')!.getAttribute('data-payee')).toBe('unknown');
     expect($('[data-request-card] [data-payee]')!.getAttribute('title')).toBe(stranger);
 
     $<HTMLButtonElement>('[data-request-pay]')!.click();
     await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
     const review = text('[data-pay-review]');
     expect(text('[data-pay-review] .pay-review-title')).toBe('Pay this Lightning invoice');
-    expect(text('[data-pay-review] [data-payee]')).toBe(`Pays Lightning node ${short}, not verified as Robin.`);
+    expect(text('[data-pay-review] [data-payee]')).toBe(`The app can’t tell who this bill is from. It pays ${short}.`);
     expect(review).not.toContain('Pay Robin');
     expect(review).not.toContain('their invoice');
     expect(host.used('payment_pay')).toHaveLength(0);
@@ -530,7 +529,7 @@ describe('a request in chat', () => {
     host.spend.v = openView();
     await openShell();
     await vi.waitFor(() => expect($('[data-request-card] [data-payee]')).not.toBeNull());
-    expect($('[data-request-card] [data-payee]')!.getAttribute('data-payee')).toBe('unverified');
+    expect($('[data-request-card] [data-payee]')!.getAttribute('data-payee')).toBe('unknown');
   });
 
   // The #83 pasted-invoice review had the same "Pay Robin · their invoice" wording.
@@ -545,7 +544,7 @@ describe('a request in chat', () => {
     $<HTMLButtonElement>('[data-send]')!.click();
     await vi.waitFor(() => expect($('[data-pay-review] [data-payee]')).not.toBeNull());
     expect(text('[data-pay-review] .pay-review-title')).toBe('Pay this Lightning invoice');
-    expect(text('[data-pay-review] [data-payee]')).toBe(`Pays Lightning node ${stranger.slice(0, 8)}…${stranger.slice(-4)}, not verified as Robin.`);
+    expect(text('[data-pay-review] [data-payee]')).toBe(`The app can’t tell who this bill is from. It pays ${stranger.slice(0, 8)}…${stranger.slice(-4)}.`);
     expect(text('[data-pay-review]')).not.toContain('Pay Robin');
     expect(text('[data-pay-review]')).not.toContain('their invoice');
     expect(host.used('payment_pay')).toHaveLength(0);
@@ -590,8 +589,8 @@ describe('a request in chat', () => {
     $<HTMLButtonElement>('[data-send]')!.click();
     await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
     expect(text('[data-pay-review] .pay-review-title')).toBe('Pay a Lightning node directly');
-    expect(text('[data-pay-review] [data-payee]')).toBe(`Pays Lightning node ${stranger.slice(0, 8)}…${stranger.slice(-4)}, not verified as Robin.`);
-    expect($('[data-pay-review] [data-payee]')!.getAttribute('data-payee')).toBe('unverified');
+    expect(text('[data-pay-review] [data-payee]')).toBe(`Pays ${stranger.slice(0, 8)}…${stranger.slice(-4)}. The app can’t tell whose it is.`);
+    expect($('[data-pay-review] [data-payee]')!.getAttribute('data-payee')).toBe('direct');
     expect(text('[data-pay-review]')).not.toContain('Pay Robin');
     expect(host.used('payment_keysend')).toHaveLength(0);
   });
@@ -784,12 +783,12 @@ describe('a request in chat', () => {
     const short = `${hostPayee.slice(0, 8)}…${hostPayee.slice(-4)}`;
     expect($('[data-request-card]')!.getAttribute('data-request-msat')).toBe('22000');
     expect(text('[data-request-purpose]')).toBe('For: host says lunch');
-    expect(text('[data-request-card] [data-payee]')).toBe(`Pays Lightning node ${short}, not verified as Robin.`);
+    expect(text('[data-request-card] [data-payee]')).toBe(`The app can’t tell who this bill is from. It pays ${short}.`);
     expect(text('[data-request-card]')).not.toContain(pubOf(ROBIN_KEY).slice(0, 8));
 
     $<HTMLButtonElement>('[data-request-pay]')!.click();
     await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
-    expect(text('[data-pay-review] [data-payee]')).toBe(`Pays Lightning node ${short}, not verified as Robin.`);
+    expect(text('[data-pay-review] [data-payee]')).toBe(`The app can’t tell who this bill is from. It pays ${short}.`);
     expect(text('[data-review-amount]')).toBe('22 sats');
     $<HTMLButtonElement>('[data-pay-confirm]')!.click();
     await vi.waitFor(() => expect(host.used('payment_pay')).toHaveLength(1));
@@ -902,7 +901,7 @@ describe('a request in chat', () => {
     await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
     $<HTMLButtonElement>('[data-pay-confirm]')!.click();
     await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
-    expect(host.used('payment_pay_once')[0].args).toEqual({ bolt11, amount_msat: 21_000, max_msat: 26_000 });
+    expect(host.used('payment_pay_once')[0].args).toEqual({ bolt11, amount_msat: 21_000, max_msat: 26_000, lang: 'en' });
     expect(host.used('payment_pay')).toHaveLength(0);
     expect(seenBefore).not.toBeNull();
     // Settled: the attempt stays until the box's record says "paid".
@@ -929,11 +928,12 @@ describe('a request in chat', () => {
   });
 
   it.each([
-    ['en', true, 'Your box’s key was changed recently. For safety you can pay requests again at the earliest {0}. You can still write and call if your budget is open.'],
-    ['da', true, 'Boksens nøgle er skiftet for nylig. Af sikkerhedsgrunde kan du tidligst betale regninger igen {0}. Du kan stadig skrive og ringe, hvis dit budget er åbent.'],
-    ['en', false, 'Your box’s key was changed recently. For safety you can pay requests again later. You can still write and call if your budget is open.'],
-    ['da', false, 'Boksens nøgle er skiftet for nylig. Af sikkerhedsgrunde kan du først betale regninger igen senere. Du kan stadig skrive og ringe, hvis dit budget er åbent.'],
-  ] as const)('a recent key change (%s, end time read: %s): the app’s own words, with the end time when the box gives it, and no attempt left', async (lang, readable, words) => {
+    // The pause counts only while the box runs and the Mac is awake: hours, never a date.
+    ['en', true, 'Your box’s key was changed recently. For safety your Mac must be on and awake for about another 72 hours before you can pay requests again. You can still write and call if your budget is open.'],
+    ['da', true, 'Boksens nøgle er skiftet for nylig. Af sikkerhedsgrunde skal din Mac være tændt og vågen i omkring 72 timer endnu, før du kan betale regninger igen. Du kan stadig skrive og ringe, hvis dit budget er åbent.'],
+    ['en', false, 'Your box’s key was changed recently. For safety your Mac must first be on and awake for up to three days before you can pay requests again. You can still write and call if your budget is open.'],
+    ['da', false, 'Boksens nøgle er skiftet for nylig. Af sikkerhedsgrunde skal din Mac først være tændt og vågen i op til tre døgn, før du kan betale regninger igen. Du kan stadig skrive og ringe, hvis dit budget er åbent.'],
+  ] as const)('a recent key change (%s, end time read: %s): the app’s own words, in hours the Mac must stay awake, and no attempt left', async (lang, readable, words) => {
     const bolt11 = invoice({ purpose: 'tacos' });
     const hash = hostDecode(bolt11).payment_hash;
     const until = Math.floor(Date.now() / 1000) + 3 * 86_400;
@@ -953,7 +953,7 @@ describe('a request in chat', () => {
       await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
       $<HTMLButtonElement>('[data-pay-confirm]')!.click();
       await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
-      const expected = words.replace('{0}', pausedUntilText(until * 1000));
+      const expected = words;
       await vi.waitFor(() => expect(mount.textContent!.replace(/\u202f|\u00a0/g, ' ')).toContain(expected.replace(/\u202f|\u00a0/g, ' ')));
       expect(mount.textContent).not.toContain('raw box words');
       // Proven unpaid: no attempt is left, and Pay is offered again later.

@@ -71,6 +71,14 @@ import type {
   Room,
   WalletOverview, PaymentOutcome } from './types';
 
+
+/**
+ * For the Touch ID text only: the app's language, and the contact the owner
+ * means to pay with the owner's own name for them, sent only when the box
+ * proved the payee is theirs. The host checks that again itself.
+ */
+export type PayWho = { lang: 'en' | 'da'; contact?: string; name?: string };
+
 export type RemotePreviewView = {
   second_device?: boolean;
   first_run?: boolean;
@@ -270,7 +278,7 @@ export interface Source {
   paymentRecords(bolt11: string[]): Promise<PaymentRecord[]>;
   pay(bolt11: string, amountMsat: number, maxMsat: number): Promise<PaymentReceipt>;
   /** One Touch ID approval for exactly this invoice; the box pays it (payOnce.ts). */
-  payOnce?(bolt11: string, amountMsat: number, maxMsat: number): Promise<PaymentReceipt>;
+  payOnce?(bolt11: string, amountMsat: number, maxMsat: number, who?: PayWho): Promise<PaymentReceipt>;
   keysend(destPubkey: string, amountMsat: number, memo: string | null, maxMsat: number): Promise<PaymentReceipt>;
   inviteCreate(invitee: string, addr: string, hours: number): Promise<InviteView>;
   inviteRedeem(invite: string): Promise<RedeemView>;
@@ -449,7 +457,7 @@ export const hostSource: Source = {
   invoiceStatus: (bolt11) => invoke<InvoiceStatus>('invoice_status', { bolt11 }),
   paymentRecords: (bolt11) => invoke<PaymentRecord[]>('payment_records', { bolt11 }),
   pay: (bolt11, amountMsat, maxMsat) => invoke<PaymentReceipt>('payment_pay', { bolt11, amount_msat: amountMsat, max_msat: maxMsat }),
-  payOnce: (bolt11, amountMsat, maxMsat) => invoke<PaymentReceipt>('payment_pay_once', { bolt11, amount_msat: amountMsat, max_msat: maxMsat }),
+  payOnce: (bolt11, amountMsat, maxMsat, who) => invoke<PaymentReceipt>('payment_pay_once', { bolt11, amount_msat: amountMsat, max_msat: maxMsat, ...who }),
   keysend: (destPubkey, amountMsat, memo, maxMsat) =>
     invoke<PaymentReceipt>('payment_keysend', { dest_pubkey: destPubkey, amount_msat: amountMsat, memo, max_msat: maxMsat }),
   inviteCreate: (invitee, addr, hours) => invoke<InviteView>('invite_create', { invitee, addr, hours }),

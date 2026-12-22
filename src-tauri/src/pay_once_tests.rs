@@ -120,15 +120,19 @@ fn the_touch_id_text_is_the_host_decode_and_never_the_payees_words() {
     let p = payment();
     let s = statement(&p);
     let (_, stated) = checked(&s, "requester", OP, &p).unwrap();
-    let text = prompt(&p, &stated);
-    assert_eq!(
-        text,
-        format!(
-            "Pay 1 sat to 0324653e…{} · At most {} with the network fee · This payment only",
-            &p.payee[p.payee.len() - 4..],
-            bitsov_app::format::grouped_amount(stated.max_total_msat)
-        )
-    );
+    let text = prompt(&p, &stated, None, Lang::En);
+    let most = bitsov_app::format::grouped_amount(stated.max_total_msat);
+    let short = format!("0324653e…{}", &p.payee[p.payee.len() - 4..]);
+    assert_eq!(text, format!("Pay 1 sat to {short}, at most {most} with the fee. This payment only."));
+    // In the app's language, amount first, then who, then the most it can cost.
+    assert_eq!(prompt(&p, &stated, None, Lang::Da), format!("Betal 1 sat til {short}, højst {most} med gebyr. Kun denne betaling."));
+    assert_eq!(prompt(&p, &stated, Some("Anna"), Lang::Da), format!("Betal 1 sat til Anna, højst {most} med gebyr. Kun denne betaling."));
+    assert_eq!(prompt(&p, &stated, Some("Anna"), Lang::En), format!("Pay 1 sat to Anna, at most {most} with the fee. This payment only."));
+    assert_eq!(Lang::from_tag(Some("da")), Lang::Da);
+    assert_eq!(Lang::from_tag(Some("da-DK")), Lang::Da);
+    for tag in [Some("en"), Some("de"), Some(""), None, Some("da\nPay")] {
+        assert_eq!(Lang::from_tag(tag), Lang::En, "{tag:?}");
+    }
     // The description is the payee's text: never in what Touch ID says.
     if let Some(d) = act::invoice_amount(act::TEST_INVOICE_1000).unwrap().description.filter(|d| !d.is_empty()) {
         assert!(!text.contains(&d), "{text}");
@@ -136,6 +140,73 @@ fn the_touch_id_text_is_the_host_decode_and_never_the_payees_words() {
     for word in ["budget", "window", "week"] {
         assert!(!text.to_lowercase().contains(word), "{text}");
     }
+}
+
+/// A name in the Touch ID text is the owner's own name for a contact, and only
+/// letters: it can never read as an amount, a line break or another sentence.
+#[test]
+fn only_a_plain_name_is_ever_said() {
+    for ok in ["Anna", "Jens-Ole", "O'Brien", "Åse Ørum", "Dr. Who", "Аnna", "李雷"] {
+        assert_eq!(plain_name(ok).as_deref(), Some(ok), "{ok}");
+    }
+    assert_eq!(plain_name("  Anna  ").as_deref(), Some("Anna"));
+    for bad in ["", " ", "Anna 405", "405 sats", "Anna, højst", "Anna\nPay 1 sat", "Anna\u{202e}stna", "Anna\u{200b}", "٤٠٥",
+        "Anna  Bo", "Anna Ⅳ", "Anna: Pay", "Anna (Bo)", "abcdefghijklmnopqrstuvwxyzabcdefg", "-", "'"] {
+        assert_eq!(plain_name(bad), None, "{bad:?}");
+    }
+}
+
+/// The name only when the payee is the Lightning key the box proved for that
+/// contact (its identity signed it, and the key signed the identity). A key
+/// the contact merely claims, or none, gives the short key.
+#[tokio::test]
+async fn the_touch_id_text_names_the_contact_only_for_the_key_the_box_proved() {
+    let p = payment();
+    let peer = "a".repeat(64);
+    let cases = [
+        (json!([{"node_id": peer, "proven_ln_pubkey": p.payee}]), true),
+        (json!([{"node_id": peer.to_uppercase(), "proven_ln_pubkey": p.payee.to_uppercase()}]), true),
+        (json!([{"node_id": peer, "proven_ln_pubkey": format!("02{}", "5a".repeat(32))}]), false),
+        (json!([{"node_id": peer, "ln_pubkey": p.payee}]), false),
+        (json!([{"node_id": "b".repeat(64), "proven_ln_pubkey": p.payee}]), false),
+        (json!([]), false),
+        (json!({"error": "x"}), false),
+    ];
+    for (peers, named) in cases {
+        let mut replies = up_to_signature(&p);
+        replies.push((line("GET", "/peers"), 200, peers.clone()));
+        replies.push((approve(), 200, settled(&p)));
+        let (state, _seen, server) = scripted(replies).await;
+        let _dir = with_journal(&state);
+        let said = Arc::new(Mutex::new(String::new()));
+        let keep = said.clone();
+        let who = Who { contact: Some(peer.clone()), name: Some("Anna".into()), lang: Lang::Da };
+        approve_and_pay_as(&state, "requester", KEY, &p, &who, move |_, reason| {
+            *keep.lock().unwrap() = reason;
+            std::future::ready(Ok("3045".to_string()))
+        })
+        .await
+        .unwrap();
+        server.await.unwrap();
+        let said = said.lock().unwrap().clone();
+        assert!(said.starts_with("Betal 1 sat til "), "{said}");
+        assert_eq!(said.contains("til Anna,"), named, "{peers} → {said}");
+        assert_eq!(said.contains("0324653e…"), !named, "{said}");
+    }
+    // A name that is not plain is never looked up and never said.
+    let mut replies = up_to_signature(&p);
+    replies.push((approve(), 200, settled(&p)));
+    let (state, seen, server) = scripted(replies).await;
+    let _dir = with_journal(&state);
+    let who = Who { contact: Some(peer.clone()), name: Some("Anna 9 sats".into()), lang: Lang::En };
+    approve_and_pay_as(&state, "requester", KEY, &p, &who, |_, reason| {
+        assert!(reason.starts_with("Pay 1 sat to 0324653e…"), "{reason}");
+        std::future::ready(Ok("3045".to_string()))
+    })
+    .await
+    .unwrap();
+    server.await.unwrap();
+    assert!(seen.lock().unwrap().iter().all(|(l, _)| !l.contains("/peers")));
 }
 
 #[test]

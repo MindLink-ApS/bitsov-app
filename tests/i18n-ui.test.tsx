@@ -66,7 +66,7 @@ it.each(['en', 'da'] as const)('preserves pay review values, recipient and one e
   expect(find('[data-review-fee]').textContent).toBe(locale === 'da' ? 'højst 10 sats' : 'up to 10 sats');
   expect(find('[data-review-total]').textContent).toBe('1\u202f260 sats');
   expect(find('[data-payee]').getAttribute('title')).toBe(payee);
-  expect(find('[data-payee]').textContent).toContain(locale === 'da' ? 'ikke bekræftet som Robin' : 'not verified as Robin');
+  expect(find('[data-payee]').textContent).toContain(locale === 'da' ? 'Appen kan ikke se, hvis den er' : 'The app can’t tell whose it is');
   expect(find('[data-pay-confirm]').textContent?.trim()).toBe(locale === 'da' ? 'Bekræft og betal' : 'Confirm and pay');
   expect(source.keysend).not.toHaveBeenCalled();
   find('[data-pay-confirm]').click();

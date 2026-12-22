@@ -12093,11 +12093,17 @@ async fn payment_pay_once(
     bolt11: String,
     amount_msat: u64,
     max_msat: u64,
+    contact: Option<String>,
+    name: Option<String>,
+    lang: Option<String>,
 ) -> Result<act::PaymentReceipt, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
     let existing_operation = pending_operation_id(state.inner()).unwrap_or_default();
-    let result = pay_once::pay(state.inner(), &bolt11, amount_msat, max_msat).await;
+    // Whom the person meant, for the Touch ID text only: the host names them
+    // only when the box proved the payee is theirs.
+    let who = pay_once::Who { contact, name, lang: pay_once::Lang::from_tag(lang.as_deref()) };
+    let result = pay_once::pay(state.inner(), &bolt11, amount_msat, max_msat, &who).await;
     act::with_op(Fallback(existing_operation.as_deref()), result)
 }
 

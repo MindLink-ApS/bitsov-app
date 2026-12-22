@@ -5,8 +5,10 @@ import type { BreakerStatus } from './ownerApproval';
 
 /** `peers_list` — `GET /peers`. Contacts are private local knowledge, not an allow-list. */
 export type Peer = {
-  /** Optional node-reported Ed25519 contact to Lightning identity mapping. */
+  /** Optional node-reported Ed25519 contact to Lightning identity mapping. A claim: never names who an invoice pays. */
   ln_pubkey?: string | null;
+  /** The contact's Lightning key as the box proved it (their identity signed it, it signed their identity). Absent when not proven. */
+  proven_ln_pubkey?: string | null;
   node_id: string;
   addr: string | null;
   label: string | null;
@@ -199,6 +201,8 @@ export type NodeReadiness = {
 };
 
 export type NodeOverview = {
+  /** This box's own Lightning node key; absent when the box does not say. */
+  lightning_node_pubkey?: string | null;
   chain_view?: { explorer_default?: boolean; trust_level: string } | null;
   money_ready?: boolean | null;
   readiness?: NodeReadiness | null;

@@ -141,6 +141,9 @@ const typedMsat = (text: string): number | null => {
 };
 
 export function WalletPage(props: {
+  /** The box's own network and Lightning key: a bill for another network or from this box is refused before its review. */
+  homeNetwork?: string | null;
+  ownLightningKey?: string | null;
   tab: WalletTab;
   onTab: (t: WalletTab) => void;
   onClose: () => void;
@@ -383,7 +386,8 @@ export function WalletPage(props: {
           </Match>
           <Match when={props.tab === 'send'}>
             <SendView moneyBlocked={props.moneyBlocked} hold={props.paymentHold ?? null} spend={props.spend} spendGate={props.spendGate} now={props.now} actions={props.actions}
-              budget={props.budget ?? null} spendableSats={spendNow(props.wallet, notReady())} />
+              budget={props.budget ?? null} spendableSats={spendNow(props.wallet, notReady())}
+              homeNetwork={props.homeNetwork ?? null} ownLightningKey={props.ownLightningKey ?? null} />
           </Match>
         </Switch>
         </Show>
@@ -747,6 +751,7 @@ const payeeWrites = (words: string) => t('payPayeeWrites', t('payThePayee'), wor
 function SendView(props: {
   moneyBlocked: boolean; hold: string | null; spend: SpendView | null; spendGate: JSX.Element; now: number; actions: WalletActions;
   budget: BudgetView | null; spendableSats: number | null;
+  homeNetwork?: string | null; ownLightningKey?: string | null;
 }) {
   const [amount, setAmount, amountCleared] = createAmountDraft();
   const [to, setTo] = createSignal('');
@@ -818,6 +823,9 @@ function SendView(props: {
       nowMs: props.now,
       invoiceOk: p.kind !== 'invoice' || (inv !== null && inv.amount_msat === p.msat && inv.expires_at_ms > props.now),
       oneApproval: way() === 'one_approval',
+      bill: p.kind === 'invoice' ? inv : null,
+      homeNetwork: props.homeNetwork ?? null,
+      ownLightningKey: props.ownLightningKey ?? null,
     });
   };
   // Not ready and an unknown result already have their own line below.

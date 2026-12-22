@@ -52,6 +52,17 @@ export const asksForOurTerms = (v: ApprovalView, ours: WeeklyOffer['asked'] = WE
 const clock = (secs: number) => `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
 
 /** The pause's end, in the app language and the owner's own clock. */
+/**
+ * A key-change pause in hours the Mac must still be on and awake: the box
+ * counts it only while it runs, so on a laptop a date would mislead. From the
+ * box's own end time and the box's now (this computer's clock moved by the
+ * box's, when known), rounded up; never less than one hour.
+ */
+export const pauseHoursText = (untilMs: number, boxNowMs = Date.now()) => {
+  const hours = Math.max(1, Math.ceil((untilMs - boxNowMs) / 3_600_000));
+  return hours === 1 ? t('awakeHour') : t('awakeHours', hours);
+};
+
 export const pausedUntilText = (ms: number) =>
   new Date(ms).toLocaleString(language() === 'da' ? 'da-DK' : 'en-GB', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
 
@@ -183,7 +194,7 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
         </Show>
       </>}>
         {(until) => <p class="spend-line" data-weekly-paused>
-          <span class="dot warn" /> <span class="line-text">{t('weeklyPaused', pausedUntilText(until()))}</span>
+          <span class="dot warn" /> <span class="line-text">{t('weeklyPaused', pauseHoursText(until(), props.now))}</span>
         </p>}
       </Show>
       <Show when={error()}>

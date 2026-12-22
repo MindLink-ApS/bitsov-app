@@ -189,7 +189,7 @@ describe('paying a request on the box’s own Mac', () => {
     expect(text('[data-wallet-review]')).not.toMatch(/budget|window|week/i);
     click('[data-wallet-confirm]');
     await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
-    expect(host.used('payment_pay_once')[0].args).toEqual({ bolt11: INVOICE, amount_msat: 2000, max_msat: 7000 });
+    expect(host.used('payment_pay_once')[0].args).toEqual({ bolt11: INVOICE, amount_msat: 2000, max_msat: 7000, lang: 'en' });
     for (const cmd of OTHER_MONEY) expect(host.used(cmd), cmd).toHaveLength(0);
     await vi.waitFor(() => expect($('[data-send-result="ok"]')).not.toBeNull());
   });
@@ -222,7 +222,7 @@ describe('paying a request on the box’s own Mac', () => {
     expect(text('[data-review-description]')).toMatch(/writes: lunch$/);
     click('[data-pay-confirm]');
     await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
-    expect(host.used('payment_pay_once')[0].args).toEqual({ bolt11: INVOICE, amount_msat: 2000, max_msat: 7000 });
+    expect(host.used('payment_pay_once')[0].args).toEqual({ bolt11: INVOICE, amount_msat: 2000, max_msat: 7000, lang: 'en' });
     for (const cmd of OTHER_MONEY) expect(host.used(cmd), cmd).toHaveLength(0);
   });
 

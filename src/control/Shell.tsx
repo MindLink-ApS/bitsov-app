@@ -14,7 +14,7 @@ import { isTauri, invoke } from '@tauri-apps/api/core';
 import { OwnerApprovalSheets } from './OwnerApprovalSheet';
 import { FirstSpendSheet, type FirstSpendChoice } from './FirstSpendSheet';
 import { createAmountDraft } from './amountDraft';
-import { t as tr, possessive, languagePref, setLanguagePref, type LanguagePref } from '../i18n';
+import { t as tr, possessive, language, languagePref, setLanguagePref, type LanguagePref } from '../i18n';
 import { CallRepairs } from './CallRepairs';
 import { checkFacts, PAYMENT_UNKNOWN_FINAL, type PaymentFacts, provenUnpaid, sendFacts } from './paymentOutcome';
 import { hostText, UPGRADE_FOR_ALL_IN } from './hostCopy';
@@ -46,7 +46,7 @@ import { sendPromptReason } from './sendPrompt';
 import { passFits, passFor, refusalBlocks, type DoorPass, type DoorRefusal } from './doorPass';
 import { knockInSendEnabled } from './knockInSend';
 import { isTestNetworkNode } from './testNetwork';
-import { pausedUntilText, WeeklyBudgetCard, type WeeklyActions } from './WeeklyBudget';
+import { pauseHoursText, WeeklyBudgetCard, type WeeklyActions } from './WeeklyBudget';
 import { HubTrustInfo } from './HubTrust';
 import { CopyVersions, VersionRows } from './BuildVersions';
 import { pollingSource } from './polling';
@@ -104,7 +104,8 @@ import { attachmentOf, type Attachment, blobUrl, duration, FILE_MAX_BYTES, fileN
 import { bigEmojiCount, insertEmoji, loadRecent, nextRecent, pickerMove, saveRecent } from './emoji';
 import { EmojiPicker } from './EmojiPicker';
 import { initials, lastLine } from './trackPreview';
-import { hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice, requestIn } from './bolt11';
+import { hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeKnown, readChatInvoice, requestIn, shortPayee } from './bolt11';
+import { provenKeyOf, setProvenKeys } from './provenKeys';
 import { CopyInvoice, OwnRequestCard, OwnText, RequestCard } from './RequestCards';
 import { boxOffsetOf, type ChatRequest, createPaymentRecords, endAttempt, heldPayment, heldText, heldWhen, markTriedUnknown, noteAttemptFrom, startAttempt, type PaymentRecords } from './paymentRecords';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
@@ -124,7 +125,7 @@ import {
   outboundKind,
   type MembraneEntry,
 } from './body';
-import type { Source } from './source';
+import type { PayWho, Source } from './source';
 import {
   denom,
   setDenom,
@@ -459,7 +460,8 @@ export type Actions = {
   /** Read only: the box's own payment record for each of these invoices. */
   paymentRecords: (bolt11: string[]) => Promise<PaymentRecord[]>;
   /** `maxMsat`: the cap a review already showed, sent as is; without one, the all-in cap. */
-  pay: (t: TrackRef, bolt11: string, msat: number, maxMsat?: number) => Promise<Outcome<PaymentReceipt>>;
+  /** `payee`: the host's decode the review showed, so the Touch ID text can name a proven contact. */
+  pay: (t: TrackRef, bolt11: string, msat: number, maxMsat?: number, payee?: string) => Promise<Outcome<PaymentReceipt>>;
   /** How a request is paid from here (payOnce.ts); absent keeps today's path. */
   payPath?: () => PayPath;
   /** This app runs its box on this Mac (payOnce.ts): only what that box can do is offered. */
@@ -1108,6 +1110,7 @@ export function ControlCenter(props: Props) {
   };
   const loadPeers = () => attempt('peers', () => source.peers(), (value) => {
     setPeers(value);
+    setProvenKeys(value);
     setPeersLoaded(true);
     if (!track() && !phoneLayout()) openAtStart(value);
   });
@@ -2845,7 +2848,7 @@ export function ControlCenter(props: Props) {
     readInvoice: (bolt11) => act(() => source.invoiceAmount(bolt11)),
     lastCheck,
     paymentRecords: (bolt11) => source.paymentRecords(bolt11),
-    pay: async (t, bolt11, msat, maxMsat) => {
+    pay: async (t, bolt11, msat, maxMsat, payee) => {
       // On the box's own Mac a request is paid by one approval for exactly it,
       // or not at all: never through a spend window that cannot pay it.
       const path = actions.payPath?.() ?? 'window';
@@ -2857,9 +2860,10 @@ export function ControlCenter(props: Props) {
       const expiresAtMs = requestIn(bolt11)?.expiresAtMs;
       const attempt = hash && box ? startAttempt(box, hash, undefined, typeof expiresAtMs === 'number' ? { msat, expiresAtMs } : undefined) : null;
       const payOnce = source.payOnce;
-      let r = await act(() => path === 'one_approval' && payOnce ? payOnce(bolt11, msat, maxMsat ?? allIn(msat)) : source.pay(bolt11, msat, maxMsat ?? allIn(msat)));
+      const who = payWho(t, payee ?? null);
+      let r = await act(() => path === 'one_approval' && payOnce ? payOnce(bolt11, msat, maxMsat ?? allIn(msat), who) : source.pay(bolt11, msat, maxMsat ?? allIn(msat)));
       // The box's key was replaced recently: the app's own words, with when paying opens again if the box says.
-      if (!r.ok && r.error.code === 'approval_key_cooldown') r = { ok: false, error: { ...r.error, message: await keyChangedText(() => source.deviceKeys()) } };
+      if (!r.ok && r.error.code === 'approval_key_cooldown') r = { ok: false, error: { ...r.error, message: await keyChangedText(() => source.deviceKeys(), Date.now() + (box ? boxOffsetOf(box) ?? 0 : 0)) } };
       // An earlier payment with no final result holds this one back: what it was, and until when.
       if (!r.ok && r.error.code === 'pay_refused' && r.error.reason === 'payment_unresolved' && box) r = { ok: false, error: { ...r.error, message: heldRefusalText(box, hash, r.error) } };
       // Not final yet: the box's own word on from when it can end as unknown.
@@ -3336,6 +3340,7 @@ export function ControlCenter(props: Props) {
                     allowances={allowances}
                     ownId={ownId()}
                     homeNetwork={overview()?.network ?? null}
+                    ownLightningKey={overview()?.lightning_node_pubkey ?? null}
                     nameOf={nameOf}
                     quote={quote()}
                     quoteError={quoteError()}
@@ -3467,7 +3472,7 @@ export function ControlCenter(props: Props) {
               stun={stunSource()} lastCall={lastCall() && { connected: lastCall()!.connected, route: lastCall()!.route }} onCheck={props.onCheckNode} checking={props.checkingNode} />} deviceApprovals={<>
               {/* Node #696: after an owner device was added or removed, approvals pause; said once, plainly. */}
               <Show when={approvalsCapable() && approvalsPausedUntil()}>
-                {(until) => <p class="spend-line" data-approvals-paused><span class="dot warn" /> <span class="line-text">{tr('weeklyPaused', pausedUntilText(until()))}</span></p>}
+                {(until) => <p class="spend-line" data-approvals-paused><span class="dot warn" /> <span class="line-text">{tr('weeklyPaused', pauseHoursText(until(), now() + (boxOffsetOf(ownId()) ?? 0)))}</span></p>}
               </Show>
               {/* A discovery error shows on its own, even when the very first read failed. */}
               <Show when={canApprove() || (approvalsCapable() && approvalsError() !== null)}>
@@ -3651,6 +3656,8 @@ export function ControlCenter(props: Props) {
         {(tab) => (
           <PairingActivityProvider onActivity={active => { walletBusy = active; }}>
           <WalletPage
+            homeNetwork={overview()?.network ?? null}
+            ownLightningKey={overview()?.lightning_node_pubkey ?? null}
             tab={tab()}
             onTab={setWalletTab}
             onClose={closeWallet}
@@ -4244,6 +4251,7 @@ function Conversation(props: {
   ownId: string;
   /** This node's Bitcoin network, when the host knows it. */
   homeNetwork: string | null;
+  ownLightningKey?: string | null;
   nameOf: (id: string) => string;
   quote: PriceQuote | null;
   quoteError?: string;
@@ -4564,6 +4572,8 @@ function Conversation(props: {
         admissionResume={props.artifacts.flatMap((a) => a.type === 'restored' ? [a.op] : a.type === 'failed' && !a.confirmedBy && a.op ? [a.op] : [])
           .find((op) => op.state === 'admission_resumable' && props.track.kind === 'peer' && op.peer === props.track.id)}
         ownId={props.ownId}
+        homeNetwork={props.homeNetwork}
+        ownLightningKey={props.ownLightningKey ?? null}
         moneyBlocked={props.moneyBlocked}
         linkDown={props.linkDown}
         track={props.track}
@@ -4605,23 +4615,37 @@ function Conversation(props: {
 }
 
 /**
- * Invoice payee naming is intentionally conservative: this helper does not
- * consume the node-reported GET /peers ln_pubkey mapping used by in-call Pay.
- * Invoice review therefore displays the decoded Lightning key, not a contact name.
+ * Payee line. The contact is named only when the payee is the Lightning key
+ * the box proved for them (`provenKeys.ts`); a key they merely claim is never
+ * read. Another proven key: the bill is not theirs. None: said once, plainly.
+ * The payee is only ever the host's decode (`InvoiceAmount.payee`).
  */
-const contactLightningId = (_peer: string): string | null => null;
-
-/**
- * Payee line: never asserts that the chat contact owns the invoice. An
- * invoice's payee is only ever the host's decode (`InvoiceAmount.payee`).
- */
-function PayeeLine(props: { payee: string; peer: string; name: string }) {
-  const v = () => payeeView(props.payee, contactLightningId(props.peer), props.name);
+function PayeeLine(props: { payee: string; peer: string; name: string; direct?: boolean }) {
+  // A typed id is no bill: named only on a match, else said plainly.
+  const v = () => {
+    const k = payeeKnown(props.payee, provenKeyOf(props.peer), props.name);
+    return props.direct && k.kind !== 'theirs' ? { ...k, kind: 'direct' as const } : k;
+  };
   return (
-    <span class="payee" classList={{ unverified: !v().verified }} data-payee={v().verified ? 'verified' : 'unverified'} title={props.payee}>
-      {v().verified ? tr('uiPaysSLightningNode', v().text) : tr('uiPays', v().text)}
+    <span class="payee" classList={{ unverified: v().kind === 'not_theirs' }} data-payee={v().kind} title={props.payee}>
+      {v().kind === 'theirs' ? tr('payeeTheirs', possessive(v().name))
+        : v().kind === 'not_theirs' ? tr('payeeNotTheirs', possessive(v().name))
+        : v().kind === 'direct' ? tr('payeeDirect', shortPayee(props.payee))
+        : tr('payeeNoName', shortPayee(props.payee))}
     </span>
   );
+}
+
+/**
+ * What the host is told for the Touch ID text: the app's language, and the
+ * contact with the owner's own name for them only when the box proved the
+ * payee is theirs. The host checks the proof again itself.
+ */
+function payWho(t: TrackRef, payee: string | null): PayWho {
+  const lang = language() === 'da' ? 'da' : 'en';
+  if (t.kind !== 'peer' || !payee) return { lang };
+  const name = petnameOf(t.id);
+  return name && payeeKnown(payee, provenKeyOf(t.id), name).kind === 'theirs' ? { lang, contact: t.id, name } : { lang };
 }
 
 type PaymentStatus = Extract<Artifact, { type: 'payment' }>['receipt']['status'];
@@ -6120,10 +6144,10 @@ export function heldRefusalText(box: string, except: string | null | undefined, 
   return heldText(held?.msat ?? null, heldWhen(said.opens_at_ms ?? held?.fromBoxMs, held?.expiresAtMs, offset));
 }
 
-export async function keyChangedText(read: () => Promise<DeviceKeysView>): Promise<string> {
+export async function keyChangedText(read: () => Promise<DeviceKeysView>, boxNowMs = Date.now()): Promise<string> {
   const until = await read().then((k) => k?.self_approval_cooldown_until, () => null);
   return typeof until === 'number' && Number.isFinite(until) && until > 0
-    ? tr('payKeyChanged', pausedUntilText(until * 1000))
+    ? tr('payKeyChanged', pauseHoursText(until * 1000, boxNowMs))
     : tr('payKeyChangedNoDate');
 }
 
@@ -7024,6 +7048,9 @@ const EMOJI_COLUMNS = 8;
 function Composer(props: {
   admissionResume?: OpView;
   ownId: string;
+  /** The box's own network and Lightning key, for the checks before a review. */
+  homeNetwork?: string | null;
+  ownLightningKey?: string | null;
   moneyBlocked: boolean;
   linkDown?: boolean;
   track: TrackRef;
@@ -7572,8 +7599,8 @@ function Composer(props: {
   const moneyWho = () => (props.track.kind === 'peer' ? peerPlainName(target()) : props.name);
   /** An invoice's description, said as its payee's own words: "<name> writes: …". */
   const payeeWrites = (payee: string, words: string) => {
-    const v = payeeView(payee, contactLightningId(target()), moneyWho());
-    return tr('payPayeeWrites', v.verified ? v.text : tr('payThePayee'), words.trim());
+    const v = payeeKnown(payee, props.track.kind === 'peer' ? provenKeyOf(target()) : null, moneyWho());
+    return tr('payPayeeWrites', v.kind === 'theirs' ? v.name : tr('payThePayee'), words.trim());
   };
   /** One contact, and this Mac approves with Touch ID. */
   const touchable = () => spends() && !room() && props.actions.device()?.state === 'registered' && props.actions.deviceApprovalRefused?.() !== true;
@@ -9065,6 +9092,7 @@ function Composer(props: {
   const confirmPay = async () => {
     const rv = review();
     if (!rv || props.moneyBlocked || props.budgetStale || busy() || windowClosed() || payWay() === 'cannot' || queue.blocked() || payPrecheck() !== null) return;
+    if (notTheirs() && !anyway()) return;
     // Consumed at dispatch: a review pays at most once, whatever happens to
     // the draft while the host answers. Paying again needs a new review.
     setReview(null);
@@ -9074,7 +9102,7 @@ function Composer(props: {
     const t = props.track;
     const submittedRevision = composerRevision;
     const r = await (rv.kind === 'invoice'
-      ? props.actions.pay(t, rv.bolt11, rv.msat)
+      ? props.actions.pay(t, rv.bolt11, rv.msat, undefined, rv.payee)
       : props.actions.keysend(t, rv.pubkey, rv.msat, rv.memo)
     ).finally(() => setPaying(false));
     if (composerRevision === submittedRevision) {
@@ -9112,6 +9140,25 @@ function Composer(props: {
    * its Confirm: the first that fails says why, and nothing is pressed into a
    * refusal the app could have known.
    */
+  /** The box proved another Lightning key for this contact than the one this bill pays. */
+  const notTheirs = () => {
+    const rv = review();
+    return rv?.kind === 'invoice' && props.track.kind === 'peer' && payeeKnown(rv.payee, provenKeyOf(target()), moneyWho()).kind === 'not_theirs';
+  };
+  // "Pay anyway" holds for this one review only.
+  const [anyway, setAnyway] = createSignal(false);
+  createEffect(on(review, () => setAnyway(false)));
+  /** Asking for more than this box could pay at once: the friend's box probably cannot either. */
+  const requestAboveBound = () => {
+    if (mode() !== 'request' || props.track.kind !== 'peer') return null;
+    const b = props.budget?.spend_bounds;
+    const msat = amountMsat();
+    if (!b?.reported || msat === null || allIn(msat) <= b.per_payment_max_msat) return null;
+    // The largest whole-sat amount whose fee still fits the bound: what the payer can be asked for.
+    let lo = 0, hi = Math.floor(b.per_payment_max_msat / 1000);
+    while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (allIn(mid * 1000) <= b.per_payment_max_msat) lo = mid; else hi = mid - 1; }
+    return tr('requestAboveBound', fmtAmount(lo * 1000, 'down'), possessive(moneyWho()));
+  };
   const payPrecheck = () => {
     if (mode() !== 'pay') return null;
     const rv = review();
@@ -9129,6 +9176,9 @@ function Composer(props: {
       nowMs: props.now,
       invoiceOk: kind !== 'invoice' || !inv || inv.expires_at_ms > props.now,
       oneApproval: payWay() === 'one_approval',
+      bill: kind === 'invoice' ? (rv?.kind === 'invoice' ? { network: inv?.network ?? '', payee: rv.payee } : inv) : null,
+      homeNetwork: props.homeNetwork ?? null,
+      ownLightningKey: props.ownLightningKey ?? null,
     });
   };
   // Not ready and an unknown result already have their own words.
@@ -9513,7 +9563,7 @@ function Composer(props: {
                       <>
                         {/* A typed pubkey is not bound to this chat's contact either. */}
                         <p class="pay-review-title">{tr('uiPayALightningNodeDirectly')}</p>
-                        <PayeeLine payee={(rv() as { pubkey: string }).pubkey.toLowerCase()} peer={target()} name={moneyWho()} />
+                        <PayeeLine payee={(rv() as { pubkey: string }).pubkey.toLowerCase()} peer={target()} name={moneyWho()} direct />
                       </>
                     }
                   >
@@ -9537,12 +9587,23 @@ function Composer(props: {
                       <dd>{(rv() as { memo: string }).memo.trim()}</dd>
                     </Show>
                   </dl>
+                  {/* Said once, quietly: a payment cannot be pulled back. */}
+                  <p class="hint" data-review-no-take-back>{tr('payNoTakeBack')}</p>
                   <div class="composer-bar">
                     <button type="button" class="link" data-pay-back disabled={busy()} onClick={() => setReview(null)}>{tr('uiBack')}</button>
                     <span class="basis">{tr('uiYouPayTheRealFeeNeverAboveThis')}</span>
-                    <button type="button" class="primary soft money" data-pay-confirm disabled={busy() || props.moneyBlocked || payPrecheck() !== null} onClick={() => void confirmPay()}>
-                      {tr('uiConfirmAndPay')}
-                    </button>
+                    <Show
+                      when={!notTheirs() || anyway()}
+                      fallback={
+                        <button type="button" class="soft" data-pay-anyway disabled={busy() || props.moneyBlocked} onClick={() => setAnyway(true)}>
+                          {tr('payAnyway')}
+                        </button>
+                      }
+                    >
+                      <button type="button" class="primary soft money" data-pay-confirm disabled={busy() || props.moneyBlocked || payPrecheck() !== null} onClick={() => void confirmPay()}>
+                        {tr('uiConfirmAndPay')}
+                      </button>
+                    </Show>
                   </div>
                 </div>
               )}
@@ -9558,6 +9619,7 @@ function Composer(props: {
               <button type="button" class="link" data-composer-close aria-label={tr('uiDone')} onClick={closePanel}>{tr('uiDone')}</button>
             </div>
             <AmountField data="request" label={tr('uiAmountToRequest')} value={amount()} onInput={setAmount} cleared={amountCleared()} />
+            <Show when={requestAboveBound()}>{(l) => <p class="hint" role="status" data-request-bound>{l()}</p>}</Show>
             <input data-request-note placeholder={tr('uiWhatForEGDinner')} value={memo()} onInput={(e) => setMemo(e.currentTarget.value)} aria-label={tr('uiWhatItIsFor')} />
             <div class="composer-bar">
               <div class="cost" data-cost>

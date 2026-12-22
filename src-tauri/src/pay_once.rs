@@ -132,18 +132,83 @@ impl View {
     }
 }
 
+/// The language of the Touch ID text: the app's, as one of two fixed tags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum Lang {
+    #[default]
+    En,
+    Da,
+}
+
+impl Lang {
+    /// `da` or `da-…`; anything else, or nothing, is English.
+    pub(crate) fn from_tag(tag: Option<&str>) -> Self {
+        match tag.and_then(|t| t.split(['-', '_']).next()) {
+            Some(t) if t.eq_ignore_ascii_case("da") => Lang::Da,
+            _ => Lang::En,
+        }
+    }
+}
+
+/// Who the person meant to pay, as the app knows them: the contact's node id
+/// and the owner's own name for it. Only said when the box proved that the
+/// invoice pays that contact (`named_payee`).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Who {
+    pub contact: Option<String>,
+    pub name: Option<String>,
+    pub lang: Lang,
+}
+
+/// A name the Touch ID text may say: letters, with single spaces, hyphens,
+/// apostrophes and dots between them, at most 32 characters. No digits, no
+/// commas or colons, nothing invisible: it can never read as an amount or
+/// another sentence.
+pub(crate) fn plain_name(name: &str) -> Option<String> {
+    let name = name.trim();
+    let count = name.chars().count();
+    let marks = |c: char| matches!(c, ' ' | '-' | '\'' | '.');
+    let ok = (1..=32).contains(&count)
+        && name.chars().all(|c| (c.is_alphabetic() && !c.is_numeric()) || marks(c))
+        && name.chars().any(char::is_alphabetic)
+        && !name.contains("  ");
+    ok.then(|| name.to_owned())
+}
+
+/// The contact's name, when the box proved that this payee is that contact's
+/// Lightning node: its `proven_ln_pubkey` (the contact's identity signed the
+/// key and the key signed the identity). A key merely claimed is not enough.
+async fn named_payee(state: &NodeState, who: &Who, payee: &str) -> Option<String> {
+    let name = plain_name(who.name.as_deref()?)?;
+    let contact = who.contact.as_deref()?;
+    if contact.len() != 64 || !contact.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let (status, text) = exchange(state, reqwest::Method::GET, "/peers", None).await?;
+    if status != 200 {
+        return None;
+    }
+    let peers: Vec<bitsov_app::control::Peer> = serde_json::from_str(&text).ok()?;
+    let peer = peers.iter().find(|p| p.node_id.eq_ignore_ascii_case(contact))?;
+    peer.proven_ln_pubkey.as_deref().filter(|k| k.eq_ignore_ascii_case(payee)).map(|_| name)
+}
+
 /// The Touch ID text: this host's decode, with the cost the box signs (never
-/// above the reviewed one). No description: the payee wrote that.
-pub(crate) fn prompt(payment: &Payment, stated: &Stated) -> String {
+/// above the reviewed one). The amount first, then who, then the most it can
+/// cost. Who is the contact's name only when the box proved the payee is
+/// theirs (`named_payee`), else the payee key short. No description: the payee wrote that.
+pub(crate) fn prompt(payment: &Payment, stated: &Stated, name: Option<&str>, lang: Lang) -> String {
     let sats = bitsov_app::format::grouped_amount;
     let payee = &payment.payee;
-    format!(
-        "Pay {} to {}…{} · At most {} with the network fee · This payment only",
-        sats(payment.amount_msat),
-        &payee[..8.min(payee.len())],
-        &payee[payee.len().saturating_sub(4)..],
-        sats(stated.max_total_msat),
-    )
+    let who = match name {
+        Some(name) => name.to_owned(),
+        None => format!("{}…{}", &payee[..8.min(payee.len())], &payee[payee.len().saturating_sub(4)..]),
+    };
+    let (amount, most) = (sats(payment.amount_msat), sats(stated.max_total_msat));
+    match lang {
+        Lang::En => format!("Pay {amount} to {who}, at most {most} with the fee. This payment only."),
+        Lang::Da => format!("Betal {amount} til {who}, højst {most} med gebyr. Kun denne betaling."),
+    }
 }
 
 fn changed() -> ActionError {
@@ -320,6 +385,7 @@ fn unknown_from_ms(v: &Value) -> Option<u64> {
 /// Signs (Touch ID, through `sign`) and sends the approval, which pays. The
 /// attempt is in the spend journal before the approval leaves; it is cleared
 /// only on a settled result or a refusal that proves nothing was paid.
+#[cfg(test)]
 pub(crate) async fn approve_and_pay<F, Fut>(
     state: &NodeState,
     client: &str,
@@ -331,9 +397,29 @@ where
     F: FnOnce(String, String) -> Fut,
     Fut: std::future::Future<Output = Result<String, ActionError>>,
 {
+    approve_and_pay_as(state, client, key_id, payment, &Who::default(), sign).await
+}
+
+/// [`approve_and_pay`], with whom the person meant to pay and in which language
+/// the Touch ID text is said.
+pub(crate) async fn approve_and_pay_as<F, Fut>(
+    state: &NodeState,
+    client: &str,
+    key_id: &str,
+    payment: &Payment,
+    who: &Who,
+    sign: F,
+) -> Result<act::PaymentReceipt, ActionError>
+where
+    F: FnOnce(String, String) -> Fut,
+    Fut: std::future::Future<Output = Result<String, ActionError>>,
+{
     let (op_id, message, stated) = prepare(state, client, key_id, payment).await?;
     let path = owner_approval::operation_path(&op_id)?;
-    let signature = sign(message, prompt(payment, &stated)).await?;
+    // Named only from what this host checked: the box's statement of the payee
+    // and the box's proven key for the contact. Never part of what is signed.
+    let name = if who.name.is_some() { named_payee(state, who, &stated.payee).await } else { None };
+    let signature = sign(message, prompt(payment, &stated, name.as_deref(), who.lang)).await?;
     // The pairing may have been refreshed during the prompt: never send under another.
     if self::client(state).ok().as_deref() != Some(client) {
         return Err(changed());
@@ -668,13 +754,13 @@ fn client(state: &NodeState) -> Result<String, ActionError> {
 }
 
 /// The whole press: one review, one Touch ID, the box pays.
-pub(crate) async fn pay(state: &NodeState, bolt11: &str, amount_msat: u64, max_msat: u64) -> Result<act::PaymentReceipt, ActionError> {
+pub(crate) async fn pay(state: &NodeState, bolt11: &str, amount_msat: u64, max_msat: u64, who: &Who) -> Result<act::PaymentReceipt, ActionError> {
     let payment = Payment::decode(bolt11, amount_msat, max_msat)?;
     refuse_if_paused(state)?;
     no_pending_spend(state)?;
     let client = client(state)?;
     let (blob, key_id) = owner_approval::registered_key(state)?;
-    approve_and_pay(state, &client, &key_id, &payment, |message, reason| device_sign(blob, message, reason)).await
+    approve_and_pay_as(state, &client, &key_id, &payment, who, |message, reason| device_sign(blob, message, reason)).await
 }
 
 #[cfg(test)]
