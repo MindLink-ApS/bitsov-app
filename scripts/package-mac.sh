@@ -5,9 +5,14 @@
 # No publishing. This script never opens, launches or executes the built app
 # or the bundled node. Notarization is opt-in; nothing here binds a port.
 #
-# Usage: scripts/package-mac.sh [--arch arm64|x86_64] [--dmg] [--beta|--remote-only] [--call-seal] [--use-existing-sidecar]
+# Usage: scripts/package-mac.sh [--arch arm64|x86_64] [--dmg] [--beta [--release]|--remote-only] [--call-seal] [--use-existing-sidecar]
 #   --arch                  native host architecture; cross builds are refused
 #   --beta                  use the separate signet-only beta profile
+#   --release               the signet beta DMG for testers (with --beta --dmg):
+#                           refuses to build unless every release input is
+#                           set and real, checks the finished app carries
+#                           them, and writes a manifest beside the DMG
+#                           (scripts/release-mac.py, docs/MAC_PACKAGE.md)
 #   --remote-only           use the existing signet-only remote test profile,
 #                           with no sidecar fetch or bundled node
 #   --dmg                   create a plain .dmg from the verified app
@@ -29,6 +34,7 @@ WANT_DMG=0
 CALL_SEAL=0
 BETA=0
 REMOTE_ONLY=0
+RELEASE=0
 ARCH=""
 TARGETED=0
 USE_EXISTING="${BITSOV_USE_EXISTING_SIDECAR:-0}"
@@ -45,11 +51,32 @@ while [ $# -gt 0 ]; do
     --beta) BETA=1 ;;
     --remote-only) REMOTE_ONLY=1 ;;
     --use-existing-sidecar) USE_EXISTING=1 ;;
-    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
+    --release) RELEASE=1 ;;
+    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
 done
+# A release DMG: every input is named and real before anything is fetched or built.
+# Without --release nothing here applies, and the build is as before.
+if [ "$RELEASE" = 1 ]; then
+  if [ "$BETA" != 1 ] || [ "$WANT_DMG" != 1 ]; then
+    echo "--release builds the signet beta DMG: use it with --beta --dmg." >&2
+    exit 2
+  fi
+  # The box version this checkout bundles: the pinned tag, never changed here.
+  NODE_TAG="$(bash -c 'source scripts/fetch-node-sidecar.sh && printf %s "$TAG"')"
+  BASE_VERSION="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+  DIRTY=""
+  if [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null || echo unknown)" ]; then
+    DIRTY=--dirty
+  fi
+  python3 scripts/release-mac.py inputs --tag "$NODE_TAG" --base-version "$BASE_VERSION" ${DIRTY:+"$DIRTY"}
+  # The frontend build records its flags (build-flags.json) for the check after the build.
+  export BITSOV_RELEASE=1
+else
+  unset BITSOV_RELEASE BITSOV_APP_VERSION
+fi
 # The beta profile is signet-only. Its first-run onboarding (starter balance, paste on
 # Welcome and the rest, docs/STARTER-BALANCE.md) is on only when the build names its
 # network, so a beta package names it and refuses any other.
@@ -193,6 +220,12 @@ if [ "$TARGETED" = 1 ]; then
 fi
 if [ "$BETA" = 1 ]; then
   BUILD_ARGS+=(--config src-tauri/tauri.beta.conf.json)
+  if [ "$RELEASE" = 1 ]; then
+    # This drop's app version, for the bundle and the DMG name; the repository's stays as it is.
+    RELEASE_CONF="$TARGET_DIR/release-version.conf.json"
+    printf '{"version": "%s"}\n' "$BITSOV_APP_VERSION" > "$RELEASE_CONF"
+    BUILD_ARGS+=(--config "$RELEASE_CONF")
+  fi
   # Beta builds offer video on node-routed calls (docs/CALLS.md: both nodes can
   # read the video and the call card says so). A sealed build keeps video off.
   export VITE_CALL_VIDEO=node
@@ -220,6 +253,14 @@ fi
 CARGO_TARGET_DIR="$CARGO_OUTPUT" CI=true TAURI_BUNDLER_DMG_IGNORE_CI=false \
   npm run tauri -- "${BUILD_ARGS[@]}" -- --locked 2>&1 | tee "$BUILD_LOG"
 
+if [ "$WANT_DMG" = 1 ]; then
+  VERSION="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+  if [ "$RELEASE" = 1 ]; then
+    VERSION="$BITSOV_APP_VERSION"
+  fi
+  DMG_PATH="$DMG_DIR/BitSov_${VERSION}_${DMG_ARCH}.dmg"
+fi
+
 echo "== 3. static checks =="
 CHECK_ARGS=(--arch "$ARCH" --app "$APP" --sidecar "$SIDECAR" --dist dist)
 if [ "$REMOTE_ONLY" = 1 ]; then
@@ -228,16 +269,33 @@ else
   CHECK_ARGS+=(--shim "$SHIM")
 fi
 bash scripts/check-mac-bundle.sh "${CHECK_ARGS[@]}"
+if [ "$RELEASE" = 1 ]; then
+  # Read the finished app before it is signed or imaged: a silent miss stops here.
+  BOX_SHA256="$(bash -c 'source scripts/fetch-node-sidecar.sh && pinned_checksum "$1"' _ "bitsov-darwin-$DMG_ARCH")"
+  python3 scripts/release-mac.py inspect --app "$APP" --dist dist --tag "$NODE_TAG" --box-sha256 "$BOX_SHA256" \
+    --dmg-name "$(basename "$DMG_PATH")"
+fi
 
 # This byte-for-byte comparison must precede signing: codesign changes the
 # bundled sidecar, but must never change the authenticated source in bin/.
 echo "== 4. sign, verify and image =="
 SIGN_APP_ARGS=(--app "$APP" --work-dir "$TARGET_DIR")
 if [ "$WANT_DMG" = 1 ]; then
-  VERSION="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
-  SIGN_APP_ARGS+=(--dmg "$DMG_DIR/BitSov_${VERSION}_${DMG_ARCH}.dmg")
+  SIGN_APP_ARGS+=(--dmg "$DMG_PATH")
 fi
-bash scripts/sign-mac-app.sh "${SIGN_APP_ARGS[@]}"
+if [ "$RELEASE" = 1 ]; then
+  # A release log is public: never the signing identity or team (pipefail keeps the exit status).
+  bash scripts/sign-mac-app.sh "${SIGN_APP_ARGS[@]}" 2>&1 | python3 scripts/release-mac.py redact
+  # Notarized is what the stapler finds on the finished image and app, nothing else.
+  STAPLED=no
+  if xcrun stapler validate "$DMG_PATH" >/dev/null 2>&1 && xcrun stapler validate "$APP" >/dev/null 2>&1; then
+    STAPLED=yes
+  fi
+  python3 scripts/release-mac.py manifest --dmg "$DMG_PATH" --dist dist --arch "$DMG_ARCH" \
+    --tag "$NODE_TAG" --box-sha256 "$BOX_SHA256" --stapled "$STAPLED"
+else
+  bash scripts/sign-mac-app.sh "${SIGN_APP_ARGS[@]}"
+fi
 
 echo "== 5. inspection (informational) =="
 if [ "$REMOTE_ONLY" = 1 ]; then
@@ -249,7 +307,12 @@ else
   echo "sidecar Mach-O minimum:"
   otool -l "$APP/Contents/MacOS/konsensus" | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{print "  " $0; exit}'
 fi
-codesign -dvv "$APP" 2>&1 || true
+if [ "$RELEASE" = 1 ]; then
+  # The signature was verified above; a release log never names who signed it.
+  echo "signature: verified (signing identity not printed in a release)"
+else
+  codesign -dvv "$APP" 2>&1 || true
+fi
 du -sh "$APP"
 
 echo
