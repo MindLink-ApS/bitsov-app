@@ -1,3 +1,5 @@
+import { composingKey } from '../composingKey';
+import { judgeArrivals, seenOf, type ThreadRow, type ThreadSeen } from './threadView';
 import { CallCues, IncomingCallAlerts, OutgoingRingback } from './IncomingCallAlerts';
 import { copyPlainText } from '../assistant/copy';
 import { HelpLink, HelpPage } from './HelpPage';
@@ -4646,23 +4648,114 @@ function Conversation(props: {
     stream.scrollTo?.({ top: Math.max(0, line.getBoundingClientRect().top - stream.getBoundingClientRect().top + stream.scrollTop) });
     return true;
   };
-  createEffect(
-    on(
-      () => props.messages.length + props.artifacts.length,
-      () => queueMicrotask(() => {
-        if (holdAt !== null && toUnread(holdAt)) return;
-        stream?.scrollTo?.({ top: stream.scrollHeight });
-      }),
-    ),
-  );
+  /**
+   * The thread follows the newest only while the person is there: the view was near the end at its
+   * last scroll (measured then, never after a new row is drawn), the thread was just opened, or the
+   * person sent something. Reading older messages, the view stays exactly where it is: new rows
+   * below do not move it, and a row above that changes height is made up for, so the row read
+   * stays put. Messages from others that arrive below are counted for the "↓ N new" pill.
+   */
+  let following = true;
+  /**
+   * The place read, at the last scroll: the message or card first in view, then the ones after it in
+   * view, each with its distance from the stream's top. Never a day line or a "N new" line, which
+   * older history can take away; if the row read goes, the next one still shown keeps the place.
+   */
+  let anchor: { key: string; top: number }[] | null = null;
+  const [below, setBelow] = createSignal(0);
+  const [farUp, setFarUp] = createSignal(false);
+  /** A row's own element: the message or card, after its day and "N new" lines. */
+  const rowElement = (key: string): Element | null => {
+    const holder = stream?.querySelector(`[data-row-key="${CSS.escape(key)}"]`);
+    return holder?.lastElementChild ?? null;
+  };
+  const placeInView = (): { key: string; top: number }[] | null => {
+    if (!stream) return null;
+    const top = stream.getBoundingClientRect().top;
+    const bottom = top + stream.clientHeight;
+    const place: { key: string; top: number }[] = [];
+    for (const holder of stream.querySelectorAll<HTMLElement>('[data-row-key]')) {
+      const el = holder.lastElementChild;
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      if (r.bottom <= top) continue;
+      if (place.length > 0 && r.top >= bottom) break;
+      place.push({ key: holder.dataset.rowKey!, top: r.top - top });
+    }
+    return place.length > 0 ? place : null;
+  };
+  /** On the stream's own scroll event: where the view is now. */
+  const measure = () => {
+    if (!stream) return;
+    const left = stream.scrollHeight - stream.scrollTop - stream.clientHeight;
+    following = left <= THREAD_NEAR_END_PX;
+    setFarUp(left > Math.max(stream.clientHeight, THREAD_NEAR_END_PX));
+    if (following) setBelow(0);
+    anchor = following ? null : placeInView();
+  };
+  const toEnd = () => {
+    following = true; anchor = null;
+    setBelow(0); setFarUp(false);
+    stream?.scrollTo?.({ top: stream.scrollHeight });
+  };
+  /** After rows were added or changed size: follow the end, hold the "N new" line, or keep the row read in place. */
+  const settle = () => {
+    if (!stream) return;
+    if (holdAt !== null && toUnread(holdAt)) return;
+    if (following) { stream.scrollTo?.({ top: stream.scrollHeight }); return; }
+    for (const at of anchor ?? []) {
+      const el = rowElement(at.key);
+      if (!el) continue;
+      const moved = el.getBoundingClientRect().top - stream.getBoundingClientRect().top - at.top;
+      if (Math.abs(moved) >= 1) stream.scrollTop += moved;
+      return;
+    }
+  };
+  createEffect(on(() => props.messages.length + props.artifacts.length, () => queueMicrotask(settle)));
+  // A card changing state, a clock line, a picture loading: a row's height changes without a new row.
+  // Watched afresh for each chat opened here.
+  createEffect(on(() => trackKey(props.track), () => {
+    const column = stream?.firstElementChild;
+    if (typeof ResizeObserver !== 'function' || !column) return;
+    const ro = new ResizeObserver(() => settle());
+    ro.observe(column);
+    onCleanup(() => ro.disconnect());
+  }));
+  // What arrived since the last look: one rule decides whether the view moves and what is counted
+  // (`judgeArrivals`, src/control/threadView.ts).
+  let counted: { track: string; seen: ThreadSeen } | null = null;
+  createEffect(on([() => trackKey(props.track), items], ([track, list]) => {
+    const rows: ThreadRow[] = list.map((row) => {
+      if (row.type === 'message') {
+        return { key: `message:${row.message.id}`, kind: 'message', id: row.message.id, own: isOutgoing(row.message, props.ownId), text: row.message.plaintext ?? '' };
+      }
+      const a = row.artifact;
+      return a.type === 'sending'
+        ? { key: `artifact:${a.id}`, kind: 'sending', text: a.text, echoes: (a.echoes ?? []).map((e) => e.id) }
+        : { key: `artifact:${a.id}`, kind: 'other' };
+    });
+    if (counted?.track !== track) {
+      // Another thread opened: it starts at its end (or its "N new" line), nothing counted.
+      if (counted) { following = true; anchor = null; setBelow(0); setFarUp(false); }
+    } else {
+      const verdict = judgeArrivals(counted.seen, rows, { following, place: (anchor ?? []).map((at) => at.key) });
+      // Sent from another device of theirs: back to the newest, where it shows, letting go of the "N new" line.
+      if (verdict.follow) { release(); following = true; anchor = null; setBelow(0); setFarUp(false); }
+      else if (verdict.count > 0) setBelow((n) => n + verdict.count);
+    }
+    counted = { track, seen: seenOf(rows) };
+  }));
   createEffect(on(() => props.unreadFrom?.id ?? null, (id) => {
     holdAt = id;
     if (id) queueMicrotask(() => { if (holdAt === id) toUnread(id); });
   }));
+  /** The person sent something to the chat shown: back to the newest, where it shows. A send that goes
+   * later to another chat (one waiting in line) moves nothing here. */
+  const sentBySelf = (t: TrackRef) => { if (trackKey(t) !== trackKey(props.track)) return; release(); toEnd(); };
   const heldActions = createMemo<Actions>(() => ({
     ...props.actions,
-    send: (...args) => { release(); return props.actions.send(...args); },
-    file: (...args) => { release(); return props.actions.file(...args); },
+    send: (...args) => { sentBySelf(args[0]); return props.actions.send(...args); },
+    file: (...args) => { sentBySelf(args[0]); return props.actions.file(...args); },
   }));
   /** Only the person's own scrolling lets go of the line; a press on the scrollbar lands on the stream itself. */
   const scrolledByPerson = (e: Event) => { if (e.type !== 'pointerdown' || e.target === stream) release(); };
@@ -4712,7 +4805,7 @@ function Conversation(props: {
         <p class="hint thread-read-status" role="status" data-thread-not-read>{tr('caChatNotReadYet')}</p>
       </Show>
       <StreamFrame>
-      <div class="stream" ref={stream} data-stream onWheel={scrolledByPerson} onTouchMove={scrolledByPerson} onKeyDown={scrolledByPerson} onPointerDown={scrolledByPerson}>
+      <div class="stream" ref={stream} data-stream onScroll={measure} onWheel={scrolledByPerson} onTouchMove={scrolledByPerson} onKeyDown={scrolledByPerson} onPointerDown={scrolledByPerson}>
         <div class="chat-column">
         <Show when={props.track.kind === 'peer' && props.peer && !petnameOf(props.track.id) ? props.peer : null}>
           {(p) => (
@@ -4786,7 +4879,8 @@ function Conversation(props: {
             const prev = () => items()[i() - 1];
             const newDay = () => !prev() || day(prev()!.at) !== day(item().at);
             return (
-              <>
+              // One holder per row (laid out as if it were not there): the view keeps its place by these keys.
+              <div class="row-holder" data-row-key={key}>
                 <Show when={newDay()}>
                   <p class="day">{day(item().at)}</p>
                 </Show>
@@ -4824,7 +4918,7 @@ function Conversation(props: {
                     {(a) => <ArtifactView records={records} now={props.now} to={props.track.kind === 'peer' ? props.track.id : null} callActions={props.actions} moneyBlocked={props.moneyBlocked} a={a()} peer={props.track.kind === 'peer' ? props.track.id : null} nameOf={props.nameOf} offlineOf={(id) => props.peer?.node_id === id && props.peer.connected === false} delivery={a().type === 'file' ? props.deliveries[(a() as { receipt: { message_id: string } }).receipt.message_id] : undefined} onRetry={(id, approved) => props.actions.retryDelivery(props.track, id, approved)} onStop={(pendingId) => props.actions.stopRetrying(props.track, pendingId)} onRestore={(id) => props.actions.restoreUnsent(props.track, id)} onDiscard={(id) => props.actions.discardUnsent(props.track, id)} />}
                   </Match>
                 </Switch>
-              </>
+              </div>
             );
           }}
         </For>
@@ -4834,6 +4928,23 @@ function Conversation(props: {
         </div>
       </div>
       </StreamFrame>
+      {/* Its own row between the thread and the composer, so it never covers a card's button or the
+          composer; it never takes focus by itself. */}
+      <Show when={below() > 0 || farUp()}>
+        <div class="thread-newer-row" data-thread-newer-row>
+          <button
+            type="button"
+            class="thread-newer"
+            data-thread-newer={below()}
+            aria-label={below() > 0 ? undefined : tr('threadToNewest')}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => { release(); toEnd(); }}
+          >
+            <span aria-hidden="true">↓</span>
+            <Show when={below() > 0}>{' '}{below() === 1 ? tr('threadNewOne') : tr('threadNewMany', below())}</Show>
+          </button>
+        </div>
+      </Show>
 
       <Composer
         admissionResume={props.artifacts.flatMap((a) => a.type === 'restored' ? [a.op] : a.type === 'failed' && !a.confirmedBy && a.op ? [a.op] : [])
@@ -5397,6 +5508,13 @@ function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; lim
       )}
     </Show>
   </>);
+}
+
+/** A paste that holds a picture or file. WebKit often leaves `files` empty and lists it only under `items`. */
+function pastesFile(data: DataTransfer | null | undefined): boolean {
+  if (!data) return false;
+  if ((data.files?.length ?? 0) > 0) return true;
+  return [...(data.items ?? [])].some((item) => item.kind === 'file');
 }
 
 /**
@@ -6512,6 +6630,8 @@ const DELIVERY_TEXT: Record<Delivery['status'], string> = {
 
 /** A paid message still sending after this long says so (and not to send it again). A UI cue, not a result. */
 export const STILL_SENDING_MS = 10_000;
+/** A thread whose view is this close to its end follows new messages; further up it stays put. */
+export const THREAD_NEAR_END_PX = 120;
 /** When each bubble was first seen sending, by its id; an entry goes when its bubble does. */
 const sendingSince = new Map<string, number>();
 /** How many bubbles' send times are kept (for the pin that a finished bubble leaves none behind). */
@@ -7458,6 +7578,16 @@ function Composer(props: {
   const [raisedFrom, setRaisedFrom] = createSignal<number | null>(null);
   createEffect(on(draft, (text) => { if (text.trim()) setPaidLine(null); }));
   const [busy, setBusy] = createSignal(false);
+  /**
+   * A picture or file was pasted into the message box, where it cannot go yet: kept with the
+   * chat it was pasted in (`trackKey`). This composer is reused from chat to chat, so a change
+   * of chat clears it, and it shows only in that chat, in a message, where + can send a file.
+   */
+  const [pasteNoteIn, setPasteNoteIn] = createSignal<string | null>(null);
+  const setPasteNote = (on: boolean) => setPasteNoteIn(on ? trackKey(props.track) : null);
+  const pasteNote = () => pasteNoteIn() !== null && pasteNoteIn() === trackKey(props.track)
+    && mode() === 'message' && modes().includes('file');
+  createEffect(on(() => trackKey(props.track), () => setPasteNoteIn(null), { defer: true }));
   // A refusal is kept as it came, so its words follow what is known when they are shown.
   const [noteSaid, setNote] = createSignal<string | ActionError | null>(null);
   const note = (): string | null => {
@@ -9113,6 +9243,7 @@ function Composer(props: {
    * Approve & send continuing after its approval (its words are in its bubble).
    */
   const submit = async (shownMsat?: number | null, pressed: Pressed | null = null, budgetChoice?: FirstSpendChoice) => {
+    setPasteNote(false);
     if (!pressed && consent() && mode() === 'message' && !approvalCleared()) {
       setNote(tr('uiAMessageIsAlreadyWaitingForApprovalIn'));
       return;
@@ -9987,6 +10118,21 @@ function Composer(props: {
     </>
   );
 
+  /**
+   * Enter is held down in a field of this form other than the message box: the emoji
+   * search, a payment's node ID or note, a request's note. A browser may submit the form
+   * from it (implicit submission), also while a character is being composed, and that
+   * must never send. The message box sends from its own keydown, never through the form.
+   * Any other key, a pointer, the key coming up or focus leaving clears it.
+   */
+  let fieldEnter = false;
+  const noteFieldEnter = (e: KeyboardEvent) => {
+    const at = e.target as Element | null;
+    // A composing key counts too: some input methods confirm with a key that is not named Enter.
+    const enter = e.key === 'Enter' || composingKey(e);
+    fieldEnter = enter && !!at && at !== draftInput && !!at.matches?.('input, select, textarea');
+  };
+
   // The budget a pending owner request carries moved: that request no longer stands.
   createEffect(on(firstDefault, (now, before) => {
     if (now !== null && before !== null && before !== undefined && now !== before) { composerRevision++; withdrawSelf(); cancelOwner(); }
@@ -9994,7 +10140,14 @@ function Composer(props: {
 
   return (
     <form
-      ref={(el) => { composerForm = el; }}
+      ref={(el) => {
+        composerForm = el;
+        // Seen before any field's own handler, which may stop it (the emoji search does).
+        el.addEventListener('keydown', noteFieldEnter, true);
+        el.addEventListener('keyup', () => { fieldEnter = false; }, true);
+        el.addEventListener('pointerdown', () => { fieldEnter = false; }, true);
+        el.addEventListener('focusout', () => { fieldEnter = false; }, true);
+      }}
       class="composer"
       data-composer
       data-pay-step={payOpen() ? payShape() : undefined}
@@ -10002,10 +10155,13 @@ function Composer(props: {
       data-mode={mode()}
       onInput={() => { cancelOwner(); composerRevision++; withdrawSelf(); setPaidLine(null); setWaitShown(false); }}
       onKeyDown={(e) => {
-        if (e.key === 'Enter' && e.repeat && !e.shiftKey && !e.isComposing) e.preventDefault();
+        if (e.key === 'Enter' && e.repeat && !e.shiftKey && !composingKey(e)) e.preventDefault();
       }}
       onSubmit={(e) => {
         e.preventDefault();
+        // Only the Send button submits. The browser's own Enter in another field here
+        // (composing or not) is never a press of Send.
+        if (fieldEnter) return;
         void submit();
       }}
     >
@@ -10241,13 +10397,16 @@ function Composer(props: {
           data-message-draft
           value={draft()}
           disabled={mode() !== 'message'}
-          onInput={(e) => setDraft(e.currentTarget.value)}
+          onInput={(e) => { setDraft(e.currentTarget.value); if (e.inputType !== 'insertFromPaste') setPasteNote(false); }}
+          // A picture or file pasted here is not sent and the box shows nothing: say how it can be.
+          // Text pastes as before. (A drop on the window is taken by the app, never by the page.)
+          onPaste={(e) => setPasteNote(modes().includes('file') && pastesFile(e.clipboardData))}
           // A phone keyboard has no Shift+Return: Return is a new line there and only Send sends,
           // so a stray key never spends.
           enterkeyhint={isMobilePlatform() ? 'enter' : 'send'}
           onKeyDown={(e) => {
             // Signal-like on a computer: Enter sends, Shift+Enter is a new line.
-            if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !isMobilePlatform()) {
+            if (e.key === 'Enter' && !e.shiftKey && !composingKey(e) && !isMobilePlatform()) {
               e.preventDefault();
               // A first message to a card just read pays their entry fee: only the button sends it.
               if (!e.repeat && !pendingDoor()) void submit();
@@ -10386,6 +10545,9 @@ function Composer(props: {
       </Show>
       <Show when={blocked()}>
         <p class="err-note" data-room-blocked>{blocked()}</p>
+      </Show>
+      <Show when={pasteNote()}>
+        <p class="hint" data-paste-not-yet role="status">{tr('composerPasteNotYet')}</p>
       </Show>
       <Show when={payingHere()}>
         {(p) => <p class="hint" data-composer-paying role="status">{stillPaying() ? tr('payStillPaying') : <>{tr('payPayingUpTo', fmtAmount(p().msat, 'up'))}{' '}<TestMoneyMark /></>}</p>}
