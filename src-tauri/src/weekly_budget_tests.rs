@@ -161,7 +161,7 @@ async fn other_terms_never_reach_the_prompt() {
     let shown = other["approval_message"].as_str().unwrap().to_owned();
     let read = line("GET", &format!("/pair/approval/{OP}"));
     let e = refused_before_prompt(
-        vec![(line("GET", "/pair/device-keys"), 200, keys(1, &[KEY], None)), (read, 200, other)],
+        vec![(line("GET", "/pair/device-keys"), 200, keys(1, &[KEY], None)), terms_line(), (read, 200, other)],
         &shown,
     )
     .await;
@@ -287,6 +287,11 @@ fn status_line() -> (String, u16, Value) {
     status_with(&["owner_device_approval_v1", CAPABILITY, SELF_CAPABILITY])
 }
 
+/// The box's terms, read for the press (a box that reports no spend bounds).
+fn terms_line() -> (String, u16, Value) {
+    (line("GET", "/pair/grant"), 200, json!({"grant": null}))
+}
+
 #[tokio::test]
 async fn one_touch_id_signs_the_node_bytes_and_posts_them_for_this_device() {
     let v = view(true);
@@ -296,6 +301,7 @@ async fn one_touch_id_signs_the_node_bytes_and_posts_them_for_this_device() {
     let (state, seen, server) = scripted(vec![
         status_line(),
         (line("GET", "/pair/device-keys"), 200, keys(1, &[KEY], None)),
+        terms_line(),
         (line("GET", &format!("/pair/approval/{OP}")), 200, v.clone()),
         (line("GET", &format!("/pair/approval/{OP}")), 200, v.clone()),
         (line("POST", &format!("/pair/approval/{OP}/approve")), 200, consumed.clone()),
@@ -315,7 +321,7 @@ async fn one_touch_id_signs_the_node_bytes_and_posts_them_for_this_device() {
     assert_eq!(message.as_bytes(), shown.as_bytes());
     assert!(message.ends_with("\ndaily_msat:2500000\nself_approval:true"));
     assert_eq!(reason, self_prompt(&checked_view(&v).unwrap()));
-    let posted: Value = serde_json::from_str(&seen.lock().unwrap()[4].1).unwrap();
+    let posted: Value = serde_json::from_str(&seen.lock().unwrap()[5].1).unwrap();
     assert_eq!(posted, json!({"approver_key_id": KEY, "signature": "3045"}));
 }
 
@@ -359,17 +365,17 @@ async fn second_devices_pauses_and_changes_never_reach_the_prompt() {
     moved["request"]["terms"]["weekly_msat"] = json!(10_000_000);
     moved["approval_message"] = json!(expected(&moved));
     let e = refused_before_prompt(
-        vec![(keys_line.clone(), 200, keys(1, &[KEY], None)), (read.clone(), 200, v.clone()), (read.clone(), 200, moved)],
+        vec![(keys_line.clone(), 200, keys(1, &[KEY], None)), terms_line(), (read.clone(), 200, v.clone()), (read.clone(), 200, moved)],
         &shown,
     )
     .await;
     assert_eq!(e.code, "approval_changed");
     // The node's request is not the one shown.
-    let e = refused_before_prompt(vec![(keys_line.clone(), 200, keys(1, &[KEY], None)), (read.clone(), 200, v.clone())], "other text").await;
+    let e = refused_before_prompt(vec![(keys_line.clone(), 200, keys(1, &[KEY], None)), terms_line(), (read.clone(), 200, v.clone())], "other text").await;
     assert_eq!(e.code, "approval_changed");
     // The node says the pause began after the device list was read.
     let e = refused_before_prompt(
-        vec![(keys_line, 200, keys(1, &[KEY], None)), (read, 409, json!({"error": "paused", "reason": "approval_key_cooldown"}))],
+        vec![(keys_line, 200, keys(1, &[KEY], None)), terms_line(), (read, 409, json!({"error": "paused", "reason": "approval_key_cooldown"}))],
         &shown,
     )
     .await;
@@ -400,6 +406,7 @@ async fn a_pairing_change_during_the_prompt_posts_nothing() {
     let (state, seen, server) = scripted(vec![
         status_line(),
         (line("GET", "/pair/device-keys"), 200, keys(1, &[KEY], None)),
+        terms_line(),
         (read.clone(), 200, v.clone()),
         (read, 200, v.clone()),
     ])
@@ -441,6 +448,7 @@ fn self_reads(v: &Value) -> Vec<(String, u16, Value)> {
     vec![
         status_line(),
         (line("GET", "/pair/device-keys"), 200, keys(1, &[KEY], None)),
+        terms_line(),
         (read.clone(), 200, v.clone()),
         (read, 200, v.clone()),
     ]
@@ -450,15 +458,15 @@ fn self_reads(v: &Value) -> Vec<(String, u16, Value)> {
 async fn a_cancel_while_the_host_reads_never_reaches_the_prompt() {
     let v = view(true);
     let shown = v["approval_message"].as_str().unwrap().to_owned();
-    // Cancel lands while the host reads capabilities, device keys, the
-    // request, or re-reads it; or a Lock, or a request asked in its place.
+    // Cancel lands while the host reads capabilities, device keys, the box's
+    // terms, the request, or re-reads it; or a Lock, or a request asked in its place.
     let owner: Vec<(&str, fn(&NodeState))> = vec![
         ("cancel", cancel),
         ("lock", |s: &NodeState| { s.spend.lock().unwrap().lock(); }),
         ("replaced", |s: &NodeState| waiting(s, "c502")),
     ];
     for (what, act) in owner {
-        for at in 0..4 {
+        for at in 0..self_reads(&v).len() {
             let replies = self_reads(&v).into_iter().take(at + 1).collect();
             let (state, seen, server) = scripted_hook(replies, Some((at, Box::new(act)))).await;
             waiting(&state, "c501");
@@ -711,4 +719,118 @@ fn the_card_asks_what_the_box_allows_at_most_the_beta_figures() {
             }
         }
     }
+}
+
+fn reported(bounds: grant::SpendBounds) -> Value {
+    json!({"grant": null, "spend_bounds": bounds})
+}
+
+const BOX: &str = "02abababababababababababababababababababababababababababababababab";
+
+/// What the host kept from an earlier read, for this box and pairing.
+fn kept_before(state: &NodeState, bounds: Option<grant::SpendBounds>) {
+    *state.node_id.lock().unwrap() = Some(BOX.into());
+    *state.spend_bounds.lock().unwrap() = Some(KeptBounds { key: box_terms_key(state).unwrap(), bounds, old: false });
+}
+
+#[tokio::test]
+async fn a_box_that_does_not_answer_its_terms_for_the_press_gets_nothing_signed() {
+    let v = view(true);
+    let shown = v["approval_message"].as_str().unwrap().to_owned();
+    let caps = ["owner_device_approval_v1", CAPABILITY, SELF_CAPABILITY, grant::SPEND_BOUNDS_CAPABILITY];
+    // No answer (an error answer here), or an answer without the bounds it says it reports.
+    for reply in [(503, json!({"error": "unavailable"})), (200, json!({"grant": null}))] {
+        let (state, seen, server) = scripted(vec![
+            status_with(&caps),
+            (line("GET", "/pair/device-keys"), 200, keys(1, &[KEY], None)),
+            (line("GET", "/pair/grant"), reply.0, reply.1),
+        ])
+        .await;
+        // The last report said more; it is kept as old, and never signed on.
+        kept_before(&state, Some(grant::SpendBounds::BETA));
+        let err = self_approve_with(&state, "requester", KEY, OP, &shown, |_, _| {
+            panic!("signed on terms the box did not answer for this press");
+            #[allow(unreachable_code)]
+            std::future::ready(Ok(String::new()))
+        })
+        .await
+        .unwrap_err();
+        server.await.unwrap();
+        assert_eq!(err.code, "box_quiet");
+        assert!(seen.lock().unwrap().iter().all(|(l, _)| !l.contains("/pair/approval")));
+        let kept = kept_bounds(&state).unwrap();
+        assert_eq!((kept.bounds, kept.old), (Some(grant::SpendBounds::BETA), true));
+    }
+}
+
+#[tokio::test]
+async fn the_terms_signed_are_the_ones_the_box_reported_for_this_press() {
+    let v = view(true);
+    let shown = v["approval_message"].as_str().unwrap().to_owned();
+    let caps = ["owner_device_approval_v1", CAPABILITY, SELF_CAPABILITY, grant::SPEND_BOUNDS_CAPABILITY];
+    let lower = grant::SpendBounds { per_payment_max_msat: 500_000, daily_max_msat: 2_000_000, weekly_max_msat: 10_000_000, max_msat_per_10_minutes: 1_000_000 };
+    let run = |earlier: grant::SpendBounds, now: grant::SpendBounds, approve: bool| {
+        let v = v.clone();
+        let shown = shown.clone();
+        async move {
+            let mut consumed = v.clone();
+            consumed["status"] = json!("consumed");
+            let read = line("GET", &format!("/pair/approval/{OP}"));
+            let mut replies = vec![
+                status_with(&caps),
+                (line("GET", "/pair/device-keys"), 200, keys(1, &[KEY], None)),
+                (line("GET", "/pair/grant"), 200, reported(now)),
+                (read.clone(), 200, v.clone()),
+            ];
+            if approve {
+                replies.push((read, 200, v.clone()));
+                replies.push((line("POST", &format!("/pair/approval/{OP}/approve")), 200, consumed));
+            }
+            let (state, _seen, server) = scripted(replies).await;
+            kept_before(&state, Some(earlier));
+            let out = self_approve_with(&state, "requester", KEY, OP, &shown, |_, _| std::future::ready(Ok("3045".to_string()))).await;
+            server.await.unwrap();
+            assert_eq!(kept_bounds(&state).unwrap(), KeptBounds { key: box_terms_key(&state).unwrap(), bounds: Some(now), old: false });
+            out
+        }
+    };
+    // The request asks for this build's figures; the box now allows them, though its last report said less.
+    assert!(run(lower, grant::SpendBounds::DEFAULT, true).await.is_ok());
+    // The box now allows less than the request, though its last report allowed it: nothing is signed.
+    assert_eq!(run(grant::SpendBounds::DEFAULT, lower, false).await.unwrap_err().code, "approval_changed");
+}
+
+#[test]
+fn a_failed_read_keeps_this_box_and_pairings_report_as_old_and_another_ones_is_forgotten() {
+    let state = NodeState::for_api("http://127.0.0.1:1/api/v1");
+    *state.auth.lock().unwrap() = AuthMode::Paired(pairing::PairedSession {
+        client_id: "requester".into(), scopes: vec!["read".into()], token: "t".into(), expires_at: now_unix() + 600,
+    });
+    *state.node_id.lock().unwrap() = Some(BOX.into());
+    let weekly = budget::BoxBudgetView::of(&allowance(2_000_000, Some(9_000_000), 86_400), 1_000_000);
+    assert!(weekly.is_some());
+    let view = |s: &NodeState| { let k = kept_bounds(s); budget::SpendBoundsView::kept(k.as_ref().and_then(|k| k.bounds), k.is_some_and(|k| k.old)) };
+    // Read with bounds: the box's figures, read now.
+    keep_box_terms(&state, BoxTermsRead::Read { bounds: Some(grant::SpendBounds::BETA), weekly });
+    assert_eq!((view(&state).bounds, view(&state).reported, view(&state).old), (grant::SpendBounds::BETA, true, false));
+    assert_eq!(*state.box_budget.lock().unwrap(), weekly);
+    // Read failed: the same box and pairing keep them, marked old; the live day and week are not kept.
+    keep_box_terms(&state, BoxTermsRead::Failed);
+    assert_eq!((view(&state).bounds, view(&state).reported, view(&state).old), (grant::SpendBounds::BETA, true, true));
+    assert_eq!(*state.box_budget.lock().unwrap(), None);
+    // Read, and no bounds: an older box, the defaults, not old.
+    keep_box_terms(&state, BoxTermsRead::Read { bounds: None, weekly: None });
+    assert_eq!((view(&state).bounds, view(&state).reported, view(&state).old), (grant::SpendBounds::DEFAULT, false, false));
+    // Another pairing, or another box: the report is not theirs.
+    keep_box_terms(&state, BoxTermsRead::Read { bounds: Some(grant::SpendBounds::BETA), weekly: None });
+    if let AuthMode::Paired(s) = &mut *state.auth.lock().unwrap() { s.client_id = "renewed".into(); }
+    assert_eq!(view(&state).bounds, grant::SpendBounds::DEFAULT);
+    keep_box_terms(&state, BoxTermsRead::Failed);
+    assert_eq!((view(&state).bounds, view(&state).reported, view(&state).old), (grant::SpendBounds::DEFAULT, false, true));
+    keep_box_terms(&state, BoxTermsRead::Read { bounds: Some(grant::SpendBounds::BETA), weekly: None });
+    *state.node_id.lock().unwrap() = Some("03cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd".into());
+    assert_eq!(view(&state).bounds, grant::SpendBounds::DEFAULT);
+    // A reset (no box): nothing kept.
+    *state.node_id.lock().unwrap() = None;
+    assert!(kept_bounds(&state).is_none());
 }

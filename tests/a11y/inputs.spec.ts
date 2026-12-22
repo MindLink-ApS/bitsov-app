@@ -51,7 +51,9 @@ for (const theme of ['light', 'dark'] as const) {
     await page.locator('[data-settings-close]').click();
 
     await page.locator('[data-rail-advanced] > summary').click();
-    await page.locator('[data-track="discover"]').click();
+    await page.locator('[data-track="add"]').click();
+    await page.locator('[data-meet-cards] > summary').click();
+    await page.locator('[data-open-cards]').click();
     await checkInputs(page, info, 'link', '[data-discover-paste]');
 
     await page.locator('[data-track="ai"]').click();

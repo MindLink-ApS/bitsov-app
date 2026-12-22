@@ -257,3 +257,30 @@ describe('the box’s day or week used: said as such, never as a request to the 
     expect(callEndLine(v, 'Robin').text).toBe('Your box’s amount for the last 24 hours cannot cover the next minute, so the call ended. Nothing was paid for that minute.');
   }, 30_000);
 });
+
+describe('a box that did not answer its terms just now: its last report is old, and nothing is approved on it', () => {
+  it('the offer is quiet: no terms asked, no approval; the card says the box is not answering (en, da)', async () => {
+    const offer = weeklyOffer(CAPS, keys(), true, NOW, bounds({ old: true }), BETA)!;
+    expect(offer.quiet).toBe(true);
+    expect(offer.asked).toBeUndefined();
+    // Read and no bounds (an older box), or read with bounds: never quiet.
+    expect(weeklyOffer(CAPS, keys(), true, NOW, { ...DEFAULT_SPEND_BOUNDS, reported: false }, BETA)!.quiet).toBeUndefined();
+    expect(weeklyOffer(CAPS, keys(), true, NOW, bounds(), BETA)!.quiet).toBeUndefined();
+    const { render } = await import('solid-js/web');
+    const { WeeklyBudgetCard } = await import('../src/control/WeeklyBudget');
+    let asked = 0;
+    const never = async () => { asked++; return { ok: false as const, error: { code: 'node' as const, message: 'x' } }; };
+    for (const [lang, words] of [['en', 'Your box is not answering right now.'], ['da', 'Boksen svarer ikke lige nu.']] as const) {
+      setLanguagePref(lang);
+      const mount = document.createElement('div');
+      const dispose = render(() => <WeeklyBudgetCard offer={offer} actions={{ weeklyAsk: never, weeklySelfApprove: never, weeklyOpen: never, approvalStatus: never }}
+        now={NOW} other={<p />} />, mount);
+      expect(mount.querySelector('[data-weekly-quiet]')?.textContent).toContain(words);
+      // No figures from an old report, and no button that would approve on it.
+      expect(mount.querySelector('[data-weekly-terms-line]')).toBeNull();
+      expect(mount.querySelector('[data-weekly-ask]')).toBeNull();
+      dispose();
+    }
+    expect(asked).toBe(0);
+  });
+});

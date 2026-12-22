@@ -209,9 +209,9 @@ pub(crate) const BETA: Terms = asked(true, grant::SpendBounds::DEFAULT);
 /// already approved keeps its own numbers: a new card is a new approval.
 pub(crate) const ASKED: Terms = asked(crate::budget::beta_spend_limits(), grant::SpendBounds::DEFAULT);
 
-/// What this build's card asks for on this box now.
-pub(crate) fn asked_now(state: &NodeState) -> Terms {
-    asked(crate::budget::beta_spend_limits(), spend_bounds(state))
+/// The box did not answer the read of its terms for this press: nothing was signed.
+pub(crate) fn box_quiet() -> ActionError {
+    ActionError::new("box_quiet", "Your box is not answering right now. Nothing was approved; try again once it answers.")
 }
 
 /// Every check before a self-approval prompt: the node's view is this
@@ -311,20 +311,28 @@ where
     let live = || if shown_for(state) == card { Ok(()) } else { Err(withdrawn()) };
     let path = owner_approval::operation_path(op_id)?;
     // Only a node that says it takes a self approval is ever asked for one.
-    let offered = node_offers(state, SELF_CAPABILITY).await;
+    let caps = get_json::<Value>(state, "/status").await;
     live()?;
-    if !offered {
+    let offers = |c: &str| caps.as_ref().is_ok_and(|v| v["api_capabilities"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(c))));
+    if !offers(SELF_CAPABILITY) {
         return Err(not_single());
     }
+    let reports_bounds = offers(grant::SPEND_BOUNDS_CAPABILITY);
     let single = check_single_owner(state, key_id, (now_ms() / 1000) as i64).await;
     live()?;
     single?;
+    // The terms this press signs are read from the box for this very press. A failed read is
+    // no ground for an approval: an old report could lock in lower limits for the week.
+    let read = read_box_grant_terms(state, reports_bounds).await;
+    live()?;
+    keep_box_terms(state, read);
+    let BoxTermsRead::Read { bounds, .. } = read else { return Err(box_quiet()) };
+    let asked = asked(crate::budget::beta_spend_limits(), bounds.unwrap_or(grant::SpendBounds::DEFAULT));
     // The requester's own read, then again right before the prompt: any
     // change in between, and nothing is shown or signed.
     let first = owner_approval::status(state, op_id).await;
     live()?;
     let first = first?;
-    let asked = asked_now(state);
     let view = checked_self(&first, client, displayed, &asked)?;
     if view.op_id != op_id {
         return Err(changed());

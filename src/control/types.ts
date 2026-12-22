@@ -451,7 +451,7 @@ export type ActionError = {
     | 'call_id_used' | 'call_busy' | 'call_signal_in_flight' | 'call_signal_invalid' | 'call_not_live'
     | 'owner_only' | 'owner_contact_expired' | 'owner_contact_unavailable'
     | 'sponsor_owner_approval_required'
-    | 'budget_paused' | 'budget_exhausted' | 'ceiling_exhausted' | 'week_exhausted' | 'box_day_used' | 'box_week_used' | 'budget_ledger_full' | 'first_contact' | 'budget_needed' | 'budget_unreadable'
+    | 'budget_paused' | 'budget_exhausted' | 'ceiling_exhausted' | 'week_exhausted' | 'box_day_used' | 'box_week_used' | 'box_quiet' | 'budget_ledger_full' | 'first_contact' | 'budget_needed' | 'budget_unreadable'
     // G1 node grants: refused before any payment (see src-tauri/src/grant.rs).
     | 'grant_ended' | 'grant_exhausted' | 'grant_per_call' | 'grant_recipient' | 'grant_unpriced' | 'grant_ledger' | 'grant_refused' | 'grant_unknown' | 'grant_first_contact' | 'grant_readmission'
     | 'grant_no_envelope'
@@ -491,6 +491,8 @@ export type ActionError = {
     // Genome #115: the node proved nothing left the wallet (a room leg it could not bind, a fee ceiling).
     | 'not_dispatched'
     // Owner approval from an enrolled owner device (src/control/ownerApproval.ts has the HTTP mapping).
+    /** The box already has an open invite for this person; or holds as many open questions as it takes. */
+    | 'invite_pending' | 'invite_wait'
     | 'approval_off' | 'approval_forbidden' | 'approval_budget_exceeded' | 'approval_expired' | 'approval_unknown'
     | 'approval_rate_limited' | 'approval_invalid' | 'approval_unsaved' | 'approval_changed' | 'approval_self'
     // Node #696: device approvals pause after an owner device change; no weekly budget to open from yet.
@@ -712,6 +714,8 @@ export type SpendBoundsView = {
   max_msat_per_10_minutes: number;
   /** The box reported these; false: the compiled-in defaults, which never refuse a send here. */
   reported: boolean;
+  /** The box did not answer its last read: these are its last report to this pairing (or the defaults), kept but old. Absent: read now. */
+  old?: boolean;
 };
 
 /** What the node reports about its budget grant. No credentials or authority. */
@@ -814,6 +818,8 @@ export type PaymentReceipt = {
 /** What the box's budget book records about one payment: display only. */
 export type PaymentOutcome = { status: 'settled' | 'open' | 'unknown' };
 export type InviteView = { invite_id: string; invite_link: string; invitee: string; expires_at_ms: number };
+/** `invites_open`: an invite of this box that nobody has used yet, with its link again. */
+export type OpenInvite = InviteView & { addr: string };
 export type RedeemView = { inviter_pubkey: string; addr: string };
 /**
  * Node #821: an invite act on a Mac's own box, asked first. The box states it as

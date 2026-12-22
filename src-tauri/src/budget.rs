@@ -964,11 +964,19 @@ pub struct SpendBoundsView {
     pub bounds: crate::grant::SpendBounds,
     /// The box reported these; false: the compiled-in defaults.
     pub reported: bool,
+    /// The box did not answer its last read: these are kept from before (or
+    /// the defaults), and no weekly budget is offered or approved on them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub old: bool,
 }
 
 impl SpendBoundsView {
     pub fn of(reported: Option<crate::grant::SpendBounds>) -> Self {
-        Self { bounds: reported.unwrap_or(crate::grant::SpendBounds::DEFAULT), reported: reported.is_some() }
+        Self::kept(reported, false)
+    }
+
+    pub fn kept(reported: Option<crate::grant::SpendBounds>, old: bool) -> Self {
+        Self { bounds: reported.unwrap_or(crate::grant::SpendBounds::DEFAULT), reported: reported.is_some(), old }
     }
 }
 

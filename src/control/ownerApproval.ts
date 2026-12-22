@@ -264,6 +264,8 @@ export type WeeklyOffer = {
   asked?: WeeklyAsked;
   /** The box reported less than the beta's figures (`boxBelowBeta`); absent or null: nothing to say. */
   below?: BoxBelowBeta | null;
+  /** The box did not answer its terms just now: no figures are asked and nothing is approved until it does. */
+  quiet?: true;
 };
 
 /**
@@ -274,7 +276,7 @@ export type WeeklyOffer = {
  */
 export function weeklyOffer(
   caps: readonly string[] | undefined, keys: DeviceKeysView | null, thisDeviceEnrolled: boolean, nowMs: number,
-  bounds?: (Bounds & { reported?: boolean }) | null, env?: BetaSpendLimitsEnv,
+  bounds?: (Bounds & { reported?: boolean; old?: boolean }) | null, env?: BetaSpendLimitsEnv,
 ): WeeklyOffer | null {
   if (!caps?.includes(OWNER_DEVICE_APPROVAL) || !caps.includes(OWNER_DEVICE_WEEKLY_BUDGET)) return null;
   if (!keys || keys.device_approvals !== 'enabled' || !(keys.owner_device_count >= 1)) return null;
@@ -286,6 +288,8 @@ export function weeklyOffer(
   // Otherwise another owner device (two or more, or one that is not this) approves.
   const until = keys.owner_key_cooldown_until;
   const pausedUntilMs = typeof until === 'number' && until * 1000 > nowMs ? until * 1000 : null;
+  // An old report (the box did not answer just now) is never the ground for an approval.
+  if (bounds?.old === true) return { self, pausedUntilMs, quiet: true };
   const below = boxBelowBeta(bounds, env);
   return { self, pausedUntilMs, asked: weeklyBudgetTerms(env, bounds), ...(below ? { below } : {}), ...(pausedUntilMs ? { boxNowMs: nowMs } : {}) };
 }
