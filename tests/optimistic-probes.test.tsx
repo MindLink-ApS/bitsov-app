@@ -432,7 +432,7 @@ describe('round 4: the queue outlives any composer', () => {
     await open(source);
     await press('left for Discover');
     await vi.waitFor(() => expect(pending).toHaveLength(1));
-    await go('discover');
+    await go('add');
     expect($('[data-composer]')).toBeNull(); // that composer is gone
     pending[0].fail({ code: 'price_changed', message: 'The price changed. Nothing was sent.' });
     await vi.waitFor(() => expect($('[data-send-live]')?.textContent).toBe('Message not sent.'));
@@ -447,7 +447,7 @@ describe('round 4: the queue outlives any composer', () => {
     await press('one');
     await vi.waitFor(() => expect(pending).toHaveLength(1));
     await press('two');
-    await go('discover');
+    await go('add');
     await go(`peer:${A}`);
     await press('three');
     await vi.waitFor(() => expect(sending()).toHaveLength(3));
@@ -468,7 +468,7 @@ describe('round 4: the queue outlives any composer', () => {
     await press('second');
     pending[0].fail({ code: 'payment_unknown', message: 'Outcome unknown.' });
     await vi.waitFor(() => expect(unsent()).toHaveLength(1));
-    await go('discover');
+    await go('add');
     await go(`peer:${A}`);
     await vi.waitFor(() => expect(unsent().map((u) => u.getAttribute('data-unsent'))).toEqual(['held']));
     // A reopened composer is still held by the unknown result.
@@ -588,7 +588,7 @@ describe('round 4: approvals and the hold', () => {
     const { source } = await start();
     await pressHere('waiting for the owner');
     await vi.waitFor(() => expect($('[data-contact-approval]')).not.toBeNull());
-    await go('discover');
+    await go('add');
     await vi.waitFor(() => expect(source.firstContactCancel).toHaveBeenCalled());
     await go(`peer:${A}`);
     await vi.waitFor(() => expect(unsent().map((u) => u.querySelector('.bubble')!.textContent)).toEqual(['waiting for the owner']));
@@ -614,7 +614,7 @@ describe('round 4: approvals and the hold', () => {
     await vi.waitFor(() => expect(pending).toHaveLength(1), { timeout: 2500 });
     await pressHere('approved two');
     await vi.waitFor(() => expect(sending()).toHaveLength(2), { timeout: 2500 });
-    await go('discover');
+    await go('add');
     pending[0].settle(receipt('s1', A, { amount_msat: 14000 }));
     await vi.waitFor(() => expect(pending).toHaveLength(2));
     expect(pending[1].text).toBe('approved two');
