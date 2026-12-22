@@ -1,19 +1,25 @@
 //! Which device-key signatures ask for Touch ID.
 //!
 //! Touch ID is asked once at pairing. After that, on an unlocked Mac, the
-//! owner device key signs two kinds of approval without a prompt:
+//! owner device key signs some approvals without a prompt, as long as the
+//! money they can release stays within 25,000 sats in any 7 days:
 //!
-//! - a weekly budget card of at most 25,000 sats, while the cards signed that
-//!   way in the last 7 days stay within 25,000 sats in all (a card replaces the
-//!   one before it, so two cards in one week could otherwise pay twice);
-//! - a contact budget (first contact, contact envelope), while the contact
-//!   budgets signed that way in the last 7 days stay within the active card,
-//!   or within 25,000 sats when there is none. Approving a card does not use
-//!   up the contacts' room.
+//! - a weekly budget card counts its whole total;
+//! - a contact envelope counts its whole budget;
+//! - a first contact adds nothing while a card signed this way is still able
+//!   to spend and covers it: the node opens a first contact only inside a live
+//!   budget grant of that client, never above what is left of it, and pays it
+//!   from that same grant. With no such card it counts its largest amount.
+//!
+//! Each approval counts from the moment it is signed until 7 days after the
+//! last moment it can spend (its window, plus a day for calls already under
+//! way). So any approvals whose spending can fall in one 7-day stretch are
+//! counted together, and a card that replaced an earlier one is counted
+//! together with it.
 //!
 //! Everything else asks: pairing and registration, a new device or client,
 //! spend grants and resets for other clients, unlocking the home node, and
-//! anything over those limits.
+//! anything over the ceiling.
 //!
 //! The figures are read from the exact bytes being signed, so the node
 //! verifies what the app counted. Each accepted kind is parsed line by line in
@@ -26,15 +32,22 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-/// The weekly ceiling for approvals signed without Touch ID (beta default:
-/// 25,000 sats a week).
+/// The most a Mac may release without Touch ID in any 7 days (beta default:
+/// 25,000 sats).
 pub(crate) const WEEKLY_CEILING_MSAT: u64 = 25_000_000;
 const WEEK_SECS: i64 = 7 * 86_400;
-/// The longest contact envelope the node opens (24 hours).
-const ENVELOPE_MAX_SECS: u64 = 86_400;
+/// The longest contact envelope the node opens (24 hours), and the longest
+/// spend grant a first contact can sit inside.
+const GRANT_MAX_SECS: i64 = 86_400;
+/// How far the node lets a contact envelope's `issued_at` differ from its clock.
+const INTENT_SKEW_SECS: i64 = 300;
+/// After a window ends, a call admitted before the end may still pay its
+/// minutes. A day covers the longest call.
+const SPEND_GRACE_SECS: i64 = 86_400;
 /// The tally beside the key's own storage; public figures only. Apple builds.
 #[allow(dead_code)]
 pub(crate) const LEDGER_FILE: &str = "approval-presence.json";
+const LEDGER_VERSION: u8 = 2;
 const LEDGER_MAX_BYTES: u64 = 512 * 1024;
 const LEDGER_MAX_ENTRIES: usize = 4096;
 
@@ -46,7 +59,7 @@ pub(crate) enum Presence {
     Unlocked,
 }
 
-/// Where the 7-day tally lives. Each build uses one of the two.
+/// Where the tally lives. Each build uses one of the two.
 #[allow(dead_code)]
 pub(crate) enum Scope {
     /// Next to the stored key (Apple builds).
@@ -55,12 +68,16 @@ pub(crate) enum Scope {
     Memory(String),
 }
 
-/// What a prompt-free signature can authorise, from its signed bytes.
+/// What a prompt-free signature can release, from its signed bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Ask {
-    /// A weekly budget card: its weekly total.
-    Card(u64),
-    /// A contact budget: the most the contact can be paid under it.
+    /// A weekly budget card: its total, the last moment it can spend by the
+    /// node's clock, and how long it lasts once applied.
+    Card { msat: u64, ends: i64, lasts: i64 },
+    /// A contact envelope: its budget, the last moment it can spend by the
+    /// node's clock, and how long it lasts once applied.
+    Envelope { msat: u64, ends: i64, lasts: i64 },
+    /// A first contact: the larger of its first payment and contact budget.
     Contact(u64),
 }
 
@@ -70,6 +87,11 @@ fn amount(value: &str) -> Option<u64> {
         return None;
     }
     value.parse().ok().filter(|v| *v > 0)
+}
+
+/// A field that must be a time in seconds, above zero.
+fn time(value: &str) -> Option<i64> {
+    amount(value).and_then(|v| i64::try_from(v).ok())
 }
 
 /// The values of `lines` in exactly the order of `names`, each `name:value`.
@@ -92,17 +114,17 @@ const OWNER_BASE: [&str; 14] = [
 ///
 /// - `bitsov-owner-approval-v1`, `kind:first_contact`: one `recipient`;
 ///   `max_total_msat` (the first payment, used once within 120 s);
-///   `budget_msat` (the contact's persistent cap, which covers that payment);
-///   `per_call_max_msat` and `window_secs` must be `-`. Counted: the larger of
-///   the two amounts. A `-` budget asks.
+///   `budget_msat` (the contact's persistent cap inside the grant, which
+///   covers that payment); `per_call_max_msat` and `window_secs` must be `-`.
+///   Counted: the larger of the two amounts. A `-` budget asks.
 /// - `bitsov-owner-approval-v1`, `kind:weekly_budget`: `recipient:-`;
 ///   `max_total_msat` and `budget_msat` (both the weekly total, must match);
 ///   `per_call_max_msat`, `daily_msat` (each at most the weekly total);
-///   `window_secs` (at most 7 days). A new card replaces the old one, so each
-///   card counts in full against the 7-day card tally.
+///   `window_secs` (at most 7 days) after `expires_at` (when the node may
+///   last apply it): the card can spend until both have passed.
 /// - `bitsov-relation-intent-v1`/`-v2`: one `peer`; `level:1`; `budget_msat`;
-///   `per_act_max_msat` (at most the budget); `window_secs` (at most 24 h;
-///   renewing is a new signature and counts again). Counted: the budget.
+///   `per_act_max_msat` (at most the budget); `window_secs` (at most 24 h)
+///   after `issued_at`. Renewing is a new signature and counts again.
 ///
 /// An optional last line `self_approval:true` is allowed on owner approvals.
 pub(crate) fn classify(message: &str) -> Option<Ask> {
@@ -128,10 +150,11 @@ pub(crate) fn classify(message: &str) -> Option<Ask> {
                 return Some(Ask::Contact(first.max(contact)));
             }
             let weekly = amount(max_total)?;
-            let (daily, per_call, window) = (amount(f[14])?, amount(per_call)?, amount(window)?);
+            let (daily, per_call, window) = (amount(f[14])?, amount(per_call)?, time(window)?);
             let ok = recipient == "-" && amount(budget)? == weekly && daily <= weekly
-                && per_call <= weekly && window <= WEEK_SECS as u64;
-            ok.then_some(Ask::Card(weekly))
+                && per_call <= weekly && window <= WEEK_SECS;
+            let ends = time(f[13])?.checked_add(window)?;
+            ok.then_some(Ask::Card { msat: weekly, ends, lasts: window })
         }
         header @ ("bitsov-relation-intent-v1" | "bitsov-relation-intent-v2") => {
             let mut names = vec!["node", "client"];
@@ -142,10 +165,11 @@ pub(crate) fn classify(message: &str) -> Option<Ask> {
             let f = fields(&lines[1..], &names)?;
             let n = names.len();
             let (peer, level, budget, per_act, window) = (f[n - 7], f[n - 6], f[n - 5], f[n - 4], f[n - 3]);
-            let budget = amount(budget)?;
+            let (budget, window) = (amount(budget)?, time(window)?);
             let ok = node_id(peer) && level == "1" && amount(per_act)? <= budget
-                && amount(window)? <= ENVELOPE_MAX_SECS;
-            ok.then_some(Ask::Contact(budget))
+                && window <= GRANT_MAX_SECS;
+            let ends = time(f[n - 2])?.checked_add(INTENT_SKEW_SECS + window)?;
+            ok.then_some(Ask::Envelope { msat: budget, ends, lasts: INTENT_SKEW_SECS + window })
         }
         _ => None,
     }
@@ -158,31 +182,35 @@ pub(crate) fn reserve(scope: &Scope, message: &str, now_s: i64) -> Presence {
     let Some(ask) = classify(message) else { return Presence::Biometric };
     let _guard = LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let Ok(mut ledger) = load(scope) else { return Presence::Biometric };
-    // Entries dated after now (a clock set back) stay counted.
-    let recent = |at: i64| at > now_s.saturating_sub(WEEK_SECS);
-    ledger.contacts.retain(|&(at, _)| recent(at));
-    ledger.cards.retain(|&(at, _)| recent(at));
-    if ledger.contacts.len() + ledger.cards.len() >= LEDGER_MAX_ENTRIES {
+    // An entry counts until 7 days after it can last spend. One dated after
+    // now (a clock set back) is still counted.
+    ledger.entries.retain(|e| e.until.saturating_add(WEEK_SECS) > now_s);
+    if ledger.entries.len() >= LEDGER_MAX_ENTRIES {
         return Presence::Biometric;
     }
-    let sum = |entries: &[(i64, u64)]| entries.iter().fold(0u64, |s, &(_, m)| s.saturating_add(m));
-    match ask {
-        Ask::Card(weekly) => {
-            if sum(&ledger.cards).saturating_add(weekly) > WEEKLY_CEILING_MSAT {
-                return Presence::Biometric;
-            }
-            ledger.cards.push((now_s, weekly));
-        }
+    // By the node's signed times, or by this Mac's clock if that is later.
+    let end = |ends: i64, lasts: i64| ends.max(now_s.saturating_add(lasts));
+    let (msat, until, card) = match ask {
+        Ask::Card { msat, ends, lasts } => (msat, end(ends, lasts), true),
+        Ask::Envelope { msat, ends, lasts } => (msat, end(ends, lasts), false),
         Ask::Contact(msat) => {
-            // The latest card signed this way sets the room; none: the ceiling.
-            let room = ledger.cards.iter().max_by_key(|&&(at, _)| at)
-                .map_or(WEEKLY_CEILING_MSAT, |&(_, card)| card.min(WEEKLY_CEILING_MSAT));
-            if sum(&ledger.contacts).saturating_add(msat) > room {
-                return Presence::Biometric;
+            // Inside a card that can still spend and covers it: the node pays
+            // it from that card's grant, so it releases nothing more.
+            let covered = ledger.entries.iter().filter(|e| e.card)
+                .max_by_key(|e| e.at)
+                .is_some_and(|c| c.until > now_s && msat <= c.msat);
+            if covered {
+                return Presence::Unlocked;
             }
-            ledger.contacts.push((now_s, msat));
+            (msat, now_s.saturating_add(GRANT_MAX_SECS), false)
         }
+    };
+    let counted = ledger.entries.iter().fold(0u64, |s, e| s.saturating_add(e.msat));
+    if counted.saturating_add(msat) > WEEKLY_CEILING_MSAT {
+        return Presence::Biometric;
     }
+    let until = until.saturating_add(SPEND_GRACE_SECS);
+    ledger.entries.push(Entry { at: now_s, until, msat, card });
     match save(scope, ledger) {
         Ok(()) => Presence::Unlocked,
         Err(()) => Presence::Biometric,
@@ -196,10 +224,21 @@ static MEMORY: Mutex<Option<HashMap<String, Ledger>>> = Mutex::new(None);
 #[serde(deny_unknown_fields)]
 struct Ledger {
     version: u8,
-    /// (signed at, contact budget msat), signed without a prompt.
-    contacts: Vec<(i64, u64)>,
-    /// (signed at, weekly card msat), signed without a prompt.
-    cards: Vec<(i64, u64)>,
+    /// What was signed without a prompt and can still count.
+    entries: Vec<Entry>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    /// When it was signed.
+    at: i64,
+    /// The last moment it can spend, calls under way included.
+    until: i64,
+    /// The most it can release, msat.
+    msat: u64,
+    /// A weekly budget card (first contacts inside it add nothing).
+    card: bool,
 }
 
 fn load(scope: &Scope) -> Result<Ledger, ()> {
@@ -220,7 +259,7 @@ fn load(scope: &Scope) -> Result<Ledger, ()> {
                 return Err(());
             }
             let ledger: Ledger = serde_json::from_str(&text).map_err(|_| ())?;
-            if ledger.version != 1 {
+            if ledger.version != LEDGER_VERSION {
                 return Err(());
             }
             Ok(ledger)
@@ -229,7 +268,7 @@ fn load(scope: &Scope) -> Result<Ledger, ()> {
 }
 
 fn save(scope: &Scope, mut ledger: Ledger) -> Result<(), ()> {
-    ledger.version = 1;
+    ledger.version = LEDGER_VERSION;
     match scope {
         Scope::Memory(key) => {
             let mut memory = MEMORY.lock().unwrap_or_else(|p| p.into_inner());
@@ -262,6 +301,10 @@ mod tests {
 
     const NOW: i64 = 1_790_000_000;
     const SAT: u64 = 1_000;
+    const DAY: i64 = 86_400;
+    /// When a 7-day card signed at `NOW` stops counting: its window after its
+    /// `expires_at` (NOW + 300), a day for calls under way, then 7 days.
+    const CARD_LAPSES: i64 = NOW + 300 + WEEK_SECS + SPEND_GRACE_SECS + WEEK_SECS;
 
     fn peer() -> String {
         "ab".repeat(32)
@@ -296,13 +339,15 @@ mod tests {
     }
 
     #[test]
-    fn contacts_count_their_largest_spend_and_cards_their_total() {
+    fn each_kind_counts_its_largest_spend_and_how_long_it_lasts() {
         assert_eq!(classify(&first_contact(100 * SAT, 500 * SAT)), Some(Ask::Contact(500 * SAT)));
         assert_eq!(classify(&first_contact(100 * SAT, 50 * SAT)), Some(Ask::Contact(100 * SAT)));
-        assert_eq!(classify(&card(17_500 * SAT)), Some(Ask::Card(17_500 * SAT)));
-        assert_eq!(classify(&intent(200 * SAT)), Some(Ask::Contact(200 * SAT)));
+        assert_eq!(classify(&card(17_500 * SAT)),
+            Some(Ask::Card { msat: 17_500 * SAT, ends: NOW + 300 + WEEK_SECS, lasts: WEEK_SECS }));
+        let envelope = Ask::Envelope { msat: 200 * SAT, ends: 1 + 300 + DAY, lasts: 300 + DAY };
+        assert_eq!(classify(&intent(200 * SAT)), Some(envelope));
         let v2 = intent(200 * SAT).replace("client:c\n", "client:c\nepoch:3\n").replace("-v1\n", "-v2\n");
-        assert_eq!(classify(&v2), Some(Ask::Contact(200 * SAT)));
+        assert_eq!(classify(&v2), Some(envelope));
     }
 
     #[test]
@@ -334,10 +379,14 @@ mod tests {
             card(10_000 * SAT).replace("window_secs:604800", "window_secs:604801"),
             card(10_000 * SAT).replace("recipient:-", &format!("recipient:{}", peer())),
             card(10_000 * SAT).replace("\ndaily_msat:2500000", ""),
+            card(10_000 * SAT).replace("expires_at:1790000300", "expires_at:-"),
+            card(10_000 * SAT).replace("expires_at:1790000300", "expires_at:0"),
+            card(10_000 * SAT).replace("expires_at:1790000300", "expires_at:99999999999999999999"),
             intent(200 * SAT).replace("level:1", "level:2"),
             intent(200 * SAT).replace("window_secs:86400", "window_secs:86401"),
             intent(200 * SAT).replace("per_act_max_msat:1", "per_act_max_msat:200001"),
             intent(200 * SAT).replace("budget_msat:200000\n", ""),
+            intent(200 * SAT).replace("issued_at:1", "issued_at:-"),
         ] {
             assert_eq!(classify(&message), None, "{message}");
         }
@@ -361,49 +410,72 @@ mod tests {
     }
 
     #[test]
-    fn approving_the_card_leaves_the_contacts_their_room() {
-        // The 25,000-sat card, a 500-sat first contact, contacts up to the
-        // card: no prompt. The next contact asks.
+    fn a_full_card_covers_its_first_contacts_but_an_envelope_on_top_asks() {
+        // The 25,000-sat card, then a 500-sat first contact: no prompt. More
+        // first contacts inside the card add nothing either.
         let scope = memory("card");
         assert_eq!(reserve(&scope, &card(25_000 * SAT), NOW), Presence::Unlocked);
         assert_eq!(reserve(&scope, &first_contact(100 * SAT, 500 * SAT), NOW + 1), Presence::Unlocked);
-        for i in 0..49 {
-            assert_eq!(reserve(&scope, &intent(500 * SAT), NOW + 2 + i), Presence::Unlocked, "{i}");
+        for i in 0..60 {
+            assert_eq!(reserve(&scope, &first_contact(100 * SAT, 500 * SAT), NOW + 2 + i), Presence::Unlocked, "{i}");
         }
-        assert_eq!(reserve(&scope, &first_contact(100 * SAT, 500 * SAT), NOW + 60), Presence::Biometric);
+        // An envelope is a grant of its own: on top of a full card it asks.
+        assert_eq!(reserve(&scope, &intent(1), NOW + 100), Presence::Biometric);
+        // Once the card's window and its calls are over, a first contact is no
+        // longer inside it, and the card still fills the 7 days after.
+        let over = NOW + 300 + WEEK_SECS + SPEND_GRACE_SECS;
+        assert_eq!(reserve(&scope, &first_contact(100 * SAT, 500 * SAT), over), Presence::Biometric);
+        assert_eq!(reserve(&scope, &first_contact(100 * SAT, 500 * SAT), CARD_LAPSES), Presence::Unlocked);
     }
 
     #[test]
-    fn two_cards_in_a_week_cannot_pass_the_ceiling_without_a_prompt() {
+    fn a_contact_above_the_card_counts_on_its_own() {
+        let scope = memory("above");
+        assert_eq!(reserve(&scope, &card(5_000 * SAT), NOW), Presence::Unlocked);
+        assert_eq!(reserve(&scope, &first_contact(100 * SAT, 5_000 * SAT), NOW + 1), Presence::Unlocked);
+        // 5,001 sats is more than the card covers: counted, 10,001 in all.
+        assert_eq!(reserve(&scope, &first_contact(100 * SAT, 5_001 * SAT), NOW + 2), Presence::Unlocked);
+        assert_eq!(reserve(&scope, &intent(15_000 * SAT), NOW + 3), Presence::Biometric);
+        assert_eq!(reserve(&scope, &intent(14_999 * SAT), NOW + 3), Presence::Unlocked);
+    }
+
+    #[test]
+    fn two_cards_count_together_even_when_one_replaces_the_other() {
         let scope = memory("twice");
         assert_eq!(reserve(&scope, &card(20_000 * SAT), NOW), Presence::Unlocked);
         assert_eq!(reserve(&scope, &card(10_000 * SAT), NOW + 1), Presence::Biometric);
         assert_eq!(reserve(&scope, &card(5_000 * SAT), NOW + 2), Presence::Unlocked);
         assert_eq!(reserve(&scope, &card(1), NOW + 3), Presence::Biometric);
-        assert_eq!(reserve(&scope, &card(25_001 * SAT), NOW + WEEK_SECS * 2), Presence::Biometric);
-        // A renewal at the same total fits once the old card has lapsed.
+        assert_eq!(reserve(&scope, &card(25_001 * SAT), CARD_LAPSES + WEEK_SECS * 3), Presence::Biometric);
+        // A full card a week later asks: the old one could have spent all of
+        // it on its last day and the new one all of it on its first.
         let weekly = memory("weekly");
         assert_eq!(reserve(&weekly, &card(25_000 * SAT), NOW), Presence::Unlocked);
-        assert_eq!(reserve(&weekly, &card(25_000 * SAT), NOW + WEEK_SECS - 1), Presence::Biometric);
-        assert_eq!(reserve(&weekly, &card(25_000 * SAT), NOW + WEEK_SECS), Presence::Unlocked);
+        assert_eq!(reserve(&weekly, &card(25_000 * SAT), NOW + WEEK_SECS), Presence::Biometric);
+        assert_eq!(reserve(&weekly, &card(25_000 * SAT), CARD_LAPSES - 1), Presence::Biometric);
+        assert_eq!(reserve(&weekly, &card(25_000 * SAT), CARD_LAPSES), Presence::Unlocked);
     }
 
     #[test]
-    fn a_smaller_card_lowers_the_contact_room_and_none_means_the_ceiling() {
-        let scope = memory("small");
+    fn cards_envelopes_and_lone_contacts_share_one_ceiling() {
+        let scope = memory("share");
         assert_eq!(reserve(&scope, &card(17_500 * SAT), NOW), Presence::Unlocked);
-        for i in 0..175 {
-            assert_eq!(reserve(&scope, &first_contact(100 * SAT, 100 * SAT), NOW + i), Presence::Unlocked, "{i}");
-        }
-        assert_eq!(reserve(&scope, &first_contact(100 * SAT, 100 * SAT), NOW + 200), Presence::Biometric);
-        // An approval Touch ID made is not counted.
-        assert_eq!(reserve(&scope, &first_contact(100 * SAT, 100 * SAT), NOW + 201), Presence::Biometric);
-        // A week on, the card and the first contact have lapsed: the ceiling
-        // applies again and that contact's amount is free.
-        assert_eq!(reserve(&scope, &first_contact(100 * SAT, 100 * SAT), NOW + WEEK_SECS), Presence::Unlocked);
+        assert_eq!(reserve(&scope, &intent(7_501 * SAT), NOW + 1), Presence::Biometric);
+        assert_eq!(reserve(&scope, &intent(7_500 * SAT), NOW + 1), Presence::Unlocked);
+        assert_eq!(reserve(&scope, &intent(1), NOW + 2), Presence::Biometric);
+        // A card after an envelope counts the envelope.
+        let envelope_first = memory("envelope-first");
+        assert_eq!(reserve(&envelope_first, &intent(10_000 * SAT), NOW), Presence::Unlocked);
+        assert_eq!(reserve(&envelope_first, &card(15_001 * SAT), NOW + 1), Presence::Biometric);
+        assert_eq!(reserve(&envelope_first, &card(15_000 * SAT), NOW + 1), Presence::Unlocked);
+        // No card: first contacts and envelopes count together.
         let none = memory("none");
-        assert_eq!(reserve(&none, &intent(WEEKLY_CEILING_MSAT), NOW), Presence::Unlocked);
-        assert_eq!(reserve(&none, &intent(1), NOW), Presence::Biometric);
+        assert_eq!(reserve(&none, &first_contact(100 * SAT, 20_000 * SAT), NOW), Presence::Unlocked);
+        assert_eq!(reserve(&none, &intent(5_001 * SAT), NOW + 1), Presence::Biometric);
+        assert_eq!(reserve(&none, &intent(5_000 * SAT), NOW + 1), Presence::Unlocked);
+        assert_eq!(reserve(&none, &first_contact(1, 1), NOW + 2), Presence::Biometric);
+        // A first contact made before the card is not inside it.
+        assert_eq!(reserve(&none, &card(1), NOW + 3), Presence::Biometric);
     }
 
     #[test]
@@ -412,8 +484,10 @@ mod tests {
         assert_eq!(reserve(&scope, &card(WEEKLY_CEILING_MSAT + 1), NOW), Presence::Biometric);
         assert_eq!(reserve(&scope, &intent(WEEKLY_CEILING_MSAT + 1), NOW), Presence::Biometric);
         assert_eq!(reserve(&scope, &card(WEEKLY_CEILING_MSAT), NOW), Presence::Unlocked);
-        assert_eq!(reserve(&scope, &intent(WEEKLY_CEILING_MSAT), NOW), Presence::Unlocked);
         assert_eq!(reserve(&scope, &intent(1), NOW), Presence::Biometric);
+        let alone = memory("alone");
+        assert_eq!(reserve(&alone, &intent(WEEKLY_CEILING_MSAT), NOW), Presence::Unlocked);
+        assert_eq!(reserve(&alone, &card(1), NOW), Presence::Biometric);
     }
 
     #[test]
@@ -426,14 +500,17 @@ mod tests {
         let again = Scope::File(path.clone());
         assert_eq!(reserve(&again, &intent(10_000 * SAT), NOW + 1), Presence::Biometric);
         assert_eq!(reserve(&again, &intent(5_000 * SAT), NOW + 2), Presence::Unlocked);
-        // The cards are kept with the tally.
+        // A card is kept with the tally, and so is what it covers.
         let cards = Scope::File(dir.path().join("cards.json"));
         assert_eq!(reserve(&cards, &card(10_000 * SAT), NOW), Presence::Unlocked);
         let cards = Scope::File(dir.path().join("cards.json"));
-        assert_eq!(reserve(&cards, &intent(10_000 * SAT + 1), NOW + 1), Presence::Biometric);
-        assert_eq!(reserve(&cards, &intent(10_000 * SAT), NOW + 1), Presence::Unlocked);
-        assert_eq!(reserve(&cards, &card(15_001 * SAT), NOW + 2), Presence::Biometric);
+        assert_eq!(reserve(&cards, &first_contact(100 * SAT, 10_000 * SAT), NOW + 1), Presence::Unlocked);
+        assert_eq!(reserve(&cards, &intent(15_000 * SAT + 1), NOW + 1), Presence::Biometric);
+        assert_eq!(reserve(&cards, &intent(15_000 * SAT), NOW + 1), Presence::Unlocked);
         std::fs::write(&path, b"not json").unwrap();
+        assert_eq!(reserve(&scope, &intent(1), NOW + 3), Presence::Biometric);
+        // A tally from an older layout is not trusted.
+        std::fs::write(&path, br#"{"version":1,"contacts":[],"cards":[]}"#).unwrap();
         assert_eq!(reserve(&scope, &intent(1), NOW + 3), Presence::Biometric);
         // A missing folder cannot record the tally, so it asks.
         let gone = Scope::File(dir.path().join("missing").join(LEDGER_FILE));
@@ -445,5 +522,96 @@ mod tests {
         let scope = memory("clock");
         assert_eq!(reserve(&scope, &intent(25_000 * SAT), NOW), Presence::Unlocked);
         assert_eq!(reserve(&scope, &intent(1), NOW - WEEK_SECS * 2), Presence::Biometric);
+        let card_scope = memory("clock-card");
+        assert_eq!(reserve(&card_scope, &card(25_000 * SAT), NOW), Presence::Unlocked);
+        assert_eq!(reserve(&card_scope, &card(1), NOW - WEEK_SECS * 2), Presence::Biometric);
+    }
+
+    /// A small fixed generator, so a failing sequence can be replayed.
+    struct Steps(u64);
+    impl Steps {
+        fn next(&mut self, below: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % below
+        }
+    }
+
+    /// A model of the node, kept apart from the tally: when each signed
+    /// approval can spend, and how much new money it releases.
+    #[derive(Debug)]
+    struct Spend {
+        from: i64,
+        to: i64,
+        msat: u64,
+    }
+
+    /// Cards, first contacts and envelopes in any order over three weeks: what
+    /// was signed without a prompt and can spend inside any 7 days never adds
+    /// up to more than the ceiling.
+    #[test]
+    fn no_sequence_releases_more_than_the_ceiling_in_any_seven_days() {
+        let amounts = [1, 100 * SAT, 500 * SAT, 2_500 * SAT, 5_000 * SAT, 12_500 * SAT,
+            17_500 * SAT, 24_999 * SAT, 25_000 * SAT, 25_001 * SAT];
+        let gaps = [0, 1, 600, DAY / 2, DAY, 3 * DAY, WEEK_SECS - 1, WEEK_SECS, WEEK_SECS + DAY];
+        let mut steps = Steps(0x9e37_79b9_7f4a_7c15);
+        let mut prompt_free = 0;
+        for run in 0..3_000 {
+            let scope = memory(&format!("search-{run}"));
+            let mut now = NOW;
+            let mut spends: Vec<Spend> = Vec::new();
+            // Cards the node holds (with or without Touch ID): (from, to, msat).
+            let mut cards: Vec<(i64, i64, u64)> = Vec::new();
+            let mut trail = Vec::new();
+            for _ in 0..(4 + steps.next(10)) {
+                now += gaps[steps.next(gaps.len() as u64) as usize];
+                let msat = amounts[steps.next(amounts.len() as u64) as usize];
+                let kind = steps.next(3);
+                // Messages signed now: a card the node may apply for 5
+                // minutes, an envelope issued now.
+                let (message, spend) = match kind {
+                    0 => {
+                        let w = msat.to_string();
+                        let m = owner("weekly_budget", "-", &w, &w, &msat.min(700_000).to_string(), "604800",
+                            &format!("\ndaily_msat:{}", msat.min(2_500_000)))
+                            .replace("expires_at:1790000300", &format!("expires_at:{}", now + 300));
+                        (m, Spend { from: now, to: now + 300 + WEEK_SECS + SPEND_GRACE_SECS, msat })
+                    }
+                    1 => {
+                        let m = intent(msat).replace("issued_at:1", &format!("issued_at:{now}"));
+                        (m, Spend { from: now, to: now + 300 + DAY + SPEND_GRACE_SECS, msat })
+                    }
+                    _ => {
+                        // The node opens a first contact only inside a live
+                        // grant, never above it, and pays it from that grant:
+                        // inside a live card that covers it, nothing new.
+                        let inside = cards.iter().any(|&(_, to, card)| to > now && msat <= card);
+                        let released = if inside { 0 } else { msat };
+                        (first_contact(1u64.max(msat.min(100 * SAT)), msat),
+                            Spend { from: now, to: now + DAY + SPEND_GRACE_SECS, msat: released })
+                    }
+                };
+                let presence = reserve(&scope, &message, now);
+                trail.push((kind, msat, now - NOW, presence));
+                if kind == 0 {
+                    cards.push((spend.from, spend.to, msat));
+                }
+                if presence == Presence::Unlocked {
+                    prompt_free += 1;
+                    spends.push(spend);
+                }
+            }
+            // A spend can happen at any time in [from, to). The 7 days
+            // [k + 0.5, k + 0.5 + 7 days) with k = from - 7 days catch every
+            // spend that can fall in the same 7 days as one starting at from.
+            for k in spends.iter().map(|s| s.from - WEEK_SECS) {
+                let total: u64 = spends.iter().filter(|s| s.from <= k + WEEK_SECS && s.to >= k + 1)
+                    .map(|s| s.msat).sum();
+                assert!(total <= WEEKLY_CEILING_MSAT, "run {run}: {total} msat in 7 days after {k}: {trail:?}");
+            }
+        }
+        // The search reached the prompt-free path, not only prompts.
+        assert!(prompt_free > 3_000, "{prompt_free}");
     }
 }

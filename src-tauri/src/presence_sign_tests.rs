@@ -52,14 +52,17 @@ async fn a_contact_envelope_in_ceiling_asks_for_no_biometry() {
 async fn over_the_weekly_ceiling_still_asks_for_touch_id() {
     let blob = key(0x43);
     assert_eq!(asked(&blob, weekly(presence::WEEKLY_CEILING_MSAT + 1)).await, Presence::Biometric);
-    // The beta card of 25,000 sats is the ceiling itself: approving it does
-    // not use up the contacts' room.
+    // The beta card of 25,000 sats is the ceiling itself. First contacts
+    // inside it are paid from it and add nothing.
     assert_eq!(asked(&blob, weekly(25_000_000)).await, Presence::Unlocked);
-    assert_eq!(asked(&blob, first_contact(500_000)).await, Presence::Unlocked);
-    for _ in 0..49 {
+    for _ in 0..50 {
         assert_eq!(asked(&blob, first_contact(500_000)).await, Presence::Unlocked);
     }
-    assert_eq!(asked(&blob, first_contact(500_000)).await, Presence::Biometric);
+    // A contact envelope is money of its own: on top of the card it asks.
+    let intent = device::Intent::contact("k", &"cd".repeat(32), device::DEFAULT_BUDGET_MSAT, 6_000, now_unix()).unwrap();
+    assert_eq!(asked(&blob, device::intent_message("fp", "me", &intent)).await, Presence::Biometric);
+    // So does a second card.
+    assert_eq!(asked(&blob, weekly(2_500_000)).await, Presence::Biometric);
     assert!(needs_biometry(Presence::Biometric, None));
 }
 
