@@ -1431,12 +1431,12 @@ describe('acting from the track', () => {
       available: true, state: 'off', fingerprint: null, owner_action: null, expires_at_ms: null,
       off_reason: reason, off_message: reason ? 'Encrypt your recovery phrase … run `konsensus seed encrypt --config <path>`' : null,
     });
-    const box = (startedHere: boolean | undefined, reason: string | null, remote = false) => {
-      const host = stubHost({
+    const box = (startedHere: boolean | undefined, reason: string | null, remote = false, cancel?: (host: ReturnType<typeof stubHost>) => Reply) => {
+      const host: ReturnType<typeof stubHost> = stubHost({
         node_status: () => ({ ready: true, node_id: OWN, error: null, ...(startedHere === undefined ? {} : { box_started_here: startedHere }) }),
         pairing_status: () => ({ ...paired, remote }),
         device_key_status: off(reason),
-        spend_cancel: () => (host.spend.v = view('locked')),
+        spend_cancel: (args) => (cancel ? cancel(host)(args) : (host.spend.v = view('locked'))),
       });
       return host;
     };
@@ -1461,7 +1461,7 @@ describe('acting from the track', () => {
       const card = $(`[data-own-mac-off="${kind}"]`)!;
       expect(card.textContent).toContain(why);
       expect(card.textContent).toContain(step);
-      await waitFor(() => expect($('[data-own-mac-withdrawn]')).not.toBeNull());
+      await waitFor(() => expect($('[data-own-mac-withdrawn="withdrawn"]')).not.toBeNull());
       expect(text('[data-own-mac-withdrawn]')).toBe(lang === 'da' ? 'Anmodningen er trukket tilbage. Intet er betalt.' : 'The request was withdrawn. Nothing was paid.');
       // Nowhere on the page: not the old card, not the off line with its command.
       expect($('[data-approval="pending"]')).toBeNull();
@@ -1478,6 +1478,56 @@ describe('acting from the track', () => {
       await ring();
       expect($('[data-own-mac-off]')).toBeNull();
       expect(host.used('spend_cancel')).toHaveLength(0);
+    });
+
+    const withdrawLine = () => text('[data-own-mac-withdrawn]');
+    const fail = () => () => Promise.reject({ code: 'node', message: 'Your node refused (500).' });
+
+    it.each(['en', 'da'] as const)('a cancel the box refuses twice: never "withdrawn"; one retry, then the true line (%s)', async (lang) => {
+      const host = box(false, 'seed_password_not_typed', false, fail);
+      await openShell();
+      setLanguagePref(lang);
+      await ring();
+      await waitFor(() => expect($('[data-own-mac-withdrawn="failed"]')).not.toBeNull());
+      expect(host.used('spend_cancel')).toHaveLength(2);
+      const at = new Date(host.spend.v.pending!.expires_at_ms).toLocaleTimeString(lang === 'da' ? 'da-DK' : 'en-GB', { hour: '2-digit', minute: '2-digit' });
+      expect(withdrawLine()).toBe(lang === 'da'
+        ? `Anmodningen kunne ikke trækkes tilbage lige nu. Den udløber af sig selv kl. ${at}, og intet betales uden dit ja.`
+        : `The request could not be withdrawn just now. It ends by itself at ${at}, and nothing is paid without your yes.`);
+      expect(mount.textContent).not.toMatch(/The request was withdrawn|Anmodningen er trukket tilbage/);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(host.used('spend_cancel')).toHaveLength(2);
+    });
+
+    it('a cancel whose answer is lost: "withdrawing" until the box itself no longer reports the request', async () => {
+      const host = box(false, 'seed_password_not_typed', false, () => () => new Promise(() => {}));
+      await openShell();
+      await ring();
+      await waitFor(() => expect($('[data-own-mac-withdrawn="withdrawing"]')).not.toBeNull());
+      expect(withdrawLine()).toBe('Withdrawing the request …');
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect($('[data-own-mac-withdrawn="withdrawing"]')).not.toBeNull();
+      // The box's next read has no such request: it ended, which is what was asked.
+      host.spend.v = view('locked');
+      await waitFor(() => expect($('[data-own-mac-withdrawn="withdrawn"]')).not.toBeNull(), { timeout: 15_000 });
+      expect(host.used('spend_cancel')).toHaveLength(1);
+    });
+
+    it('a late answer: the first try fails, the retry answers later; "withdrawn" only then', async () => {
+      let tries = 0;
+      let answer: (() => void) | undefined;
+      const host = box(false, 'seed_password_not_typed', false, (h) => () => {
+        tries += 1;
+        if (tries === 1) return Promise.reject({ code: 'node', message: 'Could not reach your node.' });
+        return new Promise((resolve) => { answer = () => resolve((h.spend.v = view('locked'))); });
+      });
+      await openShell();
+      await ring();
+      await waitFor(() => expect(host.used('spend_cancel')).toHaveLength(2));
+      expect($('[data-own-mac-withdrawn="withdrawing"]')).not.toBeNull();
+      answer!();
+      await waitFor(() => expect($('[data-own-mac-withdrawn="withdrawn"]')).not.toBeNull());
+      expect(withdrawLine()).toBe('The request was withdrawn. Nothing was paid.');
     });
 
     it('an older host that does not say who started the box changes nothing', async () => {

@@ -22,7 +22,7 @@ import { listen } from '@tauri-apps/api/event';
 import { OwnerApprovalSheets } from './OwnerApprovalSheet';
 import { FirstSpendSheet, type FirstSpendChoice } from './FirstSpendSheet';
 import { createAmountDraft } from './amountDraft';
-import { t as tr, possessive, type CopyKey, languagePref, setLanguagePref, type LanguagePref } from '../i18n';
+import { t as tr, possessive, type CopyKey, language, languagePref, setLanguagePref, type LanguagePref } from '../i18n';
 import { CallRepairs } from './CallRepairs';
 import { checkFacts, type PaymentFacts, provenUnpaid, sendFacts } from './paymentOutcome';
 import { hostText, UPGRADE_FOR_ALL_IN } from './hostCopy';
@@ -353,6 +353,8 @@ export type Actions = {
   lock: () => Promise<void>;
   /** Withdraw the pending request at the node. */
   cancelSpend: () => Promise<void>;
+  /** Withdraws the waiting node request; true only when the box answered that it is withdrawn. */
+  withdrawSpend?: () => Promise<boolean>;
   /** Bumped each time the owner's Cancel request succeeds: waits bound to a node request end with it. */
   spendCancels: () => number;
   /** This Mac's Touch ID approvals, as last read. */
@@ -2621,6 +2623,15 @@ export function ControlCenter(props: Props) {
       setErrors('spend', undefined);
       const r = await act(() => source.spendLock());
       if (r.ok) setSpend(r.value);
+    },
+    withdrawSpend: async () => {
+      const r = await act(() => source.spendCancel());
+      if (r.ok) {
+        setSpendCancels((n) => n + 1);
+        setSpend(r.value);
+      }
+      void loadBudget();
+      return r.ok;
     },
     cancelSpend: async () => {
       clearContactApprovalError();
@@ -10822,10 +10833,11 @@ function NodeApprovalSteps(props: { command?: string | null }) {
  * The last node request withdrawn because this Mac's own box cannot approve it: one cancel per
  * request across every bar of one control center (keyed by its own cancel action).
  */
-const ownMacWithdrawnBy = new WeakMap<() => Promise<void>, ReturnType<typeof createSignal<string | null>>>();
-const ownMacWithdrawn = (cancel: () => Promise<void>) => {
-  let s = ownMacWithdrawnBy.get(cancel);
-  if (!s) { s = createSignal<string | null>(null); ownMacWithdrawnBy.set(cancel, s); }
+type OwnMacWithdraw = { op: string; phase: 'withdrawing' | 'withdrawn' | 'failed'; expiresAtMs: number };
+const ownMacWithdrawnBy = new WeakMap<object, ReturnType<typeof createSignal<OwnMacWithdraw | null>>>();
+const ownMacWithdrawn = (key: object) => {
+  let s = ownMacWithdrawnBy.get(key);
+  if (!s) { s = createSignal<OwnMacWithdraw | null>(null); ownMacWithdrawnBy.set(key, s); }
   return s;
 };
 
@@ -10848,20 +10860,39 @@ function SpendBar(props: { spend: SpendView | null; error: string | undefined; n
   // On this Mac's own box that cannot approve: no request waits behind a card nobody can answer
   // here. Each node request is withdrawn once; the card says so and why.
   const ownOff = () => props.actions.ownMacOff?.() ?? null;
-  const [withdrawn, setWithdrawn] = ownMacWithdrawn(props.actions.cancelSpend);
+  // "Withdrawn" is said only once the box answered so, or once it no longer reports that request;
+  // until then "withdrawing". A failed answer is tried once more; then the true line: the request
+  // ends by itself at the time the box gave, and nothing is paid without the owner's yes.
+  const withdraw = props.actions.withdrawSpend;
+  const [withdrawn, setWithdrawn] = ownMacWithdrawn(withdraw ?? props.actions);
+  const settle = (op: string, phase: OwnMacWithdraw['phase']) => {
+    const w = untrack(withdrawn);
+    // A late answer for an earlier request, or after the box already said, changes nothing.
+    if (w?.op === op && w.phase !== 'withdrawn') setWithdrawn({ ...w, phase });
+  };
   createEffect(() => {
     const p = props.spend?.pending;
-    if (!ownOff() || !p || untrack(withdrawn) === p.op_id) return;
-    setWithdrawn(p.op_id);
-    void props.actions.cancelSpend();
+    const w = untrack(withdrawn);
+    // The box reports no such request any more: it is gone, which is what was asked.
+    if (w && w.phase !== 'withdrawn' && props.spend && p?.op_id !== w.op) settle(w.op, 'withdrawn');
+    if (!ownOff() || !p || !withdraw || w?.op === p.op_id) return;
+    const op = p.op_id;
+    setWithdrawn({ op, phase: 'withdrawing', expiresAtMs: p.expires_at_ms });
+    void (async () => {
+      const done = (await withdraw().catch(() => false)) || (await withdraw().catch(() => false));
+      settle(op, done ? 'withdrawn' : 'failed');
+    })();
   });
+  const withdrawLine = (w: OwnMacWithdraw) => w.phase === 'withdrawn' ? tr('ownMacWithdrawn')
+    : w.phase === 'withdrawing' ? tr('ownMacWithdrawing')
+    : tr('ownMacNotWithdrawn', new Date(w.expiresAtMs).toLocaleTimeString(language() === 'da' ? 'da-DK' : 'en-GB', { hour: '2-digit', minute: '2-digit' }));
   return (
     <div class="spend" data-spend={props.spend?.state ?? 'unknown'}>
       <Show when={ownOff()}>
         {(why) => (
           <div class="approval" data-approval="own-mac-off" data-own-mac-off={why()}>
             <p><strong>{tr(OWN_MAC_OFF_LINES[why()][0])}</strong> {tr(OWN_MAC_OFF_LINES[why()][1])}</p>
-            <Show when={withdrawn()}><p class="hint" data-own-mac-withdrawn>{tr('ownMacWithdrawn')}</p></Show>
+            <Show when={withdrawn()}>{(w) => <p class="hint" role="status" data-own-mac-withdrawn={w().phase}>{withdrawLine(w())}</p>}</Show>
           </div>
         )}
       </Show>
