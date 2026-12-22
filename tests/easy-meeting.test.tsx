@@ -9,7 +9,7 @@ import { addRequest, addRequestToken, inviteText, readAddRequest, readInviteText
 import { HOME_RANGES, PRIVATE_RANGE } from '../src/control/inviteAddress';
 import { edges } from './helpers/ipv4Range';
 import { personCode } from '../src/control/personCode';
-import { petnameOf, resetContactsForTests, setPetname } from '../src/control/petnames';
+import { petnameOf, resetContactsForTests, setPetname, verifyState } from '../src/control/petnames';
 import { resetSelfNamesForTests } from '../src/control/selfName';
 import { resetSentInvitesForTests } from '../src/control/inviteJoin';
 import type { InviteOwnAsk, InviteOwnAsked } from '../src/control/types';
@@ -60,6 +60,7 @@ async function open(job: Job | null = 'add', change: (s: ReturnType<typeof sampl
   const overview = source.nodeOverview.bind(source);
   source.nodeOverview = async () => ({ ...await overview(), capabilities: [OWNER_DEVICE_APPROVAL, OWNER_DEVICE_LOCAL_SELF, OWNER_DEVICE_LOCAL_INVITES] });
   source.deviceKeyStatus = async () => ({ state: 'registered', fingerprint: 'AB' }) as never;
+  source.deviceKeys = async () => ({ device_approvals: 'enabled', owner_device_count: 1, owner_device_root: true, owner_key_cooldown_until: null, local_owner_device: true, device_keys: [{ key_id: 'k1', fingerprint: 'AB', name: null, registered_at: 1 }] }) as never;
   source.inviteAddressMine = async () => ADDR;
   source.introductionMine = async () => { throw 'none'; };
   const ask = (asked: InviteOwnAsked, peer: string): InviteOwnAsk => ({ op_id: 'op', approval_message: 'm', asked, kind: asked.kind, peer, address: ADDR, expiry_unix: EXPIRY });
@@ -216,7 +217,7 @@ describe('what is shown only when it matters', () => {
 
   it('the owner’s own Mac has no line about the box’s owner', async () => {
     await open(null);
-    expect(mount.textContent).not.toContain('Invitations need a yes');
+    await vi.waitFor(() => expect(mount.textContent).not.toContain('Invitations need a yes'));
   });
 });
 
@@ -252,13 +253,13 @@ describe('the one who invites', () => {
     press('[data-invite-create-submit]');
     await vi.waitFor(() => expect($('[data-invite-own-confirm]')).not.toBeNull());
     const confirm = $('[data-invite-own-confirm]')!;
-    expect(text('[data-meet-compare]')).toBe('Ask Bo to read their code aloud. It must be this one:');
+    expect(text('[data-meet-compare]')).toBe('Ask Bo to read all three groups aloud. They must be these:');
     expect(confirm.querySelector('[data-person-code]')!.textContent).toBe(personCode(BO));
     expect(text('[data-meet-proves]')).toContain('It does not say who is reading.');
     expect(seen(confirm)).not.toContain(BO);
     expect(confirm.querySelector('input[type="checkbox"]')).toBeNull();
     expect(source.inviteOwnApprove).not.toHaveBeenCalled();
-    expect(text('[data-invite-own-approve]')).toBe('Same code: invite Bo with Touch ID');
+    expect(text('[data-invite-own-approve]')).toBe('The code matches, approve with Touch ID');
     press('[data-invite-own-approve]');
     await vi.waitFor(() => expect(text('[data-meet-ready]')).toBe('The invitation for Bo is ready.'));
     // Only what is left to do: the form is gone, and what happens next is said.
@@ -348,6 +349,57 @@ describe('the one who invites', () => {
   });
 });
 
+describe('what the one press confirms', () => {
+  const compare = async (lang: 'en' | 'da', change?: Parameters<typeof open>[1]) => {
+    setLanguagePref(lang);
+    const source = await open('add', change);
+    type('[data-invitee]', addRequest(BO, 'Bo'));
+    press('[data-invite-create-submit]');
+    await vi.waitFor(() => expect($('[data-invite-own-approve]')).not.toBeNull());
+    return source;
+  };
+
+  it.each([
+    ['en', true, 'The code matches, approve with Touch ID'], ['en', false, 'The code matches, approve'],
+    ['da', true, 'Koden passer, godkend med Touch ID'], ['da', false, 'Koden passer, godkend'],
+  ] as const)('the button says the code matches, and Touch ID only when it will ask (%s, asks: %s)', async (lang, asks, words) => {
+    await compare(lang, (source) => { source.approvalPrompts = async () => asks; });
+    await vi.waitFor(() => expect(text('[data-invite-own-approve]')).toBe(words));
+    expect(/Touch ID/.test(text('[data-invite-own-confirm]'))).toBe(asks);
+  });
+
+  it('is kept with that person, and only after the press went through', async () => {
+    const source = await compare('en');
+    expect(verifyState(BO)).toBe('unverified');
+    const approve = source.inviteOwnApprove;
+    source.inviteOwnApprove = async () => { throw { code: 'invite_not_done', message: 'No invite was made.' }; };
+    press('[data-invite-own-approve]');
+    await vi.waitFor(() => expect(text('[data-invite-create]')).toContain('No invite was made'));
+    expect(verifyState(BO)).toBe('unverified');
+    source.inviteOwnApprove = approve;
+    press('[data-invite-create-submit]');
+    await vi.waitFor(() => expect($('[data-invite-own-approve]')).not.toBeNull());
+    press('[data-invite-own-approve]');
+    await vi.waitFor(() => expect($('[data-meet-ready]')).not.toBeNull());
+    expect(verifyState(BO)).toBe('verified');
+  });
+
+  it.each([
+    ['en', /all three groups/], ['da', /alle tre grupper/],
+  ] as const)('all three groups are asked for wherever a code stands, in three equal boxes (%s)', async (lang, words) => {
+    await compare(lang);
+    expect(text('[data-meet-compare]')).toMatch(words);
+    expect($('[data-invite-own-confirm] [data-person-code]')!.children).toHaveLength(3);
+    press('[data-invite-own-approve]');
+    await vi.waitFor(() => expect($('[data-invite-link] [data-person-code]')).not.toBeNull());
+    expect(seen($('[data-invite-link]')!)).toMatch(words);
+    press('[data-meet-back]');
+    await pick('added');
+    expect(seen($('[data-new-track]')!)).toMatch(words);
+    expect([...$('[data-new-track] [data-person-code]')!.children].map((g) => g.textContent)).toEqual(ownCode.split(' '));
+  });
+});
+
 describe('the one who accepts', () => {
   const acceptUpTo = async (pasted: string, change?: Parameters<typeof open>[1]) => {
     const source = await open('accept', change);
@@ -367,6 +419,7 @@ describe('the one who accepts', () => {
     press('[data-invite-own-approve]');
     await vi.waitFor(() => expect(text('[data-redeemed-line]')).toContain('Anna is saved'));
     expect(petnameOf(ANNA)).toBe('Anna');
+    expect(verifyState(ANNA)).toBe('verified');
     expect($('[data-meet-write]')).toBeNull();
   });
 
@@ -404,8 +457,8 @@ it('in Danish: no id words, no phone words, on either side', async () => {
   type('[data-invitee]', addRequest(BO, 'Bo'));
   press('[data-invite-create-submit]');
   await vi.waitFor(() => expect($('[data-invite-own-confirm]')).not.toBeNull());
-  expect(text('[data-invite-own-approve]')).toBe('Koden er ens: invitér Bo med Touch ID');
+  expect(text('[data-invite-own-approve]')).toBe('Koden passer, godkend med Touch ID');
   const words = seen(mount.querySelector('.stream')!);
   expect(words).not.toMatch(/hextegn|node-id|ringer op/i);
-  expect(words).toContain('Bed Bo læse sin kode højt. Den skal være den her:');
+  expect(words).toContain('Bed Bo læse alle tre grupper højt. De skal være de her:');
 });

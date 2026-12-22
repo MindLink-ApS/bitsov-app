@@ -14,7 +14,7 @@ const GATE = {
   en: 'Approve spending on the computer next to your box to send from this phone.',
   da: 'Godkend forbrug på computeren ved siden af din boks for at sende fra denne telefon.',
 } as const;
-const NOTE = { en: 'This sends a message, not a reaction', da: 'Dette sender en besked, ikke en reaktion' } as const;
+const NOTE = { en: 'Sent as a message', da: 'Sendes som en besked' } as const;
 const peer = SAMPLE_PEERS[0];
 
 let dispose: (() => void) | undefined;
@@ -64,6 +64,14 @@ const type = (text: string) => {
 };
 const $ = (s: string) => document.querySelector<HTMLElement>(s);
 const reason = () => $('[data-composer] [data-send-disabled-reason]')?.textContent ?? null;
+
+/** What a sighted owner reads: screen-reader-only text and folded ⓘ panels left out. */
+const onScreen = () => {
+  const copy = document.body.cloneNode(true) as HTMLElement;
+  copy.querySelectorAll('.sr-only').forEach((n) => n.remove());
+  copy.querySelectorAll('details:not([open])').forEach((d) => d.querySelectorAll(':scope > :not(summary)').forEach((n) => n.remove()));
+  return copy.textContent ?? '';
+};
 const send = () => $('[data-composer] [data-send]') as HTMLButtonElement;
 
 it.each(['en', 'da'] as const)('%s: gated, first contact, a 👍 draft: the reason with its one price, and no emoji price line', async (lang) => {
@@ -78,7 +86,10 @@ it.each(['en', 'da'] as const)('%s: gated, first contact, a 👍 draft: the reas
   expect(send().disabled).toBe(true);
   expect($('[data-emoji-price]')).toBeNull();
   expect(document.body.textContent).not.toContain(NOTE[lang]);
-  expect((document.body.textContent!.match(/5 sats/g) ?? []).length).toBe(1);
+  // The chip is the message part; the total is behind the header's ⓘ, not in sight twice. The full reason is the screen reader's.
+  expect((onScreen().match(/5 sats/g) ?? []).length).toBe(0);
+  expect(document.querySelector('.track-head [data-head-chip]')?.textContent).toBe('2 sats');
+  expect(document.querySelector('.track-head [data-head-ceiling]')?.textContent).toMatch(/5 sats/);
 });
 
 it.each(['en', 'da'] as const)('%s: gated, returning contact, a 👍 draft: the reason, and no emoji price line', async (lang) => {
@@ -97,7 +108,8 @@ it('not gated (the phone has a grant): the same 👍 draft keeps its emoji price
   await mount(source, true);
   type('👍');
   await vi.waitFor(() => expect($('[data-emoji-price]')).not.toBeNull());
-  expect($('[data-emoji-price]')!.textContent).toMatch(/^This sends a message, not a reaction: .+ sats?\.$/);
+  // One price for every message, the header's: the line says only what the press sends.
+  expect($('[data-emoji-price]')!.textContent).toBe('Sent as a message.');
   expect(reason()).not.toBe(GATE.en);
 });
 
@@ -106,7 +118,9 @@ it('not gated (the computer): a 👍 draft to a new contact keeps its emoji pric
   await mount(source, false);
   type('👍');
   await vi.waitFor(() => expect($('[data-emoji-price]')).not.toBeNull());
-  expect($('[data-emoji-price]')!.textContent).toContain('This sends a message, not a reaction: ');
+  expect($('[data-emoji-price]')!.textContent).toBe('Sent as a message.');
+  // A first contact: the most it can cost stands by the field instead.
+  await vi.waitFor(() => expect($('[data-first-message-max]')).not.toBeNull());
 });
 
 it('gated, a text draft: no emoji note either way (only an emoji-only draft gets one)', async () => {

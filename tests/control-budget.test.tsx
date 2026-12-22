@@ -1012,7 +1012,7 @@ describe('invisible payments in the composer and the context panel', () => {
     // What "door" means, said once on the card, without "once" (re-admission exists).
     expect(text('[data-door-explained="theirs"]')).toMatch(/^Their door: what .+ charges a new contact to reach them the first time\.$/);
     expect(mount.querySelectorAll('[data-door-explained="theirs"]')).toHaveLength(1);
-    expect(text('[data-first-default]')).toBe('Up to 100 sats a day to Nadia · You can change it under Budget after the first message');
+    expect(text('[data-first-default]')).toBe('After that: up to 100 sats a day to Nadia · You can change it under Budget after the first message');
     type('[data-composer] textarea', 'hello including fees');
     await submit();
     await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
@@ -1025,7 +1025,7 @@ describe('invisible payments in the composer and the context panel', () => {
     await openShell();
     $<HTMLButtonElement>(`[data-track="peer:${NEW}"]`)!.click();
     await waitFor(() => expect($('[data-first-contact]')).not.toBeNull());
-    expect(text('[data-first-default]')).toBe('Up to 100 sats a day to Nadia · You can change it under Budget after the first message');
+    expect(text('[data-first-default]')).toBe('After that: up to 100 sats a day to Nadia · You can change it under Budget after the first message');
     type('[data-composer] textarea', 'hello Nadia');
     await waitFor(() => expect(text('[data-send-price]')).toBe('up to 2 sats · includes max routing fee'));
     await submit();
@@ -2589,7 +2589,7 @@ describe('invisible payments in the composer and the context panel', () => {
       await openShell();
       await chooseNew();
       expect($('[data-first-budget-change]')).toBeNull();
-      expect(text('[data-first-default]')).toBe('Up to 100 sats a day to Nadia · You can change it under Budget after the first message');
+      expect(text('[data-first-default]')).toBe('After that: up to 100 sats a day to Nadia · You can change it under Budget after the first message');
     });
 
     it('a contact who costs more than 100 sats gets exactly this message\'s all-in cost, not twice it', async () => {
@@ -2790,6 +2790,55 @@ describe('invisible payments in the composer and the context panel', () => {
         await settle();
         expect(sends()).toBe(0);
       });
+    });
+  });
+
+
+  // The thread header and the line under the composer, state by state: what a sighted owner
+  // reads must be true, and must say why Send is off. Kept to one short line, only when Send is off.
+  describe('header truth', () => {
+    const chip = () => text('.track-head [data-head-chip]').trim();
+    const statusOf = () => $<HTMLElement>('.track-head [data-head-status]');
+    const shownReason = () => {
+      const r = $('[data-send-disabled-reason]');
+      return r && !r.classList.contains('sr-only') ? r.textContent : null;
+    };
+
+    it('Send off because the contact budget is used up: the reason is in sight', async () => {
+      stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 50_000 }]));
+      await openShell();
+      type('[data-composer] textarea', 'gm Robin');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true));
+      expect(shownReason()).toBe('Budget used up');
+    });
+
+    it('Send off while the budget waits for approval at the box: the reason is in sight', async () => {
+      stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }], { waiting_for_owner: true, autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null } }));
+      await openShell();
+      type('[data-composer] textarea', 'gm Robin');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true));
+      expect(shownReason()).toBe('Waiting for approval');
+    });
+
+    it('nothing is said under the input when Send is on, or before anything is typed', async () => {
+      stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }]));
+      await openShell();
+      expect(shownReason()).toBeNull();
+      type('[data-composer] textarea', 'gm Robin');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      expect(shownReason()).toBeNull();
+    });
+
+    it('a room never claims online: it shows its members, not a reachability it does not know', async () => {
+      stubHost(open([{ target: ROOM, room: true, limit_msat: 50_000, spent_msat: 0 }]), {
+        room_quote: () => ({ room_id: ROOM, members: [{ node_id: ROBIN, msat: 2000, max_routing_fee_msat: 0, advertised: true, connected: false }],
+          total_msat: 2000, max_routing_fee_msat: 0, unreachable: [ROBIN], estimate: false }),
+      });
+      await openShell();
+      $<HTMLButtonElement>(`[data-track="room:${ROOM}"]`)!.click();
+      await waitFor(() => expect(chip()).toBe('2 sats · 1 member'));
+      expect(statusOf()?.dataset.headStatus).not.toBe('online');
+      expect(text('.track-head [data-composer-info] > summary')).not.toMatch(/online/);
     });
   });
 

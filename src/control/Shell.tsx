@@ -60,6 +60,8 @@ import { isChainUnavailable, MONEY_NOT_READY, readinessLine, readinessSource } f
 import { capNumber, fundingGate, fundingSource, wordsSaved, WORDS_NOT_SAVED, type FundingGate } from './fundingGate';
 import { WordsFirst } from './FundingGateNote';
 import { batch, createEffect, createMemo, createResource, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack } from 'solid-js';
+import { Portal } from 'solid-js/web';
+import { HEAD_SPIN_TIMEOUT_MS, headChip, headStatus, headStatusShown, headStatusWord, type HeadStatus } from './threadHead';
 import { createStore, produce, reconcile } from 'solid-js/store';
 import { qrSvg } from '../qr';
 import type { Proposal } from './ai';
@@ -131,13 +133,13 @@ import {
   type Denom,
   type ThemePref,
 } from './prefs';
-import { petnameOf, petnameTakenByOther, reconcileKeyChange, setPetname, shortFingerprint, verifyState } from './petnames';
-import { addRequest, inviteText, pasteKind, readAddRequest, readInviteText, readOwnName, rememberOwnName, type AddRequestProblem } from './addRequest';
+import { markVerified, petnameOf, petnameTakenByOther, reconcileKeyChange, setPetname, shortFingerprint, verifyState } from './petnames';
+import { addRequest, addRequestToken, inviteText, pasteKind, readAddRequest, readInviteText, readOwnName, rememberOwnName, type AddRequestProblem } from './addRequest';
 import { ACCEPT_WAIT_MS, meetState } from './meetState';
-import { personCode } from './personCode';
+import { PersonCode } from './CodeToCompare';
 import { addressKind, addressNote, addressRefusal, startAddress, usableAddress } from './inviteAddress';
 import { recipientOffline, refusalLine, type Reach } from './offlineWords';
-import { markReached, nameInvitedContact, notReachedSinceInvite, rememberAccepted, rememberInvite, takeJoined, type JoinSign } from './inviteJoin';
+import { invitePending, markReached, nameInvitedContact, notReachedSinceInvite, rememberAccepted, rememberInvite, takeJoined, type JoinSign } from './inviteJoin';
 import { ownNames, selfNameClash, setOwnNames, setSelfNames, shownSelfName } from './selfName';
 import { isPersonMuted } from './mutedPeople';
 import {
@@ -332,6 +334,8 @@ export type Actions = {
   openNodeSettings?: () => void;
   /** The Budget tab, where each contact's daily budget is changed. */
   openBudget?: () => void;
+  /** Opens New with an invite for this person filled in (nothing is made until its own presses). */
+  openInviteFor?: (peer: string) => void;
   /** The node approves spending and first contact from an enrolled owner device (owner_device_approval_v1). */
   ownerDeviceApproval?: () => boolean;
   cancelDevice: () => Promise<void>;
@@ -428,6 +432,7 @@ export type Actions = {
   approveWhere?: () => ApproveWhere | null;
   weeklyAsk?: WeeklyActions['weeklyAsk'];
   weeklySelfApprove?: WeeklyActions['weeklySelfApprove'];
+  weeklyPrompts?: WeeklyActions['weeklyPrompts'];
   weeklyOpen?: WeeklyActions['weeklyOpen'];
   /**
    * Node #818: the node takes the box's only owner device approving its own
@@ -504,6 +509,8 @@ export function ControlCenter(props: Props) {
   onCleanup(() => notifications?.dispose());
   const phoneLayout = createPhoneLayout();
   const phoneShell = () => props.active && phoneLayout();
+  /** Someone written to by card, for whom New opens with an invite filled in. */
+  const [inviteFor, setInviteFor] = createSignal<string | null>(null);
   const phoneGuard = createPhoneNavigationGuard(phoneShell);
   const [phoneTab, setPhoneTab] = createSignal<PhoneTab>('chats');
   let phoneList: HTMLElement | undefined;
@@ -1199,11 +1206,13 @@ export function ControlCenter(props: Props) {
   const [approvals, setApprovals] = createSignal<ApprovalView[]>([]);
   const approvalsCapable = () => props.remote === true && overview()?.capabilities?.includes(OWNER_DEVICE_APPROVAL) === true;
   const canApprove = () => approvalsCapable() && deviceKeys()?.device_approvals === 'enabled';
-  /** Node #820: this app runs its own box (not remote) and the box takes its own self-marked approvals locally. */
-  const localSelf = () => props.remote !== true && overview()?.capabilities?.includes(OWNER_DEVICE_APPROVAL) === true
+  /** Node #820: this app runs its own box (not remote) on a version that can take its own approvals locally. */
+  const localSelfOffered = () => props.remote !== true && overview()?.capabilities?.includes(OWNER_DEVICE_APPROVAL) === true
     && overview()?.capabilities?.includes(OWNER_DEVICE_LOCAL_SELF) === true;
-  /** This device's own key and the box's owner devices are read: remotely, or locally where the box takes self approvals. */
-  const keysReadable = () => approvalsCapable() || localSelf();
+  /** ...and this start of the box took this app as its owner device: only the device-keys answer says so. */
+  const localSelf = () => localSelfOffered() && deviceKeys()?.local_owner_device === true;
+  /** This device's own key and the box's owner devices are read: remotely, or locally where the box can take self approvals. */
+  const keysReadable = () => approvalsCapable() || localSelfOffered();
   // A failed read is said, never shown as "nothing is waiting", and stale entries go.
   const [approvalsError, setApprovalsError] = createSignal<string | null>(null);
   // Kept outcomes outlive the Settings panel (Node → Body → Node), until Dismiss.
@@ -2489,6 +2498,13 @@ export function ControlCenter(props: Props) {
       setTab('budget');
       setContextOpen(true);
     },
+    openInviteFor: (peer: string) => {
+      // The same as pasting their request, with the name they give themselves if the app has one.
+      const id = peer.toLowerCase();
+      setInviteFor(addRequestToken(id, doorstep[id]?.display_name ?? peerById().get(id)?.label ?? ''));
+      const next = { kind: 'new' } as const;
+      if (phoneShell()) openPhoneTrack(next); else setTrack(next);
+    },
     registerDevice: async () => {
       clearContactApprovalError();
       setErrors('spend', undefined);
@@ -2635,11 +2651,12 @@ export function ControlCenter(props: Props) {
     approveWhere: () => approveWhere(approvalsCapable() ? deviceKeys() : null, device()?.fingerprint ?? null, now()),
     weeklyAsk: () => act(() => source.approvalRequest({ kind: 'weekly_budget', terms: { ...WEEKLY_BUDGET_TERMS } })),
     weeklySelfApprove: (opId, message) => act(() => source.weeklySelfApprove(opId, message)),
+    weeklyPrompts: () => (source.approvalPrompts ? source.approvalPrompts('weekly_budget') : Promise.resolve(true)),
     firstContactSelfOffered: () => {
       const caps = overview()?.capabilities;
-      // Remotely over its tunnel; on its own box only where the box takes it locally (node #820).
+      // Remotely over its tunnel; on its own box only where this start of the box takes it locally (node #820).
       return caps?.includes(OWNER_DEVICE_APPROVAL) === true && caps.includes(OWNER_DEVICE_FIRST_CONTACT_SELF)
-        && (props.remote === true || caps.includes(OWNER_DEVICE_LOCAL_SELF));
+        && (props.remote === true || localSelf());
     },
     firstContactSelfLikely: () => {
       const keys = keysReadable() ? deviceKeys() : null;
@@ -3026,7 +3043,7 @@ export function ControlCenter(props: Props) {
   const streamNote = { show: () => moneyBlocked() && !phoneShell(), note: moneyNotice, frame: (d: 1 | -1) => setStreamFrames((n) => n + d) };
 
   return (
-    <div class="cc" data-phone-shell={phoneShell() ? "true" : undefined} classList={{ 'no-context': !props.active }} data-mode={source.mode}
+    <div class="cc" data-phone-shell={phoneShell() ? "true" : undefined} data-phone-in-chat={phoneShell() && phoneTab() === 'chats' && track() !== null ? 'true' : undefined} classList={{ 'no-context': !props.active }} data-mode={source.mode}
       data-swipe-call={!['idle', 'ended'].includes(callView().phase) || !['idle', 'ended'].includes(meetingView().phase)}>
       <Show when={props.active && !isMobilePlatform()}>
         <OwnerApprovalSheets approvals={approvals()} error={approvalsError()} now={now()}
@@ -3108,7 +3125,15 @@ export function ControlCenter(props: Props) {
       <Show when={props.active} fallback={<section class="track">{props.firstRun}</section>}>
         <StreamNoteContext.Provider value={streamNote}>
         <section class="track" aria-label={tr('caTrack')} hidden={phoneShell() && (phoneTab() !== 'chats' || track() === null)} inert={walletTab() !== null || contextOpen()}>
-          <Show when={track()}><button type="button" class="link ios-back" data-ios-back="thread" onClick={phoneBack}><Show when={phoneShell()}><span aria-hidden="true">‹ </span></Show>{tr('uiBack')}</button></Show>
+          <Show when={track()}>
+            <Show when={phoneShell()} fallback={<button type="button" class="link ios-back" data-ios-back="thread" onClick={phoneBack}>{tr('uiBack')}</button>}>
+              {/* The phone's nav bar: a chevron alone, with its word for a screen reader. */}
+              <button type="button" class="ios-back phone-back" data-ios-back="thread" aria-label={tr('uiBack')} onClick={phoneBack}>
+                <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7" /></svg>
+                <span class="sr-only">{tr('uiBack')}</span>
+              </button>
+            </Show>
+          </Show>
           <Show when={!phoneShell()}>
             {props.offline}
             {/* The chain source is a Settings → Node fact, never a banner over the chat or a call. */}
@@ -3193,12 +3218,14 @@ export function ControlCenter(props: Props) {
                 </Match>
                 <Match when={t().kind === 'new'}>
                   <NewTrack
+                    inviteFor={inviteFor()}
+                    onInviteForTaken={() => setInviteFor(null)}
                     fundGate={fundGate()}
                     nodeRooms={nodeRooms()}
                     moneyBlocked={moneyBlocked()}
                     ownId={ownId()}
                     remote={props.remote === true}
-                    ownInvites={props.remote !== true && device()?.state === 'registered'
+                    ownInvites={localSelf() && device()?.state === 'registered'
                       && overview()?.capabilities?.includes(OWNER_DEVICE_LOCAL_INVITES) === true}
                     invitesOnTheBoxOnly={props.remote === true && overview()?.capabilities?.includes(OWNER_DEVICE_LOCAL_INVITES) === true}
                     connectedNow={connectedNow}
@@ -3380,6 +3407,10 @@ export function ControlCenter(props: Props) {
         <Show when={phoneTab() === 'you'}>
           <section class="phone-page" data-phone-you inert={contextOpen()} aria-label={tr('uiYou')}>
             <h1>{tr('uiYou')}</h1>
+            <button type="button" class="phone-node-status in-you" data-pill={pill().tone} aria-haspopup="dialog" onClick={() => openPhoneSettings('node')}>
+              <span class={`dot ${pill().tone}`} classList={{ live: pill().live }} aria-hidden="true" />
+              <span class="what">{pill().text}</span>
+            </button>
             <button class="primary" data-phone-share onClick={() => openPhoneSettings('frontdoor')}>{tr('phoneShare')}</button>
             <button class="soft" data-phone-settings onClick={() => openPhoneSettings('body')}>{tr('uiProfileAndSettings')}</button>
             <button class="soft" data-phone-devices onClick={() => openPhoneSettings('devices')}>{tr('phoneAddDevice')}</button>
@@ -3944,7 +3975,17 @@ function Rail(props: {
 
   return (
     <nav class={props.phone ? 'phone-chat-list' : 'rail'} hidden={props.hidden} ref={props.listRef} tabindex={props.phone ? -1 : undefined} data-phone-list={props.phone ? '' : undefined} classList={{ 'rail-setup': !props.active }} aria-label={tr(props.phone ? 'phoneChats' : 'uiTracks')} inert={props.behind}>
-      <Show when={props.phone}><h1>{tr('phoneChats')}</h1></Show>
+      <Show when={props.phone}>
+        <div class="phone-list-head">
+          <h1>{tr('phoneChats')}</h1>
+          {/* The box's state lives here on a phone, not over every chat: a dot, and its words when they matter. */}
+          <button type="button" class="phone-node-status" data-phone-node-status data-pill={props.pill.tone} title={tr('uiOpenNodeSettings', props.pill.text)}
+            aria-haspopup="dialog" onClick={() => (props.onNode ?? props.onProfile)()} disabled={!props.active}>
+            <span class={`dot ${props.pill.tone}`} classList={{ live: props.pill.live }} aria-hidden="true" />
+            <span class="what">{props.pill.text}</span>
+          </button>
+        </div>
+      </Show>
       <Show when={!props.phone}>
       <div class="mark" role="img" aria-label={tr('uiBrandName')} data-brand-mark>
         <img src={brandMark} alt="" width="32" height="32" />
@@ -4157,6 +4198,8 @@ function TrackHead(props: {
   keyChanged?: boolean;
   /** The title names a step just opened: focus lands on it, so a screen reader says where they are. */
   step?: boolean;
+  /** Where a chat puts its rate, status and refresh: right after the name, which truncates first. */
+  metaRef?: (el: HTMLElement) => void;
 }) {
   return (
     <header class="track-head">
@@ -4164,6 +4207,7 @@ function TrackHead(props: {
         when={props.onContact}
         fallback={<h1 data-meet-title={props.step ? '' : undefined} tabindex={props.step ? -1 : undefined}>{props.title}</h1>}
       >
+        <span class="head-avatar" aria-hidden="true">{initials(props.title)}</span>
         <button
           type="button"
           class="track-title-btn"
@@ -4184,6 +4228,7 @@ function TrackHead(props: {
           </Show>
         </button>
       </Show>
+      <Show when={props.metaRef}><div class="thread-meta" data-thread-meta ref={(el) => props.metaRef?.(el)} /></Show>
       <div class="sub">{props.sub}</div>
       {props.extra}
       <button
@@ -4365,13 +4410,10 @@ function Conversation(props: {
   const scrolledByPerson = (e: Event) => { if (e.type !== 'pointerdown' || e.target === stream) release(); };
 
   const callGateId = createUniqueId();
+  // The rate, status and refresh the composer puts beside the name.
+  const [metaSlot, setMetaSlot] = createSignal<HTMLElement>();
   const sub = () =>
-    props.track.kind === 'peer' ? (
-      <span class="row" style={{ gap: 'var(--s-2)' }}>
-        {/* The node key lives on the contact sheet under Technical, not next to the name. */}
-        <span class={`dot ${props.peer?.connected ? 'ok' : ''}`} />
-      </span>
-    ) : (
+    props.track.kind === 'peer' ? undefined : (
       <span class="id">
         {props.members === null ? tr('chatReadingMembers') : tr('chatMembers', props.members.length, tr(props.nodeRooms ? 'chatLegacyRoom' : 'chatRoomsUnavailable'))}
       </span>
@@ -4382,6 +4424,7 @@ function Conversation(props: {
       <TrackHead
         title={props.name}
         sub={sub()}
+        metaRef={setMetaSlot}
         extra={
           <Show when={props.track.kind === 'peer' && props.peer ? props.track.id : null}>
             {(peer) => <CallButtons peer={peer()} name={peerPlainName(peer())} blocked={props.moneyBlocked} actions={props.actions} offline={props.peer?.connected === false} gateId={callGateId} />}
@@ -4568,6 +4611,8 @@ function Conversation(props: {
         noChannel={props.noChannel}
         hasPending={pendingCards().length > 0 || Boolean(props.spend?.pending) || Boolean(props.budget && props.budget.unsettled_msat > 0)}
         pendingKey={pendingKey()}
+        headSlot={metaSlot()}
+        peerConnected={props.track.kind === 'peer' ? props.peer?.connected : undefined}
       />
     </>
   );
@@ -6850,9 +6895,11 @@ type PayReview =
  * tall composer keeps scrolling while either is open and neither is clipped by it. Each sits
  * above its button inside the visual viewport and follows the button while the composer,
  * the chat or the viewport moves. While the button is scrolled out of the composer, the
- * overlay waits at the composer's edge. Placement only: it never sends, pays or approves.
+ * overlay waits at the composer's edge. With `clear`, it sits above that element as well (the
+ * emoji picker stays above the whole message bar, so the field and Send are never under it when
+ * the bar wraps onto two lines). Placement only: it never sends, pays or approves.
  */
-function followAnchor(pop: HTMLElement, anchor: HTMLElement, align: 'start' | 'end'): () => void {
+function followAnchor(pop: HTMLElement, anchor: HTMLElement, align: 'start' | 'end', clear?: HTMLElement): () => void {
   const gap = 8, edge = 8;
   const place = () => {
     if (!pop.isConnected || !anchor.isConnected) return;
@@ -6863,9 +6910,15 @@ function followAnchor(pop: HTMLElement, anchor: HTMLElement, align: 'start' | 'e
     const viewBottom = Math.min(layoutH, viewTop + (vv?.height ?? layoutH));
     const viewRight = Math.min(layoutW, viewLeft + (vv?.width ?? layoutW));
     const a = anchor.getBoundingClientRect();
+    const above = clear?.isConnected ? Math.min(a.top, clear.getBoundingClientRect().top) : a.top;
     const box = anchor.closest('.composer')?.getBoundingClientRect();
-    const top = Math.min(box ? Math.min(Math.max(a.top, box.top), box.bottom) : a.top, viewBottom);
-    pop.style.setProperty('--overlay-room', `${Math.max(0, top - gap - viewTop - edge)}px`);
+    const top = Math.min(box ? Math.min(Math.max(above, box.top), box.bottom) : above, viewBottom);
+    // Not over the chat's own bar (name, price, Call) while a good part of the screen is left
+    // under it; with very large text it is not, and the overlay may reach over the bar instead
+    // of shrinking to nothing.
+    const head = anchor.closest('.track')?.querySelector(':scope > .track-head')?.getBoundingClientRect();
+    const ceiling = head && top - gap - edge - head.bottom >= 0.4 * layoutH ? Math.max(viewTop, head.bottom) : viewTop;
+    pop.style.setProperty('--overlay-room', `${Math.max(0, top - gap - ceiling - edge)}px`);
     pop.style.bottom = `${layoutH - (top - gap)}px`;
     const w = pop.offsetWidth;
     const want = align === 'start' ? a.left : a.right - w;
@@ -7043,6 +7096,10 @@ function Composer(props: {
   hasPending?: boolean;
   /** What `hasPending` stands on: the composer's check folds away after "nothing pending" until this changes. */
   pendingKey?: string;
+  /** The thread header's slot: the rate chip, status, refresh and ⓘ go there, not under the input. */
+  headSlot?: HTMLElement;
+  /** The node's own word on this contact's link: true, false, or not known. */
+  peerConnected?: boolean;
   paidWaiting?: PaidWaiting | null;
   /** The wallet was read and has no channel: nobody could pay an invoice made now. */
   noChannel?: boolean;
@@ -7111,7 +7168,7 @@ function Composer(props: {
   let emojiPicker: HTMLDivElement | undefined;
   createEffect(() => {
     if (!emojiOpen()) return;
-    if (emojiPicker && emojiBtn) onCleanup(followAnchor(emojiPicker, emojiBtn, 'start'));
+    if (emojiPicker && emojiBtn) onCleanup(followAnchor(emojiPicker, emojiBtn, 'start', emojiBtn.closest<HTMLElement>('[data-composer-bar]') ?? undefined));
     // Escape closes the picker and returns focus to the emoji button; opening moves focus into
     // it without scrolling, since the picker is already placed where it can be seen.
     queueMicrotask(() => emojiPicker?.querySelector<HTMLElement>('[data-emoji-pick]')?.focus({ preventScroll: true }));
@@ -7445,7 +7502,9 @@ function Composer(props: {
         setDraft('');
         setPaidLine(null);
         setRaisedFrom(null);
-        setDoor(null);
+        // A quote already read for the chat just opened is its own: keep it, or its
+        // read would start again (and a Send pressed on it would wait for that).
+        if (untrack(door)?.peer !== target()) setDoor(null);
         dropRecording();
         setFile(null);
         if (fileInput) fileInput.value = '';
@@ -7590,6 +7649,8 @@ function Composer(props: {
   const refusedFor = (peer: string) => props.actions.doorRefusedFor(peer);
   /** The next tap here needs a new contact approval, not an already live grant. */
   const needsTouch = () =>
+    // On a Mac with its own box and no weekly budget, the weekly budget is the one approval (owner decision): never a contact's too.
+    props.actions.weeklyNeeded?.() !== true &&
     touchable() && !budget()?.paused && props.spend?.state !== 'pending' && liveGrantRemaining() === null &&
     // A higher door total after a refusal is never sent on the old approval: a fresh Touch ID.
     (refusedFor(target()) !== null || !(line().open || ((mode() === 'message' || mode() === 'file') && budget()?.autopay.state === 'open')) ||
@@ -7608,6 +7669,9 @@ function Composer(props: {
   // A known contact the node would not re-admit from the budget after a
   // reconnect (its grant does not budget them yet): the door card, once more.
   const [readmitFor, setReadmitFor] = createSignal<string | null>(null);
+  /** The box will not take this answer whatever is approved (a session exists, the door is over the message limit): who to ask for an invitation. */
+  const [askInviteFor, setAskInviteFor] = createSignal<string | null>(null);
+  const [askInviteCopied, setAskInviteCopied] = createSignal<'ok' | 'fail' | null>(null);
   const readmit = () => !room() && readmitFor() === target();
   // Genome quoted_readmission_v1: after a reconnect or restart the contact
   // asks for admission again and the node kept their signed quote. The
@@ -7839,6 +7903,8 @@ function Composer(props: {
    * status codes never show under the composer: a refusal the app has no
    * words for says the price can't be read, and its detail stays behind ⓘ.
    */
+  /** The ordinary request to be added: the other person pastes it whole. */
+  const askInviteText = () => addRequest(props.ownId, readOwnName(props.ownId) ?? ownNames()[0]);
   const reachNow = () => (room() ? undefined : props.actions.reach?.(target()));
   const sendUnavailableLine = (reason: string): string => {
     const known = quoteProblemMessage(reason, moneyWho(), reachNow());
@@ -7922,6 +7988,31 @@ function Composer(props: {
     return `${satsWhole(whole)} ${whole === 1 ? 'sat' : 'sats'}`;
   };
 
+  /** The first message's all-in ceiling from a fresh quote, in sight by the field; none while a price problem or the reply line says it. */
+  const firstMessageMax = (): { msat: number; text: string } | null => {
+    // Gated: the reason under the field already carries this one price.
+    if (room() || readmit() || gatedFirst() || priceProblem() || !doorWanted()) return null;
+    const q = doorQuote();
+    if (!q || !Number.isSafeInteger(q.total_msat) || q.total_msat <= 0 || doorLapsed(props.now)) return null;
+    return { msat: q.total_msat, text: shownTotal(q.total_msat, [q.admission_msat, q.message_msat, q.max_routing_fee_msat ?? 0]) };
+  };
+  /**
+   * The most this press can cost, in sight by the field, when the header's price does not tell it: a
+   * first contact always; otherwise only when the ceiling is above the price by more than the ordinary
+   * fee ceiling (which stays behind ⓘ). Not while the reply line or a price problem says it.
+   */
+  const pressMax = (): { msat: number; text: string; first: boolean } | null => {
+    const first = firstMessageMax();
+    if (first) return { ...first, first: true };
+    if (room() || readmit() || gatedFirst() || priceProblem() || mode() !== 'message') return null;
+    const cap = messageShown().msat;
+    const c = props.cost;
+    if (cap === null || !c || !props.quote) return null;
+    const fee = props.quote.max_routing_fee_msat ?? 0;
+    const price = Math.max(0, c.msat - fee);
+    if (cap - price <= fee) return null;
+    return { msat: cap, text: fmtAmount(cap, 'up'), first: false };
+  };
   const firstContactCostLine = (): string | null => {
     // Gated: no itemised line and no price problem; the reason carries the one price.
     if (gatedFirst()) return null;
@@ -8633,7 +8724,7 @@ function Composer(props: {
     // never an envelope or a failed send. The words stay; nothing is sent.
     if (!room() && (mode() === 'message' || mode() === 'file') && props.actions.weeklyNeeded?.()) {
       setWeeklyHere(true);
-      setNote(tr('weeklyFirstSend'));
+      // The card below is the one thing said: its heading, the amounts and one button.
       return;
     }
     if (budgetChoice && !needsFirstSpend()) return;
@@ -8735,6 +8826,7 @@ function Composer(props: {
       if (!r.ok && r.error.code === 'readmission_quoted' && r.error.admission) setReadmitQuote({ peer: submittedPeer, price: r.error.admission });
       if (r.ok) props.actions.doorOpened(submittedPeer);
       if (r.ok) props.actions.setDoorRefused(submittedPeer, null);
+      if (r.ok && askInviteFor() === submittedPeer) setAskInviteFor(null);
       if (r.ok && readmitFor() === submittedPeer) setReadmitFor(null);
       // Keyed by the peer submitted at the press, not the open track: a switch
       // while the send is out still records the refusal for that contact.
@@ -8745,6 +8837,11 @@ function Composer(props: {
         if (submittedMode === 'message') props.actions.setDoorRefused(submittedPeer, cap);
         if (untrack(door)?.peer === submittedPeer) setDoor(null);
         props.actions.doorOpened(submittedPeer);
+      } else if (!r.ok && r.error.code === 'reply_not_admitted') {
+        // No approval is offered: the box would refuse it.
+        setReadmitFor(null);
+        setAskInviteFor(submittedPeer);
+        setAskInviteCopied(null);
       } else if (!r.ok && r.error.code === 'grant_readmission') {
         if (target() === submittedPeer) setDoor(null);
         setReadmitFor(submittedPeer);
@@ -9037,6 +9134,13 @@ function Composer(props: {
           if (r.ok) props.actions.doorOpened(peer);
           if (r.ok) props.actions.setDoorRefused(peer, null);
           if (!r.ok && r.error.code === 'readmission_quoted' && r.error.admission) setReadmitQuote({ peer, price: r.error.admission });
+          else if (!r.ok && r.error.code === 'reply_not_admitted') {
+            // No approval is offered: the box would refuse it. The words stay; one plain line and a ready message to send them.
+            setReadmitFor(null);
+            setAskInviteFor(peer);
+            setAskInviteCopied(null);
+            if (unchanged() && !draft().trim()) { setDraft(text); setDrafted(true); }
+          }
           else if (!r.ok && r.error.code === 'grant_readmission') {
             // The box wants this contact's door paid first (a reply on a price_open box, or a
             // reconnect): its quote shows, the words come back, and the next press approves it.
@@ -9198,6 +9302,198 @@ function Composer(props: {
     if (mode() === 'message' && !draft().trim()) return tr('uiTypeAMessageFirst');
     return tr('firstSpendCompleteForm');
   };
+
+  // ---- the thread header's meta: rate chip, status, refresh, ⓘ ---------------
+  /** A refusal or problem with the price, never "loading": the header shows it behind ⓘ. */
+  const headProblem = (): string | null => {
+    const p = priceProblem();
+    return p && p !== tr('uiPriceLoading') ? p : null;
+  };
+  const headLoading = () => priceProblem() === tr('uiPriceLoading');
+  /**
+   * The recipient's node refused as offline, and no contacts list read since has them connected:
+   * the newest of the two is told, the same as the line behind ⓘ says (`offlineWords`).
+   */
+  const headOffline = () =>
+    !room() && [props.quoteError?.error, props.quote?.send_unavailable, door()?.error].some(recipientOffline) && reachNow()?.connected !== true;
+  // A room's members each have their own reachability, which the header does not know: it never
+  // claims online for a room, and shows its member count (in the chip) instead.
+  const status = (): HeadStatus => room()
+    ? (props.linkDown ? 'connecting' : 'unknown')
+    : headStatus({ linkDown: !!props.linkDown, connected: props.peerConnected, offline: headOffline(), loading: headLoading() });
+  /** The all-in ceiling Send caps at: the first line behind ⓘ, never the chip. Display only. */
+  const ceilingMsat = () => (headProblem() || headLoading() ? null : messageShown().msat);
+  /** The door's two parts for a first contact (or a readmission): what it takes to reach them, then per message. */
+  const doorParts = () => (headProblem() || headLoading() ? null : readmitPrice() ?? (doorWanted() ? doorQuote() : null));
+  /**
+   * The chip: the contact's own price per message, without the network fee.
+   * A first contact's message part; a room's member prices summed. Display
+   * only: what Send caps at and pays is the ceiling, unchanged.
+   */
+  const chipMsat = (): number | null => {
+    if (ceilingMsat() === null) return null;
+    const door = doorParts();
+    if (door) return door.message_msat;
+    if (room()) {
+      const r = props.roomQuote;
+      return r ? r.members.reduce((sum, m) => sum + m.msat, 0) : null;
+    }
+    // A resume's cap also holds the admission already paid and the fee allowance: that is the
+    // ceiling behind ⓘ. The chip stays their price per message, as for any other message.
+    const c = props.cost;
+    if (!c || !props.quote) return null;
+    return Math.max(0, c.msat - (props.quote.max_routing_fee_msat ?? 0));
+  };
+  const chipText = () => headChip(chipMsat(), messageShown().estimate, room() ? props.roomQuote?.members.length : undefined);
+  const chipTitle = () => headProblem() ?? (ceilingMsat() !== null ? tr('headCeiling', headChip(ceilingMsat(), false)) : tr('headPriceUnknown'));
+  // The ⓘ panel closes on Escape (one layer at a time) and on a tap outside it.
+  const [headOpen, setHeadOpen] = createSignal(false);
+  let headInfo: HTMLDetailsElement | undefined;
+  const closeHead = () => { if (headInfo) headInfo.open = false; setHeadOpen(false); };
+  createEffect(() => {
+    if (!headOpen()) return;
+    onCleanup(onEscape(() => { closeHead(); headInfo?.querySelector('summary')?.focus(); }));
+    const outside = (e: PointerEvent) => { if (headInfo && e.target instanceof Node && !headInfo.contains(e.target)) closeHead(); };
+    document.addEventListener('pointerdown', outside, true);
+    onCleanup(() => document.removeEventListener('pointerdown', outside, true));
+  });
+  /**
+   * The refresh spins while our box connects or the price is read, for at most
+   * HEAD_SPIN_TIMEOUT_MS: then it stops and is the retry mark, and a tap starts
+   * another round.
+   */
+  const wantsSpin = () => !!props.linkDown || headLoading();
+  const [spinStalled, setSpinStalled] = createSignal(false);
+  const [spinRound, setSpinRound] = createSignal(0);
+  createEffect(on([wantsSpin, spinRound], ([want]) => {
+    setSpinStalled(false);
+    if (!want) return;
+    const timer = setTimeout(() => setSpinStalled(true), HEAD_SPIN_TIMEOUT_MS);
+    onCleanup(() => clearTimeout(timer));
+  }));
+  const spinning = () => wantsSpin() && !spinStalled();
+  const refreshTap = () => {
+    if (spinStalled()) setSpinRound((n) => n + 1);
+    retryPrice();
+  };
+  /** A line under the price that asks something of the owner now: it stays in sight there. */
+  const priceNeedsAction = () =>
+    paidLine() !== null || readmitPrice() !== null || refusedHere() !== null || (priceProblem() !== null && cardExpired()) ||
+    (raisedFrom() !== null && (messageShown().msat ?? 0) > raisedFrom()!);
+  /**
+   * Why Send is off, in sight as one short line once there is something to send. Not said
+   * twice: a price problem is the header's (its status, its mark and ⓘ), a phone that cannot
+   * spend keeps its own words (`data-send-gate-line`), and a send already under way is its
+   * bubble. In the normal case (Send on) nothing is said under the input.
+   */
+  const reasonInSight = () => {
+    if (!draft().trim()) return false;
+    const r = disabledReason();
+    if (r === null || phoneGate() !== null || busy()) return false;
+    return !(priceProblem() !== null && r === priceProblem());
+  };
+  /** A room says nothing of a status it does not know: its chip already names the members. */
+  const roomQuiet = () => room() && status() === 'unknown';
+  const gateInSight = () => (mode() === 'message' && draft().trim() && disabled() && disabledReason()?.startsWith(phoneGate() ?? '\u0000') ? phoneGate() : null);
+  const headMeta = () => (
+    <>
+      <details class="composer-info head-info" data-composer-info ref={(el) => { headInfo = el; }} onToggle={(e) => setHeadOpen(e.currentTarget.open)}>
+        <summary
+          aria-label={tr('headStatusDetails', roomQuiet() ? chipText() : headStatusWord(status()), chipTitle())}
+          title={chipTitle()}
+          classList={{ problem: mode() === 'message' && headProblem() !== null }}
+        >
+          <span class="head-chip" classList={{ unknown: chipMsat() === null }} data-head-chip>{chipText()}</span>
+          <Show when={!roomQuiet()}>
+            <span class="head-status" data-head-status={status()}>
+              <Show when={status() !== 'unknown'}>
+                <span class={`dot ${status() === 'online' ? 'ok' : status() === 'connecting' ? 'warn' : ''}`} aria-hidden="true" />
+              </Show>
+              <span class="head-status-word">{headStatusShown(status())}</span>
+            </span>
+          </Show>
+          <span class="head-info-mark" aria-hidden="true">ⓘ</span>
+        </summary>
+        <div class="head-panel">
+          <Show when={mode() === 'message' && ceilingMsat() !== null}>
+            <p class="head-ceiling" data-head-ceiling>{tr('headCeiling', headChip(ceilingMsat(), false))}</p>
+          </Show>
+          <Show when={mode() === 'message' && doorParts()}>
+            {(d) => <p class="hint" data-head-door-price>{tr('headDoorPrice', fmtAmount(d().admission_msat, 'up'), fmtAmount(d().message_msat, 'up'))}</p>}
+          </Show>
+          <Show when={mode() === 'message' && headProblem()}>{(p) => <p class="head-problem" data-head-problem>{p()}</p>}</Show>
+          <Show when={mode() === 'message' && priceDetail()}>{(detail) => <p class="hint" data-price-detail>{detail()}</p>}</Show>
+          <Show when={mode() === 'message' && firstContactCostLine() && firstContactCostLine() !== headProblem() ? firstContactCostLine() : null}>
+            {(line) => <p class="hint" data-head-first-contact-cost>{line()}</p>}
+          </Show>
+          <Show when={breakdown()}>
+            {(b) => (
+              <>
+                <dl class="price-breakdown" data-price-breakdown>
+                  <dt>{tr('uiNamedPrice', possessive(moneyWho()))}</dt>
+                  {/* Exact amounts in this breakdown, so the parts visibly add up to the ceiling. */}
+                  <dd>{exactAmount(b().priceMsat)}</dd>
+                  <dt>{tr('uiRoutingFeeAtMost')}</dt>
+                  <dd>{exactAmount(b().routingMsat)}</dd>
+                  <dt class="total">{tr('uiYouPayAtMost')}</dt>
+                  <dd class="total">{exactAmount(b().ceilingMsat)}</dd>
+                </dl>
+                <p class="hint price-note">
+                  {tr('uiACeilingNotAChargeTheAmountActually')}
+                  <Show when={b().routingMsat >= b().priceMsat}> {tr('uiRoutingCanCostMoreThanTheMessageItself')}</Show>
+                </p>
+              </>
+            )}
+          </Show>
+          <Show when={mode() === 'message' || mode() === 'file'}>
+            <div class="composer-bar cost-only">
+              <div class="cost" data-cost>
+                <span class="label">{tr('uiCostToSend')}</span>
+                <Show when={shown().msat !== null} fallback={<span class="sats">…</span>}>
+                  <span class="sats" data-cost-msat={shown().msat!}>
+                    {estimatedSats(shown().msat!, !!shown().estimate, 'up', true)}
+                    <span class="unit">{satUnit(shown().msat!, 'up')}</span>
+                  </span>
+                </Show>
+                <span class="basis" title={shown().basis}>{shown().basis}</span>
+              </div>
+            </div>
+          </Show>
+          <Show when={mode() === 'pay'}>
+            <p data-budget-payment><strong>{tr('uiPaymentRules')}</strong> {tr('uiAppInvoicePaymentsAndKeysendReservePrincipalPlus')}</p>
+          </Show>
+          <Show when={mode() === 'file'}>
+            <p data-budget-file><strong>{tr('uiFileSpendRules')}</strong> {tr('uiFilesReservePrincipalPlusTheNetworkFeeCeiling')}</p>
+          </Show>
+          <Show when={mode() === 'message' && liveGrantRemaining() !== null}>
+            <p class="hint" data-send-budget>{tr(budget()?.autopay.state === 'open' ? 'sendBudgetRemaining' : 'caNodeGrantSeparateLimits', fmtAmount(liveGrantRemaining()!, 'down'))}</p>
+            <Show when={budget()?.autopay.state !== 'open' ? appBudgetRemaining() : null}>
+              {(left) => <p class="hint" data-send-app-budget>{left().contact === null
+                ? tr('caAppTotalRemaining', fmtAmount(left().total, 'down'))
+                : tr('caAppContactRemaining', fmtAmount(left().contact!, 'down'), fmtAmount(left().total, 'down'), tr(room() ? 'uiThisRoom' : 'caThisContact'))}</p>}
+            </Show>
+          </Show>
+        </div>
+      </details>
+      <button
+        type="button"
+        class="quiet icon-btn head-refresh"
+        classList={{ spinning: spinning() }}
+        data-head-refresh
+        data-price-retry={(headProblem() && !cardExpired()) || spinStalled() ? '' : undefined}
+        aria-busy={spinning() ? 'true' : 'false'}
+        aria-label={spinning() ? tr('headReadingPrice') : tr('headRefreshPrice')}
+        title={spinning() ? tr('headReadingPrice') : tr('headRefreshPrice')}
+        disabled={busy() || spinning()}
+        onClick={refreshTap}
+      >
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M20 11a8 8 0 1 0-2.34 5.66" />
+          <path d="M20 4v7h-7" />
+        </svg>
+      </button>
+    </>
+  );
 
   // The budget a pending owner request carries moved: that request no longer stands.
   createEffect(on(firstDefault, (now, before) => {
@@ -9531,21 +9827,20 @@ function Composer(props: {
       <Show when={disabledReason()}>
         {/* An empty box needs no telling before anyone has tried anything: only a screen reader hears why Send is off. */}
         {/* Nor said twice: a reason the price line above already shows is for a screen reader only. */}
-        <p id={sendReasonId} class="hint" classList={{ 'sr-only': mode() === 'message' && (!draft().trim() || disabledReason() === priceLine() || disabledReason() === firstContactCostLine()) }} data-send-disabled-reason>{disabledReason()}</p>
+        {/* The header shows the price and status, and the approval prompt below says what waits: in a message
+            the reason is for a screen reader. Only a phone that cannot spend or a box that cannot pay stays in sight. */}
+        <p id={sendReasonId} class="hint" classList={{ 'sr-only': mode() === 'message' && !reasonInSight() }} data-send-disabled-reason>{disabledReason()}</p>
       </Show>
-      <Show when={mode() === 'message' && liveGrantRemaining() !== null}>
-        <p class="hint" data-send-budget>{tr(budget()?.autopay.state === 'open' ? 'sendBudgetRemaining' : 'caNodeGrantSeparateLimits', fmtAmount(liveGrantRemaining()!, 'down'))}</p>
-        <Show when={budget()?.autopay.state !== 'open' ? appBudgetRemaining() : null}>
-          {(left) => <p class="hint" data-send-app-budget>{left().contact === null
-            ? tr('caAppTotalRemaining', fmtAmount(left().total, 'down'))
-            : tr('caAppContactRemaining', fmtAmount(left().contact!, 'down'), fmtAmount(left().total, 'down'), tr(room() ? 'uiThisRoom' : 'caThisContact'))}</p>}
-        </Show>
-      </Show>
+      <Show when={gateInSight()}>{(words) => <p class="hint" aria-hidden="true" data-send-gate-line>{words()}</p>}</Show>
       <div class="composer-meta">
       <Show when={mode() === 'message'}>
         <div class="send-price" classList={{ priced: !priceProblem() && (paidLine() !== null || messageShown().msat !== null) }}>
-          <span data-send-price aria-live="polite">{priceLine()}</span>
-          <Show when={firstContactCostLine() && firstContactCostLine() !== priceLine()}><span class="first-contact-cost" data-first-contact-cost>{firstContactCostLine()}</span></Show>
+          {/* The rate is the header's chip: this line stays for a screen reader, and in sight only when it asks something of the owner. */}
+          <span data-send-price aria-live="polite" classList={{ 'sr-only': !priceNeedsAction() }}>{priceLine()}</span>
+          <Show when={firstContactCostLine() && firstContactCostLine() !== priceLine()}><span class="first-contact-cost sr-only" data-first-contact-cost>{firstContactCostLine()}</span></Show>
+          {/* Money, one rule for every message: the header shows the price; a first contact, or a press that can cost more than
+              that price plus the ordinary fee ceiling, shows the most it can cost here, before the press, whatever approves it. */}
+          <Show when={pressMax()}>{(m) => <span class="first-message-max" data-press-max={m().msat} data-first-message-max={m().first ? m().msat : undefined}>{m().first ? tr('firstMessageAtMost', m().text) : tr('pressAtMost', m().text)}</span>}</Show>
           <Show when={refusedHere()}>
             {(r) => (
               <span class="door-try-again" data-door-try-again>
@@ -9555,58 +9850,15 @@ function Composer(props: {
               </span>
             )}
           </Show>
-          <Show when={priceProblem() && priceProblem() !== tr('uiPriceLoading')}>
-            {' '}<Show when={cardExpired()} fallback={<button type="button" class="link" data-price-retry disabled={busy()} onClick={retryPrice}>{tr('uiRetry')}</button>}>
-              {/* Reading the same link again gives the same expired card: the way on is a new card from them. */}
-              <button type="button" class="link" data-read-new-card disabled={busy()} onClick={() => props.actions.openDiscover()}>{tr('uiReadANewCard')}</button>
-            </Show>
+          {/* Reading the same link again gives the same expired card: the way on is a new card from them. The header's refresh reads any other price again. */}
+          <Show when={priceProblem() && cardExpired()}>
+            {' '}<button type="button" class="link" data-read-new-card disabled={busy()} onClick={() => props.actions.openDiscover()}>{tr('uiReadANewCard')}</button>
           </Show>
         </div>
       </Show>
-      <details class="composer-info" data-composer-info>
-        <summary aria-label={tr('uiCostAndRules')} title={tr('uiCostAndRules')}><span aria-hidden="true">ⓘ</span></summary>
-        <Show when={mode() === 'message' && priceDetail()}>{(detail) => <p class="hint" data-price-detail>{detail()}</p>}</Show>
-        <Show when={breakdown()}>
-          {(b) => (
-            <>
-              <dl class="price-breakdown" data-price-breakdown>
-                <dt>{tr('uiNamedPrice', possessive(moneyWho()))}</dt>
-                {/* Exact amounts in this breakdown, so the parts visibly add up to the ceiling. */}
-                <dd>{exactAmount(b().priceMsat)}</dd>
-                <dt>{tr('uiRoutingFeeAtMost')}</dt>
-                <dd>{exactAmount(b().routingMsat)}</dd>
-                <dt class="total">{tr('uiYouPayAtMost')}</dt>
-                <dd class="total">{exactAmount(b().ceilingMsat)}</dd>
-              </dl>
-              <p class="hint price-note">
-                {tr('uiACeilingNotAChargeTheAmountActually')}
-                <Show when={b().routingMsat >= b().priceMsat}> {tr('uiRoutingCanCostMoreThanTheMessageItself')}</Show>
-              </p>
-            </>
-          )}
-        </Show>
-        <Show when={mode() === 'message' || mode() === 'file'}>
-          <div class="composer-bar cost-only">
-            <div class="cost" data-cost>
-              <span class="label">{tr('uiCostToSend')}</span>
-              <Show when={shown().msat !== null} fallback={<span class="sats">…</span>}>
-                <span class="sats" data-cost-msat={shown().msat!}>
-                  {estimatedSats(shown().msat!, !!shown().estimate, 'up', true)}
-                  <span class="unit">{satUnit(shown().msat!, 'up')}</span>
-                </span>
-              </Show>
-              <span class="basis" title={shown().basis}>{shown().basis}</span>
-            </div>
-          </div>
-        </Show>
-        <Show when={mode() === 'pay'}>
-          <p data-budget-payment><strong>{tr('uiPaymentRules')}</strong> {tr('uiAppInvoicePaymentsAndKeysendReservePrincipalPlus')}</p>
-        </Show>
-        <Show when={mode() === 'file'}>
-          <p data-budget-file><strong>{tr('uiFileSpendRules')}</strong> {tr('uiFilesReservePrincipalPlusTheNetworkFeeCeiling')}</p>
-        </Show>
-      </details>
+      <Show when={!props.headSlot}>{headMeta()}</Show>
       </div>
+      <Show when={props.headSlot}>{(slot) => <Portal mount={slot()}>{headMeta()}</Portal>}</Show>
 
       <Show when={mode() === 'message' && readmitPrice()}>
         {(p) => (
@@ -9631,6 +9883,27 @@ function Composer(props: {
       </Show>
       <Show when={note() && note() !== MONEY_NOT_READY}>
         <p class="err-note" data-composer-note role="status">{note()}</p>
+      </Show>
+      {/* Written to by card: their box does not let them answer until they are listed, and no box can be
+          told so by the first message yet (a signed admit-reply line waits on the owner). Said before the
+          press, with the one way that works today. Not for someone this box invited. */}
+      <Show when={mode() === 'message' && !room() && doorWanted() && !readmit() && !invitePending(props.ownId, target()) && !notReachedSinceInvite(props.ownId, target()) && props.actions.openInviteFor ? target() : null}>
+        {(peer) => <p class="hint" data-card-answer-needs-invite>
+          {tr('cardAnswerNeedsInvite', moneyWho())}{' '}
+          <button type="button" class="link" data-card-make-invite onClick={() => props.actions.openInviteFor?.(peer())}>{tr('cardMakeInvite')}</button>
+        </p>}
+      </Show>
+      <Show when={!room() && askInviteFor() === target() ? target() : null}>
+        {(peer) => <div class="hint" data-reply-not-admitted role="status">
+          <p>{tr('replyNotOpened', peerPlainName(peer()))}</p>
+          <button type="button" class="quiet" data-reply-ask-invite onClick={() => {
+            setAskInviteCopied(null);
+            void copyPlainText(askInviteText()).then(() => setAskInviteCopied('ok'), () => setAskInviteCopied('fail'));
+          }}>{tr('replyAskInviteCopy')}</button>
+          <Show when={askInviteCopied()}>
+            {(c) => <span class="hint" data-reply-ask-invite-copied>{c() === 'ok' ? tr('caCopied') : askInviteText()}</span>}
+          </Show>
+        </div>}
       </Show>
       {/* A reply the box wants paid as a first contact, on the plain path: said as a first-time cost. */}
       <Show when={readmit() && !viaBudget() && props.actions.firstContactSelfOffered?.() === true && props.actions.firstContactSelfLikely?.() === true ? (readmitPrice() ?? doorQuote()) : null}>
@@ -9660,10 +9933,11 @@ function Composer(props: {
           />
         )}
       </Show>
-      {/* A draft of only 1-3 emoji shows large like a reaction, but it is a paid message: say so, with the Send price.
+      {/* A draft of only 1-3 emoji shows large like a reaction, but it is a paid message: say so. Its price is the header's,
+          as for every message (no second figure here).
           On a phone that cannot spend, the reason is the one money line: no price for a send that cannot go. */}
       <Show when={mode() === 'message' && bigEmojiCount(draft()) > 0 && (shown().msat ?? 0) > 0 && !phoneGate()}>
-        <p class="muted" data-emoji-price>{tr('emojiOnlyPrice', `${estimatedSats(shown().msat!, shown().estimate, 'up')} ${satUnit(shown().msat!, 'up')}`)}</p>
+        <p class="muted" data-emoji-price>{tr('emojiOnlyPrice')}</p>
       </Show>
       <Show when={ownerExpired()}>
         <button type="button" class="link" data-contact-requote onClick={() => {
@@ -9796,7 +10070,7 @@ const weeklyCard = (actions: Actions): { offer: WeeklyOffer; actions: WeeklyActi
   const offer = actions.weeklyOffer?.();
   const { weeklyAsk, weeklySelfApprove, weeklyOpen } = actions;
   return offer && weeklyAsk && weeklySelfApprove && weeklyOpen
-    ? { offer, actions: { weeklyAsk, weeklySelfApprove, weeklyOpen, approvalStatus: actions.approvalStatus } }
+    ? { offer, actions: { weeklyAsk, weeklySelfApprove, weeklyOpen, approvalStatus: actions.approvalStatus, weeklyPrompts: actions.weeklyPrompts } }
     : null;
 };
 
@@ -10570,6 +10844,9 @@ const MEET_JOBS: readonly { job: MeetJob; words: CopyKey }[] = [
 ];
 
 function NewTrack(props: {
+  /** Someone to invite, as their request text (from "Make an invitation" in a chat); taken once. */
+  inviteFor?: string | null;
+  onInviteForTaken?: () => void;
   /** Recovery words and beta cap for the starter-bitcoin ask, a deposit from the inviter. */
   fundGate?: FundingGate;
   nodeRooms: boolean;
@@ -10934,6 +11211,17 @@ function NewTrack(props: {
     // Half-typed text is not called wrong before they leave the field.
     return r.ok || r.why === 'invite' || !requestText().trim() || (r.why === 'none' && !pasteLeft()) ? null : tr(PASTE_PROBLEM[r.why]);
   };
+  // Sent here from a chat to invite that person: their request is filled in, and the owner goes on from there.
+  createEffect(() => {
+    const request = props.inviteFor;
+    if (!request) return;
+    untrack(() => {
+      props.onInviteForTaken?.();
+      if (props.invitesOnTheBoxOnly) return;
+      setMade(null); setOwnAsk(null); setStopped(null); setRequestText(request);
+      go('add');
+    });
+  });
   // The name this person gives themselves, on the request and the invitation they send.
   const [ownNameTyped, setOwnNameTyped] = createSignal<string | null>(null);
   const ownName = () => ownNameTyped() ?? readOwnName(props.ownId) ?? ownNames()[0] ?? '';
@@ -10985,7 +11273,7 @@ function NewTrack(props: {
     if (known) setInviteeName(known);
     else if (said && !selfNameClash(id, said)) setInviteeName(said);
     else if (before) setInviteeName('');
-  }, { defer: true }));
+  }));
   const invitation = createMemo(() => readInviteText(token()));
   const [inviterName, setInviterName] = createSignal('');
   /** The name a stated inviter gives themselves: only when the pasted text is about the very id the box states. */
@@ -11030,6 +11318,8 @@ function NewTrack(props: {
       // next press asks anew. Nothing is asked or signed again by itself.
       let done;
       try { done = await props.source.inviteOwnApprove(a.op_id, a.approval_message, a.asked); } finally { setOwnAsk(null); }
+      // The one press said the code matches, for the very id the box stated: kept with that person.
+      if (done.kind !== 'invite_cancel') markVerified(a.peer);
       if (done.kind === 'invite_create') {
         rememberInvite(props.ownId, done.invitee, inviteeName(), done.expires_at_ms, { made: Date.now(), present: props.connectedNow(done.invitee), known });
         setCancelled(false);
@@ -11056,21 +11346,17 @@ function NewTrack(props: {
     });
   };
   const who = (name: string) => name.trim() || tr('meetThem');
-  /** A person's code, large and in groups. */
-  const Code = (p: { id: string; own?: boolean }) => (
-    <strong class="person-code" data-person-code={p.own ? 'own' : 'theirs'} aria-label={`${tr(p.own ? 'meetOwnCode' : 'meetTheirCode')}: ${[...(personCode(p.id) ?? '')].join(' ')}`}>{personCode(p.id)}</strong>
-  );
   /** What to do with their code, what the same code shows, and what it does not. */
   const Compare = (p: { id: string; name: string }) => (
     <>
       <p data-meet-compare>{tr('meetCompareAsk', who(p.name))}</p>
-      <Code id={p.id} />
+      <PersonCode id={p.id} />
       <p class="hint" data-meet-proves>{tr('meetCompareProves')}{' '}{tr('meetCompareNotWho')}</p>
     </>
   );
   /** A name someone gives themselves, said as a claim; or that it looks like someone already known. */
   const Claim = (p: { id: string; name: string | null; invite?: boolean }) => (
-    <p class="hint" data-meet-claim>{p.name === null ? tr(p.invite ? 'meetNoClaimInvite' : 'meetNoClaim') : selfNameClash(p.id, p.name) ? tr('meetClaimClash', p.name) : tr('meetClaims', p.name)}</p>
+    <Show when={!petnameOf(p.id)} fallback={<p data-meet-known>{petnameOf(p.id)}</p>}><p class="hint" data-meet-claim>{p.name === null ? tr(p.invite ? 'meetNoClaimInvite' : 'meetNoClaim') : selfNameClash(p.id, p.name) ? tr('meetClaimClash', p.name) : tr('meetClaims', p.name)}</p></Show>
   );
   /** The codes differ: what was pasted is dropped, and nothing is approved. */
   /** Back to the fields of this job; what the box stated is dropped, nothing is approved. */
@@ -11097,6 +11383,15 @@ function NewTrack(props: {
   const daysLine = () => tr(hours() === 24 ? 'ca1Day' : hours() === 72 ? 'ca3Days' : 'ca7Days');
   const stating = (which: 'create' | 'redeem') => ownAsk()?.which === which && ownAsk()!.ask.kind !== 'invite_cancel';
   const [renaming, setRenaming] = createSignal(false);
+  // Whether the approval brings a Touch ID sheet, by the host's own rule; not known means it does.
+  const [prompts, setPrompts] = createSignal(true);
+  createEffect(on(ownAsk, (ask) => {
+    setPrompts(true);
+    if (!ask || !props.source.approvalPrompts) return;
+    let current = true;
+    onCleanup(() => { current = false; });
+    void props.source.approvalPrompts('invite').then((p) => { if (current) setPrompts(p); }, () => {});
+  }));
   const differs = (which: 'create' | 'redeem') => {
     setOwnAsk(null);
     if (which === 'create') { setRequestText(''); setInviteeName(''); } else setToken('');
@@ -11137,10 +11432,10 @@ function NewTrack(props: {
                 : tr('inviteOwnCancelLines', who(name()))}
           </p>
           <Show when={taken()}><p class="err-note" role="note" data-meet-name-taken>{tr('contactNameClash')}</p></Show>
-          <p class="hint">{tr('inviteOwnTouchNext')}</p>
+          <Show when={cancels() || prompts()}><p class="hint">{tr('inviteOwnTouchNext')}</p></Show>
           <div class="meet-choices">
             <button type="button" class="primary" data-invite-own-approve disabled={busy() || taken() || (!cancels() && !name().trim())} onClick={() => approveOwn(p.which)}>
-              {a().kind === 'invite_create' ? tr('inviteOwnCreate', who(name())) : a().kind === 'invite_accept' ? tr('inviteOwnAccept') : tr('inviteOwnCancel')}
+              {cancels() ? tr('inviteOwnCancel') : tr(prompts() ? 'meetApproveTouch' : 'meetApprove')}
             </button>
             <Show when={!cancels()}>
               <button type="button" class="quiet" data-meet-differs disabled={busy()} onClick={() => differs(p.which)}>{tr('meetCodeDiffers')}</button>
@@ -11251,9 +11546,9 @@ function NewTrack(props: {
               <Show when={requestCopied()}>
                 {(c) => <p class="hint" role="status" data-own-request-copied>{tr(c() === 'ok' ? 'meetRequestCopied' : 'meetRequestCopyFailed')}</p>}
               </Show>
-              <Show when={personCode(props.ownId)}>
+              <Show when={props.ownId}>
                 <p class="hint">{tr('meetOwnCode')}</p>
-                <Code id={props.ownId} own />
+                <PersonCode id={props.ownId} own />
                 <p class="hint">{tr('meetOwnCodeHint')}</p>
               </Show>
               <details data-own-id>
@@ -11665,7 +11960,7 @@ function NewTrack(props: {
                   </Show>
                   <Show when={m().sharedNet}><p data-meet-same-net>{tr('meetSameNetwork', who(m().name))}</p></Show>
                   <p class="hint">{tr('meetReadYours', who(m().name))}</p>
-                  <Code id={props.ownId} own />
+                  <PersonCode id={props.ownId} own />
                   <p data-meet-next-news>{tr('meetNextNews', who(m().name))}</p>
                   <details>
                     <summary>{tr('uiDetails')}</summary>

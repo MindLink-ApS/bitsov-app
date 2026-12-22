@@ -302,7 +302,7 @@ describe('received files and emoji in the thread', () => {
     expect(bubble(IN_ID)!.classList.contains('big-emoji')).toBe(false);
   });
 
-  it('a draft of only emoji says it sends a paid message, with its price; text does not', async () => {
+  it('a draft of only emoji says it sends a message, with no second figure; text does not', async () => {
     stubHost();
     await openShell();
     await vi.waitFor(() => expect($('[data-cost-msat]')?.getAttribute('data-cost-msat')).toBe('2000'));
@@ -310,8 +310,9 @@ describe('received files and emoji in the thread', () => {
     const draft = (v: string) => { ta.value = v; ta.dispatchEvent(new Event('input', { bubbles: true })); };
     draft('👍');
     await vi.waitFor(() => expect($('[data-emoji-price]')).not.toBeNull());
-    expect(text('[data-emoji-price]')).toBe('This sends a message, not a reaction: 2 sats.');
-    // The same figure as the cost line above Send.
+    expect(text('[data-emoji-price]')).toBe('Sent as a message.');
+    expect(text('[data-emoji-price]')).not.toMatch(/\d/);
+    // The price is the one figure shown for it.
     expect($('[data-cost-msat]')!.textContent!.replace(/\s+/g, '')).toBe('2sats');
     draft('🎉 🎉 🎉');
     await vi.waitFor(() => expect($('[data-emoji-price]')).not.toBeNull());

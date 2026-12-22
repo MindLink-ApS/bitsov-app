@@ -28,10 +28,13 @@ const type = (s: string, value: string) => {
 const ask = (asked: InviteOwnAsked, peer: string, address: string): InviteOwnAsk =>
   ({ op_id: 'op-inv', approval_message: `signed ${asked.kind}`, asked, kind: asked.kind, peer, address, expiry_unix: EXPIRY });
 
-function setup(caps: string[], registered = true) {
+function setup(caps: string[], registered = true, localOwner = true) {
   const source = sampleSource({ firstLiveMs: 1e9 });
   const overview = source.nodeOverview.bind(source);
   source.nodeOverview = async () => ({ ...await overview(), capabilities: caps });
+  // Node #820: whether this start of the box took this Mac as its owner device.
+  source.deviceKeys = async () => ({ device_approvals: localOwner ? 'enabled' : 'seed_password_not_typed', owner_device_count: 1, owner_device_root: true,
+    owner_key_cooldown_until: null, local_owner_device: localOwner, device_keys: [{ key_id: 'k1', fingerprint: 'AB', name: null, registered_at: 1 }] }) as never;
   source.deviceKeyStatus = async () => (registered ? { state: 'registered', fingerprint: 'AB' } : { state: 'none' }) as never;
   source.spendStatus = async () => ({ state: 'locked', basis: null, open_until_ms: null, pending: null, window_ms: 600_000 }) as never;
   source.spendRequest = vi.fn(async () => { throw new Error('no spending window is asked for an invite'); }) as never;
@@ -94,6 +97,7 @@ it('own box: create shows the signed node, address and end, then Touch ID on the
 it('own box: an edit after the box stated the invite drops it; nothing is signed', async () => {
   const source = setup(OWN);
   await openNew();
+  await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Next'));
   type('[data-invitee]', B);
   type('[data-invitee-name]', 'Bo');
   type('[data-addr]', ADDR);
@@ -133,6 +137,7 @@ it('own box: an act that failed after approval is not retried; the next press as
   const source = setup(OWN);
   source.inviteOwnApprove = vi.fn(async () => { throw { code: 'invite_not_done', message: 'No invite was made. Press again to ask your box anew.' }; }) as never;
   await openNew();
+  await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Next'));
   type('[data-invitee]', B);
   type('[data-invitee-name]', 'Bo');
   type('[data-addr]', ADDR);
@@ -178,4 +183,18 @@ it('own box: the stated invite stays up while the box status is read again and a
   $<HTMLButtonElement>('[data-invite-own-approve]')!.click();
   await vi.waitFor(() => expect(text('[data-invite-link] details code')).toBe('bitsov://invite/tok'));
   expect(source.inviteOwnApprove).toHaveBeenCalledTimes(1);
+});
+
+it('own box started without this Mac as its owner device: no signed invite is attempted; the box says why', async () => {
+  const source = setup(OWN, true, false);
+  source.inviteCreate = vi.fn(async () => { throw Object.assign(new Error('x'), { code: 'owner_only', message: 'Your box was started without this Mac as its owner device. Start your box again from this Mac to make or accept invites here.' }); }) as never;
+  await openNew();
+  await vi.waitFor(() => expect(text('[data-invite-create-submit]')).not.toBe(''));
+  type('[data-invitee]', B);
+  type('[data-addr]', ADDR);
+  $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
+  await new Promise((done) => setTimeout(done, 50));
+  expect(source.inviteOwnAsk).not.toHaveBeenCalled();
+  expect(source.inviteOwnApprove).not.toHaveBeenCalled();
+  expect($('[data-invite-own-confirm]')).toBeNull();
 });

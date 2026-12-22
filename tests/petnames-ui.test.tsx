@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createSignal } from 'solid-js';
 import { render } from 'solid-js/web';
+import { personCode } from '../src/control/personCode';
 import { ControlCenter } from '../src/control/Shell';
 import { ContactPanel } from '../src/control/ContactPanel';
 import {
@@ -69,8 +70,15 @@ it('shows fingerprint + QR and marks verified locally', async () => {
   expect($('[data-contact-fp]').textContent!.replace(/[^0-9a-f]/g, '')).toBe(robin);
   expect($('[data-contact-qr]')).not.toBeNull();
   expect($('[data-contact-qr-text]').textContent).toBe(robin);
-  $<HTMLButtonElement>('[data-contact-verify-start]').click();
+  // Added without the code: said quietly here, with the code to compare, and one press confirms.
+  expect($('[data-contact-not-confirmed]').textContent).toBe('Name not confirmed');
+  expect($('[data-contact-verify] [data-person-code]').textContent).toBe(personCode(robin));
+  expect($('[data-contact-verify]').textContent).toContain('Ask Robin to read all three groups aloud.');
+  expect(document.querySelectorAll('.rail [data-contact-not-confirmed], .track-head [data-contact-not-confirmed]')).toHaveLength(0);
+  expect($('.track-head').textContent).not.toContain('not confirmed');
+  expect($('.rail').textContent).not.toContain('not confirmed');
   $<HTMLButtonElement>('[data-contact-verify-confirm]').click();
+  await vi.waitFor(() => expect(document.querySelector('[data-contact-not-confirmed]')).toBeNull());
   await vi.waitFor(() => expect($('[data-contact-verified-badge]')).not.toBeNull());
   await vi.waitFor(() => expect($('[data-contact-pill="verified"]')).not.toBeNull());
 });
@@ -94,7 +102,7 @@ it('warns after an owner-confirmed key replacement, and the warning survives reo
   expect(verifyState(robin)).toBe('key-changed');
 });
 
-it('keeps an unsaved petname draft and verify confirmation across a same-key peer refresh', async () => {
+it('keeps an unsaved petname draft across a same-key peer refresh', async () => {
   const peerA: Peer = { node_id: robin, addr: null, label: 'Robin', connected: true, fingerprint: 'aaaaaaaa' };
   const [peer, setPeer] = createSignal(peerA);
   const [open, setOpen] = createSignal(true);
@@ -107,8 +115,6 @@ it('keeps an unsaved petname draft and verify confirmation across a same-key pee
   input.value = 'Unsaved local name';
   input.dispatchEvent(new Event('input', { bubbles: true }));
   expect(input.value).toBe('Unsaved local name');
-  $<HTMLButtonElement>('[data-contact-verify-start]').click();
-  expect($('[data-contact-verify-confirm]')).not.toBeNull();
 
   // Same node_id, new object — as peers_list refresh does.
   setPeer({ ...peerA, connected: false, label: 'Robin' });

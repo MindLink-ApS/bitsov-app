@@ -24,6 +24,7 @@ const host = (me: { own: string; other: string }) => {
     budget_status: () => ({ paused: false, waiting_for_owner: false, ceiling_msat: 500000, max_daily_msat: 100000000, spent_msat: 0, unsettled_msat: 0, preset: 'careful', presets: [{ id: 'careful', contact_msat: 50000, room_msat: 100000, ceiling_msat: 500000 }], rows: [{ target: A, room: false, limit_msat: 50000, spent_msat: 0 }], autopay: { state: 'open', open_until_ms: Date.now() + 86400000, ceiling_msat: 500000, basis: 'node_grant' }, window_ms: 600000, node_grant: null }),
     op_list: () => ({ operations: [], skipped: 0, has_more: false }), live_link: () => null,
     invite_address_mine: () => ADDR, device_key_status: () => ({ state: 'registered', fingerprint: 'AB' }),
+    owner_device_keys: () => ({ device_approvals: 'enabled', owner_device_count: 1, owner_device_root: true, owner_key_cooldown_until: null, local_owner_device: true, device_keys: [{ key_id: 'k1', fingerprint: 'AB', name: null, registered_at: 1 }] }),
     invite_own_ask: (a) => { const kind = a.kind === 'create' ? 'invite_create' : 'invite_accept'; return { op_id: 'o', approval_message: 'm', kind, asked: { kind, terms: {} }, peer: me.other, address: ADDR, expiry_unix: 1798200000 }; },
     invite_own_approve: (a) => (a.asked as { kind: string }).kind === 'invite_create'
       ? { kind: 'invite_create', invite_id: 'i', invite_link: `bitsov://invite/${'eyJ2Ijoy'.repeat(80)}`, invitee: me.other, expires_at_ms: 1798200000000 }

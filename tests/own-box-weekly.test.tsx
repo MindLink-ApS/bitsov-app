@@ -33,7 +33,7 @@ function setup(caps = CAPS) {
   source.spendStatus = async () => ({ state: 'locked', basis: null, open_until_ms: null, pending: null, window_ms: 600_000 }) as never;
   const overview = source.nodeOverview.bind(source);
   source.nodeOverview = async () => ({ ...await overview(), capabilities: caps });
-  source.deviceKeys = async () => ({ device_approvals: 'enabled', owner_device_count: 1, owner_device_root: true, owner_key_cooldown_until: null,
+  source.deviceKeys = async () => ({ device_approvals: 'enabled', owner_device_count: 1, owner_device_root: true, owner_key_cooldown_until: null, local_owner_device: true,
     device_keys: [{ key_id: 'k1', fingerprint: 'AB', name: null, registered_at: 1 }] }) as never;
   source.deviceKeyStatus = async () => ({ state: 'registered', fingerprint: 'AB' }) as never;
   source.approvalRequest = vi.fn(async () => weekly as never);
@@ -57,7 +57,7 @@ it('after setup the weekly budget is offered once, its card stating all it appro
   expect(source.weeklySelfApprove).toHaveBeenCalledTimes(1);
 });
 
-it('"Not now" puts it away; it stays under Budget; the first Send explains it in one line and sends nothing', async () => {
+it('"Not now" puts it away; it stays under Budget; the first Send shows the one weekly card (one heading, amounts, one button) and sends nothing', async () => {
   const source = setup();
   await vi.waitFor(() => expect($('[data-weekly-later]')).not.toBeNull());
   $<HTMLButtonElement>('[data-weekly-later]')!.click();
@@ -70,8 +70,19 @@ it('"Not now" puts it away; it stays under Budget; the first Send explains it in
   input.value = 'hello'; input.dispatchEvent(new Event('input', { bubbles: true }));
   await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
   $<HTMLButtonElement>('[data-send]')!.click();
-  await vi.waitFor(() => expect(text('[data-composer-note]')).toContain('weekly budget'));
-  expect($('[data-weekly-composer] [data-weekly-ask]')).not.toBeNull();
+  await vi.waitFor(() => expect($('[data-weekly-composer] [data-weekly-ask]')).not.toBeNull());
+  // One approval at a time: the weekly one. No contact approval and no second Touch ID button.
+  expect($('[data-touch-approval]')).toBeNull();
+  // (The Budget tab opened above keeps the same card; in the chat there is one.)
+  expect([...mount.querySelectorAll('[data-weekly-ask]')].filter((b) => !b.closest('[data-weekly-in-budget]')).length).toBe(1);
+  expect($<HTMLButtonElement>('[data-send]')!.textContent).not.toContain('Touch ID');
+  const card = $('[data-weekly-composer]')!;
+  expect(card.querySelectorAll('strong').length).toBe(1);
+  expect(text('[data-weekly-composer] [data-weekly-total]')).toContain('17');
+  // The rest waits under Details.
+  expect(card.querySelector('details [data-weekly-hint]')).not.toBeNull();
+  expect(card.querySelector('details [data-weekly-exact]')).not.toBeNull();
+  expect(text('[data-composer-note]')).toBe('');
   expect(input.value).toBe('hello');
   expect(source.send).not.toHaveBeenCalled();
   expect(source.relationApprove).not.toHaveBeenCalled();
@@ -97,4 +108,16 @@ it('a first call with no weekly budget shows its card in the call approval, not 
   await vi.waitFor(() => expect($('[data-call-weekly] [data-weekly-ask]')).not.toBeNull());
   expect(text('[data-call-weekly-line]')).toContain('Nothing was paid');
   expect(source.spendRequest).not.toHaveBeenCalled();
+});
+
+it('the weekly button promises Touch ID only when the host says a sheet will come', async () => {
+  for (const prompts of [true, false]) {
+    const source = setup();
+    source.approvalPrompts = vi.fn(async () => prompts);
+    await vi.waitFor(() => expect($('[data-weekly-home] [data-weekly-ask]')).not.toBeNull());
+    await vi.waitFor(() => expect($('[data-weekly-home] [data-weekly-ask]')!.getAttribute('data-weekly-prompts')).toBe(prompts ? 'yes' : 'no'));
+    const label = text('[data-weekly-home] [data-weekly-ask]');
+    if (prompts) expect(label).toContain('Touch ID'); else expect(label).toBe('Approve the weekly budget');
+    dispose?.(); mount?.remove();
+  }
 });
