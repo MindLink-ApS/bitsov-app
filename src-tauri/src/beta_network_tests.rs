@@ -929,3 +929,60 @@ async fn beta_earlier_network_report_never_approves_a_replacement_credential() {
 
 #[path = "beta_network_renewal_tests.rs"]
 pub(super) mod renewal_tests;
+
+/// A new box gets the beta `[spend]` keys only under the flag and only when the
+/// bundled box takes them. Tied to the pin itself: when scripts/fetch-node-sidecar.sh
+/// moves to v0.3.0-rc28 or later, a beta build writes them with no other change.
+#[test]
+fn spend_keys_follow_the_pinned_box_version() {
+    use crate::box_version::{box_takes_spend_keys, pinned_node_tag};
+    let tag = pinned_node_tag(include_str!("../../scripts/fetch-node-sidecar.sh")).expect("the script pins a tag");
+    assert_eq!(local_owner::PINNED_NODE_TAG, tag, "build.rs reads the same pin");
+    assert_eq!(local_owner::spend_keys_for_this_build(), crate::budget::beta_spend_limits() && box_takes_spend_keys(tag));
+    for (tag, takes) in [("v0.3.0-rc25", false), ("v0.3.0-rc27", false), ("v0.3.0-rc28", true), ("v0.3.0-rc31", true),
+        ("v0.3.0", true), ("v0.3.1", true), ("v0.4.0-rc1", true), ("v0.2.9", false), ("v0.3.0-beta28", false), ("", false), ("rc28", false)] {
+        assert_eq!(box_takes_spend_keys(tag), takes, "{tag}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let read = |p: &std::path::Path| -> toml::Value { toml::from_str(&std::fs::read_to_string(p).unwrap()).unwrap() };
+    for network in ["signet", "bitcoin"] {
+        let (with, without) = (dir.path().join(format!("{network}-with.toml")), dir.path().join(format!("{network}-without.toml")));
+        local_owner::write_bootstrap_config_full(&with, network, None, true).unwrap();
+        local_owner::write_bootstrap_config_full(&without, network, None, false).unwrap();
+        assert!(read(&without).get("spend").is_none(), "{network}");
+        let text = std::fs::read_to_string(&with).unwrap();
+        // Never the mainnet switch: real money needs the owner's own act at the box.
+        assert!(!text.contains("allow_on_mainnet"), "{network}");
+        if network == "bitcoin" {
+            // Raised keys on a mainnet box need that switch, so a mainnet box gets no
+            // [spend] at all and keeps the node's defaults.
+            assert!(read(&with).get("spend").is_none(), "a mainnet box never gets raised bounds from this app");
+            continue;
+        }
+        let spend = read(&with)["spend"].clone();
+        assert_eq!(spend["max_per_payment_sats"].as_integer(), Some(6_010));
+        assert_eq!(spend["max_daily_sats"].as_integer(), Some(12_500));
+        assert_eq!(spend["max_weekly_sats"].as_integer(), Some(25_000));
+        assert_eq!(spend["breaker_sats_per_10_minutes"].as_integer(), Some(12_100));
+        assert_eq!(spend.as_table().unwrap().len(), 4, "{network}");
+    }
+    // The box's reported bounds for exactly these keys are its hard maximums.
+    assert_eq!(grant::SpendBounds::HARD_MAX.per_payment_max_msat, 6_010_000);
+    assert_eq!(grant::SpendBounds::HARD_MAX.max_msat_per_10_minutes, 12_100_000);
+    // The section loads on the box by its own rules (konsensus-api SpendBounds::from_sats):
+    // each above zero and within its maximum, per payment ≤ day ≤ week, and a raised
+    // per-payment bound with a breaker at least as large. The box then reports these.
+    let s = local_owner::spend_section("signet").unwrap();
+    let k = |key: &str| s[key].as_u64().unwrap() * 1_000;
+    let reported = grant::SpendBounds {
+        per_payment_max_msat: k("max_per_payment_sats").min(k("max_daily_sats")),
+        daily_max_msat: k("max_daily_sats"),
+        weekly_max_msat: k("max_weekly_sats").min(k("max_daily_sats") * 7),
+        max_msat_per_10_minutes: k("breaker_sats_per_10_minutes"),
+    };
+    assert_eq!(reported, grant::SpendBounds::BETA);
+    assert!(reported.max_msat_per_10_minutes >= reported.per_payment_max_msat);
+    assert!(reported.daily_max_msat < reported.weekly_max_msat, "the day is its own number");
+    let body = serde_json::json!({ "spend_bounds": reported }).to_string();
+    assert_eq!(grant::parse_spend_bounds(&body), Some(reported));
+}

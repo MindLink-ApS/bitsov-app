@@ -44,7 +44,7 @@ export function softenError(raw: unknown, fallback?: string): SoftenedError {
   if (/(?:^|[^\p{L}])(?:betalt|betales|betale|betalte|afregnet|afregnes)(?![\p{L}])|(?:^|[^\p{L}])betaling(?:en)? ukendt(?![\p{L}])/iu.test(m)) {
     return { summary: m, detail: null, money: true };
   }
-  if (/\b(?:payment|spend)_[a-z_]+\b|\b(?:failed_paid|undelivered_pending|price_cap_exceeded|budget_exceeded|budget_exhausted|ceiling_exhausted|week_exhausted)\b|\b(?:paid|charged|settled)\b|\b(?:payment|spend)(?: status| outcome)? (?:is )?(?:unknown|refused|failed|uncertain)\b/i.test(m)) {
+  if (/\b(?:payment|spend)_[a-z_]+\b|\b(?:failed_paid|undelivered_pending|price_cap_exceeded|budget_exceeded|budget_exhausted|ceiling_exhausted|week_exhausted|box_day_used|box_week_used)\b|\b(?:paid|charged|settled)\b|\b(?:payment|spend)(?: status| outcome)? (?:is )?(?:unknown|refused|failed|uncertain)\b/i.test(m)) {
     // About money, the general line claims neither paid nor unpaid.
     if (untranslated) return { summary: tr('caHostUntranslatedMoney'), detail: m, money: true };
     return { summary: m.replace(/\b(payment_refused|spend_unknown|payment_unknown|payment_settled_undelivered)\b/g, code => code.replace(/_/g, ' ')), detail: null, money: true };
