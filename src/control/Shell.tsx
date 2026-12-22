@@ -57,6 +57,8 @@ import { ChainNotice } from './ChainNotice';
 import { DelayedSkeletonRows, DelayedSpinner } from './DelayedSpinner';
 import { StreamFrame, StreamNoteContext } from './StreamFrame';
 import { isChainUnavailable, MONEY_NOT_READY, readinessLine, readinessSource } from './readiness';
+import { boxCause, boxCauseLine, causeNeedsReopen } from './boxCause';
+import { QuitButton } from './QuitButton';
 import { capNumber, fundingGate, fundingSource, wordsSaved, WORDS_NOT_SAVED, type FundingGate } from './fundingGate';
 import { WordsFirst } from './FundingGateNote';
 import { batch, createEffect, createMemo, createResource, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack } from 'solid-js';
@@ -254,6 +256,8 @@ type Props = {
   /** The node is locked (for the connection card's wording). */
   nodeLocked?: boolean;
   ready: boolean;
+  /** The box this app started has ended by itself (the host saw its process go). */
+  boxStopped?: boolean;
   error: string | null;
   /** The pill's own ready/error, debounced in App so one missed status read does not flip it. */
   pillStatus?: PillStatus;
@@ -2875,7 +2879,7 @@ export function ControlCenter(props: Props) {
   const pill = () => {
     const held = props.pillStatus;
     return nodePill({
-      remote: props.remote, phone: props.phone, retryAfterSecs: props.retryAfterSecs,
+      remote: props.remote, phone: props.phone, stopped: props.boxStopped, retryAfterSecs: props.retryAfterSecs,
       ready: held ? held.ready : props.ready, error: held ? held.error : props.error,
       quiet: held?.quiet, statusChecked: !!held,
       overview: overview(), link: link(), nowMs: now(),
@@ -2977,7 +2981,10 @@ export function ControlCenter(props: Props) {
 
   // Desktop: the money notice floats over the message list (StreamFrame) when there is one, and
   // sits in the column otherwise (start view, welcome, loading).
-  const moneyNotice = () => <p class="hint money-notice" data-money-notice role="status">{!live() ? tr('waitingConnection') : tr('moneyNotReady')} {tr('moneyReadinessScope')}</p>;
+  // One line for the one cause, and a button only where a press ends it.
+  const cause = () => boxCause({ stopped: props.boxStopped, live: live(), remote: props.remote, ready: props.ready, retryAfterSecs: props.retryAfterSecs, overview: overview() });
+  const moneyNotice = () => <p class="hint money-notice" data-money-notice data-cause={cause()} role="status">{boxCauseLine(cause(), props.remote)}
+    <Show when={causeNeedsReopen(cause(), props.remote)}><QuitButton onQuit={() => source.appQuit()} /></Show></p>;
   const [streamFrames, setStreamFrames] = createSignal(0);
   const streamNote = { show: () => moneyBlocked() && !phoneShell(), note: moneyNotice, frame: (d: 1 | -1) => setStreamFrames((n) => n + d) };
 
@@ -3010,7 +3017,7 @@ export function ControlCenter(props: Props) {
           {props.offline}
           <CallRepairs source={source} refreshKey={callView().error} blocked={moneyBlocked()}
             onEnded={() => { void loadBudget(); void loadWallet(); }} />
-          <Show when={moneyBlocked()}><p class="hint money-notice" data-money-notice role="status">{!live() ? tr('waitingConnection') : tr('moneyNotReady')} {tr('moneyReadinessScope')}</p></Show>
+          <Show when={moneyBlocked()}>{moneyNotice()}</Show>
         </header>
       </Show>
       <Rail
@@ -3451,7 +3458,7 @@ export function ControlCenter(props: Props) {
               onScan={mobileQrScannerAvailable() ? scanPairingLink : cameraQrScannerAvailable() ? scanPairingLinkWithCamera : undefined}
               mobile={isMobilePlatform()}
               phone={isMobilePlatform()}
-            /> : undefined} stuck={pill().stuck ? (props.remote ? 'remote' : 'local') : null} overview={overview()} link={link()} peers={peers()} peersKnown={peersLoaded() && !errors.peers} now={now()} error={props.error ?? errors.overview ?? errors.peers} waiting={waiting.overview} onReconnect={async () => { await reconnect(); await loadOverview(); await loadPeers(); }} />
+            /> : undefined} stuck={pill().stuck ? (props.boxStopped ? 'stopped' : props.remote ? 'remote' : 'local') : null} onQuit={() => source.appQuit()} overview={overview()} link={link()} peers={peers()} peersKnown={peersLoaded() && !errors.peers} now={now()} error={props.error ?? errors.overview ?? errors.peers} waiting={waiting.overview} onReconnect={async () => { await reconnect(); await loadOverview(); await loadPeers(); }} />
           </Match>
           <Match when={tab() === 'devices'}>
             {/* The host offers Add a device only to a remote node (add_device::supported checks remote mode). */}
@@ -11372,7 +11379,7 @@ function DoorAddContact(props: { id: string }) {
 
 // ---- context panels ---------------------------------------------------------
 
-function NodePanel(props: { stuck?: 'remote' | 'local' | null; peersKnown?: boolean; connection?: JSX.Element; deviceApprovals?: JSX.Element; onForgetRemote?: () => Promise<void>; pairAnother?: JSX.Element; overview: NodeOverview | null; link: LinkState | null; peers: Peer[]; now: number; error?: string; waiting?: boolean; onReconnect: () => Promise<void> }) {
+function NodePanel(props: { stuck?: 'remote' | 'local' | 'stopped' | null; onQuit?: () => Promise<void>; peersKnown?: boolean; connection?: JSX.Element; deviceApprovals?: JSX.Element; onForgetRemote?: () => Promise<void>; pairAnother?: JSX.Element; overview: NodeOverview | null; link: LinkState | null; peers: Peer[]; now: number; error?: string; waiting?: boolean; onReconnect: () => Promise<void> }) {
   const fresh = () => freshness(props.overview?.read_at ?? null, props.now);
   const linkText = () =>
     props.link === 'open' ? tr('callLive') : props.link === 'connecting' ? tr('callConnecting') : props.link === 'closed' ? tr('caReconnecting') : tr('caWaiting');
@@ -11385,11 +11392,14 @@ function NodePanel(props: { stuck?: 'remote' | 'local' | null; peersKnown?: bool
           const [trying, setTrying] = createSignal(false);
           return (
             <div class="node-todo" data-node-todo={where()} role="status">
-              <p>{where() === 'remote' ? tr('uiBoxTodoRemote') : tr('uiBoxTodoLocal')}</p>
+              <p>{where() === 'stopped' ? tr('causeStopped') : where() === 'remote' ? tr('uiBoxTodoRemote') : tr('uiBoxTodoLocal')}</p>
+              {/* A box that has ended does not answer a new try: only starting it again does. */}
+              <Show when={where() !== 'stopped'} fallback={<QuitButton primary onQuit={() => props.onQuit?.() ?? Promise.resolve()} />}>
               <button type="button" class="primary" data-node-try-now disabled={trying()}
                 onClick={async () => { setTrying(true); try { await props.onReconnect(); } finally { setTrying(false); } }}>
                 {trying() ? <DelayedSpinner label={tr('waitTryAgain')} /> : tr('uiBoxTryNow')}
               </button>
+              </Show>
             </div>
           );
         }}
