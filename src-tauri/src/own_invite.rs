@@ -354,21 +354,6 @@ pub(crate) fn forget_box(state: &NodeState) {
     state.own_invite_stated.lock().unwrap().clear();
 }
 
-/// Tests: one signed and one stated act kept, as after an approval on the box before.
-#[cfg(test)]
-pub(crate) fn keep_one_for_test(state: &NodeState) {
-    let asked = Asked::InviteCancel { invite_id: "inv-1".into() };
-    let terms = Terms { peer: "b".repeat(64), address: "203.0.113.5:9735".into(), expiry_unix: 1_900_000_000, invite: "inv-1".into() };
-    remember(state, "op-inv", Signed { signed_op: "op-inv".into(), asked: asked.clone(), terms, known_before: true });
-    state.own_invite_stated.lock().unwrap().push(Stated { client: "c1".into(), asked, hours: None, op_id: "op-inv".into() });
-}
-
-/// Tests: how many signed and stated acts are kept.
-#[cfg(test)]
-pub(crate) fn kept_for_test(state: &NodeState) -> (usize, usize) {
-    (state.own_invite_signed.lock().unwrap().len(), state.own_invite_stated.lock().unwrap().len())
-}
-
 fn remember(state: &NodeState, op_id: &str, signed: Signed) {
     let mut kept = state.own_invite_signed.lock().unwrap();
     kept.retain(|(id, _)| id != op_id);
@@ -883,4 +868,20 @@ mod tests {
             assert_eq!(Lang::from_page(other), Lang::En);
         }
     }
+}
+
+// Kept after the module's own tests: the host-text scan reads a file only up to its first test item.
+/// Tests: one signed and one stated act kept, as after an approval on the box before.
+#[cfg(test)]
+pub(crate) fn keep_one_for_test(state: &NodeState) {
+    let asked = Asked::InviteCancel { invite_id: "inv-1".into() };
+    let terms = Terms { peer: "b".repeat(64), address: "203.0.113.5:9735".into(), expiry_unix: 1_900_000_000, invite: "inv-1".into() };
+    remember(state, "op-inv", Signed { signed_op: "op-inv".into(), asked: asked.clone(), terms, known_before: true });
+    state.own_invite_stated.lock().unwrap().push(Stated { client: "c1".into(), asked, hours: None, op_id: "op-inv".into() });
+}
+
+/// Tests: how many signed and stated acts are kept.
+#[cfg(test)]
+pub(crate) fn kept_for_test(state: &NodeState) -> (usize, usize) {
+    (state.own_invite_signed.lock().unwrap().len(), state.own_invite_stated.lock().unwrap().len())
 }
