@@ -11667,7 +11667,8 @@ function NewTrack(props: {
         const m = made();
         if (m?.invitee && (!m.id || m.id === done.invite_id)) forgetInvite(props.ownId, m.invitee);
         const again = remaking();
-        batch(() => { setMade(null); setRemaking(false); setCancelled(!again); });
+        // The line about an invitation used before its cancel is about another one: not said beside this.
+        batch(() => { setMade(null); setRemaking(false); setCancelled(!again); setUsedBy(null); });
         setOpenInvites((list) => list.filter((i) => i.invite_id !== done.invite_id));
         // A new question about the same person, as after a paste; its approval is a press of its own.
         askedFor = again ? null : pasteRead();
@@ -11736,7 +11737,7 @@ function NewTrack(props: {
   const openName = (i: OpenInvite) => petnameOf(i.invitee) ?? sentInviteName(props.ownId, i.invitee) ?? '';
   const showOpen = (i: OpenInvite) => {
     batch(() => {
-      setErrs('create', undefined); setCancelled(false); setInviteCopied(null); setOwnAsk(null);
+      setErrs('create', undefined); setCancelled(false); setUsedBy(null); setInviteCopied(null); setOwnAsk(null);
       setMade({ link: i.invite_link, until: i.expires_at_ms, id: i.invite_id, invitee: i.invitee, name: openName(i), sharedNet: addressKind(i.addr) === 'private', again: true });
       // Kept as who the next question is about, should they want a new one.
       if (invitee() !== i.invitee) setRequestText(i.invitee);

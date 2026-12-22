@@ -460,4 +460,12 @@ it('own box: a cancel whose answer was lost, where the box shows the invite was 
   expect($('[data-invite-cancelled]')).toBeNull();
   expect($('[data-invite-link]')).toBeNull();
   expect(vi.mocked(source.inviteOwnSettle).mock.calls[0]![0]).toBe('op-inv');
+  // Another invitation opened: the line about Sasha's is not said beside it.
+  const G = 'a7'.repeat(32);
+  source.invitesOpen = vi.fn(async () => [{ invite_id: 'inv-9', invite_link: 'bitsov://invite/other', invitee: G, addr: ADDR, expires_at_ms: Date.now() + 3_600_000 }]) as never;
+  $<HTMLButtonElement>('[data-meet-back]')!.click();
+  await vi.waitFor(() => expect($('[data-meet-open-show]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-meet-open-show]')!.click();
+  await vi.waitFor(() => expect(text('[data-invite-link] details code')).toBe('bitsov://invite/other'));
+  expect($('[data-invite-used]')).toBeNull();
 });

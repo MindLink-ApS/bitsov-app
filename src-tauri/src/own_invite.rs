@@ -396,8 +396,11 @@ pub(crate) async fn settle(state: &NodeState, op_id: &str, asked: &Asked, signed
             match made {
                 Some(i) => {
                     let id = listed_id(i).ok_or_else(|| unknown(asked))?.to_owned();
-                    let token = i["invite_token_b64"].as_str().filter(|t| !t.is_empty()).ok_or_else(|| unknown(asked))?;
-                    Ok(Done::InviteCreate { invite_id: id, invite_link: format!("bitsov://invite/{token}"), invitee: invitee_pubkey.clone(), expires_at_ms: expiry_unix * 1000 })
+                    // Shown only as the invite that was signed: that person, address and end. A link
+                    // that reads otherwise, or not at all, is not known (never "not done": one is listed).
+                    let invite_link = listed_link(i).filter(|l| link_is(l, invitee_pubkey, &signed.address, *expiry_unix) == Link::Bound)
+                        .ok_or_else(|| unknown(asked))?;
+                    Ok(Done::InviteCreate { invite_id: id, invite_link, invitee: invitee_pubkey.clone(), expires_at_ms: expiry_unix * 1000 })
                 }
                 None => Err(not_shown(state, op_id, asked, "Your box lists no such invite.").await),
             }
@@ -600,15 +603,9 @@ pub(crate) async fn open_invites(state: &NodeState) -> Result<Vec<OpenInvite>, A
     Ok(list.iter().filter_map(|i| {
         let expiry = i["expiry_unix"].as_u64().filter(|e| *e > now && i["state"] == "pending")?;
         let invitee = i["invitee_pubkey"].as_str().map(str::to_ascii_lowercase).filter(|id| node_id(id))?;
-        let token = i["invite_token_b64"].as_str()
-            .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))?;
-        let invite_link = format!("bitsov://invite/{token}");
         let addr = i["addr"].as_str().unwrap_or_default().to_owned();
         // The link to send again is the invite listed: that person, address and end, or it is not offered.
-        let (to, at, ends) = link_terms(&invite_link)?;
-        if !to.eq_ignore_ascii_case(&invitee) || at != addr || ends != expiry {
-            return None;
-        }
+        let invite_link = listed_link(i).filter(|l| link_is(l, &invitee, &addr, expiry) == Link::Bound)?;
         Some(OpenInvite { invite_id: listed_id(i)?.to_owned(), invite_link, invitee, addr, expires_at_ms: expiry.saturating_mul(1000) })
     }).collect())
 }
@@ -692,9 +689,38 @@ where
 fn link_terms(link: &str) -> Option<(String, String, u64)> {
     use base64::Engine;
     let token = link.strip_prefix("bitsov://invite/")?;
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+        return None;
+    }
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(token).ok()?;
     let invite: Value = serde_json::from_slice(&bytes).ok()?;
     Some((invite["invitee_pubkey"].as_str()?.to_owned(), invite["addr"].as_str()?.to_owned(), invite["expiry_unix"].as_u64()?))
+}
+
+/// An invite link checked against the invite it is said to be.
+#[derive(Debug, PartialEq, Eq)]
+enum Link {
+    /// It is that person's invite, to that address, to that end.
+    Bound,
+    /// It reads as another invite.
+    Other,
+    /// It cannot be read.
+    Unreadable,
+}
+
+/// The one check every invite link this app shows goes through: made (`carried_out`), found again
+/// after a lost answer (`settle`) and listed to send again (`open_invites`).
+fn link_is(link: &str, invitee: &str, addr: &str, expiry_unix: u64) -> Link {
+    match link_terms(link) {
+        None => Link::Unreadable,
+        Some((to, at, ends)) if to.eq_ignore_ascii_case(invitee) && at == addr && ends == expiry_unix => Link::Bound,
+        Some(_) => Link::Other,
+    }
+}
+
+/// The link for a token the box lists.
+fn listed_link(i: &Value) -> Option<String> {
+    i["invite_token_b64"].as_str().map(|t| format!("bitsov://invite/{t}"))
 }
 
 /// What the box reports it did, checked against what was signed.
@@ -707,14 +733,14 @@ fn carried_out(result: &Value, asked: Asked, signed: &Terms) -> Result<Done, Act
         Asked::InviteCreate { invitee_pubkey, expiry_unix, .. } => {
             let invite_link = text("invite_link")?;
             // The link shown is the invite that was signed: for that person, to this address, to that end.
-            match link_terms(&invite_link) {
-                None => return Err(ActionError::new("invite_unreadable", "Your box returned an unreadable invite.")),
-                Some((invitee, addr, expiry)) => {
-                    if !invitee.eq_ignore_ascii_case(&invitee_pubkey) || !invitee.eq_ignore_ascii_case(&signed.peer)
-                        || addr != signed.address || expiry != expiry_unix || expiry != signed.expiry_unix {
-                        return Err(ActionError::node("Your box made a different invite than the one shown."));
-                    }
-                }
+            let other = || ActionError::node("Your box made a different invite than the one shown.");
+            if !invitee_pubkey.eq_ignore_ascii_case(&signed.peer) || expiry_unix != signed.expiry_unix {
+                return Err(other());
+            }
+            match link_is(&invite_link, &invitee_pubkey, &signed.address, expiry_unix) {
+                Link::Bound => {}
+                Link::Unreadable => return Err(ActionError::new("invite_unreadable", "Your box returned an unreadable invite.")),
+                Link::Other => return Err(other()),
             }
             Done::InviteCreate { invite_id: text("invite_id")?, invite_link, invitee: invitee_pubkey, expires_at_ms: expiry_unix * 1000 }
         }
@@ -762,6 +788,28 @@ mod tests {
         for unreadable in ["bitsov://invite/tok".to_owned(), "https://example.com/x".to_owned(), link(&peer, &signed.address, signed.expiry_unix).replace("bitsov://", "other://")] {
             assert_eq!(carried_out(&result(unreadable), asked.clone(), &signed).unwrap_err().code, "invite_unreadable");
         }
+    }
+
+    /// Made, found again or listed: one check says whether a link is that invite.
+    #[test]
+    fn every_invite_link_goes_through_one_check() {
+        use base64::Engine;
+        let peer = "c".repeat(64);
+        let link = |invitee: &str, addr: &str, expiry: u64| {
+            let invite = serde_json::json!({"version": 1, "invitee_pubkey": invitee, "addr": addr, "expiry_unix": expiry});
+            format!("bitsov://invite/{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(invite.to_string()))
+        };
+        let good = link(&peer, "203.0.113.5:9736", 1_900_000_000);
+        assert_eq!(link_is(&good, &peer.to_ascii_uppercase(), "203.0.113.5:9736", 1_900_000_000), Link::Bound);
+        assert_eq!(link_is(&good, &"d".repeat(64), "203.0.113.5:9736", 1_900_000_000), Link::Other);
+        assert_eq!(link_is(&good, &peer, "198.51.100.7:9735", 1_900_000_000), Link::Other);
+        assert_eq!(link_is(&good, &peer, "203.0.113.5:9736", 1_900_000_001), Link::Other);
+        for bad in ["bitsov://invite/", "bitsov://invite/tok7", "bitsov://invite/a+b/c=", "other://invite/x"] {
+            assert_eq!(link_is(bad, &peer, "203.0.113.5:9736", 1_900_000_000), Link::Unreadable, "{bad}");
+        }
+        let row = |token: &str| serde_json::json!({"invite_token_b64": token});
+        assert_eq!(listed_link(&row(good.trim_start_matches("bitsov://invite/"))).as_deref(), Some(good.as_str()));
+        assert_eq!(listed_link(&serde_json::json!({})), None);
     }
 
     /// The host's code is the page's code: both read the same vectors.

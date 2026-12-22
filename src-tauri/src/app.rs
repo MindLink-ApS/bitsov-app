@@ -32833,6 +32833,11 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     /// fails before the act and loses that answer too; `list_fails`: its list cannot be read;
     /// `used`: it used up the approval (it may still be doing the act).
     fn inv_lost_node(made: bool, list_fails: bool, used: bool) -> (Fake, tempfile::TempDir) {
+        inv_lost_node_linking(made, list_fails, used, None)
+    }
+
+    /// `inv_lost_node`, its listed invite's token reading as an invite to `link_addr` when given.
+    fn inv_lost_node_linking(made: bool, list_fails: bool, used: bool, link_addr: Option<&'static str>) -> (Fake, tempfile::TempDir) {
         let current = Arc::new(Mutex::new(serde_json::Value::Null));
         let listed = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
         let (view, list) = (current.clone(), listed.clone());
@@ -32858,8 +32863,10 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
                     if used { view.lock().unwrap()["status"] = "consumed".into(); }
                     let v = view.lock().unwrap().clone();
                     if made {
-                        list.lock().unwrap().push(serde_json::json!({"id": "inv-7", "invitee_pubkey": v["invite"]["peer"], "expiry_unix": v["invite"]["expiry_unix"],
-                            "addr": v["invite"]["address"], "state": "pending", "created_at": 1, "invite_token_b64": "tok7"}));
+                        let (peer, addr, expiry) = (v["invite"]["peer"].as_str().unwrap(), v["invite"]["address"].as_str().unwrap(), v["invite"]["expiry_unix"].as_u64().unwrap());
+                        let token = inv_link(peer, link_addr.unwrap_or(addr), expiry).trim_start_matches("bitsov://invite/").to_owned();
+                        list.lock().unwrap().push(serde_json::json!({"id": "inv-7", "invitee_pubkey": peer, "expiry_unix": expiry,
+                            "addr": addr, "state": "pending", "created_at": 1, "invite_token_b64": token}));
                     }
                     // The answer never arrives whole.
                     (502, String::new())
@@ -32887,12 +32894,27 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
                 std::future::ready(Ok("3045".to_string()))
             }).await;
             match want {
-                "made" => assert_eq!(result.unwrap(), own_invite::Done::InviteCreate { invite_id: "inv-7".into(), invite_link: "bitsov://invite/tok7".into(), invitee: C.into(), expires_at_ms: expiry_unix * 1000 }),
+                "made" => assert_eq!(result.unwrap(), own_invite::Done::InviteCreate { invite_id: "inv-7".into(), invite_link: inv_link(C, INV_ADDR, expiry_unix), invitee: C.into(), expires_at_ms: expiry_unix * 1000 }),
                 code => assert_eq!(result.unwrap_err().code, code, "made={made} list_fails={list_fails} used={used}"),
             }
             // Settled by reading only: one approval was posted, never a second.
             assert_eq!(inv_signed(&node), 1);
         }
+    }
+
+    /// A lost create found in the list by person and end is shown only when its link is that
+    /// invite: that person, address and end, by the same check a made or listed link goes
+    /// through. A link that reads as another invite, or not at all, is not known; never "not
+    /// made" either, since one is listed.
+    #[tokio::test]
+    async fn a_lost_create_found_in_the_list_shows_its_link_only_when_it_is_that_invite() {
+        let (node, _dir) = inv_lost_node_linking(true, false, false, Some("198.51.100.9:9736"));
+        let asked = own_invite::create_terms(C, INV_ADDR, 72).unwrap();
+        let shown = own_invite::ask_with(&node.state, "c1", asked.clone()).await.unwrap();
+        let e = own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, &shown.approval_message, shown.asked.clone(), own_invite::Lang::En, |_, _| {
+            std::future::ready(Ok("3045".to_string()))
+        }).await.unwrap_err();
+        assert_eq!(e.code, "invite_unknown");
     }
 
     /// The page asks to settle a lost answer: only an act this app signed under that operation,
