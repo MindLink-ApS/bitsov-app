@@ -138,7 +138,7 @@ import {
 import { petnameOf, petnameTakenByOther, reconcileKeyChange, setPetname, shortFingerprint, verifyState } from './petnames';
 import { addressNote, addressRefusal, startAddress, usableAddress } from './inviteAddress';
 import { recipientOffline, refusalLine, type Reach } from './offlineWords';
-import { invitePending, markReached, nameInvitedContact, notReachedSinceInvite, rememberAccepted, rememberInvite, takeJoined, type JoinSign } from './inviteJoin';
+import { decideKnownFrom, decideKnownLater, invitePending, knownUndecided, markReached, nameInvitedContact, notReachedSinceInvite, rememberAccepted, rememberInvite, takeJoined, type JoinSign } from './inviteJoin';
 import { selfNameClash, setOwnNames, setSelfNames, shownSelfName } from './selfName';
 import { isPersonMuted } from './mutedPeople';
 import {
@@ -1149,6 +1149,7 @@ export function ControlCenter(props: Props) {
     if (asked < listAsked) return;
     listAsked = asked;
     setPeers(value);
+    decideKnownFrom(ownId(), value, asked);
     setRefusedSince((all) => (Object.keys(all).length === 0 ? all : Object.fromEntries(Object.entries(all).filter(([, at]) => at > asked))));
     setPeersLoaded(true);
     if (!track() && !phoneLayout()) openAtStart(value);
@@ -3278,6 +3279,7 @@ export function ControlCenter(props: Props) {
                     connectedNow={connectedNow}
                     peersKnown={peersKnown()}
                     contacts={() => (peersLoaded() ? peerById() : null)}
+                    askNow={askNow}
                     onAccepted={() => void loadPeers()}
                     source={source}
                     spend={spend()}
@@ -10957,6 +10959,8 @@ function NewTrack(props: {
   peersKnown: boolean;
   /** Everyone the box has now, by key. Null until its list is read. */
   contacts: () => ReadonlyMap<string, Peer> | null;
+  /** The moment now, in the order the box was asked things (`askNow`). */
+  askNow: () => number;
   /** An invite was accepted: read the contacts again. */
   onAccepted: () => void;
   source: Source;
@@ -11443,7 +11447,7 @@ function NewTrack(props: {
   const acceptState = (r: NonNullable<ReturnType<typeof redeemed>>): { line: string; next?: string } => {
     if (inviterConnected()) return { line: tr('inviteConnectedWith', r.name) };
     if (!usableAddress(r.addr)) return { line: tr('inviteAcceptedBadAddress', r.name), next: tr('inviteAskForNewOne') };
-    if (!props.peersKnown) return { line: tr('inviteSaved', r.name) };
+    if (!props.peersKnown || knownUndecided(props.ownId, r.inviter)) return { line: tr('inviteSaved', r.name) };
     // A connection, a message or an admission shows the box reached them, also one that came and
     // went between two reads of the contacts. Only a connection now is "connected".
     if (!notReachedSinceInvite(props.ownId, r.inviter)) return { line: tr('inviteSavedAway', r.name) };
@@ -11800,11 +11804,13 @@ function NewTrack(props: {
               }
               void run('create', async () => {
                 const [id, name, address] = [invitee().trim().toLowerCase(), inviteeName(), addr().trim()];
-                const known = props.contacts()?.has(id) ?? true;
+                const known = props.contacts()?.has(id);
                 const v = await props.source.inviteCreate(invitee(), address, hours());
                 // Kept on this device so the owner is told when this person first reaches the box.
                 const key = v.invitee || id;
                 rememberInvite(props.ownId, key, name, v.expires_at_ms, { made: Date.now(), present: props.connectedNow(key), known });
+                // The contacts are not read yet: not known is not a yes. The next list tells.
+                if (known === undefined) decideKnownLater(props.ownId, key, 'sent', props.askNow());
                 setMade({ link: v.invite_link, until: v.expires_at_ms });
               });
             }}
@@ -11868,8 +11874,9 @@ function NewTrack(props: {
                 const before = props.contacts();
                 const form = askRevision;
                 const v = await props.source.inviteRedeem(token());
-                const known = before?.has(v.inviter_pubkey.toLowerCase()) ?? true;
-                rememberAccepted(props.ownId, v.inviter_pubkey, { known });
+                const known = before?.has(v.inviter_pubkey.toLowerCase());
+                if (known === undefined) decideKnownLater(props.ownId, v.inviter_pubkey, 'accepted', props.askNow());
+                else rememberAccepted(props.ownId, v.inviter_pubkey, { known });
                 // An invite carries no name: the owner's own name for them, else a short form of the key.
                 setRedeemed({ inviter: v.inviter_pubkey, addr: v.addr, name: nameInvitedContact(v.inviter_pubkey), at: Date.now() });
                 props.onAccepted();

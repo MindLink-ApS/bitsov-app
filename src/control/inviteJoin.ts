@@ -169,8 +169,52 @@ export function rememberAccepted(box: string, key: string, at: { known: boolean 
   writeAccepted(b, [...(readAccepted()[b] ?? []).filter((x) => x !== k), k]);
 }
 
+/*
+ * An act made before the box's contacts were read: whether it already had this person is not
+ * known, and that is neither yes nor no. It is decided by the first list asked for after the act
+ * (`asked` orders the two). Until then nothing is claimed. In memory: a restart leaves it open.
+ */
+const undecided = new Map<string, { box: string; key: string; how: 'sent' | 'accepted'; asked: number }>();
+const slot = (box: string, key: string) => `${norm(box)}|${norm(key)}`;
+
+export function decideKnownLater(box: string, key: string, how: 'sent' | 'accepted', asked: number) {
+  if (!norm(box) || !isKey(norm(key))) return;
+  undecided.set(slot(box, key), { box: norm(box), key: norm(key), how, asked });
+  setRevision((n) => n + 1);
+}
+
+/** Not yet known whether the box had them before. Tracked in a reactive scope. */
+export function knownUndecided(box: string, key: string): boolean {
+  revision();
+  return undecided.has(slot(box, key));
+}
+
+/** The contacts list of `box`, asked for at `asked`: settles the acts made before it was asked for. */
+export function decideKnownFrom(box: string, list: readonly { node_id: string; connected?: boolean; session?: boolean }[], asked: number) {
+  let changed = false;
+  for (const [id, act] of undecided) {
+    if (act.box !== norm(box) || asked < act.asked) continue;
+    undecided.delete(id);
+    changed = true;
+    const listed = list.find((p) => norm(p.node_id) === act.key);
+    // Both acts put the person on the list themselves (an older box lists someone invited after its
+    // next start), so being listed says nothing: only a connection or a session shows contact.
+    const known = listed?.connected === true || listed?.session === true;
+    if (act.how === 'accepted') rememberAccepted(act.box, act.key, { known });
+    else {
+      const s = read();
+      if (s[act.box]?.some((r) => r.key === act.key && r.known === undefined)) {
+        s[act.box] = s[act.box].map((r) => (r.key === act.key && r.known === undefined ? { ...r, known } : r));
+        write(s);
+      }
+    }
+  }
+  if (changed) setRevision((n) => n + 1);
+}
+
 /** The box was seen connected to them, or they wrote or were admitted: on either side of an invite. */
 export function markReached(box: string, key: string) {
+  if (undecided.delete(slot(box, key))) setRevision((n) => n + 1);
   const b = norm(box);
   const k = norm(key);
   const keys = readAccepted()[b];
@@ -192,6 +236,7 @@ export function notReachedSinceInvite(box: string, key: string): boolean {
 }
 
 export function resetSentInvitesForTests() {
+  undecided.clear();
   try {
     localStorage.removeItem(STORE_KEY);
     localStorage.removeItem(ACCEPTED_KEY);
