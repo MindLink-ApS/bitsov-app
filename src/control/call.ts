@@ -451,6 +451,8 @@ export type CallDeps = {
   nameOf?: (peer: string) => string;
   /** Display a replacement-budget request after a total-budget refusal. */
   onBudgetNeeded?: (amountMsat: number | null) => void;
+  /** The box's money is there and its channel is only waiting for its connection. */
+  moneyConnecting?: () => boolean;
   /** M6: media goes through the node link (`nodeRoutedConnection.ts`), not a direct connection. Copy only. */
   routed?: boolean;
   /** Node-routed video is on (flag `VITE_CALL_VIDEO`): a routed call may carry the camera. */
@@ -583,6 +585,8 @@ export function windowEndsBeforeCall(grant: NodeGrantSummary | null | undefined,
 export function createCallEngine(deps: CallDeps) {
   let view: CallView = IDLE;
   let incomingAt = 0;
+  /** When our own offer began to ring there. */
+  let ringingAt = 0;
   const seenOffers = new Set<string>();
   // Each waiting card owns its own signalling tally and timeout, never the live media.
   const waiting = new Map<string, {
@@ -591,6 +595,7 @@ export function createCallEngine(deps: CallDeps) {
     decline: (shown: CallQuote) => Promise<void>;
     ignore: () => void;
     miss: () => void;
+    endStaleRings: () => void;
     note: (message: string) => void;
     dismiss: () => void;
     endLocal: () => void;
@@ -1615,6 +1620,8 @@ export function createCallEngine(deps: CallDeps) {
    */
   const accept = (shown: CallQuote | null) => guarded(async () => {
     if (view.phase !== 'incoming' || !offerSdp) return;
+    // Rung out while the computer slept: there is nobody to answer. Nothing is asked for, sent or paid.
+    if (deps.now() - incomingAt >= RING_MS) { end('timeout'); return; }
     const callId = view.callId;
     // Decided once, before anything is read: a free answer never becomes a paid one.
     const free = !!deps.sendFree && deps.freeReply?.(view.peer!) === true;
@@ -1934,7 +1941,9 @@ export function createCallEngine(deps: CallDeps) {
         if (r.error.code === 'grant_exhausted') deps.onBudgetNeeded?.(needed);
         // A refusal the app words itself stays the line; the node's own text goes under Details.
         const plain = session ? refusalWords(r.error) : null;
-        if (plain) endSaying(plain, r.error.message, callRefusal(r.error));
+        // Its own channel is away: that is why nothing could be held, not that there is too little in it.
+        if (r.error.code === 'call_liquidity_insufficient' && deps.moneyConnecting?.()) endSaying(() => tr('callMoneyConnecting'), r.error.message);
+        else if (plain) endSaying(plain, r.error.message, callRefusal(r.error));
         // No minutes session, but the code is proven unpaid: the app's words, the host's text under Details.
         else if (r.error.code === 'call_liquidity_insufficient') endSaying(() => tr('caCallLiquidityRefused'), r.error.message);
         // Refused under the grant before anything was reserved or paid: the same words with or without minutes.
@@ -1957,6 +1966,7 @@ export function createCallEngine(deps: CallDeps) {
       if (view.phase === 'calling' && !negotiated && !answerInFlight) {
         set({ phase: 'ringing', hangupMaxMsat: signalCost(q) });
         // An answer can arrive before our offer's receipt; never regress it.
+        ringingAt = deps.now();
         ringTimer = setTimeout(() => { if (view.callId === callId && view.phase === 'ringing') end('timeout'); }, RING_MS);
         if (session) watchRinging(peer, callId);
       }
@@ -2000,6 +2010,17 @@ export function createCallEngine(deps: CallDeps) {
       if (view.phase !== 'incoming' || view.silenced) return;
       teardown();
       set(IDLE);
+    },
+
+    /**
+     * A ring lasts a minute by the clock. Its timer does not run while the computer sleeps, so after a
+     * wake a call nobody is making any more would ring on: whatever is over by the clock ends now, as
+     * its timer would have ended it. An incoming one is missed, at the time it came.
+     */
+    endStaleRings: () => {
+      for (const call of [...waiting.values()]) call.endStaleRings();
+      const since = view.phase === 'incoming' || answerUnsent() ? incomingAt : view.phase === 'ringing' ? ringingAt : null;
+      if (since !== null && deps.now() - since >= RING_MS) end('timeout');
     },
 
     /** The ring stops here and nobody turned the call down: `ignore`, and it counts as missed. */

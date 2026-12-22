@@ -1,6 +1,7 @@
 import { t } from '../i18n';
 import { groupDigits } from './format';
 import type { BudgetView } from './types';
+import type { SpendNow } from './wallet';
 
 /**
  * The checks before Confirm on an explicit payment (Wallet → Send, and the
@@ -15,8 +16,8 @@ export type SendPrecheckInput = {
   cooldown: boolean;
   /** The amount plus its routing fee ceiling: what the host reserves. */
   allInMsat: number;
-  /** Lightning spendable now, whole sats; null when not known. */
-  spendableSats: number | null;
+  /** Lightning spendable now, whole sats; null when not known; or the channel is only waiting for its connection. */
+  spendableSats: SpendNow;
   budget: BudgetView | null;
   /** The book row this payment is charged to (`app:invoice-payments` or `app:keysend-payments`). */
   target: string;
@@ -37,7 +38,7 @@ export type SendPrecheckInput = {
 };
 
 export type SendPrecheckCode =
-  | 'not_ready' | 'paused' | 'cooldown' | 'spendable' | 'per_payment' | 'speed' | 'speed_wait'
+  | 'not_ready' | 'paused' | 'cooldown' | 'connecting' | 'spendable' | 'per_payment' | 'speed' | 'speed_wait'
   | 'rate_minute' | 'rate_hour' | 'unsettled' | 'failures' | 'day_used' | 'grant_left' | 'week_left' | 'day_left' | 'invoice'
   | 'wrong_network' | 'own_bill';
 export type SendPrecheck = { code: SendPrecheckCode; line: string };
@@ -64,6 +65,8 @@ export function sendPrecheck(i: SendPrecheckInput): SendPrecheck | null {
   if (b?.paused || br?.paused || invalid) return fail('paused', t('precheckPaused'));
   if (i.cooldown) return fail('cooldown', t('precheckCooldown'));
   // 2. All-in against what the box can send over Lightning now.
+  // While its channel is getting its connection there is no such figure, and never too little.
+  if (i.spendableSats === 'connecting') return fail('connecting', t('walletConnecting'));
   if (i.spendableSats !== null && i.allInMsat > i.spendableSats * 1000) {
     return fail('spendable', t('precheckSpendable', groupDigits(String(i.spendableSats))));
   }

@@ -318,7 +318,7 @@ export interface Source {
   /** The box's own invites that nobody has used yet, newest first, each with its link. A read. */
   invitesOpen(): Promise<OpenInvite[]>;
   /** An approved invite act whose answer was lost: what the box lists now settles it (reads only). */
-  inviteOwnSettle(asked: InviteOwnAsked, signed: { peer: string; address: string; expiry_unix: number; invite: string }, knownBefore: boolean): Promise<InviteOwnDone>;
+  inviteOwnSettle(opId: string, asked: InviteOwnAsked, signed: { peer: string; address: string; expiry_unix: number; invite: string }): Promise<InviteOwnDone>;
   filePrice(): Promise<PaymentQuote>;
   fileSend(recipient: string, filename: string, mimeType: string, dataB64: string, maxMsat: number, firstContactMsat?: number): Promise<FileReceipt>;
   /** Read-only: a received voice note (kind 200, audio/*) by its message id. Never pays. */
@@ -514,7 +514,7 @@ export const hostSource: Source = {
   // The page picks only the sheet's fixed wording; its code and date come from the box's signed lines.
   inviteOwnApprove: (opId, approvalMessage, asked) => invoke<InviteOwnDone>('invite_own_approve', { op_id: opId, approval_message: approvalMessage, asked, lang: language() }),
   invitesOpen: () => invoke<OpenInvite[]>('invites_open'),
-  inviteOwnSettle: (asked, signed, knownBefore) => invoke<InviteOwnDone>('invite_own_settle', { asked, signed, known_before: knownBefore }),
+  inviteOwnSettle: (opId, asked, signed) => invoke<InviteOwnDone>('invite_own_settle', { op_id: opId, asked, signed }),
   filePrice: () => invoke<PaymentQuote>('file_price'),
   fileSend: (recipient, filename, mimeType, dataB64, maxMsat, firstContactMsat) =>
     invoke<FileReceipt>('file_send', { recipient, filename, mime_type: mimeType, data_b64: dataB64, max_msat: maxMsat, first_contact_msat: firstContactMsat ?? null }),

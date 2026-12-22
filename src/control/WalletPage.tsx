@@ -2,7 +2,7 @@ import { t as tr } from '../i18n';
 import { usePairingActivity } from '../pairingActivity';
 import { createAmountDraft } from './amountDraft';
 import { StarterBalance, type StarterBalanceProps } from './StarterBalance';
-import { activityLabel, onchainMore, spendNow } from './wallet';
+import { activityLabel, onchainMore, spendNow, type SpendNow } from './wallet';
 import { t } from '../i18n';
 import { TestMoneyFirst, TestMoneyMark } from './testMoney';
 import { shortPayee } from './bolt11';
@@ -257,8 +257,10 @@ export function WalletPage(props: {
                 {/* 0 is a known figure, so the test is null, not falsy. */}
                 {/* While this app holds its sends, nothing can be spent from it, so the figure gives way. */}
                 <Show when={!props.spendHeld} fallback={<p class="wallet-spend-now held" data-wallet-spend-held>{tr('walletSpendHeld')}</p>}>
-                <Show when={spendNow(props.wallet, notReady()) !== null} fallback={<p class="wallet-spend-now unknown" data-wallet-spend-unknown>{tr('walletSpendUnknown')}</p>}>
-                  {(() => { const n = () => spendNow(props.wallet, notReady())!; return <p class="wallet-spend-now" data-wallet-spend-now={n()}>{n() === 1 ? tr('walletSpendNowOne') : tr('walletSpendNow', groupDigits(String(n())))}</p>; })()}
+                <Show when={spendNow(props.wallet, notReady(), props.ownId) !== null} fallback={<p class="wallet-spend-now unknown" data-wallet-spend-unknown>{tr('walletSpendUnknown')}</p>}>
+                  <Show when={spendNow(props.wallet, notReady(), props.ownId) !== 'connecting'} fallback={<p class="wallet-spend-now unknown" data-wallet-spend-connecting>{tr('walletConnecting')}</p>}>
+                  {(() => { const n = () => spendNow(props.wallet, notReady(), props.ownId) as number; return <p class="wallet-spend-now" data-wallet-spend-now={n()}>{n() === 1 ? tr('walletSpendNowOne') : tr('walletSpendNow', groupDigits(String(n())))}</p>; })()}
+                  </Show>
                   {/* Unsettled elsewhere does not hold this app, but the figure is not final. */}
                   <Show when={props.paymentOpen}><p class="hint" data-wallet-spend-may-change>{tr('walletSpendableMayChange')}</p></Show>
                 </Show>
@@ -383,7 +385,7 @@ export function WalletPage(props: {
             />
           </Match>
           <Match when={props.tab === 'channels'}>
-            <ChannelsView wallet={props.wallet} nameOf={props.nameOf} error={props.walletError} waiting={props.walletWaiting} onReconnect={props.onReconnect} />
+            <ChannelsView ownId={props.ownId} wallet={props.wallet} nameOf={props.nameOf} error={props.walletError} waiting={props.walletWaiting} onReconnect={props.onReconnect} />
           </Match>
           <Match when={props.tab === 'receive'}>
             <ReceiveView moneyBlocked={props.moneyBlocked} wallet={props.wallet} actions={props.actions} reads={props.reads} now={props.now} invoiceCheck={invoiceCheck}
@@ -391,7 +393,7 @@ export function WalletPage(props: {
           </Match>
           <Match when={props.tab === 'send'}>
             <SendView moneyBlocked={props.moneyBlocked} hold={props.paymentHold ?? null} spend={props.spend} spendGate={props.spendGate} now={props.now} actions={props.actions}
-              budget={props.budget ?? null} spendableSats={spendNow(props.wallet, notReady())}
+              budget={props.budget ?? null} spendableSats={spendNow(props.wallet, notReady(), props.ownId)}
               homeNetwork={props.homeNetwork ?? null} ownLightningKey={props.ownLightningKey ?? null} />
           </Match>
         </Switch>
@@ -535,9 +537,10 @@ function ActivityView(props: {
 
 // ---- channels ----------------------------------------------------------------
 
-function ChannelsView(props: { wallet: WalletOverview | null; nameOf: (id: string) => string; error?: string; waiting?: boolean; onReconnect?: () => void | Promise<void> }) {
+function ChannelsView(props: { ownId: string; wallet: WalletOverview | null; nameOf: (id: string) => string; error?: string; waiting?: boolean; onReconnect?: () => void | Promise<void> }) {
   const channels = () => sortedChannels(props.wallet?.channels ?? []);
   const open = () => channels().filter((c) => c.active);
+  const connecting = () => spendNow(props.wallet, false, props.ownId) === 'connecting';
   const canSend = () => open().reduce((s, c) => s + c.local_balance_msat, 0);
   const canReceive = () => open().reduce((s, c) => s + c.remote_balance_msat, 0);
   return (
@@ -546,9 +549,12 @@ function ChannelsView(props: { wallet: WalletOverview | null; nameOf: (id: strin
         <TestMoneyMark />
         <p class="wallet-totals" data-channels-summary>
           <span>{open().length}{' '}{tr('uiOf')}{' '}{channels().length}{' '}{tr('caOpen867')}</span>
+          <Show when={!connecting()}>
           <span>{tr('caYouCanSend')}{' '}<strong>{fmtAmount(canSend(), 'down')}</strong></span>
           <span>{tr('caAndReceive')}{' '}<strong>{fmtAmount(canReceive(), 'down')}</strong></span>
+          </Show>
         </p>
+        <Show when={connecting()}><p data-channels-connecting>{tr('walletConnecting')}</p></Show>
         <ul class="wallet-channels">
           <For each={channels()} fallback={<li class="empty hint" data-channels-empty>{NO_CHANNELS()}</li>}>
             {(c) => {
@@ -758,7 +764,7 @@ const payeeWrites = (words: string) => t('payPayeeWrites', t('payThePayee'), wor
 
 function SendView(props: {
   moneyBlocked: boolean; hold: string | null; spend: SpendView | null; spendGate: JSX.Element; now: number; actions: WalletActions;
-  budget: BudgetView | null; spendableSats: number | null;
+  budget: BudgetView | null; spendableSats: SpendNow;
   homeNetwork?: string | null; ownLightningKey?: string | null;
 }) {
   const [amount, setAmount, amountCleared] = createAmountDraft();
