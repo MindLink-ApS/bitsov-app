@@ -72,9 +72,10 @@ import { AiTrack, createAiSession } from './AiTrack';
 import { amount as fmtAmount, shownTotal, estimatedSats, exactAmount, wholeSats, paidAmount, paidLineAfterRefusal, budgetNote, allIn, clock, day, feeCeiling, routingFee, sats, satsWhole, satUnit, shortId, uptime, type Rounding } from './format';
 import { ambiguousThousands, amountText, inPaymentBounds, MAX_PAYMENT_MSAT, MIN_PAYMENT_MSAT, parseAmount } from './amountInput';
 import { Organism } from './BodyPanel';
-import { NodeText, plainLine, SoftError } from './SoftError';
+import { NodeText, plainLine, SoftDetail, SoftError } from './SoftError';
 import { inviteProblem } from './inviteProblem';
-import { softenError } from './userFacing';
+import { failedReason, softenError } from './userFacing';
+import { hostPart } from '../textMark';
 import { DiscoverPanel, FrontDoorEditor } from './Discover';
 import { OperatorDetails } from './OperatorDetails';
 import { PorchPanel } from './Porch';
@@ -5735,11 +5736,13 @@ export function CallPanel(props: {
           </Show>
         </Show>
         <Show when={v().phase === 'ended' && v().close && (v().close!.status !== 'closed' || !!v().close!.message) ? v().close : null}>
-          {(close) => (
+          {(close) => (<>
             <p class={close().status === 'refused' || close().status === 'unknown' ? 'err-note' : 'hint'} role={close().status === 'closing' ? 'status' : 'alert'} data-call-close={close().status}>
-              {close().status === 'closing' ? tr('uiEndingTheCallAtYourNode') : close().message}
+              {close().status === 'closing' ? tr('uiEndingTheCallAtYourNode') : softenError(close().message ?? '').summary}
             </p>
-          )}
+            {/* What the box said, when the line above is not its own words: under Details. */}
+            <Show when={close().status !== 'closing'}><SoftDetail message={close().message} data="call-close" /></Show>
+          </>)}
         </Show>
         {/* Display only: the browser reports no network. Recovery itself stays ICE-driven. */}
         <Show when={v().offline && v().phase !== 'ended' && v().phase !== 'idle'}>
@@ -5766,7 +5769,9 @@ export function CallPanel(props: {
         </Show>
         <Show when={v().phase !== 'ended' && v().error}>
           {/* Only a recovery that could not start is framed as one (the call still waits); any other error (a camera, say) as it is. */}
-          <p class="hint" data-call-error>{v().recoveryError === RECOVERY_CLOSING ? tr('caRecoveryClosing') : v().phase === 'reconnecting' && v().recoveryError !== null ? tr('uiRecoveryCouldNotStartStillWaitingForThe', v().recoveryError ?? '') : v().error}</p>
+          {/* Through softenError like any refusal: the host's words with no Danish go under Details. */}
+          <p class="hint" data-call-error>{softenError(callErrorLine(v())).summary}</p>
+          <SoftDetail message={callErrorLine(v())} data="call-error" />
         </Show>
         {/* M6: the call's paid minutes, from the node's own figures; after the call, what was paid and released.
             Before it is answered the running figures wait under Details, unless the node's hold needs the owner's confirm now. */}
@@ -6655,11 +6660,17 @@ function ArtifactView(props: { records?: PaymentRecords; now?: number; /** The c
  * Why an action failed, in plain words. Raw host text sits behind Details;
  * money text (paid, refused, an amount in sats) always shows whole.
  */
+/** A live call's error line: a recovery that could not start is framed as one; any other error as it is. */
+function callErrorLine(v: { recoveryError: string | null; phase: string; error: string | null }): string {
+  if (v.recoveryError === RECOVERY_CLOSING) return tr('caRecoveryClosing');
+  if (v.phase === 'reconnecting' && v.recoveryError !== null) return tr('uiRecoveryCouldNotStartStillWaitingForThe', hostPart(v.recoveryError));
+  return v.error ?? '';
+}
+
 function FailedReason(props: { message: string }) {
   const soft = () => {
     const m = props.message;
-    if (/\d\s*m?sats?\b/i.test(m)) return { summary: m, detail: null };
-    return softenError(m, tr('caFailedReasonCheckNode'));
+    return failedReason(m, tr('caFailedReasonCheckNode'));
   };
   return (
     <div class="failed-reason" data-failed-reason>
@@ -6954,8 +6965,8 @@ function InCallPay(props: {
             : { state: 'unknown', text: tr('uiPaymentInProgressSettlementIsNotConfirmedCheck') });
       } else {
         setResult(provenUnpaid(r.error.code)
-          ? { state: 'failed', text: tr('uiPaymentNotSent', plainLine(r.error.message)), error: r.error.message }
-          : { state: 'unknown', text: tr('uiPaymentOutcomeUnknownCheckPendingResultBeforePaying', plainLine(r.error.message)), error: r.error.message });
+          ? { state: 'failed', text: tr('uiPaymentNotSent', hostPart(plainLine(r.error.message))), error: r.error.message }
+          : { state: 'unknown', text: tr('uiPaymentOutcomeUnknownCheckPendingResultBeforePaying', hostPart(plainLine(r.error.message))), error: r.error.message });
       }
     } catch {
       setResult({ state: 'unknown', text: tr('uiPaymentOutcomeUnknownCheckPendingResultBeforePaying169') });
@@ -8063,7 +8074,7 @@ function Composer(props: {
   const sendUnavailableLine = (reason: string): string => {
     const known = quoteProblemMessage(reason, moneyWho(), reachNow());
     if (known) return known;
-    if (reason === UPGRADE_FOR_ALL_IN) return tr('uiPriceUnavailable', hostText(reason));
+    if (reason === UPGRADE_FOR_ALL_IN) return tr('uiPriceUnavailable', hostPart(hostText(reason)));
     return tr('caPriceCannotBeReadNow');
   };
   /** Only for a refusal shown as the generic line: the host's own words, folded behind ⓘ. */

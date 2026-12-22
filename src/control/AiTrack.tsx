@@ -1,4 +1,5 @@
 import { t as tr, displayDeviceWord } from '../i18n';
+import { hostPart } from '../textMark';
 import { WATCHES, type WatchNotice, type WatchRule, type WatchUpdate } from './watches';
 import { ASSISTANTS, modelProposalText, type ModelProposal, type LocalTurn, type AssistantId, type AssistantThread } from './assistants';
 import { SoftError } from './SoftError';
@@ -168,7 +169,7 @@ export function AiTrack(props: {
         turn: { at: t.at, question: t.question.slice(0, 500), answer: Array.from(answer).slice(0, 16_000).join('') } });
       revision = thread.revision;
     } catch (e) {
-      setThreadError(tr('caThisAnswerWasNotSaved', asActionError(e).message));
+      setThreadError(tr('caThisAnswerWasNotSaved', hostPart(asActionError(e).message)));
       setThreadReady(false);
     } finally { setThreadBusy(false); }
   };

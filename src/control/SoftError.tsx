@@ -19,6 +19,20 @@ export function NodeText(props: { message: string }) {
   );
 }
 
+/** The softened line's Details, for a line that keeps its own markup: nothing when there is none. */
+export function SoftDetail(props: { message: string | null | undefined; data?: string }) {
+  return (
+    <Show when={props.message ? softenError(props.message).detail : null}>
+      {(text) => (
+        <details class="quiet-detail" data-soft-detail={props.data ?? ''}>
+          <summary>{tr('uiDetails')}</summary>
+          <p class="hint">{text()}</p>
+        </details>
+      )}
+    </Show>
+  );
+}
+
 /** Calm error line; technical detail only behind a tap when present. */
 export function SoftError(props: {
   message: string;

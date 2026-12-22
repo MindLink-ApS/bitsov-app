@@ -3,6 +3,7 @@ import { createEffect, createSignal, For, Show } from 'solid-js';
 import type { Source } from './source';
 import type { UnresolvedCall } from './types';
 import { closeOutcome } from './call';
+import { hostPart } from '../textMark';
 import { amount as fmtAmount } from './format';
 import { asActionError } from './state';
 
@@ -39,7 +40,7 @@ export function CallRepairs(props: { source: Source; refreshKey: string | null; 
         props.onEnded();
       }
       await refresh();
-    } catch (error) { setResult(tr('caCouldnTRepairTheCall', asActionError(error).message)); }
+    } catch (error) { setResult(tr('caCouldnTRepairTheCall', hostPart(asActionError(error).message))); }
     finally { setBusy(null); }
   };
   return <Show when={rows().length || result()}>

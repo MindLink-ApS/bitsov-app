@@ -2,34 +2,59 @@
  * A mark on a text the person may be shown: made by the app (its own copy filled in,
  * a host line it translated, or a join of such parts) or raw (the host's own words,
  * with no Danish). A string carries no mark of its own, so the marks are kept here by
- * value, for the last few thousand texts; a text whose mark was dropped is judged again,
- * which only ever hides it under Details, never shows it.
+ * value.
+ *
+ * Marks never expire once they matter: every mark set from host text, and every mark
+ * that has been read (a line that was judged, so it may be on screen), is kept for the
+ * life of the page. Only the app's own filled lines that nobody has read yet (a label
+ * re-rendered with a new figure, say) sit in a bounded list; read once, they are kept.
  */
 export type TextMark = 'raw' | 'made';
-const KEPT = 4000;
-const marks = new Map<string, TextMark>();
+const kept = new Map<string, TextMark>();
+const UNREAD_KEPT = 20_000;
+const unread = new Map<string, TextMark>();
 
+/** A mark that never expires: host text, a translation, a join. */
 export function markText(text: string, kind: TextMark): string {
   const key = text.trim();
-  marks.delete(key);
-  marks.set(key, kind);
-  if (marks.size > KEPT) marks.delete(marks.keys().next().value!);
+  unread.delete(key);
+  kept.set(key, kind);
+  return text;
+}
+
+/** The app's own copy filled with the app's own values: kept until read, then for good. */
+function markFilled(text: string): string {
+  const key = text.trim();
+  if (kept.has(key)) return text;
+  unread.delete(key);
+  unread.set(key, 'made');
+  if (unread.size > UNREAD_KEPT) unread.delete(unread.keys().next().value!);
   return text;
 }
 
 export function textMark(text: string): TextMark | undefined {
-  return marks.get(text.trim());
+  const key = text.trim();
+  const kind = kept.get(key);
+  if (kind) return kind;
+  const fresh = unread.get(key);
+  if (fresh) { unread.delete(key); kept.set(key, fresh); }
+  return fresh;
 }
 
 /**
- * A value the app's copy may take in a hole and stay the app's own line: text the app
- * made, or a short unmarked value (a name, an amount, a date). A raw host line, or an
- * unmarked sentence of three words or more, makes the filled line raw: a hole never
- * swallows a sentence the app did not write.
+ * Text from the host, put into a hole of the app's copy. The caller says so: `t()` takes
+ * names, amounts and dates as plain values, and the host's text only through this. The
+ * filled line is the app's own only when every host part is text the app made.
  */
-export function fitsAHole(value: string | number): boolean {
-  if (typeof value === 'number') return true;
-  const kind = textMark(value);
-  if (kind) return kind === 'made';
-  return (value.match(/\p{L}{2,}/gu) ?? []).length < 3;
+export class HostPart {
+  constructor(readonly text: string) {}
+  toString() { return this.text; }
+}
+export const hostPart = (text: string): HostPart => new HostPart(text);
+
+/** Marks a line `t()` filled: by its host parts, if any; otherwise the app's own. */
+export function markFill(line: string, values: readonly unknown[]): string {
+  const host = values.filter((v): v is HostPart => v instanceof HostPart);
+  if (!host.length) return markFilled(line);
+  return markText(line, host.every((part) => textMark(part.text) === 'made') ? 'made' : 'raw');
 }

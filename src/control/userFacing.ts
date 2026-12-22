@@ -20,7 +20,7 @@ export type SoftenedError = {
  */
 export function splitNodeText(message: string): SoftenedError | null {
   const split = nodeTail(message.trim());
-  return split && { summary: split.line, detail: split.text, money: true };
+  return split && { summary: split.line, detail: split.text, ...(split.money ? { money: true } : {}) };
 }
 
 /**
@@ -49,6 +49,10 @@ export function softenError(raw: unknown, fallback?: string): SoftenedError {
     if (untranslated) return { summary: tr('caHostUntranslatedMoney'), detail: m, money: true };
     return { summary: m.replace(/\b(payment_refused|spend_unknown|payment_unknown|payment_settled_undelivered)\b/g, code => code.replace(/_/g, ' ')), detail: null, money: true };
   }
+
+  // Text the app made or translated (`isAppText`) is shown as it stands: none of the rules
+  // below (connection, technical, a context's fallback) is for words the app wrote itself.
+  if (isAppText(m)) return { summary: m, detail: null };
 
   // The proxy wraps this advice in a 503, sometimes with an endpoint prefix.
   // Extract only the countdown, never an arbitrary technical response body.
@@ -85,4 +89,14 @@ export function softenError(raw: unknown, fallback?: string): SoftenedError {
   return technical(m)
     ? { summary: fallback ?? tr('caThatCouldNotBeCompletedOpenDetailsForMore'), detail: m }
     : untranslated ? { summary: fallback ?? tr('caHostUntranslated'), detail: m } : { summary: m, detail: null };
+}
+
+/**
+ * Why an action failed: a figure in sats is shown whole, unless it is a host sentence with
+ * no Danish on a Danish screen; that one is judged like any other (the money line, the
+ * sentence under Details).
+ */
+export function failedReason(m: string, fallback: string): SoftenedError {
+  if (/\d\s*m?sats?\b/i.test(m) && (language() !== 'da' || isAppText(m))) return { summary: m, detail: null };
+  return softenError(m, fallback);
 }

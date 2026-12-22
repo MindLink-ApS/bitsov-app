@@ -17,7 +17,9 @@ const rust = (dir: string): string[] => readdirSync(dir).flatMap((n) => {
 const MONEY_LAST = /\b(?:paid|charged)\b[^.!?]*[.!?]?$/;
 const lines = [...new Set(rust('src-tauri/src').flatMap((f) => {
   const source = readFileSync(f, 'utf8').split('#[cfg(test)]')[0];
-  return [...source.matchAll(/"((?:[^"\\\n]|\\.)*)"/g)].map((m) => m[1]);
+  // A literal may run over lines (`\` at a line's end); a char literal such as '"' is not a string.
+  return [...source.replace(/'(?:\\.|[^'\\\n])'/g, "''").matchAll(/"((?:[^"\\]|\\[\s\S])*)"/g)]
+    .map((m) => m[1].replace(/\\\s*\n\s*/g, '').replace(/\\"/g, '"'));
 }))]
   .filter((s) => /^[A-Z]/.test(s) && /\s/.test(s) && /[.!?]$/.test(s))
   .filter((s) => MONEY_LAST.test(s.split(/(?<=[.!?])\s+/).pop()!))

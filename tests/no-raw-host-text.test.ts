@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { setLanguagePref, t } from '../src/i18n';
 import { hostText } from '../src/control/hostCopy';
-import { softenError } from '../src/control/userFacing';
+import { failedReason, softenError } from '../src/control/userFacing';
+import { hostPart, textMark } from '../src/textMark';
 import { asActionError } from '../src/control/state';
 import { callRefusal, closeOutcome, recoveryFailed } from '../src/control/call';
 
@@ -138,4 +139,61 @@ describe('Danish for the sentences a friend meets in the first week', () => {
       expect(softenError(raw).summary).not.toBe(raw);
     });
   }
+});
+
+describe('what the app wrote is shown as it stands; the host\'s raw pieces stay under Details', () => {
+  it('a request that could not be cancelled: the line in Danish, the node\'s timeout or failed request under Details', () => {
+    setLanguagePref('da');
+    for (const [en, da, tail] of [
+      ['Could not reach your node to cancel the request; it may still be approved there.', 'Boksen kunne ikke nås, så anmodningen er ikke annulleret og kan stadig blive godkendt dér.', 'timed out'],
+      ['Your node did not cancel the request; it may still be approved there.', 'Boksen annullerede ikke anmodningen, så den kan stadig blive godkendt dér.', '/approvals/cancel failed (503): busy'],
+    ]) {
+      const m = asActionError({ code: 'node', message: `${en} ${tail}` }).message;
+      expect(softenError(m)).toEqual({ summary: da, detail: tail });
+    }
+  });
+  it('a line that led into the node\'s text ends as a sentence', () => {
+    setLanguagePref('da');
+    const m = asActionError({ code: 'node', message: 'Quote unavailable: connection refused' }).message;
+    expect(softenError(m)).toEqual({ summary: 'Prisen er ikke tilgængelig.', detail: 'connection refused' });
+  });
+  it('the app\'s own line is never re-read as a connection or technical error, in either language', () => {
+    for (const lang of ['da', 'en'] as const) {
+      setLanguagePref(lang);
+      const line = t('caContactOfflineTryWhenOnline', 'Failed To Fetch');
+      expect(softenError(line, 'a context line')).toEqual({ summary: line, detail: null });
+    }
+  });
+  it('a name of three words or more is a plain value: the line stays the app\'s own', () => {
+    setLanguagePref('da');
+    const line = t('caContactOfflineTryWhenOnline', 'Alpha Beta Gamma Delta');
+    expect(softenError(line).summary).toBe(line);
+  });
+  it('a host part is judged as the host\'s text was: translated, shown; raw, under Details', () => {
+    setLanguagePref('da');
+    const made = t('caCouldnTEndTheCall', hostPart(asActionError({ code: 'x', message: 'this call has ended; start a new call' }).message));
+    expect(softenError(made).summary).toBe(made);
+    const raw = t('caCouldnTEndTheCall', hostPart(UNKNOWN));
+    expect(softenError(raw)).toEqual({ summary: 'Det svar har appen ingen dansk tekst til endnu. Åbn Detaljer for at læse det.', detail: raw });
+  });
+  it('a failed action with a figure in sats: whole in English and when the app made it; judged when it is raw host text in Danish', () => {
+    const line = 'You have used 20,000 sats of your 25,000 sats weekly limit (rolling 7 days), and this costs 6,000 sats. Nothing was sent.';
+    setLanguagePref('en');
+    expect(failedReason(line, 'x')).toEqual({ summary: line, detail: null });
+    setLanguagePref('da');
+    const raw = 'The box spent 5 sats on something new. Nothing was paid.';
+    expect(failedReason(raw, 'x')).toEqual({ summary: 'Boksen svarede noget, appen ikke kan oversætte. Tjek beskeden, før du prøver igen.', detail: raw, money: true });
+    const da = asActionError({ code: 'week_exhausted', message: line }).message;
+    expect(failedReason(da, 'x')).toEqual({ summary: da, detail: null });
+  });
+  it('a mark that was read, or set from the host, does not expire, however many lines the app fills after it', () => {
+    setLanguagePref('da');
+    const shown = t('caContactOfflineTryWhenOnline', 'Robin');
+    expect(textMark(shown)).toBe('made');
+    const raw = asActionError({ code: 'x', message: UNKNOWN }).message;
+    for (let i = 0; i < 25_000; i++) t('caContactOfflineTryWhenOnline', `n${i}`);
+    expect(textMark(shown)).toBe('made');
+    expect(textMark(raw)).toBe('raw');
+    expect(softenError(shown).summary).toBe(shown);
+  });
 });

@@ -14,13 +14,16 @@ const rust = (dir: string): string[] => readdirSync(dir).flatMap((n) => {
 /** Fixed sentences the host passes as a refusal: literal or `format!` text in `ActionError::new`. */
 const hostRefusals = () => rust('src-tauri/src').flatMap((f) => {
   const source = readFileSync(f, 'utf8').split('#[cfg(test)]')[0];
-  return [...source.matchAll(/ActionError::new\(\s*"[a-z_0-9]+"\s*,\s*(?:format!\(\s*)?"((?:[^"\\]|\\.)*)"/g)]
+  // `Self::new` in `impl ActionError` is the same constructor; a literal may run over lines (`\` at a line's end).
+  return [...source.matchAll(/(?:ActionError|Self)::new\(\s*"[a-z_0-9]+"\s*,\s*(?:format!\(\s*)?"((?:[^"\\]|\\[\s\S])*)"/g)]
     .map((m) => m[1].replace(/\\\s*\n\s*/g, '').replace(/\\"/g, '"').replace(/\{[a-z_]*\}/g, '{}'))
     // The host fills in the singular or the plural, so both must be listed.
     .flatMap((m) => m.startsWith('{} {} not a connected peer') ? [m.replace('{} {}', '{} member is'), m.replace('{} {}', '{} members are')] : [m]);
 });
 // Composed elsewhere, or not sentences a person reads as they are: named here so a new refusal cannot slip by.
-const NOT_LISTED = new Set(['{} {}', 'private owner approval receipts are not supported on this platform']);
+const NOT_LISTED = new Set(['{} {}', 'private owner approval receipts are not supported on this platform',
+  // Joined by the host from the settled line and one of two next steps; each has its own row (`hostMoneyCopy`).
+  'Payment settled ({} msat paid), message not yet delivered. {}']);
 
 /**
  * Every whole sentence in the host's setup and main files, however it is returned:
@@ -49,9 +52,20 @@ const otherRefusals = () => rust('src-tauri/src')
   .filter((f) => !BUILD_ONLY.has(f) && !/(?:_tests|[\\/]tests)\.rs$/.test(f))
   .flatMap((f) => {
     const source = readFileSync(f, 'utf8').split('#[cfg(test)]')[0];
-    return [...source.matchAll(/ActionError::(?:invalid|node)\(\s*(?:format!\(\s*)?"((?:[^"\\]|\\.)*)"|write!\(\s*f\s*,\s*"((?:[^"\\]|\\.)*)"|f\.write_str\(\s*"((?:[^"\\]|\\.)*)"/g)]
-      .map((m) => (m[1] ?? m[2] ?? m[3]).replace(/\\\s*\n\s*/g, '').replace(/\\"/g, '"').replace(/\{[A-Za-z_0-9]*(?::[^}]*)?\}/g, '{}'));
+    // A literal may run over lines; `f.write_str(NAME)` is read through the host's `const NAME: &str`.
+    return [...source.matchAll(/ActionError::(?:invalid|node)\(\s*(?:format!\(\s*)?"((?:[^"\\]|\\[\s\S])*)"|write!\(\s*f\s*,\s*"((?:[^"\\]|\\[\s\S])*)"|f\.write_str\(\s*"((?:[^"\\]|\\[\s\S])*)"|f\.write_str\(\s*(?:[a-z_]+::)*([A-Z][A-Z0-9_]+)\s*\)/g)]
+      // A constant that follows another starts with its space; the sentence is the same.
+      .map((m) => (m[4] !== undefined ? hostConst(m[4]) : (m[1] ?? m[2] ?? m[3])).trim())
+      .map((m) => m.replace(/\\\s*\n\s*/g, '').replace(/\\"/g, '"').replace(/\{[A-Za-z_0-9]*(?::[^}]*)?\}/g, '{}'));
   });
+/** The text of a host `const NAME: &str = "…";`, wherever it is defined. */
+function hostConst(name: string): string {
+  for (const f of rust('src-tauri/src')) {
+    const m = new RegExp(`const ${name}: &(?:'static )?str\\s*=\\s*"((?:[^"\\\\]|\\\\[\\s\\S])*)"`).exec(readFileSync(f, 'utf8'));
+    if (m) return m[1];
+  }
+  throw new Error(`no host const ${name}`);
+}
 /** Danish for it, with every value filled in as the host would. */
 const hasDanish = (text: string) => { const filled = text.replace(/\{\}/g, 'x5'); return hostText(filled, 'da') !== filled; };
 
