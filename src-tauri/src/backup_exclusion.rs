@@ -50,10 +50,11 @@ pub(crate) struct LiveStores {
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// Its errors go to the app log only (`protect`); a person sees `Protection`, never these words.
 pub(crate) fn live_stores(config: &Path) -> Result<LiveStores, String> {
-    let text = std::fs::read_to_string(config).map_err(|_| "Cannot read the box config")?;
-    let value: toml::Value = toml::from_str(&text).map_err(|_| "Cannot parse the box config")?;
-    let dir = config.parent().ok_or("The box config has no folder")?;
+    let text = std::fs::read_to_string(config).map_err(|_| "cannot read the box config")?;
+    let value: toml::Value = toml::from_str(&text).map_err(|_| "cannot parse the box config")?;
+    let dir = config.parent().ok_or("the box config has no folder")?;
     let anchored = |p: &str| {
         let p = Path::new(p);
         if p.is_relative() { dir.join(p) } else { p.to_path_buf() }
@@ -61,8 +62,8 @@ pub(crate) fn live_stores(config: &Path) -> Result<LiveStores, String> {
     let get = |table: &str, key: &str| value.get(table).and_then(|t| t.get(key)).and_then(|v| v.as_str());
     let mut stores = LiveStores { required: Vec::new(), optional: Vec::new() };
     if get("lightning", "backend") == Some("ldk") {
-        let identity = anchored(get("identity", "mnemonic_file").ok_or("The box config names no identity file")?);
-        let home = identity.parent().filter(|p| !p.as_os_str().is_empty()).ok_or("The identity file has no folder")?;
+        let identity = anchored(get("identity", "mnemonic_file").ok_or("the box config names no identity file")?);
+        let home = identity.parent().filter(|p| !p.as_os_str().is_empty()).ok_or("the identity file has no folder")?;
         stores.required.push(home.join("ldk"));
     }
     if get("storage", "backend").is_none_or(|b| b == "sqlite") {
@@ -78,7 +79,7 @@ pub(crate) fn live_stores(config: &Path) -> Result<LiveStores, String> {
         // A config that put a live store inside the channel backup, or the backup inside a
         // live store, cannot keep the one in and the other out: never say it is protected.
         if stores.required.iter().any(|p| p.starts_with(&scb) || scb.starts_with(p)) {
-            return Err("The channel backup and a live store share a folder".into());
+            return Err("the channel backup and a live store share a folder".into());
         }
     }
     Ok(stores)

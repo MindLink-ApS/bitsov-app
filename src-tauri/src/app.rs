@@ -497,6 +497,8 @@ struct NodeState {
     /// This node's call limit (`max_call_minutes`) as last seen on one of its
     /// holds, for the call-window check before a paid offer or answer.
     call_limit_seen: Mutex<Option<(String, u16)>>,
+    /// Invite acts the box stated and may still hold open (`own_invite::Stated`).
+    own_invite_stated: Mutex<Vec<own_invite::Stated>>,
     /// This node's call limit as its latest `/status` reported it (1-240), for
     /// the same check; preferred over `call_limit_seen`, as the app does.
     call_limit_reported: Mutex<Option<(String, u16)>>,
@@ -1115,6 +1117,7 @@ impl NodeState {
             budget_after_pairing: AtomicBool::new(false),
             elevation_create: tokio::sync::Mutex::new(()),
             call_limit_seen: Mutex::new(None),
+            own_invite_stated: Mutex::default(),
             call_limit_reported: Mutex::new(None),
             budget_ask_marker: Mutex::new(None),
             media: Mutex::new(None),
@@ -4944,6 +4947,103 @@ async fn invite_address_mine(
     reject_sealed_window(&window)?;
     drop(window);
     Ok(own_invite_address(state.inner(), private_network_addresses))
+}
+
+/// Whether this Mac has Tailscale and whether it is on, by looking only (`tailscale_mac`).
+/// `None` where it says nothing about the box: not a Mac, or a box this app reaches elsewhere.
+#[tauri::command]
+async fn tailscale_state(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+) -> Result<Option<bitsov_app::tailscale_mac::TailscaleState>, String> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    if !cfg!(all(target_os = "macos", not(feature = "mobile"))) || state.remote_mode.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
+    let own = std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join("Applications"));
+    let mut folders = vec![std::path::Path::new("/Applications")];
+    folders.extend(own.as_deref());
+    Ok(Some(bitsov_app::tailscale_mac::state(bitsov_app::tailscale_mac::installed(&folders), &private_network_addresses())))
+}
+
+/// Whether a contact's computer answers on the private network this Mac is on. The page
+/// names only the contact; the address is the one the box holds for them, and only one on
+/// such a network is tried. One connection is opened and closed; nothing is sent.
+/// `None` where it says nothing: not this Mac's own box, no such contact, another address.
+#[tauri::command]
+async fn contact_reach(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+    peer: String,
+) -> Result<Option<bitsov_app::tailscale_mac::Reach>, String> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    if state.remote_mode.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
+    let Some(to) = contact_private_address(state.inner(), &peer).await? else { return Ok(None) };
+    Ok(Some(bitsov_app::tailscale_mac::reach(to, std::time::Duration::from_secs(4)).await))
+}
+
+async fn contact_private_address(state: &NodeState, peer: &str) -> Result<Option<std::net::SocketAddr>, String> {
+    let id = control::node_id(peer)?;
+    let peers: Vec<control::Peer> = get_json(state, "/peers").await?;
+    Ok(peers.iter().find(|p| p.node_id.eq_ignore_ascii_case(&id))
+        .and_then(|p| bitsov_app::tailscale_mac::private_address(p.addr.as_deref()?)))
+}
+
+/// Opens the Tailscale app on this Mac. Takes nothing from the page.
+#[tauri::command]
+async fn tailscale_open_app(window: WebviewWindow<impl tauri::Runtime>) -> Result<(), String> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    open_on_mac(bitsov_app::tailscale_mac::open_app).await
+}
+
+/// Opens Tailscale's own download page in the browser. Takes nothing from the page.
+#[tauri::command]
+async fn tailscale_open_download(window: WebviewWindow<impl tauri::Runtime>) -> Result<(), String> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    open_on_mac(bitsov_app::tailscale_mac::open_download_page).await
+}
+
+async fn open_on_mac(open: fn() -> Result<(), String>) -> Result<(), String> {
+    if !cfg!(all(target_os = "macos", not(feature = "mobile"))) {
+        return Err("only on a Mac".into());
+    }
+    tauri::async_runtime::spawn_blocking(open).await.map_err(|_| "could not open it".to_string())?
+}
+
+/// The first name on this computer's own user account, to start the name field with.
+/// Shown to the person, who may change it, before it is put in any message; the host
+/// sends it nowhere.
+#[tauri::command]
+fn account_first_name(window: WebviewWindow<impl tauri::Runtime>) -> Result<Option<String>, String> {
+    reject_sealed_window(&window)?;
+    #[cfg(all(target_os = "macos", not(feature = "mobile")))]
+    return Ok(bitsov_ffi::account_full_name().as_deref().and_then(first_name));
+    #[cfg(not(all(target_os = "macos", not(feature = "mobile"))))]
+    Ok(None)
+}
+
+/// The first word of the account's full name, when it is a person's name: not a role, a machine
+/// or a mail address. Anything in doubt is nothing, and the person writes it themselves.
+#[cfg(any(test, all(target_os = "macos", not(feature = "mobile"))))]
+fn first_name(full: &str) -> Option<String> {
+    const NOT_A_PERSON: &[&str] = &[
+        "admin", "administrator", "apple", "bruger", "brugernavn", "computer", "contact", "default", "demo", "ejer", "family", "familie",
+        "guest", "gæst", "hello", "hjem", "home", "imac", "info", "kontakt", "kontor", "mac", "macbook", "mail", "office",
+        "owner", "post", "root", "sales", "salg", "staff", "support", "system", "test", "tester", "the", "unknown", "user", "username",
+    ];
+    if full.chars().any(|c| matches!(c, '@' | '_' | '/' | '\\') || c.is_numeric()) {
+        return None;
+    }
+    let first = full.split_whitespace().next()?;
+    let letters = first.chars().next().is_some_and(char::is_alphabetic)
+        && first.chars().all(|c| c.is_alphabetic() || c == '-' || c == '\'' || c == '’');
+    (letters && first.chars().count() <= 32 && !NOT_A_PERSON.contains(&first.to_lowercase().as_str())).then(|| first.to_owned())
 }
 
 #[cfg(all(desktop, not(feature = "mobile"), unix))]
@@ -12308,7 +12408,18 @@ async fn invite_own_ask(
         ("cancel", None, None, None, None, Some(invite_id)) => own_invite::Asked::InviteCancel { invite_id },
         _ => return Err(ActionError::invalid("Invalid invite request.")),
     };
-    own_invite::ask(state.inner(), asked).await
+    own_invite::ask(state.inner(), asked, hours).await
+}
+
+/// The box's own invites that nobody has used yet, with the link to send again. A read.
+#[tauri::command]
+async fn invites_open(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+) -> Result<Vec<own_invite::OpenInvite>, ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    own_invite::open_invites(state.inner()).await
 }
 
 /// Node #821: settle an invite act whose answer was lost, by reading what the box lists. Reads only;
@@ -14020,6 +14131,11 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             first_contact_quote,
             introduction_mine,
             invite_address_mine,
+            account_first_name,
+            tailscale_state,
+            contact_reach,
+            tailscale_open_app,
+            tailscale_open_download,
             introduction_read,
             introduction_open,
             front_door_mine,
@@ -14057,6 +14173,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             invite_own_ask,
             invite_own_approve,
             invite_own_settle,
+            invites_open,
             weekly_budget_open,
             weekly_budget_figure,
             owner_device_keys,
@@ -32815,6 +32932,237 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         node.targets().iter().filter(|t| t.starts_with("POST /pair/approval/")).count()
     }
 
+    /// The address tried is the one the box holds for that contact, and only one on a
+    /// private network; the page's word is an id, never an address.
+    #[tokio::test]
+    async fn a_contact_is_tried_only_at_the_box_s_own_private_network_address() {
+        let inside = std::net::SocketAddr::from((std::net::Ipv4Addr::from(u32::from(bitsov_app::invite_address::SHARED_NETWORK) + 9), 9736));
+        let route: Routes = Arc::new(move |m, p, _| match m {
+            "GET" if p == "/peers" => (200, serde_json::json!([
+                {"node_id": C, "addr": inside.to_string(), "label": null, "connected": false, "auto_connect": true, "fingerprint": "cccccccc", "safety_number": "1"},
+                {"node_id": D, "addr": "203.0.113.5:9736", "label": null, "connected": false, "auto_connect": true, "fingerprint": "dddddddd", "safety_number": "2"},
+            ]).to_string()),
+            _ => (0, String::new()),
+        });
+        let (node, _dir, _) = g1_node_with(&["read", "receive"], Some(route));
+        assert_eq!(contact_private_address(&node.state, C).await, Ok(Some(inside)));
+        assert_eq!(contact_private_address(&node.state, D).await, Ok(None));
+        assert_eq!(contact_private_address(&node.state, &"ab".repeat(32)).await, Ok(None), "no such contact");
+        assert!(contact_private_address(&node.state, &inside.to_string()).await.is_err(), "an address is not an id");
+        assert!(node.posts().is_empty());
+    }
+
+    /// A box as rc28 answers (node #821), written from its handlers: `ApprovalView` with
+    /// its status by the clock, three open statements per app, `InviteListEntry`, and the
+    /// error bodies. `ttl` is how long each statement in turn lives (the box: 300 s).
+    struct Rc28 {
+        ops: Vec<serde_json::Value>,
+        invites: Vec<serde_json::Value>,
+        ttl: Vec<i64>,
+        /// Statements the box no longer knows at all (it drops dead ones at the next question).
+        forgets: bool,
+        /// What an invite link says when it is read again.
+        inviter_addr: &'static str,
+    }
+
+    fn rc28_message(v: &serde_json::Value) -> String {
+        let t = |x: &serde_json::Value| x.as_str().map(str::to_owned).unwrap_or_else(|| x.to_string());
+        format!("bitsov-owner-approval-v1\nnode:{}\nkind:{}\nclient:{}\nclient_pubkey:{}\nepoch:{}\ngrant_op:-\nrecipient:{}\nmax_total_msat:0\nbudget_msat:-\nper_call_max_msat:-\nwindow_secs:-\nop_id:{}\nnonce:{}\nexpires_at:{}\ninvite_address:{}\ninvite_expiry_unix:{}\ninvite:{}\nself_approval:true",
+            t(&v["node"]), t(&v["request"]["kind"]), t(&v["client_id"]), t(&v["client_pubkey"]), v["epoch"], t(&v["invite"]["peer"]),
+            t(&v["op_id"]), t(&v["nonce"]), v["expires_at"], t(&v["invite"]["address"]), v["invite"]["expiry_unix"], t(&v["invite"]["invite"]))
+    }
+
+    fn rc28_status(v: &serde_json::Value) -> &'static str {
+        if v["consumed"] == true { "consumed" } else if v["expires_at"].as_i64().unwrap() <= now_unix() as i64 { "expired" } else { "pending" }
+    }
+
+    fn rc28_view(v: &serde_json::Value) -> serde_json::Value {
+        let mut view = v.clone();
+        view.as_object_mut().unwrap().remove("consumed");
+        view["approval_message"] = rc28_message(v).into();
+        view["status"] = rc28_status(v).into();
+        view["owner_action"] = "Approve these exact terms on this device, the box's only owner device".into();
+        view
+    }
+
+    fn rc28_invite(id: &str, invitee: &str, addr: &str, expiry: u64, state: &str, created: u64) -> serde_json::Value {
+        serde_json::json!({"id": id, "invitee_pubkey": invitee, "expiry_unix": expiry, "channel_size_hint_sats": null, "addr": addr,
+            "max_fee_rate_sat_per_vb": 50, "channel_open_intent_expiry_unix": expiry, "state": state, "created_at": created, "invite_token_b64": format!("tok-{id}")})
+    }
+
+    fn rc28_node(ttl: &[i64]) -> (Fake, tempfile::TempDir, Arc<Mutex<Rc28>>) {
+        let the_box = Arc::new(Mutex::new(Rc28 { ops: vec![], invites: vec![], ttl: ttl.to_vec(), forgets: false, inviter_addr: INV_ADDR }));
+        let b28 = the_box.clone();
+        let route: Routes = Arc::new(move |m, p, b| {
+            let mut bx = b28.lock().unwrap();
+            let refused = |code: u16, error: &str| (code, serde_json::json!({"error": error, "code": code}).to_string());
+            let now = now_unix() as u64;
+            if m == "GET" && p == "/status" {
+                return (200, serde_json::json!({"api_capabilities": ["owner_device_approval_v1", owner_approval::LOCAL_SELF_CAPABILITY, own_invite::CAPABILITY]}).to_string());
+            }
+            if m == "GET" && p == "/invites" { return (200, serde_json::Value::Array(bx.invites.clone()).to_string()); }
+            if m == "POST" && p == "/pair/approval-request" {
+                let asked: serde_json::Value = serde_json::from_str(b).unwrap();
+                let t = &asked["terms"];
+                let (peer, address, expiry, invite) = match asked["kind"].as_str().unwrap() {
+                    "invite_create" => {
+                        if bx.invites.iter().any(|i| i["invitee_pubkey"] == t["invitee_pubkey"] && i["state"] == "pending" && i["expiry_unix"].as_u64().unwrap() > now) {
+                            return refused(409, "pending invite already exists for this invitee; revoke it before re-issuing");
+                        }
+                        (t["invitee_pubkey"].clone(), t["addr"].clone(), t["expiry_unix"].clone(), "-".to_owned())
+                    }
+                    "invite_accept" => (D.into(), bx.inviter_addr.into(), 1_900_000_000u64.into(), blake3::hash(t["token"].as_str().unwrap().as_bytes()).to_hex().to_string()),
+                    _ => match bx.invites.iter().find(|i| i["id"] == t["invite_id"] && i["state"] == "pending") {
+                        Some(i) => (i["invitee_pubkey"].clone(), i["addr"].clone(), i["expiry_unix"].clone(), t["invite_id"].as_str().unwrap().to_owned()),
+                        None => return refused(404, "invite not found or already revoked/accepted"),
+                    },
+                };
+                if bx.ops.iter().filter(|o| rc28_status(o) == "pending").count() >= 3 { return refused(429, "too many pending pairing requests"); }
+                let n = bx.ops.len();
+                let ttl = bx.ttl.get(n).copied().unwrap_or(300);
+                let op = serde_json::json!({"op_id": format!("12345678-1234-1234-1234-{:012x}", n + 1), "node": "fp", "client_id": "c1", "client_pubkey": "ef".repeat(32),
+                    "epoch": 1, "grant_op": null, "invite": {"peer": peer, "address": address, "expiry_unix": expiry, "invite": invite}, "request": asked,
+                    "nonce": format!("{:032x}", n + 1), "expires_at": now as i64 + ttl, "self_approval": true});
+                let view = rc28_view(&op);
+                bx.ops.push(op);
+                return (200, view.to_string());
+            }
+            let Some(rest) = p.strip_prefix("/pair/approval/") else { return (0, String::new()) };
+            let forgets = bx.forgets;
+            let Some(at) = bx.ops.iter().position(|o| rest.starts_with(o["op_id"].as_str().unwrap()) && !(forgets && rc28_status(o) == "expired")) else {
+                return refused(404, "pairing request is unknown, already used, or expired");
+            };
+            if m == "GET" { return (200, rc28_view(&bx.ops[at]).to_string()); }
+            if rc28_status(&bx.ops[at]) != "pending" { return refused(409, "the intent's issued_at is too far from the node's clock; sign it again"); }
+            bx.ops[at]["consumed"] = true.into();
+            let mut view = rc28_view(&bx.ops[at]);
+            let v = &view["invite"];
+            view["result"] = match view["request"]["kind"].as_str().unwrap() {
+                "invite_create" => {
+                    let id = format!("inv-{}", bx.invites.len() + 1);
+                    bx.invites.push(rc28_invite(&id, v["peer"].as_str().unwrap(), v["address"].as_str().unwrap(), v["expiry_unix"].as_u64().unwrap(), "pending", now));
+                    serde_json::json!({"invite_id": id, "invite_token_b64": format!("tok-{id}"), "invite_link": format!("bitsov://invite/tok-{id}")})
+                }
+                "invite_accept" => serde_json::json!({"inviter_pubkey": v["peer"], "channel_size_hint": null, "addr": v["address"], "max_fee_rate_sat_per_vb": 50, "channel_open_intent_expiry_unix": 1_900_000_000}),
+                _ => {
+                    let id = v["invite"].clone();
+                    for i in bx.invites.iter_mut().filter(|i| i["id"] == id) { i["state"] = "revoked".into(); }
+                    serde_json::json!({"revoked": true, "contact_removed": true})
+                }
+            };
+            (200, view.to_string())
+        });
+        let (node, dir, _) = g1_node_with(&["read", "receive"], Some(route));
+        (node, dir, the_box)
+    }
+
+    fn rc28_asks(node: &Fake) -> usize {
+        node.targets().iter().filter(|t| *t == "POST /pair/approval-request").count()
+    }
+
+    /// Signs, and keeps what was signed and what the Touch ID sheet said.
+    type SignedLog = Arc<Mutex<Vec<(String, String)>>>;
+    fn rc28_signer(log: &SignedLog) -> impl FnOnce(String, String) -> std::future::Ready<Result<String, ActionError>> {
+        let log = log.clone();
+        move |message, reason| { log.lock().unwrap().push((message, reason)); std::future::ready(Ok("3045".to_string())) }
+    }
+
+    /// Reading a code aloud outlasts the box's five minutes. The press then goes on, for
+    /// exactly what was shown: the box states it again before Touch ID, once, and what is
+    /// signed is alive. Also when the statement is about to run out, and when the box has
+    /// dropped it.
+    #[tokio::test]
+    async fn an_old_statement_is_renewed_before_touch_id_without_a_word() {
+        for (nearly_over, forgets) in [(false, false), (false, true), (true, false)] {
+            for accept in [false, true] {
+                let (node, _dir, bx) = rc28_node(&[if nearly_over { 30 } else { 300 }]);
+                bx.lock().unwrap().forgets = forgets;
+                let asked = if accept { own_invite::accept_terms("bitsov://invite/abc").unwrap() } else { own_invite::create_terms(C, INV_ADDR, 72).unwrap() };
+                let shown = own_invite::ask_once(&node.state, "c1", asked, (!accept).then_some(72)).await.unwrap();
+                if !nearly_over { bx.lock().unwrap().ops[0]["expires_at"] = (now_unix() as i64 - 1).into(); }
+                let log = SignedLog::default();
+                own_invite::approve_with(&node.state, "c1", FC_KEY, &shown.op_id, &shown.approval_message, shown.asked.clone(), own_invite::Lang::En, rc28_signer(&log)).await.unwrap();
+                let signed = log.lock().unwrap().clone();
+                assert_eq!(signed.len(), 1, "one Touch ID");
+                assert!(signed[0].0.contains("op_id:12345678-1234-1234-1234-000000000002"), "the renewed statement is signed: {}", signed[0].0);
+                assert_eq!((rc28_asks(&node), inv_signed(&node)), (2, 1));
+                assert_eq!(bx.lock().unwrap().ops[0]["consumed"], serde_json::Value::Null, "the old one is never signed");
+            }
+        }
+    }
+
+    /// Only a real difference is a change, and it stops before Touch ID.
+    #[tokio::test]
+    async fn a_renewed_statement_that_says_something_else_is_a_change() {
+        let (node, _dir, bx) = rc28_node(&[300]);
+        let shown = own_invite::ask_once(&node.state, "c1", own_invite::accept_terms("bitsov://invite/abc").unwrap(), None).await.unwrap();
+        {
+            let mut b = bx.lock().unwrap();
+            b.ops[0]["expires_at"] = (now_unix() as i64 - 1).into();
+            b.inviter_addr = "198.51.100.9:9736";
+        }
+        let e = own_invite::approve_with(&node.state, "c1", FC_KEY, &shown.op_id, &shown.approval_message, shown.asked, own_invite::Lang::En,
+            |_, _| -> std::future::Ready<Result<String, ActionError>> { unreachable!("nothing is signed") }).await.unwrap_err();
+        assert_eq!(e.code, "approval_changed");
+        assert_eq!(inv_signed(&node), 0);
+    }
+
+    /// The same person, address and length is the same question: asked once, also after Cancel
+    /// or a refused Touch ID. Another person is another question, and the fourth open one gets
+    /// words; a statement that is nearly over is not handed out again.
+    #[tokio::test]
+    async fn the_same_question_is_asked_once_and_the_fourth_open_one_has_words() {
+        let (node, _dir, bx) = rc28_node(&[]);
+        let ask = |who: String, hours: u64| own_invite::ask_once(&node.state, "c1", own_invite::create_terms(&who, INV_ADDR, hours).unwrap(), Some(hours));
+        let first = ask(C.into(), 72).await.unwrap();
+        for _ in 0..5 { assert_eq!(ask(C.into(), 72).await.unwrap(), first); }
+        assert_eq!(rc28_asks(&node), 1);
+        // Touch ID was cancelled: the statement is still there for the next press.
+        let e = own_invite::approve_with(&node.state, "c1", FC_KEY, &first.op_id, &first.approval_message, first.asked.clone(), own_invite::Lang::En,
+            |_, _| std::future::ready(Err(ActionError::new("device_cancelled", "Cancelled.")))).await.unwrap_err();
+        assert_eq!(e.code, "device_cancelled");
+        assert_eq!(ask(C.into(), 72).await.unwrap(), first);
+        assert_eq!(rc28_asks(&node), 1);
+        // Another length and another person are other questions.
+        ask(C.into(), 24).await.unwrap();
+        ask(D.into(), 72).await.unwrap();
+        let e = ask("ab".repeat(32), 72).await.unwrap_err();
+        assert_eq!((e.code, e.message.as_str()), ("invite_wait", "Your box has too many open questions. Wait up to five minutes, then try again. Nothing was changed."));
+        // The first can still be approved: a full box does not stand in the way of what is open.
+        bx.lock().unwrap().ops[0]["expires_at"] = (now_unix() as i64 + 30).into();
+        let message = rc28_message(&bx.lock().unwrap().ops[0]);
+        let log = SignedLog::default();
+        own_invite::approve_with(&node.state, "c1", FC_KEY, &first.op_id, &message, first.asked.clone(), own_invite::Lang::En, rc28_signer(&log)).await.unwrap();
+        assert!(log.lock().unwrap()[0].0.contains("op_id:12345678-1234-1234-1234-000000000001"));
+        // Used up: the same question is a new one, and the box says there is an open invite.
+        assert_eq!(ask(C.into(), 72).await.unwrap_err().code, "invite_pending");
+    }
+
+    /// The box signs the same invite again when it lists it, so the link can be had again.
+    #[tokio::test]
+    async fn the_open_invites_are_read_with_their_links() {
+        let (node, _dir, bx) = rc28_node(&[]);
+        let later = now_unix() as u64 + 3600;
+        bx.lock().unwrap().invites = vec![
+            rc28_invite("a", C, INV_ADDR, later, "pending", 10),
+            rc28_invite("b", D, INV_ADDR, later, "revoked", 11),
+            rc28_invite("c", D, INV_ADDR, now_unix() as u64 - 1, "pending", 12),
+            rc28_invite("d", D, "198.51.100.9:9736", later, "pending", 13),
+            rc28_invite("e", "not an id", INV_ADDR, later, "pending", 14),
+        ];
+        let open = own_invite::open_invites(&node.state).await.unwrap();
+        assert_eq!(open.iter().map(|i| (i.invite_id.as_str(), i.invite_link.as_str(), i.invitee.as_str(), i.addr.as_str(), i.expires_at_ms)).collect::<Vec<_>>(), [
+            ("d", "bitsov://invite/tok-d", D, "198.51.100.9:9736", later * 1000),
+            ("a", "bitsov://invite/tok-a", C, INV_ADDR, later * 1000),
+        ]);
+        assert!(node.posts().is_empty());
+        // Cancelled, then a new one for the same person.
+        let cancel = own_invite::ask_once(&node.state, "c1", own_invite::Asked::InviteCancel { invite_id: "a".into() }, None).await.unwrap();
+        let log = SignedLog::default();
+        own_invite::approve_with(&node.state, "c1", FC_KEY, &cancel.op_id, &cancel.approval_message, cancel.asked, own_invite::Lang::Da, rc28_signer(&log)).await.unwrap();
+        assert!(own_invite::ask_once(&node.state, "c1", own_invite::create_terms(C, INV_ADDR, 72).unwrap(), Some(72)).await.is_ok());
+    }
+
     /// Create on a Mac's own box: the box states the invite as signed lines,
     /// the app shows exactly those, Touch ID names the same node, address
     /// and end, and the box's exact bytes are signed once.
@@ -32932,7 +33280,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     async fn own_box_invite_needs_the_capability_and_its_own_device() {
         let (node, _dir) = inv_node(false, D, None, false);
         let before = node.targets().len();
-        let e = own_invite::ask(&node.state, own_invite::create_terms(C, INV_ADDR, 72).unwrap()).await.unwrap_err();
+        let e = own_invite::ask(&node.state, own_invite::create_terms(C, INV_ADDR, 72).unwrap(), Some(72)).await.unwrap_err();
         assert_eq!(e.code, "owner_only");
         assert!(e.message.contains("needs an update"), "{}", e.message);
         assert!(node.targets()[before..].iter().all(|t| t == "GET /status"), "{:?}", &node.targets()[before..]);
@@ -32994,7 +33342,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     async fn own_box_invite_on_a_box_started_without_this_mac_says_start_again() {
         let (node, _dir) = inv_node(true, D, None, false);
         let before = node.targets().len();
-        let e = own_invite::ask(&node.state, own_invite::create_terms(C, INV_ADDR, 72).unwrap()).await.unwrap_err();
+        let e = own_invite::ask(&node.state, own_invite::create_terms(C, INV_ADDR, 72).unwrap(), Some(72)).await.unwrap_err();
         assert_eq!(e.code, "owner_only");
         assert!(e.message.contains("Start your box again from this Mac"), "{}", e.message);
         assert!(node.targets()[before..].iter().all(|t| t == "GET /status" || t == "GET /pair/device-keys"), "{:?}", &node.targets()[before..]);
@@ -36074,6 +36422,17 @@ mod stop_adapter_tests {
     }
 
     #[test]
+    fn the_name_field_starts_with_a_first_name_or_nothing() {
+        for (full, want) in [("Anna Berg", Some("Anna")), ("  Åse-Marie  N ", Some("Åse-Marie")), ("王小明", Some("王小明")),
+            ("O'Brien", Some("O'Brien")), ("", None), ("   ", None), ("admin1", None), ("root;x", None), ("Admin", None),
+            ("Administrator Account", None), ("user", None), ("Info", None), ("Test User", None), ("Gæst", None),
+            ("anna@example.org", None), ("Anna anna@example.org", None), ("anna.berg", None), ("-", None)] {
+            assert_eq!(first_name(full).as_deref(), want, "{full:?}");
+        }
+        assert_eq!(first_name(&"a".repeat(33)), None);
+    }
+
+    #[test]
     fn the_invite_address_is_offered_only_for_a_box_this_app_runs_here() {
         let own = bitsov_app::invite_address::SHARED_NETWORK;
         let tailnet = || vec![own];
@@ -36465,6 +36824,11 @@ mod assistant_acl_tests {
                 "first_contact_quote",
                 "introduction_mine",
                 "invite_address_mine",
+                "account_first_name",
+                "tailscale_state",
+                "contact_reach",
+                "tailscale_open_app",
+                "tailscale_open_download",
                 "introduction_read",
                 "introduction_open",
                 "front_door_mine",
@@ -36504,6 +36868,7 @@ mod assistant_acl_tests {
                 "invite_own_ask",
                 "invite_own_approve",
                 "invite_own_settle",
+                "invites_open",
                 "weekly_budget_open",
                 "weekly_budget_figure",
                 "owner_device_keys",

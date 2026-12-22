@@ -901,6 +901,11 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
       ok({ recipient: peer, admission_msat: 2000, message_msat: 2000, max_routing_fee_msat: 10000, total_msat: 14000, expires_at: Math.floor(Date.now() / 1000) + 60 }),
     // K1: sample cards are not signed; the host verifies real ones.
     inviteAddressMine: () => ok(null),
+    accountFirstName: () => ok(null),
+    tailscaleState: () => ok(null),
+    contactReach: () => ok(null),
+    tailscaleOpenApp: () => ok(undefined),
+    tailscaleOpenDownload: () => ok(undefined),
     introductionMine: () => ok(sampleIntroduction(SAMPLE_OWN_ID, 'node.example.org:9735', 'public', 10_000)),
     introductionRead: (text) =>
       text.trim() === SAMPLE_INTRO_LINK
@@ -1324,6 +1329,7 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
       if (asked.kind === 'invite_accept') return { kind: 'invite_accept', inviter_pubkey: hex('b'), addr: '35.204.77.3:9735' };
       return { kind: 'invite_cancel', invite_id: asked.terms.invite_id };
     },
+    invitesOpen: () => ok([]),
     inviteOwnSettle: () => refuse('invite_unknown', tr('inviteUnknownCreate')),
     filePrice: () => ok({ principal_msat: FILE_PRICE_MSAT, max_routing_fee_msat: 5000, total_msat: FILE_PRICE_MSAT + 5000 }),
     fileSend: async (recipient, filename, mime, dataB64, maxMsat, firstContactMsat) => {

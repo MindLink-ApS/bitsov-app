@@ -49,7 +49,7 @@ it.each(['iPhone', 'Android'])('starts %s on Chats, pushes a conversation and re
 });
 it('routes Wallet and You, retaining funding, sharing, settings, devices and every rail destination', async () => {
   await mount();
-  for (const selector of ['[data-track="discover"]', '[data-track="porch"]', '[data-assistants]', '[data-room-new]', '[data-track="new"]']) expect(visible(selector).length, selector).toBeGreaterThan(0);
+  for (const selector of ['[data-track="add"]', '[data-track="porch"]', '[data-assistants]', '[data-room-new]', '[data-track="new"]']) expect(visible(selector).length, selector).toBeGreaterThan(0);
   await click('[data-phone-tab="wallet"]');
   expect(visible('[data-wallet-page]')).toHaveLength(1);
   expect(visible('[data-phone-status]')).toHaveLength(1);
