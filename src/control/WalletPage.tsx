@@ -4,6 +4,7 @@ import { createAmountDraft } from './amountDraft';
 import { StarterBalance, type StarterBalanceProps } from './StarterBalance';
 import { activityLabel, onchainMore, spendNow } from './wallet';
 import { t } from '../i18n';
+import { TestMoneyFirst, TestMoneyMark } from './testMoney';
 import { SettledPayment } from './SettledPayment';
 import { NodeText, plainLine, SoftError } from './SoftError';
 import { DelayedSpinner } from './DelayedSpinner';
@@ -234,6 +235,8 @@ export function WalletPage(props: {
         <Show when={!starterOpen()}>
         {props.pendingResult}
         <section class="wallet-hero" data-wallet-balance>
+          <TestMoneyMark />
+          <TestMoneyFirst />
           <Show when={split()} fallback={<Show when={!props.walletError} fallback={<SoftError message={props.walletError!} data="wallet-read" onReconnect={props.onReconnect ?? props.onRefresh} />}><Show when={props.walletWaiting} fallback={<DelayedSpinner />}><p class="hint" role="status" data-money-not-ready>{t('moneyNotReady')}</p></Show></Show>}>
             {(s) => (
               <>
@@ -637,6 +640,7 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
 
   return (
     <section class="wallet-panel wallet-receive" data-wallet-receive={how()}>
+      <TestMoneyMark />
       <Show when={props.gate.words} fallback={<WordsFirst nodeId={props.gate.nodeId} />}>
       <CapLines gate={props.gate} />
       <Show when={!props.gate.full}>
