@@ -42,3 +42,12 @@ export const PAY_REFUSAL_REASONS = [
   'payment_wrong_network', 'local_app_required', 'payment_unresolved', 'payment_already_made', 'payment_invoice_used',
   'payment_limit_per_payment', 'payment_limit_10_minutes', 'payment_limit_daily', 'payment_limit_weekly',
 ] as const;
+
+/**
+ * Codes that end a one-approval payment before Touch ID signed it, and so
+ * before anything was journaled or sent (pay_once.rs: the pairing check and
+ * the device signature both come before the attempt is saved). On this route
+ * they prove this attempt unpaid; on others a device code proves nothing by itself.
+ */
+const UNSIGNED_ON_ONE_APPROVAL = new Set(['device_cancelled', 'device_unavailable', 'device_biometry', 'device_invalid', 'device_key', 'approval_forbidden']);
+export const unsignedOnOneApproval = (code: string): boolean => UNSIGNED_ON_ONE_APPROVAL.has(code);

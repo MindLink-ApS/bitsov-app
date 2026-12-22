@@ -123,8 +123,9 @@ describe('the weekly budget card', () => {
   };
 
   it.each([
-    ['en', 'Ask for a weekly budget', 'Approve with Touch ID'],
-    ['da', 'Bed om et ugebudget', 'Godkend med Touch ID'],
+    // Nobody is asked where this Mac approves it itself: the heading names the budget.
+    ['en', 'Weekly budget for messages and calls', 'Approve with Touch ID'],
+    ['da', 'Ugebudget til beskeder og opkald', 'Godkend med Touch ID'],
   ] as const)('on the only owner device, one Touch ID approves its own request with the node bytes (%s)', async (lang, title, button) => {
     setLanguagePref(lang);
     const calls = show(true, {});
@@ -137,6 +138,12 @@ describe('the weekly budget card', () => {
     await waitFor(() => expect(calls).toContain('open'));
     const v = weeklyView(true);
     expect(calls).toEqual(['ask', `self:${v.op_id}:${v.approval_message}`, 'open']);
+  });
+
+  it.each([['en', 'Ask for a weekly budget'], ['da', 'Bed om et ugebudget']] as const)('where another device approves it, the card asks for it (%s)', (lang, title) => {
+    setLanguagePref(lang);
+    show(false, {});
+    expect($('[data-weekly-title]')!.textContent).toBe(title);
   });
 
   it('never prompts Touch ID for numbers other than the ones the card asked for, and shows the node numbers', async () => {
@@ -478,7 +485,8 @@ describe('weekly budget in the app', () => {
     await waitFor(() => expect($('[data-weekly-budget]')).not.toBeNull());
     expect($('[data-approval="pending"]')).toBeNull();
     const shown = visible('[data-weekly-budget]');
-    expect(shown).toContain(lang === 'da' ? 'Bed om et ugebudget' : 'Ask for a weekly budget');
+    expect(shown).toContain(lang === 'da' ? 'Ugebudget til beskeder og opkald' : 'Weekly budget for messages and calls');
+    expect(shown).not.toMatch(/Bed om|Ask for/);
     expect(shown).not.toMatch(CLI);
     expect(shown).not.toContain('ab12');
     expect($('[data-weekly-ask]')!.textContent).toBe(lang === 'da' ? 'Godkend med Touch ID' : 'Approve with Touch ID');

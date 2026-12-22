@@ -56,6 +56,10 @@ export const OWNER_DEVICE_WEEKLY_BUDGET = 'owner_device_approval_weekly_budget_v
 export const OWNER_DEVICE_WEEKLY_BUDGET_SELF = 'owner_device_approval_weekly_budget_self_v1';
 /** Sub-flag (node #818): the box's only owner device approves its own first contact, the way it approves its weekly budget. */
 export const OWNER_DEVICE_FIRST_CONTACT_SELF = 'owner_device_approval_first_contact_self_v1';
+/** Node #820: the app paired with its own box on the same machine approves its own (self-marked) requests on the box's local API. */
+export const OWNER_DEVICE_LOCAL_SELF = 'owner_device_approval_local_self_v1';
+/** Node #821: the app on its own box creates, accepts and cancels invites with one signed approval each. */
+export const OWNER_DEVICE_LOCAL_INVITES = 'owner_device_approval_local_invites_v1';
 /** Node names each contact's relation envelope id on relation-intent approval and grant reads. */
 export const RELATION_ENVELOPE_ID_CAPABILITY = 'relation_envelope_id_v1';
 /** Node requests expire 300 s after creation; there is no decline or cancel endpoint. */
@@ -216,6 +220,8 @@ export type DeviceKeysView = {
   owner_key_cooldown_until?: number | null;
   /** When this Mac, the box's only owner device, may approve its own payments again after a key change (unix seconds); null without a pause. */
   self_approval_cooldown_until?: number | null;
+  /** Node #820: this start of the box takes owner approvals from the app paired on it. The capability alone says only that the version can. */
+  local_owner_device?: boolean;
 };
 
 /**

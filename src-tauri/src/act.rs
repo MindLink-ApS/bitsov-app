@@ -1693,11 +1693,8 @@ pub fn payment_record_by_hash(payment_hash: &str, status: u16, body: &str) -> Pa
 pub fn invite_body(invitee: &str, addr: &str, hours: u64, now_unix: u64) -> Result<serde_json::Value, ActionError> {
     let invitee = control::node_id(invitee).map_err(ActionError::invalid)?;
     let addr = addr.trim();
-    let port_ok = addr
-        .rsplit_once(':')
-        .is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok_and(|p| p > 0));
-    if !port_ok || addr.len() > 255 || addr.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(ActionError::invalid("your address must be host:port, as the invitee will dial it"));
+    if !crate::invite_address::dialable(addr) {
+        return Err(ActionError::invalid("This address cannot be used in an invite. Write numbers and a port, like 203.0.113.7:9736."));
     }
     if !(1..=INVITE_MAX_HOURS).contains(&hours) {
         return Err(ActionError::invalid("an invite can last from 1 hour to 30 days"));
@@ -2632,12 +2629,13 @@ mod tests {
     fn invites_are_bound_to_one_key_and_bounded_in_time() {
         let body = invite_body(A, "203.0.113.5:9735", 24, 1_000).unwrap();
         assert_eq!(body, json!({"invitee_pubkey": A, "expiry_unix": 1_000 + 86_400, "addr": "203.0.113.5:9735"}));
-        assert!(invite_body(A, "nohost", 24, 0).is_err());
-        assert!(invite_body(A, "host:0", 24, 0).is_err());
-        assert!(invite_body(A, "a b:1", 24, 0).is_err());
-        assert!(invite_body(A, "h:1", 0, 0).is_err());
-        assert!(invite_body(A, "h:1", INVITE_MAX_HOURS + 1, 0).is_err());
-        assert!(invite_body("x", "h:1", 1, 0).is_err());
+        for refused in ["nohost", "host:0", "a b:1", "box.example.org:9736", "127.0.0.1:9736", "0.0.0.0:9736", "203.0.113.5:0"] {
+            assert!(invite_body(A, refused, 24, 0).is_err(), "{refused}");
+        }
+        assert!(invite_body(A, "203.0.113.5:1", 1, 0).is_ok());
+        assert!(invite_body(A, "203.0.113.5:1", 0, 0).is_err());
+        assert!(invite_body(A, "203.0.113.5:1", INVITE_MAX_HOURS + 1, 0).is_err());
+        assert!(invite_body("x", "203.0.113.5:1", 1, 0).is_err());
         assert_eq!(invite_token("bitsov://invite/eyJ2Ijoy_-x").unwrap(), "eyJ2Ijoy_-x");
         assert!(invite_token("bitsov://invite/a b").is_err());
         assert!(invite_token("").is_err());

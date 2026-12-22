@@ -10,6 +10,7 @@ import { assumeWordsSavedForTests, wordsRecorded } from '../src/control/fundingG
 import { resetActivityLog } from '../src/control/wallet';
 import { resetPaymentRecords } from '../src/control/paymentRecords';
 import { setLanguagePref } from '../src/i18n';
+import { provenUnpaid } from '../src/control/paymentOutcome';
 
 // Demo gap 6: Request's invoice travels as an ordinary paid chat message, and
 // a received one renders as a request card whose Pay only opens the review.
@@ -925,6 +926,30 @@ describe('a request in chat', () => {
     await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
     await vi.waitFor(() => expect(tried()[hash]).toBeUndefined());
     await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-card]')!.getAttribute('data-request-status')).toBe('payable'));
+  });
+
+  // Touch ID never said yes, or this device could not sign: nothing was signed or
+  // sent, so this attempt is proven unpaid and Pay comes back, also after a restart.
+  it.each(['device_cancelled', 'device_unavailable', 'device_biometry', 'device_invalid', 'device_key', 'approval_forbidden'])(
+    'one approval ended before signing (%s): the attempt is taken away and the card offers Pay again', async (code) => {
+    const bolt11 = invoice({ purpose: 'tacos' });
+    const hash = hostDecode(bolt11).payment_hash;
+    const host = stubHost(oneMac(['owner_device_approval_v1', PAY_CAP], {
+      messages_list: () => [msg('in-1', bolt11)],
+      payment_pay_once: () => { throw { code, message: 'Biometric approval was cancelled. Nothing was approved.' }; },
+    }));
+    await openShell();
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-pay]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-message="in-1"] [data-request-pay]')!.click();
+    await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-pay-confirm]')!.click();
+    await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
+    await vi.waitFor(() => expect(tried()[hash]).toBeUndefined());
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-card]')!.getAttribute('data-request-status')).toBe('payable'));
+  });
+
+  it('a device code on another route stays as it was: not proof by itself', () => {
+    expect(provenUnpaid('device_cancelled')).toBe(false);
   });
 
   it.each([
