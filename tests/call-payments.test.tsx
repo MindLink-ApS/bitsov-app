@@ -1860,6 +1860,11 @@ describe('node-routed calls carry audio only, and a dead media session stops the
     expect(e.last().phase).toBe('live');
     await vi.advanceTimersByTimeAsync(1);
     expect(e.last()).toMatchObject({ phase: 'ended', reason: 'failed' });
+    // Said as it was: not a word about the money, which the card counts as before.
+    expect(callEndLine(e.last(), 'Robin')).toEqual({ text: 'The connection to Robin was lost. No sound came from there for the last half minute.', detail: null });
+    setLanguagePref('da');
+    expect(callEndLine(e.last(), 'Robin').text).toBe('Forbindelsen til Robin forsvandt. Der kom ingen lyd derfra det sidste halve minut.');
+    setLanguagePref('en');
     expect(e.signals.slice(sent).map((x) => x.kind)).toEqual([]);
   });
 

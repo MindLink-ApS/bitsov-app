@@ -2502,8 +2502,8 @@ export function ControlCenter(props: Props) {
           peer: () => callView().peer,
           bridge: isTauri() ? hostMediaBridge() : unavailableMediaBridge(),
           audio: (stream, transport, onFatal) => createCallAudio({ stream, transport, onError: onFatal,
-            // Phones: a microphone the OS silenced counts towards ending the call.
-            ...(isMobilePlatform() ? { onSilence: (silent: boolean) => calls.micSilent(silent) } : {}) }),
+            // Phones: a microphone the OS silenced counts towards ending the call. A computer only says it.
+            onSilence: (silent: boolean) => calls.micSilent(silent) }),
           video: routedVideo ? {
             build: (transport, track) => {
               if (callView().media !== 'video') return null;
@@ -3259,14 +3259,10 @@ export function ControlCenter(props: Props) {
   const quitGuard = createCallQuitGuard(
     () => {
       const v = callView();
-      if (keepRunning) {
-        const meeting = meetingWith();
-        if (meeting !== null) return meeting;
-        const peer = callToEndOnHide(v, waitingCalls());
-        return peer ? callNameOf(peer) : null;
-      }
-      if (meetingView().phase === 'active') return meetingWith();
-      return (v.phase === 'live' || v.phase === 'reconnecting') && v.peer ? callNameOf(v.peer) : null;
+      const meeting = keepRunning || meetingView().phase === 'active' ? meetingWith() : null;
+      if (meeting !== null) return { key: `meeting:${meetingView().id}`, name: meeting };
+      const call = keepRunning ? callToEndOnHide(v, waitingCalls()) : v.phase === 'live' || v.phase === 'reconnecting' ? v : null;
+      return call?.peer ? { key: `${call.peer}:${call.callId}`, name: callNameOf(call.peer) } : null;
     },
     () => (isTauri() && !isMobilePlatform() ? getCurrentWindow() : null),
     () => (keepRunning ? { hide: () => closeNotice.hide(), endCall: async () => {
@@ -6411,6 +6407,8 @@ export function CallPanel(props: {
         {/* Said in words, not only by the pressed look: what the other person gets while the microphone or camera is off. */}
         <Show when={v().phase === 'live' || v().phase === 'connecting' || v().phase === 'reconnecting'}>
           <Show when={v().muted}><p class="hint" role="status" data-call-mic-off>{tr('uiMicOffNote')}</p></Show>
+          {/* Not a quiet room: ten seconds of exact nothing, as from a wrong or unplugged microphone. */}
+          <Show when={v().micSilent && !v().muted && shownPhase(v()) === 'live'}><p class="hint" role="status" data-call-mic-silent>{tr('callMicSilent')}{isMacOS() ? ` ${tr('callMicSilentMac')}` : ''}</p></Show>
           <Show when={v().media === 'video' && !v().camera}><p class="hint" role="status" data-call-camera-off>{tr('uiCameraOffNote')}</p></Show>
         </Show>
         <div class="call-actions">
@@ -6463,7 +6461,7 @@ export function CallPanel(props: {
             </Match>
             <Match when={v().phase !== 'idle'}>
               <Show when={v().phase === 'live' || v().phase === 'connecting' || v().phase === 'reconnecting'}>
-                <button type="button" class="soft" data-call-mute aria-pressed={v().muted} onClick={() => props.mute()}>{tr('uiMute')}</button>
+                <button type="button" class="soft" data-call-mute data-muted={v().muted ? '' : undefined} onClick={() => props.mute()}>{tr(v().muted ? 'uiUnmute' : 'uiMute')}</button>
                 <Show when={v().media === 'video'}>
                   <button type="button" class="soft" data-call-camera aria-pressed={v().camera} onClick={() => props.camera()}>{tr('uiCamera')}</button>
                 </Show>
@@ -6703,7 +6701,7 @@ function MeetingPanel(props: {
                 </button>
               </Match>
               <Match when={v().phase === 'active'}>
-                <button type="button" class="soft" data-meeting-mute aria-pressed={v().muted} onClick={() => props.mute()}>{tr('uiMute')}</button>
+                <button type="button" class="soft" data-meeting-mute data-muted={v().muted ? '' : undefined} onClick={() => props.mute()}>{tr(v().muted ? 'uiUnmute' : 'uiMute')}</button>
                 <Show when={v().media === 'video'}>
                   <button type="button" class="soft" data-meeting-camera aria-pressed={v().camera} onClick={() => props.camera()}>{tr('uiCamera')}</button>
                 </Show>
