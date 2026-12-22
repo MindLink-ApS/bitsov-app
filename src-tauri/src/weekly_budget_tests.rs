@@ -192,7 +192,7 @@ type Replies = Arc<Mutex<Vec<(String, u16, Value)>>>;
 
 /// Answers each request with the next scripted reply, checking its line, and
 /// records every request body.
-async fn scripted(replies: Vec<(String, u16, Value)>) -> (Arc<NodeState>, Arc<Mutex<Vec<(String, String)>>>, tokio::task::JoinHandle<()>) {
+pub(crate) async fn scripted(replies: Vec<(String, u16, Value)>) -> (Arc<NodeState>, Arc<Mutex<Vec<(String, String)>>>, tokio::task::JoinHandle<()>) {
     scripted_hook(replies, None).await
 }
 
@@ -201,7 +201,7 @@ type Hook = (usize, Box<dyn FnOnce(&NodeState) + Send>);
 
 /// `scripted`, running `hook` on the state right before the reply to request
 /// number `hook.0` (counted from 0) is sent.
-async fn scripted_hook(replies: Vec<(String, u16, Value)>, hook: Option<Hook>) -> (Arc<NodeState>, Arc<Mutex<Vec<(String, String)>>>, tokio::task::JoinHandle<()>) {
+pub(crate) async fn scripted_hook(replies: Vec<(String, u16, Value)>, hook: Option<Hook>) -> (Arc<NodeState>, Arc<Mutex<Vec<(String, String)>>>, tokio::task::JoinHandle<()>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -225,7 +225,12 @@ async fn scripted_hook(replies: Vec<(String, u16, Value)>, hook: Option<Hook>) -
             if replies.lock().unwrap().is_empty() {
                 return;
             }
-            let (mut socket, _) = listener.accept().await.unwrap();
+            // A request the host never makes fails the test by name, never hangs it.
+            let next = replies.lock().unwrap()[0].0.clone();
+            let (mut socket, _) = tokio::time::timeout(std::time::Duration::from_secs(30), listener.accept())
+                .await
+                .unwrap_or_else(|_| panic!("the host never asked: {next}"))
+                .unwrap();
             let mut bytes = Vec::new();
             let mut chunk = [0u8; 8192];
             let (line, body) = loop {
@@ -264,17 +269,17 @@ async fn scripted_hook(replies: Vec<(String, u16, Value)>, hook: Option<Hook>) -
 
 const KEY: &str = "abababababababababababababababab";
 
-fn keys(count: u64, ids: &[&str], cooldown: Option<i64>) -> Value {
+pub(crate) fn keys(count: u64, ids: &[&str], cooldown: Option<i64>) -> Value {
     json!({"device_approvals": "enabled", "owner_device_count": count, "owner_device_root": true,
         "owner_key_cooldown_until": cooldown,
         "device_keys": ids.iter().map(|k| json!({"key_id": k, "fingerprint": "AB", "name": null, "registered_at": 1})).collect::<Vec<_>>()})
 }
 
-fn line(method: &str, path: &str) -> String {
+pub(crate) fn line(method: &str, path: &str) -> String {
     format!("{method} /api/v1{path} HTTP/1.1")
 }
 
-fn status_with(caps: &[&str]) -> (String, u16, Value) {
+pub(crate) fn status_with(caps: &[&str]) -> (String, u16, Value) {
     (line("GET", "/status"), 200, json!({"api_capabilities": caps}))
 }
 

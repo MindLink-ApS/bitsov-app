@@ -111,6 +111,11 @@ jobs:
       - name: Secure storage bridge checks
         run: bash scripts/test-mac-secure-storage.sh
 
+      # The image check against real hdiutil volumes (skipped on Linux, where
+      # the same checks run on a copied folder).
+      - name: DMG image check on a real volume
+        run: python3 scripts/test-package-mac.py -v LayoutTests
+
       # Existing files are re-verified by both the package script and Tauri's
       # beforeBundleCommand; this flag skips only the binary download.
       # The offline bundle-checker unit tests run on Linux in Authority Check.

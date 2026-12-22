@@ -103,14 +103,14 @@ describe('the composer’s paid line after a refused send', () => {
 describe('the avatar menu’s figure is the Wallet headline’s', () => {
   const W: WalletOverview = { balance_msat: 480_000_000, lightning_outbound_msat: 300_000_000, channels: [] };
   it('the spendable sats, never the legacy total', () => {
-    expect(menuSpendNow({ ...W, lightning_spendable_sats: 4210 }, false, false)).toBe(4210);
-    expect(menuSpendNow({ ...W, lightning_spendable_sats: 0 }, false, false)).toBe(0);
+    expect(menuSpendNow({ ...W, lightning_spendable_sats: 4210 }, false, false, 'b0'.repeat(32))).toBe(4210);
+    expect(menuSpendNow({ ...W, lightning_spendable_sats: 0 }, false, false, 'b0'.repeat(32))).toBe(0);
   });
   it('no number when the source is missing, the box is not ready, or sends are held', () => {
-    expect(menuSpendNow(W, false, false)).toBeNull();
-    expect(menuSpendNow({ ...W, lightning_spendable_sats: null }, false, false)).toBeNull();
-    expect(menuSpendNow(null, false, false)).toBeNull();
-    expect(menuSpendNow({ ...W, lightning_spendable_sats: 4210 }, true, false)).toBeNull();
-    expect(menuSpendNow({ ...W, lightning_spendable_sats: 4210 }, false, true)).toBeNull();
+    expect(menuSpendNow(W, false, false, 'b0'.repeat(32))).toBeNull();
+    expect(menuSpendNow({ ...W, lightning_spendable_sats: null }, false, false, 'b0'.repeat(32))).toBeNull();
+    expect(menuSpendNow(null, false, false, 'b0'.repeat(32))).toBeNull();
+    expect(menuSpendNow({ ...W, lightning_spendable_sats: 4210 }, true, false, 'b0'.repeat(32))).toBeNull();
+    expect(menuSpendNow({ ...W, lightning_spendable_sats: 4210 }, false, true, 'b0'.repeat(32))).toBeNull();
   });
 });

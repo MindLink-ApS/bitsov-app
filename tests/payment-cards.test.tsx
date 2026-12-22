@@ -377,6 +377,60 @@ describe('attempts and reads', () => {
     expect(records.tried(HASH)).toBe(kept);
   });
 
+  // The box's clock, not this computer's, says whether a failure came after the attempt began.
+  const MIN = 60_000;
+  it.each<[string, number, number, boolean]>([
+    ['five minutes behind the box: a failure older than the attempt (box time) never ends it', -5 * MIN, NOW + 2 * MIN, true],
+    ['five minutes behind the box: a failure after the attempt ends it', -5 * MIN, NOW + 6 * MIN, false],
+    ['five minutes ahead of the box: a failure older than the attempt (box time) never ends it', 5 * MIN, NOW - 7 * MIN, true],
+    ['five minutes ahead of the box: its own failure ends it', 5 * MIN, NOW - 4 * MIN, false],
+  ])('this computer %s', async (_name, computerAhead, failedAtBox, kept) => {
+    const boxNow = () => Date.now() - computerAhead;
+    let answer = (h: string): PaymentRecord => ({ ...row(h, 'none', null), box_now_ms: boxNow() });
+    const { records, check } = window_([{ hash: HASH }], (h) => answer(h));
+    // The last read before the attempt, ten minutes earlier: nothing at the box.
+    vi.setSystemTime(NOW - 10 * MIN);
+    await records.refresh();
+    vi.setSystemTime(NOW);
+    startAttempt(SAMPLE_OWN_ID, HASH);
+    answer = (h) => ({ ...row(h, 'failed', 'sent', failedAtBox), box_now_ms: boxNow() });
+    await records.refresh();
+    await check();
+    expect(records.tried(HASH)).toBe(kept);
+  });
+
+  // The box dates its records in whole seconds, by its own clock: a failure in the
+  // attempt's own box second ends it; the same older one in that second never does.
+  it.each<[string, number, boolean, boolean]>([
+    ['five minutes behind the box, a failure in the attempt\'s own box second', -5 * MIN, false, false],
+    ['five minutes behind the box, the same older failure in that second', -5 * MIN, true, true],
+    ['five minutes ahead of the box, a failure in the attempt\'s own box second', 5 * MIN, false, false],
+    ['five minutes ahead of the box, the same older failure in that second', 5 * MIN, true, true],
+  ])('this computer %s', async (_name, computerAhead, failedBefore, kept) => {
+    vi.setSystemTime(NOW + 400);
+    const boxNow = () => Date.now() - computerAhead;
+    const second = NOW - computerAhead;
+    const failed = (h: string): PaymentRecord => ({ ...row(h, 'failed', 'sent', second), box_now_ms: boxNow() });
+    let answer = failedBefore ? failed : (h: string): PaymentRecord => ({ ...row(h, 'none', null), box_now_ms: boxNow() });
+    const { records, check } = window_([{ hash: HASH }], (h) => answer(h));
+    await records.refresh();
+    startAttempt(SAMPLE_OWN_ID, HASH);
+    answer = failed;
+    await records.refresh();
+    await check();
+    expect(records.tried(HASH)).toBe(kept);
+  });
+
+  it('the attempt keeps the box\'s start across a restart', async () => {
+    const answer = (h: string): PaymentRecord => ({ ...row(h, 'none', null), box_now_ms: Date.now() + 5 * MIN });
+    const { records } = window_([{ hash: HASH }], answer);
+    await records.refresh();
+    startAttempt(SAMPLE_OWN_ID, HASH, 'kept');
+    const saved = JSON.parse(localStorage.getItem('bitsov.payment-records.v1') ?? '{}');
+    const attempt = Object.values(saved as Record<string, { tried: Record<string, Record<string, { at: number; boxAt?: number }>> }>)[0].tried[HASH].kept;
+    expect(attempt.boxAt! - attempt.at).toBe(5 * MIN);
+  });
+
   it('two windows, the first fails, the second is in flight: that failure is not the second one\'s', async () => {
     let answer: (h: string) => PaymentRecord = none;
     const { records, check } = window_([{ hash: HASH }], (h) => answer(h));

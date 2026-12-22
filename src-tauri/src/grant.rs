@@ -594,6 +594,10 @@ impl Refusal {
                 "grant_refused",
                 "Your box is not allowed to pay this recipient. Nothing was paid. Ask its owner to allow them.",
             ),
+            // The box's own limits, shared by settled payments and messages: one total.
+            "box_limit_10_minutes" => ActionError::new("grant_box_limit", BOX_LIMIT_10_MINUTES),
+            "box_limit_daily" => ActionError::new("grant_box_limit", BOX_LIMIT_DAILY),
+            "box_limit_weekly" => ActionError::new("grant_box_limit", BOX_LIMIT_WEEKLY),
             // A call's hold also reserves its hang-up: checked before anything is reserved, held or paid.
             "call_closing_above_limit" => ActionError::new(
                 "call_closing_above_limit",
@@ -603,6 +607,10 @@ impl Refusal {
         }
     }
 }
+
+const BOX_LIMIT_10_MINUTES: &str = "Your box has spent what it may in ten minutes. Payments and messages count together. Try again in a few minutes. Nothing was sent.";
+const BOX_LIMIT_DAILY: &str = "Your box has spent what it may in the last 24 hours. Payments and messages count together. It frees up as that spending grows older than 24 hours. Nothing was sent.";
+const BOX_LIMIT_WEEKLY: &str = "Your box has spent what it may in the last seven days. Payments and messages count together. It frees up as that spending grows older than seven days. Nothing was sent.";
 
 /// The node's `messaging_grant` refusal: messaging authority (a relation or
 /// owner-approved grant) never funds an explicit payment.
@@ -823,6 +831,9 @@ mod tests {
             ("duplicate_payment", "grant_refused", "Your box has already used this payment, so it may have gone through. Nothing new was paid. Check your payments first."),
             ("payee_not_allowed", "grant_refused", "Your box is not allowed to pay this recipient. Nothing was paid. Ask its owner to allow them."),
             ("call_closing_above_limit", "call_closing_above_limit", "Hanging up would cost more than your box allows for one payment, so it refused the call. Nothing new was paid. Ask them about their price."),
+            ("box_limit_10_minutes", "grant_box_limit", super::BOX_LIMIT_10_MINUTES),
+            ("box_limit_daily", "grant_box_limit", "Your box has spent what it may in the last 24 hours. Payments and messages count together. It frees up as that spending grows older than 24 hours. Nothing was sent."),
+            ("box_limit_weekly", "grant_box_limit", super::BOX_LIMIT_WEEKLY),
             ("something_new", "grant_refused", "Your node refused this under its spend budget. Nothing was sent."),
         ] {
             let body = serde_json::json!({"code":"budget_exceeded", "reason":reason}).to_string();

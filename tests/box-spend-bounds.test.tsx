@@ -206,6 +206,13 @@ describe('the check before Confirm knows the box’s day', () => {
     expect(sendPrecheck(input({ budget: book({ node_grant: null, box_budget: day({ day_left_msat: 6_000_000 }) }) }))).toBeNull();
   });
 
+  it('a request paid with one approval is the box’s own limit, not the weekly budget: no day or week check here', () => {
+    for (const box_budget of [day({ day_left_msat: 0 }), day({ day_left_msat: 0, week_left_msat: 0 })]) {
+      expect(sendPrecheck(input({ oneApproval: true, budget: book({ node_grant: null, box_budget }) }))).toBeNull();
+      expect(sendPrecheck(input({ oneApproval: true, budget: book({ node_grant: grant({ remaining_msat: 1_000_000 }), box_budget }) }))).toBeNull();
+    }
+  });
+
   it('what the open approval still holds is not the day’s: a payment that fits it passes', () => {
     expect(sendPrecheck(input({ budget: book({ node_grant: grant({ remaining_msat: 6_000_000 }), box_budget: day({ day_left_msat: 0 }) }) }))).toBeNull();
   });

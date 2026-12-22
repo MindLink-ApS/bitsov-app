@@ -27,12 +27,30 @@ pub const MAX_PAGE: u32 = 200;
 
 // ---- node shapes (deserialize) ---------------------------------------------
 
+/// A compressed secp256k1 key as lowercase hex, or nothing.
+pub fn ln_key(key: &str) -> Option<String> {
+    let ok = key.len() == 66 && (key.starts_with("02") || key.starts_with("03")) && key.bytes().all(|b| b.is_ascii_hexdigit());
+    ok.then(|| key.to_ascii_lowercase())
+}
+
+fn proven_key<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let key = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(key.as_ref().and_then(serde_json::Value::as_str).and_then(ln_key))
+}
+
 /// `GET /peers` — `PeerResponse`.
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 pub struct Peer {
     /// Optional node-reported Lightning identity; older nodes omit the mapping.
+    /// A key the contact claims: never used to name who an invoice pays.
     #[serde(default)]
     pub ln_pubkey: Option<String>,
+    /// The contact's Lightning key as the box proved it: the contact's
+    /// identity signed the key and the key signed the identity (node
+    /// `proven_ln_key`). The only key an invoice's payee is named by. Absent
+    /// on boxes that do not report it.
+    #[serde(default, deserialize_with = "proven_key", skip_serializing_if = "Option::is_none")]
+    pub proven_ln_pubkey: Option<String>,
     pub node_id: String,
     #[serde(default)]
     pub addr: Option<String>,
@@ -272,6 +290,9 @@ pub struct NodeStatusResponse {
     /// reserves against. Read-only; absent on older nodes.
     #[serde(default)]
     pub max_call_minutes: Option<u16>,
+    /// Owner-only `/status`: this box's own Lightning node key.
+    #[serde(default)]
+    pub lightning_node_pubkey: Option<String>,
     /// Owner-only: the running binary's release, as `konsensus --version`
     /// prints it (`0.3.0-rc25`). `version` above is the protocol number.
     #[serde(default)]
@@ -649,6 +670,10 @@ pub struct NodeOverview {
     /// reservation stays the authority. Absent when unknown or out of range.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_call_minutes: Option<u16>,
+    /// This box's own Lightning node key, so a request from this very box is
+    /// refused before its review. Absent when the box does not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lightning_node_pubkey: Option<String>,
     /// The running box's own release (`node_release`); absent when the box
     /// does not say it or says something outside the shape.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -787,6 +812,7 @@ impl NodeOverview {
                 _ => None,
             },
             max_call_minutes: status.max_call_minutes.filter(|m| (1..=CALL_MAX_BLOCKS).contains(&u64::from(*m))),
+            lightning_node_pubkey: status.lightning_node_pubkey.as_deref().and_then(ln_key),
             node_version: node_release(status.node_version.as_deref()),
             read_at,
         }
@@ -2100,6 +2126,30 @@ mod tests {
         assert_eq!(NodeOverview::from_status(status, 1).capabilities, ["energy_v1", "membrane_v1"]);
         let rc7: NodeStatusResponse = serde_json::from_str(r#"{"status":"ok","node_id":"x"}"#).unwrap();
         assert!(NodeOverview::from_status(rc7, 1).capabilities.is_empty(), "rc7 advertises nothing: v1 sources");
+    }
+
+    /// Only a well-formed compressed key passes: the box's own Lightning key
+    /// and a contact's proven key. A claimed key is kept apart from a proven one.
+    #[test]
+    fn lightning_keys_are_well_formed_or_absent() {
+        let key = format!("02{}", "5A".repeat(32));
+        let read = |extra: &str| {
+            let s: NodeStatusResponse = serde_json::from_str(&format!(r#"{{"status":"ok","node_id":"x"{extra}}}"#)).unwrap();
+            serde_json::to_value(NodeOverview::from_status(s, 1)).unwrap()
+        };
+        assert_eq!(read(&format!(r#","lightning_node_pubkey":"{key}""#))["lightning_node_pubkey"], key.to_lowercase());
+        for bad in ["", "02", "045a", "zz", "<b>"] {
+            assert!(read(&format!(r#","lightning_node_pubkey":"{bad}""#)).get("lightning_node_pubkey").is_none(), "{bad}");
+        }
+        assert!(read("").get("lightning_node_pubkey").is_none());
+        let peer = |extra: &str| serde_json::from_str::<Peer>(&format!(r#"{{"node_id":"a","addr":null,"label":null,"connected":true,"fingerprint":null{extra}}}"#)).unwrap();
+        assert_eq!(peer(&format!(r#","proven_ln_pubkey":"{key}""#)).proven_ln_pubkey, Some(key.to_lowercase()));
+        for bad in [r#","proven_ln_pubkey":"045a""#, r#","proven_ln_pubkey":7"#, r#","proven_ln_pubkey":null"#, ""] {
+            assert_eq!(peer(bad).proven_ln_pubkey, None, "{bad}");
+        }
+        let claimed = peer(&format!(r#","ln_pubkey":"{key}""#));
+        assert_eq!((claimed.ln_pubkey.is_some(), claimed.proven_ln_pubkey), (true, None));
+        assert!(serde_json::to_value(peer("")).unwrap().get("proven_ln_pubkey").is_none(), "older shape unchanged");
     }
 
     #[test]

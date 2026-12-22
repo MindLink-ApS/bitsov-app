@@ -17,6 +17,7 @@ from sidecar_test_support import PAYLOAD, ReleaseFixture
 ROOT = Path(__file__).resolve().parents[1]
 APP = Path("src-tauri/target/release/bundle/macos/BitSov.app")
 DMG = Path("src-tauri/target/release/bundle/dmg/BitSov_0.0.1_aarch64.dmg")
+EARLIER = Path("src-tauri/target/release/bundle/dmg/BitSov_0.0.0_aarch64.dmg")
 
 # Only external build/macOS commands are replaced. The package script, bundle
 # checker, filesystem operations, and config version lookup are real.
@@ -72,6 +73,8 @@ elif name == "npm":
     shutil.copy2("src-tauri/bin/konsensus-aarch64-apple-darwin", app / "Contents/MacOS/konsensus")
     shutil.copy2("src-tauri/bin/bitsov-mcp-aarch64-apple-darwin", app / "Contents/MacOS/bitsov-mcp")
     (app / "Contents/Resources/icon.icns").write_bytes(b"icns")
+    (app / "Contents/Resources/da.lproj").mkdir()
+    (app / "Contents/Resources/da.lproj/InfoPlist.strings").write_text('"NSMicrophoneUsageDescription" = "x";\n')
     # Tauri writes the configured version (the release config's, for a release) into Info.plist.
     version = json.loads(pathlib.Path("src-tauri/tauri.conf.json").read_text())["version"]
     if release:
@@ -117,21 +120,79 @@ elif name == "npm":
     if scenario == "other-bundle-fail":
         sys.exit(24)
 elif name == "hdiutil":
-    if args[0] == "create":
+    # The DMG is made in a private staging folder under this build's own name.
+    is_dmg = lambda p: pathlib.Path(p).name == dmg.name
+    if args == ["info"]:
+        print("framework       : 999")
+        if scenario == "volume-mounted":
+            print("/dev/disk9s1\tApple_HFS\t/Volumes/BitSov")
+        if scenario == "check-stuck":
+            # An earlier check that could not detach, at its own folder in this target.
+            print("/dev/disk9s1\tApple_HFS\t" + os.getcwd() + "/src-tauri/target/image-check-stuck1")
+    elif args[0] == "create":
         image = pathlib.Path(args[args.index("-srcfolder") + 1])
-        assert sorted(p.name for p in image.iterdir()) == ["Applications", app.name], args
+        # The app, the link and the window's picture and layout: nothing else.
+        assert sorted(p.name for p in image.iterdir()) == [".DS_Store", ".background", "Applications", app.name], args
         assert os.readlink(image / "Applications") == "/Applications"
         assert args[args.index("-format") + 1] == "UDZO", args
         assert args[args.index("-volname") + 1] == "BitSov", args
-        assert args[-1] == str(dmg), args
+        out = pathlib.Path(args[-1])
+        assert is_dmg(out) and out.parent.name.startswith("dmg-stage."), args
+        assert out.parent.parent.exists() and (out.parent.stat().st_mode & 0o077) == 0, "staging is not private"
+        assert not out.exists(), "stale DMG survived"
         assert not dmg.exists(), "stale DMG survived"
         assert app.is_dir()
         if scenario == "create-fail":
             sys.exit(31)
         assert pathlib.Path("verified-app").exists(), "DMG created before strict verification"
-        dmg.write_text("verified image")
-    elif args == ["verify", str(dmg)]:
-        assert dmg.stat().st_size
+        out.write_text("verified image")
+        # What a mount of this image shows, for the release check.
+        tree = pathlib.Path(str(out) + ".tree")
+        shutil.copytree(image, tree, symlinks=True)
+        if scenario == "image-extra":
+            (tree / "Read me.txt").write_text("extra")
+        elif scenario == "image-link-elsewhere":
+            (tree / "Applications").unlink()
+            (tree / "Applications").symlink_to("/System/Applications")
+        elif scenario == "image-no-layout":
+            (tree / ".DS_Store").unlink()
+    elif args[0] == "attach":
+        assert "-readonly" in args and "-nobrowse" in args and is_dmg(args[-1]), args
+        if scenario == "attach-fail":
+            sys.exit(1)
+        mount = pathlib.Path(args[args.index("-mountpoint") + 1])
+        shutil.copytree(args[-1] + ".tree", mount, symlinks=True, dirs_exist_ok=True)
+        stop = {"term-while-attached": "SIGTERM", "int-while-attached": "SIGINT", "hup-while-attached": "SIGHUP"}.get(scenario)
+        if stop:
+            # Cancelled while the image is mounted: the check itself gets the signal.
+            import signal
+            os.kill(os.getppid(), getattr(signal, stop))
+        if scenario == "hup-job-while-attached":
+            # A closed terminal: HUP to the whole job, the package script included.
+            import signal
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+            os.killpg(os.getpgid(0), signal.SIGHUP)
+    elif args[0] == "detach" and scenario == "hup-job-while-attached" and not pathlib.Path("hup-detached").exists():
+        import time
+        time.sleep(1)
+        staged = list(pathlib.Path("src-tauri/target").glob("dmg-stage.*/" + dmg.name))
+        pathlib.Path("hup-detached").write_text("staged image present" if staged else "staged image gone")
+        for child in pathlib.Path(args[1]).iterdir():
+            if child.is_dir() and not child.is_symlink():
+                shutil.rmtree(child)
+            else:
+                child.unlink()
+    elif args[0] == "detach" and scenario == "detach-stuck":
+        print("hdiutil: couldn't eject - Resource busy", file=sys.stderr)
+        sys.exit(16)
+    elif args[0] == "detach":
+        for child in pathlib.Path(args[1]).iterdir():
+            if child.is_dir() and not child.is_symlink():
+                shutil.rmtree(child)
+            else:
+                child.unlink()
+    elif args[0] == "verify" and len(args) == 2 and is_dmg(args[1]):
+        assert pathlib.Path(args[1]).stat().st_size
         if scenario == "verify-fail":
             sys.exit(32)
     else:
@@ -161,6 +222,14 @@ elif name == "codesign":
                 f.write(b"signature")
     elif args == ["-dv", "--verbose=4", str(app)]:
         print("TeamIdentifier=ABCDE12345", file=sys.stderr)
+    elif args[:2] == ["-d", "--verbose=2"] and len(args) == 3:
+        # The release check's own read of each signed item's team.
+        target = pathlib.Path(args[2])
+        other = ((scenario == "other-team" and target == app)
+                 or (scenario == "other-team-inner" and target.name == "konsensus")
+                 or (scenario == "other-team-dmg" and target.name == dmg.name))
+        print("Identifier=org.example.client", file=sys.stderr)
+        print("TeamIdentifier=" + ("ZYXWV98765" if other else "ABCDE12345"), file=sys.stderr)
     elif args[:1] == ["-dvv"]:
         identity = os.environ.get("BITSOV_MAC_SIGNING_IDENTITY", "-")
         print("Identifier=org.example.client", file=sys.stderr)
@@ -208,6 +277,11 @@ elif name == "ditto":
         assert args[0] == str(app), args
         shutil.copytree(args[0], args[1], symlinks=True)
 elif name == "xcrun":
+    if args[:2] == ["stapler", "validate"] and scenario == "term-before-manifest":
+        # Ctrl-C or a stopped job, after every check and before the manifest.
+        import signal
+        os.kill(os.getppid(), signal.SIGTERM)
+        sys.exit(65)
     if args[:2] == ["stapler", "validate"]:
         # A ticket is there only after a notarization that stapled it.
         stapled = os.environ.get("BITSOV_MAC_NOTARY_PROFILE") and scenario != "not-stapled"
@@ -229,11 +303,12 @@ class PackagingTests(unittest.TestCase):
         cls.fixture.close()
 
     def run_package(self, scenario, dmg=True, signing_env=None, call_seal=False, call_seal_env=None, beta=False, network_env=None, starter_env=None,
-                    release=False, release_env=None, dirty=False, keep=None):
+                    release=False, release_env=None, dirty=False, keep=None, prepare=None):
         with tempfile.TemporaryDirectory(prefix="package mac test ") as tmp:
             root = Path(tmp)
             (root / "scripts").mkdir()
-            for name in ("package-mac.sh", "sign-mac-app.sh", "check-mac-bundle.sh", "mac-keychain-entitlements.py", "release-mac.py"):
+            for name in ("package-mac.sh", "sign-mac-app.sh", "check-mac-bundle.sh", "mac-keychain-entitlements.py", "release-mac.py",
+                         "mac_dmg_layout.py"):
                 shutil.copy2(ROOT / "scripts" / name, root / "scripts" / name)
             fixture_env = self.fixture.prepare(root)
             (root / "src-tauri/bin").mkdir(parents=True)
@@ -253,10 +328,17 @@ class PackagingTests(unittest.TestCase):
             sidecar.chmod(0o755)
             if scenario == "extra-sidecar":
                 (sidecar.parent / "konsensus-x86_64-apple-darwin").write_bytes(b"stray binary")
-            # Stale outputs must never let an unsuccessful build pass.
+            # Stale outputs must never let an unsuccessful build pass: this build's own name.
+            own = DMG
+            if release:
+                own = DMG.parent / f"BitSov_{(release_env or {}).get('BITSOV_APP_VERSION', '')}_aarch64.dmg"
             (root / APP).mkdir(parents=True)
-            (root / DMG).parent.mkdir(parents=True)
-            (root / DMG).write_text("stale image")
+            (root / own).parent.mkdir(parents=True)
+            (root / own).write_text("stale image")
+            # An earlier good DMG under another name: never touched by this build.
+            (root / EARLIER).write_text("earlier good image")
+            if prepare is not None:
+                prepare(root)
             if scenario == "logging-fail":
                 (root / "src-tauri/target/package-mac.log").mkdir()
             fakebin = root / "fakebin"
@@ -281,6 +363,7 @@ class PackagingTests(unittest.TestCase):
             if network_env is not None:
                 env["BITSOV_BUILD_NETWORK"] = network_env
             for name in ("BITSOV_RELEASE", "BITSOV_APP_VERSION", "BITSOV_EXPECT_NODE_TAG", "BITSOV_HUB_PRIVATE_OK",
+                         "BITSOV_MAC_EXPECT_TEAM", "BITSOV_PREVIOUS_MANIFEST",
                          "VITE_BETA_SPEND_LIMITS", "VITE_BETA_FUNDING_CAP_SATS", "VITE_CALL_VIDEO", "VITE_RAIL_ADVANCED"):
                 env.pop(name, None)
             env.update(starter_env or {})
@@ -297,19 +380,29 @@ class PackagingTests(unittest.TestCase):
             git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "fixture")
             if dirty:
                 (root / "src-tauri/tauri.conf.json").write_text((root / "src-tauri/tauri.conf.json").read_text() + "\n")
+            # Its own process group, as a job in a terminal is: a HUP to the job stays inside it.
             result = subprocess.run(
                 ["bash", "scripts/package-mac.sh", "--use-existing-sidecar"]
                 + (["--dmg"] if dmg else []) + (["--call-seal"] if call_seal else [])
                 + (["--beta"] if beta else []) + (["--release"] if release else []),
                 cwd=root, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                start_new_session=True,
             )
+            self.hup_detached = (root / "hup-detached").read_text() if (root / "hup-detached").exists() else None
             if keep is not None:
                 keep.update({str(p.relative_to(root)): p.read_text() for p in (root / "src-tauri/target/release/bundle/dmg").glob("*.manifest.txt")})
                 keep["dist/build-flags.json"] = (root / "dist/build-flags.json").read_text() if (root / "dist/build-flags.json").exists() else None
             events = [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
+            # The check for a mounted volume named BitSov reads, and images nothing: kept apart.
+            self.volume_checks = [e for e in events if e[0] == "hdiutil" and e[1] == ["info"]]
+            events = [e for e in events if not (e[0] == "hdiutil" and e[1] == ["info"])]
             self.assertTrue(all(e[0] in ("uname", "npm", "hdiutil", "plutil", "file", "otool", "codesign", "spctl", "ditto", "xcrun", "security", "cargo")
                                 for e in events), events)
-            image = (root / DMG).read_text() if (root / DMG).exists() else None
+            image = (root / own).read_text() if (root / own).exists() else None
+            self.mount_folders = [str(p) for p in (root / "src-tauri/target").rglob("image-check-*")]
+            # Every DMG and manifest anywhere under the output folder, staging included.
+            self.outputs = {str(p.relative_to(root)): p.read_text() for p in (root / "src-tauri/target").rglob("*")
+                            if p.is_file() and (p.name.endswith(".dmg") or p.name.endswith(".manifest.txt"))}
             return result, events, image
 
     def test_unverified_sidecars_stop_before_build_or_package(self):
@@ -401,6 +494,43 @@ class PackagingTests(unittest.TestCase):
         build = next(e for e in events if e[0] == "npm" and "build" in e[1])
         self.assertEqual(build[2:4], ["true", "false"])
         self.assertTrue(build[4].endswith("/src-tauri/target"), build)
+
+    def test_a_volume_named_bitsov_already_mounted_is_refused_before_anything_is_built(self):
+        result, events, image = self.run_package("volume-mounted")
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn("A volume named BitSov is already mounted. Eject it, then build again. Nothing was built.", result.stdout)
+        self.assertEqual(len(self.volume_checks), 1)
+        self.assertEqual([e[0] for e in events if e[0] != "uname"], [], "nothing fetched, built or imaged")
+
+    def test_a_failed_image_leaves_no_dmg_and_an_earlier_one_untouched(self):
+        for scenario in ("create-fail", "verify-fail"):
+            with self.subTest(scenario=scenario):
+                result, events, image = self.run_package(scenario)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(self.outputs, {str(EARLIER): "earlier good image"})
+        result, events, image = self.run_package("success")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.outputs, {str(EARLIER): "earlier good image", str(DMG): "verified image"})
+
+    def test_a_linked_output_folder_is_refused_and_nothing_outside_is_touched(self):
+        for part in ("src-tauri/target", "src-tauri/target/release", "src-tauri/target/release/bundle",
+                     "src-tauri/target/release/bundle/dmg"):
+            with self.subTest(part=part), tempfile.TemporaryDirectory() as outside:
+                moved = Path(outside) / "real"
+
+                def link_it(root, part=part, moved=moved):
+                    shutil.move(str(root / part), str(moved))
+                    (root / part).symlink_to(moved, target_is_directory=True)
+
+                result, events, image = self.run_package("success", prepare=link_it)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn("is a link. Make it a real folder, then build again. Nothing was built.", result.stdout)
+                self.assertEqual([e[0] for e in events if e[0] not in ("uname",)], [], "nothing built or cleaned")
+                kept = {str(p.relative_to(moved)): p.read_text() for p in moved.rglob("*") if p.is_file()}
+                inner = Path(part).relative_to("src-tauri/target")
+                rel = lambda f: str(Path(f).relative_to("src-tauri/target").relative_to(inner))
+                self.assertEqual(kept.get(rel(EARLIER)), "earlier good image")
+                self.assertEqual(kept.get(rel(DMG)), "stale image")
 
     def test_app_only_never_uses_hdiutil(self):
         result, events, image = self.run_package("success", dmg=False)
@@ -496,7 +626,11 @@ RELEASE_ENV = {
     "BITSOV_STARTER_HUB_LN_ADDR": "hub.starter-beta.zz:9735",
     "VITE_STARTER_BALANCE": "1", "VITE_STARTER_AUTO": "1",
     "VITE_BETA_SPEND_LIMITS": "1", "VITE_BETA_FUNDING_CAP_SATS": "21000",
+    # A release is signed by the team testers' installed copies came from.
+    "BITSOV_MAC_SIGNING_IDENTITY": "Developer ID Application: Test Person (ABCDE12345)",
+    "BITSOV_MAC_EXPECT_TEAM": "ABCDE12345",
 }
+TEAM_SHA256 = hashlib.sha256(b"ABCDE12345").hexdigest()
 
 
 class ReleaseTests(unittest.TestCase):
@@ -529,6 +663,86 @@ class ReleaseTests(unittest.TestCase):
         # Refused before anything is fetched, built or imaged.
         self.assertEqual(events, [], result.stdout)
 
+    def assert_nothing_left(self, result, why):
+        """A failed release leaves no DMG and no manifest anywhere in the output folder,
+        staging included; the earlier good DMG under another name is as it was."""
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("PACKAGE: PASS", result.stdout)
+        self.assertEqual(self.outputs, {str(EARLIER): "earlier good image"}, why)
+
+    def test_a_failed_check_after_signing_leaves_no_dmg_and_an_earlier_one_untouched(self):
+        for scenario, words in (("other-team", "SIGNING TEAM: not the expected team: BitSov Beta.app"),
+                                ("other-team-inner", "SIGNING TEAM: not the expected team: Contents/MacOS/konsensus"),
+                                ("other-team-dmg", "SIGNING TEAM: not the expected team: the DMG"),
+                                ("image-extra", "unexpected item in the image: Read me.txt"),
+                                ("attach-fail", "IMAGE CHECK: the image could not be opened"),
+                                ("verify-fail", None)):
+            with self.subTest(scenario=scenario):
+                result, events, kept = self.release(scenario)
+                if words:
+                    self.assertIn(words, result.stdout)
+                self.assertNotIn("ZYXWV98765", result.stdout)
+                self.assertNotIn("ABCDE12345", result.stdout)
+                self.assert_nothing_left(result, scenario)
+
+    def test_a_cancel_while_the_image_is_attached_detaches_it(self):
+        for scenario, code in (("term-while-attached", 143), ("int-while-attached", 130), ("hup-while-attached", 129)):
+            with self.subTest(scenario=scenario):
+                result, events, kept = self.release(scenario)
+                self.assertIn("IMAGE CHECK: cancelled", result.stdout)
+                ops = [e[1][0] for e in events if e[0] == "hdiutil" and e[1][0] in ("attach", "detach")]
+                self.assertEqual(ops, ["attach", "detach"], ops)
+                self.assertNotIn("PASS (the app", result.stdout)
+                self.assert_nothing_left(result, scenario)
+                self.assertEqual(self.mount_folders, [], "the mount folder stays")
+
+    def test_a_closed_terminal_detaches_before_the_staging_folder_goes(self):
+        result, events, kept = self.release("hup-job-while-attached")
+        self.assertEqual(result.returncode, 129, result.stdout)
+        self.assertEqual(self.hup_detached, "staged image present", "the staging folder went while the image was mounted")
+        ops = [e[1][0] for e in events if e[0] == "hdiutil" and e[1][0] in ("attach", "detach")]
+        self.assertEqual(ops, ["attach", "detach"], ops)
+        self.assert_nothing_left(result, "HUP to the job")
+        self.assertEqual(self.mount_folders, [], "the mount folder stays")
+
+    def test_a_check_still_mounted_refuses_the_next_build(self):
+        result, events, image = self.run_package("check-stuck", prepare=lambda root: (root / "src-tauri/target/image-check-stuck1").mkdir())
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn('An earlier image check is still mounted at src-tauri/target/image-check-stuck1. Eject it with: '
+                      'hdiutil detach -force "src-tauri/target/image-check-stuck1" Then build again. Nothing was built.', result.stdout)
+        self.assertEqual([e[0] for e in events if e[0] != "uname"], [], "nothing fetched, built or imaged")
+
+    def test_a_detach_that_fails_says_the_volume_is_still_mounted(self):
+        result, events, kept = self.release("detach-stuck")
+        self.assertRegex(result.stdout, r'IMAGE CHECK: the image is still mounted at src-tauri/target/image-check-[^;/]+; '
+                                        r'eject it with: hdiutil detach -force "src-tauri/target/image-check-[^"/]+"')
+        self.assertIn("IMAGE CHECK: the next build is refused while it stays mounted", result.stdout)
+        ops = [e[1] for e in events if e[0] == "hdiutil" and e[1][0] == "detach"]
+        self.assertEqual([op[:2] for op in ops], [["detach", ops[0][1]], ["detach", "-force"]])
+        self.assert_nothing_left(result, "detach-stuck")
+
+    def test_a_release_log_names_no_local_folder(self):
+        result, events, kept = self.release()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn(str(Path.home()), result.stdout)
+        self.assertNotIn(tempfile.gettempdir(), result.stdout)
+        self.assertIn("DMG: BitSov_0.4.2_aarch64.dmg", result.stdout)
+
+    def test_a_signal_before_the_last_step_leaves_no_dmg(self):
+        result, events, kept = self.release("term-before-manifest")
+        self.assertEqual(result.returncode, 143, result.stdout)
+        self.assert_nothing_left(result, "TERM")
+
+    def test_the_team_check_reads_every_inner_mach_o_and_the_dmg(self):
+        result, events, kept = self.release()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        read = {Path(e[1][2]).name for e in events if e[0] == "codesign" and e[1][:2] == ["-d", "--verbose=2"]}
+        self.assertTrue({"BitSov Beta.app", "bitsov-app", "konsensus", "bitsov-mcp", "Example", "BitSov_0.4.2_aarch64.dmg"} <= read, read)
+        # Only the final names hold the release, and only after every check.
+        self.assertEqual(set(self.outputs), {str(EARLIER), "src-tauri/target/release/bundle/dmg/BitSov_0.4.2_aarch64.dmg",
+                                             "src-tauri/target/release/bundle/dmg/BitSov_0.4.2_aarch64.dmg.manifest.txt"})
+        self.assertEqual(self.outputs[str(EARLIER)], "earlier good image")
+
     def test_release_success_checks_the_app_before_the_image_and_writes_a_manifest(self):
         result, events, kept = self.release()
         self.assertEqual(result.returncode, 0, result.stdout)
@@ -547,6 +761,13 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual((rows["starter_balance"], rows["starter_auto"], rows["spend_limits"], rows["funding_cap_sats"]),
                          ("1", "1", "1", "21000"))
         self.assertEqual(rows["notarized"], "no")
+        # The team is recorded only as its hash, and never printed.
+        self.assertEqual(rows["signing_team_sha256"], TEAM_SHA256)
+        self.assertIn("SIGNING TEAM: as expected", result.stdout)
+        self.assertNotIn("ABCDE12345", result.stdout)
+        # The finished image was opened and read before the manifest was written.
+        self.assertLess(result.stdout.index("IMAGE CHECK: PASS"), result.stdout.index("== manifest"))
+        self.assertIn("attach", [e[1][0] for e in events if e[0] == "hdiutil"])
         # Nothing private: no hub address or key, in the manifest or the log.
         for name in ("BITSOV_STARTER_HUB_ADDR", "BITSOV_STARTER_HUB_LN_PUBKEY", "BITSOV_STARTER_HUB_LN_ADDR"):
             self.assertNotIn(RELEASE_ENV[name], manifest)
@@ -695,6 +916,62 @@ class ReleaseTests(unittest.TestCase):
                 self.assertFalse(any(e[0] == "hdiutil" for e in events))
                 self.assertFalse(any(k.endswith(".manifest.txt") for k in kept))
 
+    def test_release_refuses_an_ad_hoc_or_missing_signing_identity(self):
+        # Signed by anyone else, an update may lose the app's own keychain entry, and the box cannot start.
+        for value in (None, "", "-"):
+            with self.subTest(identity=value):
+                self.refused(*self.release(BITSOV_MAC_SIGNING_IDENTITY=value)[:2],
+                             "BITSOV_MAC_SIGNING_IDENTITY must be the Developer ID")
+
+    def test_release_refuses_a_missing_or_malformed_expected_team(self):
+        for value in (None, "", "abcde12345", "ABCDE1234", "ABCDE12345 "):
+            with self.subTest(team=value):
+                self.refused(*self.release(BITSOV_MAC_EXPECT_TEAM=value)[:2],
+                             "BITSOV_MAC_EXPECT_TEAM must be the signing team")
+
+    def test_release_refuses_an_app_signed_by_another_team_without_naming_either(self):
+        result, events, kept = self.release("other-team")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("SIGNING TEAM: not the expected team", result.stdout)
+        for team in ("ABCDE12345", "ZYXWV98765"):
+            self.assertNotIn(team, result.stdout)
+        self.assertFalse(any(k.endswith(".manifest.txt") for k in kept))
+
+    def previous(self, tmp, version="0.4.1", team=TEAM_SHA256):
+        path = Path(tmp) / ("previous-%s-%s.manifest.txt" % (version, (team or "none")[:4]))
+        rows = {"file": f"BitSov_{version}_aarch64.dmg", "app_version": version, "signing_team_sha256": team}
+        path.write_text("".join(f"{k}: {v}\n" for k, v in rows.items() if v is not None))
+        return str(path)
+
+    def test_a_previous_release_needs_a_higher_version_and_the_same_team(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for case, path, words in (
+                    ("same version", self.previous(tmp, "0.4.2"), "must be higher than the previous release 0.4.2"),
+                    ("lower version", self.previous(tmp, "0.10.0"), "must be higher than the previous release 0.10.0"),
+                    ("another team", self.previous(tmp, team="0" * 64), "another signing team than the previous release"),
+                    ("no team", self.previous(tmp, team=None), "names no signing team"),
+                    ("no version", self.previous(tmp, version="x"), "names no app version"),
+                    ("missing", str(Path(tmp) / "none.txt"), "BITSOV_PREVIOUS_MANIFEST cannot be read")):
+                with self.subTest(case=case):
+                    self.refused(*self.release(BITSOV_PREVIOUS_MANIFEST=path)[:2], words)
+            result, _, kept = self.release(BITSOV_PREVIOUS_MANIFEST=self.previous(tmp, "0.4.1"))
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn("after 0.4.1", result.stdout)
+
+    def test_a_release_image_holds_the_app_the_link_and_the_layout_only(self):
+        for scenario, words in (("image-extra", "unexpected item in the image: Read me.txt"),
+                                ("image-link-elsewhere", "Applications is not a link to /Applications"),
+                                ("image-no-layout", "missing from the image: .DS_Store")):
+            with self.subTest(scenario=scenario):
+                result, events, kept = self.release(scenario)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(words, result.stdout)
+                self.assertNotIn("IMAGE CHECK: PASS", result.stdout)
+                self.assertFalse(any(k.endswith(".manifest.txt") for k in kept))
+                # Opened read-only and never left mounted.
+                ops = [e[1][0] for e in events if e[0] == "hdiutil"]
+                self.assertEqual(ops[-2:], ["attach", "detach"], ops)
+
     def test_a_release_log_never_names_the_signing_identity(self):
         identity = "Developer ID Application: Test Person (ABCDE12345)"
         result, events, kept = self.release(BITSOV_MAC_SIGNING_IDENTITY=identity, BITSOV_MAC_NOTARY_PROFILE="test-profile")
@@ -732,6 +1009,212 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn("src-tauri/target/release-version.conf.json", build[1])
         self.assertEqual((build[7], build[8]), ("0", "0"), result.stdout)
         self.assertNotIn("RELEASE", result.stdout)
+
+class LayoutTests(unittest.TestCase):
+    """scripts/mac_dmg_layout.py: the window the DMG opens with."""
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("mac_dmg_layout", ROOT / "scripts/mac_dmg_layout.py")
+        cls.m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.m)
+
+    def image(self, root, app="BitSov Beta.app"):
+        (root / app / "Contents").mkdir(parents=True)
+        (root / "Applications").symlink_to("/Applications")
+        self.m.write(root, app)
+        return root
+
+    def test_the_window_places_the_app_left_of_applications_over_an_arrow(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.image(Path(tmp))
+            self.assertEqual(self.m.problems(root, "BitSov Beta.app"), [])
+            layout = self.m.read_ds_store((root / ".DS_Store").read_bytes())
+            import struct
+            at = lambda name: struct.unpack(">II", layout[(name, b"Iloc")][:8])
+            self.assertLess(at("BitSov Beta.app")[0], at("Applications")[0])
+            self.assertEqual(at("BitSov Beta.app")[1], at("Applications")[1])
+            view = plistlib.loads(layout[(".", b"icvp")])
+            self.assertEqual((view["backgroundType"], view["iconSize"], view["arrangeBy"]), (2, 128.0, "none"))
+            self.assertEqual(self.m.alias_posix_path(view["backgroundImageAlias"]), "/.background/background.png")
+            # Icon view whatever view the person's Finder prefers: otherwise no arrangement is seen.
+            self.assertEqual(layout[(".", b"vstl")], b"icnv")
+            window = plistlib.loads(layout[(".", b"bwsp")])
+            self.assertFalse(window["ShowToolbar"] or window["ShowSidebar"])
+            self.assertEqual(self.m.png_size((root / ".background/background.png").read_bytes()), (640, 400))
+
+    def test_the_picture_is_an_arrow_between_the_icons_and_nothing_else(self):
+        import zlib
+        data = self.m.background_png()
+        # One IDAT chunk after IHDR (8 + 25 bytes).
+        size = int.from_bytes(data[33:37], "big")
+        raw = zlib.decompress(data[41:41 + size])
+        stride = 1 + 640 * 3
+        pixel = lambda x, y: tuple(raw[y * stride + 1 + 3 * x:y * stride + 4 + 3 * x])
+        y = self.m.APP_AT[1]
+        self.assertEqual(pixel(320, y), self.m.INK)
+        for x, yy in ((5, 5), (320, 60), (320, 340), (160, y), (480, y), (630, 395)):
+            self.assertEqual(pixel(x, yy), self.m.PAPER, (x, yy))
+        # Ink only on the line between the two icons: no words anywhere.
+        inked = {(x, yy) for yy in range(400) for x in range(640) if pixel(x, yy) != self.m.PAPER}
+        self.assertTrue(all(abs(yy - y) <= 24 and 224 < x < 416 for x, yy in inked))
+
+    def test_write_refuses_a_link_out_of_the_image_folder(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            root = Path(tmp)
+            (root / ".background").symlink_to(outside, target_is_directory=True)
+            with self.assertRaises(ValueError):
+                self.m.write(root, "BitSov Beta.app")
+            self.assertEqual(list(Path(outside).iterdir()), [], "written through the link")
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            root = Path(tmp)
+            (root / ".DS_Store").symlink_to(Path(outside) / "x")
+            with self.assertRaises(ValueError):
+                self.m.write(root, "BitSov Beta.app")
+            self.assertEqual(list(Path(outside).iterdir()), [])
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            root = Path(tmp)
+            (root / ".background").mkdir()
+            (root / ".background/background.png").symlink_to(Path(outside) / "x")
+            with self.assertRaises(ValueError):
+                self.m.write(root, "BitSov Beta.app")
+            self.assertEqual(list(Path(outside).iterdir()), [])
+
+    def test_check_refuses_anything_more_or_other(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.image(Path(tmp))
+            (root / "Applications").unlink()
+            (root / "Applications").symlink_to("/Applications/")
+            self.assertIn("Applications is not a link to /Applications", self.m.problems(root, "BitSov Beta.app"))
+            (root / "Applications").unlink()
+            (root / "Applications").mkdir()
+            self.assertIn("Applications is not a link to /Applications", self.m.problems(root, "BitSov Beta.app"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.image(Path(tmp))
+            (root / ".background/other.png").write_bytes(b"x")
+            (root / ".hidden").write_text("x")
+            found = self.m.problems(root, "BitSov Beta.app")
+            self.assertIn(".background holds more or less than the picture", found)
+            self.assertIn("unexpected item in the image: .hidden", found)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.image(Path(tmp))
+            # A layout made for another app name places nothing here.
+            (root / ".DS_Store").write_bytes(self.m.ds_store("Other.app"))
+            found = self.m.problems(root, "BitSov Beta.app")
+            self.assertIn("the layout names an item not in the image: Other.app", found)
+            # A layout that does not open in icon view: a list or column Finder shows no arrangement.
+            for style in (None, b"Nlsv", b"clmv"):
+                (root / ".DS_Store").write_bytes(self.m.ds_store("BitSov Beta.app", view_style=style))
+                self.assertIn("the window does not open in icon view", self.m.problems(root, "BitSov Beta.app"), style)
+            (root / ".DS_Store").write_bytes(b"\0" * 64)
+            self.assertTrue(any("not a .DS_Store" in p or "unreadable" in p for p in self.m.problems(root, "BitSov Beta.app")))
+
+    def test_check_never_reads_through_a_link_in_the_image(self):
+        # Each link points at a copy outside that would itself pass.
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            good = self.image(Path(outside))
+            root = self.image(Path(tmp))
+            shutil.rmtree(root / ".background")
+            (root / ".background").symlink_to(good / ".background", target_is_directory=True)
+            self.assertIn(".background is a link", self.m.problems(root, "BitSov Beta.app"))
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            good = self.image(Path(outside))
+            root = self.image(Path(tmp))
+            (root / ".DS_Store").unlink()
+            (root / ".DS_Store").symlink_to(good / ".DS_Store")
+            self.assertEqual(self.m.problems(root, "BitSov Beta.app"), [".DS_Store is not a plain file"])
+
+    def fseventsd(self, root):
+        """What macOS leaves after one writable mount: a private folder of event logs."""
+        d = root / ".fseventsd"
+        d.mkdir(mode=0o700)
+        (d / "fseventsd-uuid").write_bytes(b"0" * 36)
+        (d / "000000000d08a73b").write_bytes(b"x" * 70)
+        return d
+
+    def test_what_the_system_makes_on_a_volume_is_allowed_only_as_what_it_is(self):
+        app = "BitSov Beta.app"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.image(Path(tmp))
+            self.fseventsd(root)
+            self.assertEqual(self.m.problems(root, app), [])
+        bad = (
+            ("a link", lambda d: (d.rename(d.with_name("x")), d.symlink_to("/tmp"))),
+            ("a file", lambda d: (__import__("shutil").rmtree(d), d.write_bytes(b"x"))),
+            ("an executable inside", lambda d: ((d / "fseventsd-uuid").chmod(0o755),)),
+            ("a link inside", lambda d: ((d / "run").symlink_to("/bin/sh"),)),
+            ("a folder inside", lambda d: ((d / "sub").mkdir(),)),
+            ("a name it does not make", lambda d: ((d / "payload.sh").write_bytes(b"x"),)),
+        )
+        for what, spoil in bad:
+            with self.subTest(what=what), tempfile.TemporaryDirectory() as tmp:
+                root = self.image(Path(tmp))
+                spoil(self.fseventsd(root))
+                self.assertTrue(any(p.startswith(".fseventsd ") for p in self.m.problems(root, app)), what)
+        # Not made by a mount as the release makes and reads it: refused like any other.
+        for name in (".Trashes", ".Spotlight-V100", ".TemporaryItems", ".VolumeIcon.icns", ".hidden"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                root = self.image(Path(tmp))
+                (root / name).mkdir()
+                self.assertIn("unexpected item in the image: %s" % name, self.m.problems(root, app))
+
+    def image_command(self, dmg, app, work):
+        """release-mac.py image on a real image; nothing of it stays mounted."""
+        result = subprocess.run([sys.executable, str(ROOT / "scripts/release-mac.py"), "image", "--dmg", str(dmg),
+                                 "--app-name", app, "--work-dir", str(work)], text=True, capture_output=True)
+        self.assertIn("IMAGE CHECK: PASS" if result.returncode == 0 else "IMAGE CHECK: FAIL", result.stdout)
+        self.assertEqual([p for p in Path(work).iterdir() if p.name.startswith("image-check-")], [], "the mount folder stays")
+        info = subprocess.run(["hdiutil", "info"], text=True, capture_output=True).stdout
+        self.assertNotIn(str(work), info, "a volume stayed mounted")
+        return result.returncode
+
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("hdiutil"), "needs hdiutil (the Mac job)")
+    def test_a_real_image_mounted_as_the_check_mounts_it(self):
+        """Made with the release's hdiutil arguments, read-only as the check reads it,
+        and again after it was once mounted writable (which leaves .fseventsd)."""
+        app = "BitSov Beta.app"
+
+        def hd(*args):
+            subprocess.run(["hdiutil", *args], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        def mounted(dmg, mount, *flags):
+            hd("attach", *flags, "-noautoopen", "-mountpoint", str(mount), str(dmg))
+            return mount
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            root = self.image(tmp / "image", app)
+            (root / app / "Contents/MacOS").mkdir()
+            (root / app / "Contents/MacOS/stub").write_bytes(b"#!/bin/sh\n")
+            (root / app / "Contents/MacOS/stub").chmod(0o755)
+            hd("create", "-srcfolder", str(root), "-volname", "BitSov", "-format", "UDZO", str(tmp / "a.dmg"))
+            self.assertEqual(self.image_command(tmp / "a.dmg", app, tmp / "work"), 0)
+            hd("convert", str(tmp / "a.dmg"), "-format", "UDRW", "-o", str(tmp / "rw.dmg"))
+            # As a person's Finder mounts it: the system keeps its event log there.
+            w = mounted(tmp / "rw.dmg", tmp / "w")
+            try:
+                (w / app).touch()
+                import time
+                time.sleep(3)
+            finally:
+                hd("detach", str(w))
+            hd("convert", str(tmp / "rw.dmg"), "-format", "UDZO", "-o", str(tmp / "b.dmg"))
+            m = mounted(tmp / "b.dmg", tmp / "m2", "-readonly", "-nobrowse")
+            try:
+                names = sorted(p.name for p in m.iterdir())
+            finally:
+                hd("detach", str(m))
+            self.assertIn(".fseventsd", names, "the case this test is for")
+            # The release's own command, as package-mac.sh runs it: it mounts, checks and detaches.
+            self.assertEqual(self.image_command(tmp / "b.dmg", app, tmp / "work"), 0, names)
+            self.assertTrue(set(names) <= {app, "Applications", ".background", ".DS_Store", ".fseventsd"}, names)
+
+    def test_the_layout_reads_back_whatever_the_app_is_called(self):
+        for app in ("BitSov.app", "BitSov Beta.app", "BitSov Remote Test.app"):
+            with self.subTest(app=app), tempfile.TemporaryDirectory() as tmp:
+                self.assertEqual(self.m.problems(self.image(Path(tmp), app), app), [])
+
 
 class RedactTests(unittest.TestCase):
     """release-mac.py redact: a failed release still says why, without who signed it."""
