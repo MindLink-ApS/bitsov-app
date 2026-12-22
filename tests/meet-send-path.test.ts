@@ -80,7 +80,8 @@ it.each<[window: boolean, autopay: boolean, bookUsed: boolean, weekly: Weekly, n
 
 it('with Touch ID on this device and no window, a live grant for them pays: what is left of it decides', () => {
   expect(meetState(facts(view(false, true, 'left'), false, true), 'Anna').next).toBe(WRITE);
-  expect(meetState(facts(view(false, false, 'used'), false, true), 'Anna').next).toBe(APPROVE);
+  // A live grant too small for this price: what was approved is used up (Send asks for a fresh Touch ID).
+  expect(meetState(facts(view(false, false, 'used'), false, true), 'Anna').next).toBe(USED);
 });
 
 it('a device that may not spend has nothing approved, whatever the way', () => {

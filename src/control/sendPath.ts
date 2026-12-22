@@ -42,23 +42,61 @@ export type GrantInput = {
   message: boolean;
 };
 
-/** The current node grant covers this contact and this cost: what is left of it, else null. */
-export function liveGrantLeft(i: GrantInput): number | null {
+/**
+ * A live node grant for this contact, whatever the price: what is left of it (the grant, this contact's
+ * part, and the book while autopay is open), else null (no grant, ended, no envelope for them, or a read
+ * that proves nothing).
+ */
+export function liveGrantRoom(i: GrantInput): number | null {
   const b = i.budget;
   const g = b?.node_grant;
   const peer = i.target.toLowerCase();
-  const cost = i.costMsat;
-  // A first message (or a re-admission) is capped as the node caps the owner's one-time OK; a file keeps the message cap.
-  const firstContact = firstContactSend(b, peer, i.room, i.readmit, i.message);
   if (i.budgetStale || !b || !g || b.paused || b.waiting_for_owner || i.spendPending ||
-      i.noEnvelopeFor?.toLowerCase() === peer || g.expires_at_ms <= i.nowMs || cost === null ||
-      grantPaymentMax(g, firstContact) < cost || (g.envelopes && (g.envelopes[peer] ?? 0) <= i.nowMs)) return null;
+      i.noEnvelopeFor?.toLowerCase() === peer || g.expires_at_ms <= i.nowMs || (g.envelopes && (g.envelopes[peer] ?? 0) <= i.nowMs)) return null;
   let remaining = Math.min(g.remaining_msat, g.recipient_left_msat_by_recipient?.[peer] ?? Infinity);
   if (b.autopay.state === 'open') {
     const local = bookRemaining(b, i.target, i.room)!;
     remaining = Math.min(remaining, local.total, local.contact ?? Infinity);
   }
+  return remaining;
+}
+
+/** The current node grant covers this contact and this cost: what is left of it, else null. */
+export function liveGrantLeft(i: GrantInput): number | null {
+  const g = i.budget?.node_grant;
+  const cost = i.costMsat;
+  const remaining = liveGrantRoom(i);
+  if (!g || remaining === null || cost === null) return null;
+  // A first message (or a re-admission) is capped as the node caps the owner's one-time OK; a file keeps the message cap.
+  const firstContact = firstContactSend(i.budget, i.target.toLowerCase(), i.room, i.readmit, i.message);
+  if (grantPaymentMax(g, firstContact) < cost) return null;
   return remaining >= cost ? remaining : null;
+}
+
+/** A door quote as last read for one contact: the quote, or null with why (a failed read, or none given). */
+export type DoorRead = { quote: FirstContactQuote | null; error?: unknown };
+
+/** How long before its end a held door quote is read again, so a refresh can fail while it still holds. */
+export const DOOR_REFRESH_BEFORE_MS = 15_000;
+
+/**
+ * Reads a contact's door quote on each `tick`: one read at a time, only while none is held or the one held
+ * is near its end; a quote replaces whatever was held, and a failure never replaces a quote still valid.
+ */
+export function doorQuoteReader(
+  read: (peer: string) => Promise<FirstContactQuote | null>,
+  get: () => DoorRead | null, set: (d: DoorRead) => void, now: () => number,
+): (peer: string) => void {
+  let busy = false;
+  const valid = (q: FirstContactQuote | null | undefined, margin = 0) => !!q && q.expires_at * 1000 - margin > now();
+  return (peer) => {
+    if (busy || valid(get()?.quote, DOOR_REFRESH_BEFORE_MS)) return;
+    busy = true;
+    void read(peer).then(
+      (quote) => { set({ quote }); },
+      (error) => { if (!valid(get()?.quote)) set({ quote: null, error }); },
+    ).finally(() => { busy = false; });
+  };
 }
 
 /** Whether a message or file goes through the budget (see the module note). False without a budget read. */
@@ -69,16 +107,27 @@ export function sendsViaBudget(b: BudgetView | null, windowOpen: boolean, touchG
 
 export type SendPath =
   | { via: 'budget'; stand: BudgetStand }
-  | { via: 'grant'; left: number }
+  /** `left`: what is left for this price; 0 when the grant is too small for it; null while the price is not known. */
+  | { via: 'grant'; left: number | null }
   | { via: 'window'; open: boolean };
 
-/** The way one message to this contact would be paid now, as Send decides it. */
+/**
+ * The way one message to this contact would be paid now, as Send decides it. A live Touch ID grant is told
+ * apart from none even before the price is known: with one, Send asks for no new approval, so neither does
+ * the page; whether it is too small is known only with the price.
+ */
 export function messageSendPath(i: GrantInput & { windowOpen: boolean; touchable: boolean }): SendPath {
-  const grant = i.touchable && !i.room ? liveGrantLeft(i) : null;
-  if (sendsViaBudget(i.budget, i.windowOpen, grant !== null)) {
+  const live = i.touchable && !i.room ? liveGrantRoom(i) : null;
+  const fits = live !== null ? liveGrantLeft(i) : null;
+  const forced = !!i.budget && (i.budget.paused || i.budget.waiting_for_owner || i.budget.autopay.state === 'open');
+  if (!forced && !i.windowOpen && live !== null && fits === null) {
+    // A live grant with the price unknown, or too small for it (Send asks for a fresh Touch ID then).
+    return { via: 'grant', left: i.costMsat === null ? null : 0 };
+  }
+  if (sendsViaBudget(i.budget, i.windowOpen, fits !== null)) {
     return { via: 'budget', stand: budgetStand(i.budget, i.target, i.room, i.costMsat, i.readmit, i.message) };
   }
-  return grant !== null && !i.windowOpen ? { via: 'grant', left: grant } : { via: 'window', open: i.windowOpen };
+  return fits !== null && !i.windowOpen ? { via: 'grant', left: fits } : { via: 'window', open: i.windowOpen };
 }
 
 /**

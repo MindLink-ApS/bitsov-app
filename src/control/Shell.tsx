@@ -94,7 +94,7 @@ import { StarterAutoRequest, starterReadFor } from './StarterBalance';
 import { plainDialFailure } from './dialFailure';
 import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, settleCard, spendNow, updatePayment, type LoggedActivity } from './wallet';
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
-import { bookRemaining, doorQuoteProblem, firstContactWanted, gatedPay, liveGrantLeft, meetMessageCost, messageCostMsat, messageSendPath, sendsViaBudget } from './sendPath';
+import { bookRemaining, doorQuoteProblem, doorQuoteReader, firstContactWanted, gatedPay, liveGrantLeft, meetMessageCost, messageCostMsat, messageSendPath, sendsViaBudget } from './sendPath';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
 import { answerCost, callCost, callPerPaymentMax, CALL_ANSWER, CALL_OFFER, createCallEngine, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
 import { CallReportCopy } from './CallReportCopy';
@@ -12257,14 +12257,14 @@ function NewTrack(props: {
     if (!id) return;
     let live = true;
     // Asked again while the page is open: a stale price is no price (`quoteCost`), and a price can change.
-    // A first contact's door quote too, while none is held or the one held has run out (their box answers
-    // one such request per 10 s; asking approves and pays nothing).
+    // A first contact's door quote too, while none is held or the one held is near its end (their box answers
+    // one such request per 10 s; asking approves and pays nothing): one read at a time, and a failed read
+    // never replaces a quote still valid (`doorQuoteReader`).
+    const door = doorQuoteReader((peer) => props.actions.doorQuote(peer), () => untrack(meetDoor),
+      (d) => { if (live) setMeetDoor(d); }, () => Date.now());
     const read = () => {
       void props.source.priceQuote(id).then((q) => { if (live) setMeetPrice(quoteCost(q)); }, () => {});
-      const held = untrack(meetDoor)?.quote;
-      if (untrack(() => meetDoorWanted(id)) && (!held || held.expires_at * 1000 <= Date.now())) {
-        void props.actions.doorQuote(id).then((quote) => { if (live) setMeetDoor({ quote }); }, (error) => { if (live) setMeetDoor({ quote: null, error }); });
-      }
+      if (untrack(() => meetDoorWanted(id))) door(id);
     };
     const timer = setInterval(read, 10_000);
     onCleanup(() => { live = false; clearInterval(timer); });
