@@ -464,6 +464,9 @@ struct NodeState {
     owner_contact: Mutex<Option<owner_contact::Pending>>,
     /// This device's own first-contact approval for a message, until a message uses it or it expires.
     first_contact_armed: Mutex<Option<owner_contact::Armed>>,
+    /// The invite acts this app signed, by operation (`own_invite::Signed`): a lost answer is
+    /// settled against these, never against what the page says was signed.
+    own_invite_signed: Mutex<Vec<(String, own_invite::Signed)>>,
     /// Bumped when the main window withdraws a first-contact Send press (the
     /// owner left the chat or changed the draft during the prompt): a self
     /// approval still being made posts nothing after it (`first_contact_self`).
@@ -1113,6 +1116,7 @@ impl NodeState {
             wants: Mutex::new(Wants::default()),
             owner_contact: Mutex::new(None),
             first_contact_armed: Mutex::new(None),
+            own_invite_signed: Mutex::new(Vec::new()),
             first_contact_self_press: std::sync::atomic::AtomicU64::new(0),
             front_door_ask: Mutex::new(None),
             device_policy: Mutex::new(device_key::Policy::Biometry),
@@ -4083,7 +4087,8 @@ async fn remote_access_connect_at<R: tauri::Runtime>(
     *state.all_in_caps_node.lock().unwrap() = None;
     *state.readmission_ask.lock().unwrap() = None;
     *state.owner_contact.lock().unwrap() = None;
-    *state.first_contact_armed.lock().unwrap() = None;
+    first_contact_self::set_mark(state, None);
+    own_invite::forget_box(state);
     *state.front_door_ask.lock().unwrap() = None;
     // Config fallbacks describe the old node; the remint cooldown also gates
     // paired auth. Neither its policy/network nor its cooldown transfers.
@@ -5796,6 +5801,15 @@ fn do_first_contact_cancel(state: &NodeState, id: &str) {
     if pending.as_ref().is_some_and(|p| p.view.id == id) { *pending = None; }
 }
 
+/// The person cancelled this approval in the app. The box's one-use grant is not revoked by
+/// that and may still live (its own 120 s), and a status read can bring the approval back, so
+/// this device's "message only" mark stays: it goes when a message uses the grant
+/// (`confirm_first_contact`), when the grant's own end has passed (`first_contact_self::mark`), or
+/// on a reset. Until then a file to that contact is refused rather than spending it.
+fn do_first_contact_cancel_by_person(state: &NodeState, id: &str) {
+    do_first_contact_cancel(state, id);
+}
+
 /// Our node already holds an active E2EE session with `recipient`: the node,
 /// not this client, admitted that contact, so a send there is no first contact
 /// at the node (it asks for a first-contact grant only without a session). An
@@ -5839,8 +5853,9 @@ async fn confirm_first_contact(state: &NodeState, recipient: &str, max_msat: u64
     *pending = None;
     drop(pending);
     // A message used this device's own approval (a file is refused before it gets here): the mark goes with it.
-    let mut armed = state.first_contact_armed.lock().unwrap();
-    if armed.as_ref().is_some_and(|a| a.recipient.eq_ignore_ascii_case(recipient)) { *armed = None; }
+    if first_contact_self::mark(state).is_some_and(|a| a.recipient.eq_ignore_ascii_case(recipient)) {
+        first_contact_self::set_mark(state, None);
+    }
     Ok(true)
     }.await;
     // Discard this attempt's device guard on every return; a newer handoff keeps its own id.
@@ -5898,7 +5913,7 @@ async fn do_first_contact_status_for(state: &NodeState, id: &str, recipient: Opt
 #[tauri::command(rename_all = "snake_case")]
 async fn first_contact_cancel(window: WebviewWindow<impl tauri::Runtime>, state: State<'_, NodeState>, id: String) -> Result<(), ActionError> {
     reject_sealed_window(&window)?;
-    do_first_contact_cancel(state.inner(), &id);
+    do_first_contact_cancel_by_person(state.inner(), &id);
     Ok(())
 }
 
@@ -12530,13 +12545,14 @@ async fn invites_open(
 async fn invite_own_settle(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    op_id: String,
     asked: own_invite::Asked,
     signed: own_invite::Terms,
-    known_before: bool,
 ) -> Result<own_invite::Done, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    own_invite::settle(state.inner(), &asked, &signed, known_before).await
+    owner_approval::operation_path(&op_id)?;
+    own_invite::settle_signed(state.inner(), &op_id, &asked, &signed).await
 }
 
 /// Node #821, second press: sign the box's exact bytes for what was shown
@@ -33429,6 +33445,31 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert!(first_contact_self::refuse_file(&node.state, C).is_ok());
     }
 
+    /// The box's one-use first-contact authority outlives the app (120 seconds): a restart in
+    /// between keeps it "message only", so a file to that contact is still refused; to anyone
+    /// else, or once it has run out, nothing is refused and the kept mark goes.
+    #[tokio::test]
+    async fn own_box_first_contact_mark_outlives_a_restart() {
+        let (node, _dir, _) = g1_node_with(&["read", "receive"], None);
+        let app = tempfile::tempdir().unwrap();
+        *node.state.app_dir.lock().unwrap() = Some(app.path().to_path_buf());
+        let armed = |ms: u64| owner_contact::Armed { grant_op_id: "g".into(), recipient: C.into(), max_total_msat: 10_000, expires_at_ms: ms };
+        first_contact_self::set_mark(&node.state, Some(armed(now_ms() + 120_000)));
+        // The restart: nothing is left in memory.
+        *node.state.first_contact_armed.lock().unwrap() = None;
+        assert_eq!(first_contact_self::refuse_file(&node.state, &C.to_ascii_uppercase()).unwrap_err().code, "owner_only");
+        assert!(first_contact_self::refuse_file(&node.state, D).is_ok(), "another contact");
+        // A message used it: gone from disk too.
+        first_contact_self::set_mark(&node.state, None);
+        *node.state.first_contact_armed.lock().unwrap() = None;
+        assert!(first_contact_self::refuse_file(&node.state, C).is_ok());
+        // Run out while the app was closed: refuses nothing, and the kept mark is removed.
+        first_contact_self::set_mark(&node.state, Some(armed(now_ms().saturating_sub(1))));
+        *node.state.first_contact_armed.lock().unwrap() = None;
+        assert!(first_contact_self::refuse_file(&node.state, C).is_ok());
+        assert_eq!(std::fs::read_dir(app.path()).unwrap().count(), 0, "nothing kept");
+    }
+
     /// The owner left the chat or changed the draft during the prompt: the
     /// press is withdrawn, and the signature made under it is never posted, so
     /// nothing is armed and the node's one-use grant is not spent.
@@ -33521,6 +33562,13 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
 
     /// A Mac's own box taking signed invites (`offered`). `inviter` is the
     /// node an accepted invite names; `tamper` changes what the box states.
+    /// The link a box returns for an invite it made: its URL-safe base64 of the invite's JSON.
+    fn inv_link(invitee: &str, addr: &str, expiry_unix: u64) -> String {
+        use base64::Engine;
+        let invite = serde_json::json!({"version": 1, "inviter_pubkey": "ab".repeat(32), "invitee_pubkey": invitee, "expiry_unix": expiry_unix, "addr": addr});
+        format!("bitsov://invite/{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(invite.to_string()))
+    }
+
     fn inv_node(offered: bool, inviter: &'static str, tamper: Option<fn(&mut serde_json::Value)>, fail_act: bool) -> (Fake, tempfile::TempDir) {
         let view = Arc::new(Mutex::new(serde_json::Value::Null));
         let current = view.clone();
@@ -33564,7 +33612,10 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
                     let mut v = current.lock().unwrap().clone();
                     v["status"] = "consumed".into();
                     v["result"] = match v["request"]["kind"].as_str().unwrap() {
-                        "invite_create" => serde_json::json!({"invite_id": "inv-2", "invite_token_b64": "tok", "invite_link": "bitsov://invite/tok"}),
+                        "invite_create" => {
+                            let link = inv_link(v["invite"]["peer"].as_str().unwrap(), v["invite"]["address"].as_str().unwrap(), v["invite"]["expiry_unix"].as_u64().unwrap());
+                            serde_json::json!({"invite_id": "inv-2", "invite_token_b64": link.trim_start_matches("bitsov://invite/"), "invite_link": link})
+                        }
                         "invite_accept" => serde_json::json!({"inviter_pubkey": v["invite"]["peer"], "addr": INV_ADDR, "channel_size_hint": null}),
                         _ => serde_json::json!({"revoked": true}),
                     };
@@ -33578,8 +33629,14 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     }
 
     /// A box that does the create but whose answer to the approval is lost (`made`), or that
-    /// fails before the act and loses that answer too; `list_fails`: its list cannot be read.
-    fn inv_lost_node(made: bool, list_fails: bool) -> (Fake, tempfile::TempDir) {
+    /// fails before the act and loses that answer too; `list_fails`: its list cannot be read;
+    /// `used`: it used up the approval (it may still be doing the act).
+    fn inv_lost_node(made: bool, list_fails: bool, used: bool) -> (Fake, tempfile::TempDir) {
+        inv_lost_node_linking(made, list_fails, used, None)
+    }
+
+    /// `inv_lost_node`, its listed invite's token reading as an invite to `link_addr` when given.
+    fn inv_lost_node_linking(made: bool, list_fails: bool, used: bool, link_addr: Option<&'static str>) -> (Fake, tempfile::TempDir) {
         let current = Arc::new(Mutex::new(serde_json::Value::Null));
         let listed = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
         let (view, list) = (current.clone(), listed.clone());
@@ -33602,10 +33659,13 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
                 }
                 "GET" if p == format!("/pair/approval/{INV_OP}") => (200, view.lock().unwrap().to_string()),
                 "POST" if p == format!("/pair/approval/{INV_OP}/approve") => {
+                    if used { view.lock().unwrap()["status"] = "consumed".into(); }
                     let v = view.lock().unwrap().clone();
                     if made {
-                        list.lock().unwrap().push(serde_json::json!({"id": "inv-7", "invitee_pubkey": v["invite"]["peer"], "expiry_unix": v["invite"]["expiry_unix"],
-                            "addr": v["invite"]["address"], "state": "pending", "created_at": 1, "invite_token_b64": "tok7"}));
+                        let (peer, addr, expiry) = (v["invite"]["peer"].as_str().unwrap(), v["invite"]["address"].as_str().unwrap(), v["invite"]["expiry_unix"].as_u64().unwrap());
+                        let token = inv_link(peer, link_addr.unwrap_or(addr), expiry).trim_start_matches("bitsov://invite/").to_owned();
+                        list.lock().unwrap().push(serde_json::json!({"id": "inv-7", "invitee_pubkey": peer, "expiry_unix": expiry,
+                            "addr": addr, "state": "pending", "created_at": 1, "invite_token_b64": token}));
                     }
                     // The answer never arrives whole.
                     (502, String::new())
@@ -33618,12 +33678,14 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     }
 
     /// The box may have made the invite though its answer was lost: never "no invite was
-    /// made" without proof. Its own list settles it: made, with the link to send; not listed,
-    /// not made; the list unreadable, not known.
+    /// made" without proof. Its own list settles it: made, with the link to send. Not listed
+    /// is "not made" only while the approval was never used: a used one means the box may
+    /// still be making it, so not known. The list unreadable: not known.
     #[tokio::test]
     async fn own_box_invite_whose_answer_was_lost_is_read_back() {
-        for (made, list_fails, want) in [(true, false, "made"), (false, false, "invite_not_done"), (true, true, "invite_unknown")] {
-            let (node, _dir) = inv_lost_node(made, list_fails);
+        for (made, list_fails, used, want) in [(true, false, true, "made"), (false, false, false, "invite_not_done"),
+            (false, false, true, "invite_unknown"), (true, true, true, "invite_unknown")] {
+            let (node, _dir) = inv_lost_node(made, list_fails, used);
             let asked = own_invite::create_terms(C, INV_ADDR, 72).unwrap();
             let own_invite::Asked::InviteCreate { expiry_unix, .. } = asked.clone() else { unreachable!() };
             let shown = own_invite::ask_with(&node.state, "c1", asked.clone()).await.unwrap();
@@ -33631,24 +33693,120 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
                 std::future::ready(Ok("3045".to_string()))
             }).await;
             match want {
-                "made" => assert_eq!(result.unwrap(), own_invite::Done::InviteCreate { invite_id: "inv-7".into(), invite_link: "bitsov://invite/tok7".into(), invitee: C.into(), expires_at_ms: expiry_unix * 1000 }),
-                code => assert_eq!(result.unwrap_err().code, code, "made={made} list_fails={list_fails}"),
+                "made" => assert_eq!(result.unwrap(), own_invite::Done::InviteCreate { invite_id: "inv-7".into(), invite_link: inv_link(C, INV_ADDR, expiry_unix), invitee: C.into(), expires_at_ms: expiry_unix * 1000 }),
+                code => assert_eq!(result.unwrap_err().code, code, "made={made} list_fails={list_fails} used={used}"),
             }
             // Settled by reading only: one approval was posted, never a second.
             assert_eq!(inv_signed(&node), 1);
         }
     }
 
-    /// The box's invite list names an invite `id`: a cancel finds it there.
+    /// A lost create found in the list by person and end is shown only when its link is that
+    /// invite: that person, address and end, by the same check a made or listed link goes
+    /// through. A link that reads as another invite, or not at all, is not known; never "not
+    /// made" either, since one is listed.
     #[tokio::test]
-    async fn own_box_cancel_finds_the_invite_by_the_list_id() {
-        let route: Routes = Arc::new(|m, p, _| match m {
-            "GET" if p == "/invites" => (200, serde_json::json!([{"id": "inv-1", "invitee_pubkey": C, "state": "pending"}]).to_string()),
-            _ => (0, String::new()),
-        });
-        let (node, _dir, _) = g1_node_with(&["read", "receive"], Some(route));
-        assert_eq!(own_invite::settle(&node.state, &own_invite::Asked::InviteCancel { invite_id: "inv-1".into() },
-            &own_invite::Terms { peer: C.into(), address: INV_ADDR.into(), expiry_unix: 1, invite: "inv-1".into() }, false).await.unwrap_err().code, "invite_not_done", "still open");
+    async fn a_lost_create_found_in_the_list_shows_its_link_only_when_it_is_that_invite() {
+        let (node, _dir) = inv_lost_node_linking(true, false, false, Some("198.51.100.9:9736"));
+        let asked = own_invite::create_terms(C, INV_ADDR, 72).unwrap();
+        let shown = own_invite::ask_with(&node.state, "c1", asked.clone()).await.unwrap();
+        let e = own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, &shown.approval_message, shown.asked.clone(), own_invite::Lang::En, |_, _| {
+            std::future::ready(Ok("3045".to_string()))
+        }).await.unwrap_err();
+        assert_eq!(e.code, "invite_unknown");
+    }
+
+    /// The page asks to settle a lost answer: only an act this app signed under that operation,
+    /// as signed. Another person, address or end, another request, or an operation this app never
+    /// signed is not known, and names nobody.
+    #[tokio::test]
+    async fn own_box_settle_reads_back_only_what_this_app_signed() {
+        let (node, _dir) = inv_lost_node(true, false, true);
+        let asked = own_invite::create_terms(C, INV_ADDR, 72).unwrap();
+        let own_invite::Asked::InviteCreate { expiry_unix, .. } = asked.clone() else { unreachable!() };
+        let shown = own_invite::ask_with(&node.state, "c1", asked.clone()).await.unwrap();
+        own_invite::approve_with(&node.state, "c1", FC_KEY, INV_OP, &shown.approval_message, shown.asked.clone(), own_invite::Lang::En, |_, _| {
+            std::future::ready(Ok("3045".to_string()))
+        }).await.unwrap();
+        let page = |peer: &str, address: &str, expiry: u64| own_invite::Terms { peer: peer.into(), address: address.into(), expiry_unix: expiry, invite: "-".into() };
+        let done = own_invite::settle_signed(&node.state, INV_OP, &asked, &page(&C.to_ascii_uppercase(), INV_ADDR, expiry_unix)).await.unwrap();
+        assert!(matches!(done, own_invite::Done::InviteCreate { ref invitee, .. } if invitee == C));
+        let other = own_invite::create_terms(D, INV_ADDR, 72).unwrap();
+        for (op, asked, terms) in [
+            (INV_OP, asked.clone(), page(D, INV_ADDR, expiry_unix)),
+            (INV_OP, asked.clone(), page(C, "198.51.100.9:9735", expiry_unix)),
+            (INV_OP, asked.clone(), page(C, INV_ADDR, expiry_unix + 1)),
+            (INV_OP, other, page(C, INV_ADDR, expiry_unix)),
+            ("87654321-4321-4321-4321-cba987654321", asked.clone(), page(C, INV_ADDR, expiry_unix)),
+        ] {
+            let before = node.targets().len();
+            assert_eq!(own_invite::settle_signed(&node.state, op, &asked, &terms).await.unwrap_err().code, "invite_unknown", "{op} {terms:?}");
+            assert_eq!(node.targets().len(), before, "nothing read for a page's word alone");
+        }
+    }
+
+    /// A cancel whose answer was lost, read from the box's list (which names an invite `id`):
+    /// cancelled only when it says revoked; used just before when it says accepted or opening
+    /// (the person is a contact now); still open is "not cancelled" only while the approval was
+    /// never used; not listed is not known.
+    #[tokio::test]
+    async fn own_box_cancel_whose_answer_was_lost_is_read_back() {
+        let cases: [(Option<&str>, &str, &str); 9] = [
+            (Some("revoked"), "consumed", "cancelled"),
+            (Some("accepted"), "consumed", "used"),
+            (Some("opening"), "consumed", "used"),
+            (Some("pending"), "pending", "invite_not_done"),
+            (Some("pending"), "expired", "invite_not_done"),
+            (Some("pending"), "consumed", "invite_unknown"),
+            (Some("pending"), "unreadable", "invite_unknown"),
+            (Some("expired"), "pending", "invite_unknown"),
+            (None, "pending", "invite_unknown"),
+        ];
+        for (listed, approval, want) in cases {
+            let route: Routes = Arc::new(move |m, p, _| match m {
+                "GET" if p == "/invites" => (200, serde_json::json!(listed.map(|state| vec![serde_json::json!(
+                    {"id": "inv-1", "invitee_pubkey": C.to_ascii_uppercase(), "state": state})]).unwrap_or_default()).to_string()),
+                "GET" if p == format!("/pair/approval/{INV_OP}") => match approval {
+                    "unreadable" => (404, r#"{"error":"not found"}"#.into()),
+                    status => (200, serde_json::json!({"op_id": INV_OP, "status": status}).to_string()),
+                },
+                _ => (0, String::new()),
+            });
+            let (node, _dir, _) = g1_node_with(&["read", "receive"], Some(route));
+            let result = own_invite::settle(&node.state, INV_OP, &own_invite::Asked::InviteCancel { invite_id: "inv-1".into() },
+                &own_invite::Terms { peer: C.into(), address: INV_ADDR.into(), expiry_unix: 1, invite: "inv-1".into() }, false).await;
+            let case = format!("{listed:?} {approval}");
+            match want {
+                "cancelled" => assert_eq!(result.unwrap(), own_invite::Done::InviteCancel { invite_id: "inv-1".into() }, "{case}"),
+                "used" => assert_eq!(result.unwrap(), own_invite::Done::InviteUsed { invite_id: "inv-1".into(), invitee: C.into() }, "{case}"),
+                code => assert_eq!(result.unwrap_err().code, code, "{case}"),
+            }
+            assert!(!node.targets().iter().any(|t| t.starts_with("POST")), "{case}: settled by reading only");
+        }
+    }
+
+    /// An accept whose answer was lost: an inviter the contacts list does not show is "not
+    /// accepted" only while the approval was never used.
+    #[tokio::test]
+    async fn own_box_accept_whose_answer_was_lost_needs_the_unused_approval_to_say_not_done() {
+        for (listed, approval, want) in [(true, "consumed", "accepted"), (false, "pending", "invite_not_done"),
+            (false, "consumed", "invite_unknown"), (false, "unreadable", "invite_unknown")] {
+            let route: Routes = Arc::new(move |m, p, _| match m {
+                "GET" if p == "/peers" => (200, serde_json::json!(if listed { vec![serde_json::json!({"node_id": D})] } else { vec![] }).to_string()),
+                "GET" if p == format!("/pair/approval/{INV_OP}") => match approval {
+                    "unreadable" => (503, String::new()),
+                    status => (200, serde_json::json!({"op_id": INV_OP, "status": status}).to_string()),
+                },
+                _ => (0, String::new()),
+            });
+            let (node, _dir, _) = g1_node_with(&["read", "receive"], Some(route));
+            let result = own_invite::settle(&node.state, INV_OP, &own_invite::Asked::InviteAccept { token: "tok".into() },
+                &own_invite::Terms { peer: D.into(), address: INV_ADDR.into(), expiry_unix: 1, invite: "h".into() }, false).await;
+            match want {
+                "accepted" => assert_eq!(result.unwrap(), own_invite::Done::InviteAccept { inviter_pubkey: D.into(), addr: INV_ADDR.into() }),
+                code => assert_eq!(result.unwrap_err().code, code, "{listed} {approval}"),
+            }
+        }
     }
 
     fn inv_signed(node: &Fake) -> usize {
@@ -33710,7 +33868,9 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
 
     fn rc28_invite(id: &str, invitee: &str, addr: &str, expiry: u64, state: &str, created: u64) -> serde_json::Value {
         serde_json::json!({"id": id, "invitee_pubkey": invitee, "expiry_unix": expiry, "channel_size_hint_sats": null, "addr": addr,
-            "max_fee_rate_sat_per_vb": 50, "channel_open_intent_expiry_unix": expiry, "state": state, "created_at": created, "invite_token_b64": format!("tok-{id}")})
+            "max_fee_rate_sat_per_vb": 50, "channel_open_intent_expiry_unix": expiry, "state": state, "created_at": created,
+            // The box's token is the invite itself, as it issues it.
+            "invite_token_b64": inv_link(invitee, addr, expiry).trim_start_matches("bitsov://invite/")})
     }
 
     fn rc28_node(ttl: &[i64]) -> (Fake, tempfile::TempDir, Arc<Mutex<Rc28>>) {
@@ -33763,8 +33923,10 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             view["result"] = match view["request"]["kind"].as_str().unwrap() {
                 "invite_create" => {
                     let id = format!("inv-{}", bx.invites.len() + 1);
-                    bx.invites.push(rc28_invite(&id, v["peer"].as_str().unwrap(), v["address"].as_str().unwrap(), v["expiry_unix"].as_u64().unwrap(), "pending", now));
-                    serde_json::json!({"invite_id": id, "invite_token_b64": format!("tok-{id}"), "invite_link": format!("bitsov://invite/tok-{id}")})
+                    let made = rc28_invite(&id, v["peer"].as_str().unwrap(), v["address"].as_str().unwrap(), v["expiry_unix"].as_u64().unwrap(), "pending", now);
+                    let token = made["invite_token_b64"].clone();
+                    bx.invites.push(made);
+                    serde_json::json!({"invite_id": id, "invite_token_b64": token, "invite_link": format!("bitsov://invite/{}", token.as_str().unwrap())})
                 }
                 "invite_accept" => serde_json::json!({"inviter_pubkey": v["peer"], "channel_size_hint": null, "addr": v["address"], "max_fee_rate_sat_per_vb": 50, "channel_open_intent_expiry_unix": 1_900_000_000}),
                 _ => {
@@ -33812,6 +33974,26 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
                 assert_eq!(bx.lock().unwrap().ops[0]["consumed"], serde_json::Value::Null, "the old one is never signed");
             }
         }
+    }
+
+    /// A statement renewed before Touch ID is signed under its new operation. A lost answer the page
+    /// asks about under the operation it was shown is read back by the one signed: the old one ran
+    /// out unused, which proves nothing about the act that was approved.
+    #[tokio::test]
+    async fn a_lost_answer_after_a_renewed_statement_is_read_by_the_operation_signed() {
+        let (node, _dir, bx) = rc28_node(&[300]);
+        let asked = own_invite::create_terms(C, INV_ADDR, 72).unwrap();
+        let own_invite::Asked::InviteCreate { expiry_unix, .. } = asked.clone() else { unreachable!() };
+        let shown = own_invite::ask_once(&node.state, "c1", asked.clone(), Some(72)).await.unwrap();
+        bx.lock().unwrap().ops[0]["expires_at"] = (now_unix() as i64 - 1).into();
+        let log = SignedLog::default();
+        own_invite::approve_with(&node.state, "c1", FC_KEY, &shown.op_id, &shown.approval_message, shown.asked.clone(), own_invite::Lang::En, rc28_signer(&log)).await.unwrap();
+        assert!(log.lock().unwrap()[0].0.contains("op_id:12345678-1234-1234-1234-000000000002"));
+        // The act is still under way at the box: its invite is not listed yet.
+        bx.lock().unwrap().invites.clear();
+        let page = own_invite::Terms { peer: C.into(), address: INV_ADDR.into(), expiry_unix, invite: "-".into() };
+        let e = own_invite::settle_signed(&node.state, &shown.op_id, &asked, &page).await.unwrap_err();
+        assert_eq!(e.code, "invite_unknown", "never 'not done' on the old, unused statement");
     }
 
     /// Only a real difference is a change, and it stops before Touch ID.
@@ -33872,11 +34054,17 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             rc28_invite("c", D, INV_ADDR, now_unix() as u64 - 1, "pending", 12),
             rc28_invite("d", D, "198.51.100.9:9736", later, "pending", 13),
             rc28_invite("e", "not an id", INV_ADDR, later, "pending", 14),
+            // A row whose link is another person's invite: not offered to send again.
+            {
+                let mut other = rc28_invite("f", D, INV_ADDR, later, "pending", 15);
+                other["invite_token_b64"] = inv_link(C, INV_ADDR, later).trim_start_matches("bitsov://invite/").into();
+                other
+            },
         ];
         let open = own_invite::open_invites(&node.state).await.unwrap();
         assert_eq!(open.iter().map(|i| (i.invite_id.as_str(), i.invite_link.as_str(), i.invitee.as_str(), i.addr.as_str(), i.expires_at_ms)).collect::<Vec<_>>(), [
-            ("d", "bitsov://invite/tok-d", D, "198.51.100.9:9736", later * 1000),
-            ("a", "bitsov://invite/tok-a", C, INV_ADDR, later * 1000),
+            ("d", inv_link(D, "198.51.100.9:9736", later).as_str(), D, "198.51.100.9:9736", later * 1000),
+            ("a", inv_link(C, INV_ADDR, later).as_str(), C, INV_ADDR, later * 1000),
         ]);
         assert!(node.posts().is_empty());
         // Cancelled, then a new one for the same person.
@@ -33903,7 +34091,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             *record.lock().unwrap() = Some((message, reason));
             std::future::ready(Ok("3045".to_string()))
         }).await.unwrap();
-        assert_eq!(done, own_invite::Done::InviteCreate { invite_id: "inv-2".into(), invite_link: "bitsov://invite/tok".into(), invitee: C.into(), expires_at_ms: expiry_unix * 1000 });
+        assert_eq!(done, own_invite::Done::InviteCreate { invite_id: "inv-2".into(), invite_link: inv_link(C, INV_ADDR, expiry_unix), invitee: C.into(), expires_at_ms: expiry_unix * 1000 });
         let (message, reason) = signed.lock().unwrap().clone().unwrap();
         assert_eq!(message, shown.approval_message);
         assert!(message.ends_with(&format!("\ninvite_address:{INV_ADDR}\ninvite_expiry_unix:{expiry_unix}\ninvite:-\nself_approval:true")), "{message}");
@@ -34373,6 +34561,40 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         do_first_contact_cancel(&node.state, &ok.id);
         assert_eq!(do_first_contact_request(&node.state, C, 100_001, Some(200_000)).await.unwrap_err().code, "grant_per_call");
         assert!(!node.posts().iter().any(|(p, _)| p == "/messages/compose"));
+    }
+
+    /// Cancelling a first-contact approval in the app does not end the box's one-use grant: it
+    /// may still live (120 s) and a status read can bring the approval back. So this device's
+    /// "message only" mark stays through a cancel (the person's, or the cleanup after a send
+    /// attempt) and goes only when a message uses the grant or the grant's own end has passed;
+    /// until then a file to that contact is refused, and after it a file is allowed again.
+    #[tokio::test]
+    async fn a_cancelled_first_contact_keeps_its_message_only_mark_until_the_grant_ends() {
+        let (node, _dir, g1) = g1_node(&["read", "receive"]);
+        let mut grant = g1_grant(3600, 400_000, 400_000);
+        grant["per_call_max_msat"] = 700_000.into();
+        grant["message_per_payment_max_msat"] = grant::MESSAGING_PER_CALL_MAX_MSAT.into();
+        *g1.grant.lock().unwrap() = grant;
+        *g1.first_contact.lock().unwrap() =
+            Some((200, serde_json::json!({"recipient": C, "max_total_msat": 10_000, "expires_at": now_unix() + 120})));
+        g1_approved(&node, 500_000).await;
+        let armed = |ends: u64| owner_contact::Armed { grant_op_id: "g".into(), recipient: C.into(), max_total_msat: 10_000, expires_at_ms: ends };
+        // The cleanup after a send attempt keeps it.
+        let ok = do_first_contact_request(&node.state, C, 10_000, Some(10_000)).await.unwrap().unwrap();
+        first_contact_self::set_mark(&node.state, Some(armed(now_ms() + 120_000)));
+        do_first_contact_cancel(&node.state, &ok.id);
+        assert_eq!(first_contact_self::refuse_file(&node.state, C).unwrap_err().code, "owner_only");
+        // The person's cancel (the first_contact_cancel command) keeps it too: the grant may still live.
+        let ok = do_first_contact_request(&node.state, C, 10_000, Some(10_000)).await.unwrap().unwrap();
+        do_first_contact_cancel_by_person(&node.state, &ok.id);
+        assert!(node.state.owner_contact.lock().unwrap().is_none());
+        assert_eq!(first_contact_self::refuse_file(&node.state, C).unwrap_err().code, "owner_only");
+        // A cancel and the grant's own end: a file is allowed again (also after a restart, from disk).
+        first_contact_self::set_mark(&node.state, Some(armed(now_ms().saturating_sub(1))));
+        let ok = do_first_contact_request(&node.state, C, 10_000, Some(10_000)).await.unwrap().unwrap();
+        do_first_contact_cancel_by_person(&node.state, &ok.id);
+        assert!(first_contact_self::refuse_file(&node.state, C).is_ok());
+        assert!(first_contact_self::mark(&node.state).is_none());
     }
 
     /// An approved 12-sat first contact whose admission was paid before the
@@ -34971,10 +35193,13 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             g1_approved(&node, 500_000).await;
             // A contact this app budgets: the refusal comes from the box.
             with_book(&node.state, true, |b| b.set_limit(A, false, 30_000)).unwrap();
-            let fee = 5_000;
+            // Every part positive, so the quote decodes and the limit itself decides (at 7,000: equal is not over).
+            let fee = 1_000;
             let part = (total - 2 * fee) / 2;
+            assert!(part > 0 && 2 * part + 2 * fee == total);
             *g1.quote.lock().unwrap() = Some(serde_json::json!({"recipient": A, "admission_msat": part, "message_msat": part,
                 "max_routing_fee_msat": 2 * fee, "total_msat": total, "expires_at": now_unix() + 60}));
+            assert_eq!(read_first_contact_quote(&node.state, A).await.unwrap().total_msat, total as u64, "the quote decodes");
             *g1.compose.lock().unwrap() = Some((409, serde_json::json!({
                 "error": "first contact needs the owner", "code": "budget_exceeded", "reason": "first_contact"})));
             let e = do_message_send(&node.state, A, false, "thanks", 7000, None).await.unwrap_err();
