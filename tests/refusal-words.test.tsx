@@ -53,8 +53,8 @@ describe('proven refusals', () => {
     }
   });
   it('codes the host does not prove stay unknown', () => {
-    // `call_not_reachable` reaches this box after the offer was paid; `call_renew_not_due` is no payment at all.
-    for (const code of ['disk_low', 'box_locked', 'call_not_reachable', 'call_renew_not_due', 'duplicate_payment', 'payee_not_allowed']) expect(provenUnpaid(code), code).toBe(false);
+    // `call_not_reachable` reaches this box after the offer was paid; `call_go_on_unknown`: the answer to a press was lost.
+    for (const code of ['disk_low', 'box_locked', 'call_not_reachable', 'call_go_on_unknown', 'duplicate_payment', 'payee_not_allowed']) expect(provenUnpaid(code), code).toBe(false);
   });
   it.each([
     ['Not sent - nothing was paid. Your box is low on disk space. Free up space, then try again.', 'Ikke sendt – intet blev betalt. Din boks mangler diskplads. Frigør plads, og prøv igen.'],
