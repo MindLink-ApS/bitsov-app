@@ -1,5 +1,6 @@
 import { t } from '../i18n';
 import { groupDigits } from './format';
+import { pausedHoursLeft } from './pauseHours';
 import type { BudgetView } from './types';
 
 /**
@@ -13,6 +14,8 @@ export type SendPrecheckInput = {
   ready: boolean;
   /** Device approvals are paused after an owner device change. */
   cooldown: boolean;
+  /** The box's own report of when that pause ends (unix ms), counted in its running time; null or absent when none. */
+  cooldownUntilMs?: number | null;
   /** The amount plus its routing fee ceiling: what the host reserves. */
   allInMsat: number;
   /** Lightning spendable now, whole sats; null when not known. */
@@ -47,6 +50,8 @@ export function sendPrecheck(i: SendPrecheckInput): SendPrecheck | null {
   // As the box: limits it would not accept refuse every payment (konsensus-api BreakerLimits::valid).
   const invalid = l && !(l.max_payments_per_minute > 0 && l.max_payments_per_hour > 0 && l.max_consecutive_failures > 0 && l.max_msat_per_10_minutes > 0);
   if (b?.paused || br?.paused || invalid) return fail('paused', t('precheckPaused'));
+  const until = i.cooldownUntilMs ?? null;
+  if (until !== null && until > i.nowMs) return fail('cooldown', t('precheckCooldownHours', pausedHoursLeft(until, i.nowMs)));
   if (i.cooldown) return fail('cooldown', t('precheckCooldown'));
   // 2. All-in against what the box can send over Lightning now.
   if (i.spendableSats !== null && i.allInMsat > i.spendableSats * 1000) {

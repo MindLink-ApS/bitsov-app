@@ -297,7 +297,8 @@ describe('the weekly budget card', () => {
     const until = Date.now() + 3 * 86_400_000;
     const calls = show(true, {}, until);
     const line = $('[data-weekly-paused]')!.textContent!;
-    expect(line).toMatch(lang === 'da' ? /pause til .+fordi en enhed blev tilføjet eller fjernet/ : /paused until .+because a device was added or removed/);
+    // Counted in the box's running time: hours, never a date that a sleeping Mac would make false.
+    expect(line).toContain(lang === 'da' ? 'fordi en enhed blev tilføjet eller fjernet: 72 timer tilbage, mens boksen kører.' : 'because a device was added or removed: 72 hours left while the box is running.');
     expect($('[data-weekly-ask]')).toBeNull();
     expect(calls).toEqual([]);
     // The box's own console stays the last resort, under Other ways.
@@ -617,7 +618,7 @@ describe('weekly budget in the app', () => {
     const host = stubHost(SELF, 1, { registered: true, pendingAtStart: true, cooldownUntil: Math.floor(Date.now() / 1000) + 3 * 86_400 });
     await openApp();
     await waitFor(() => expect($('[data-weekly-paused]')).not.toBeNull());
-    expect($('[data-weekly-paused]')!.textContent).toMatch(/paused until .+because a device was added or removed/);
+    expect($('[data-weekly-paused]')!.textContent).toMatch(/because a device was added or removed: \d+ hours? left while the box is running\./);
     expect($('[data-weekly-ask]')).toBeNull();
     expect(host.used('owner_approval_request')).toHaveLength(0);
   });

@@ -43,6 +43,8 @@ export type WalletTab = 'activity' | 'channels' | 'receive' | 'send';
 
 /** The composer's own money actions, bound to the Wallet's receipts. */
 export type WalletActions = {
+  /** A key-change pause the box reported, unix ms; null without one. */
+  approvalsPausedUntil?: () => number | null;
   readInvoice: (bolt11: string) => Promise<Outcome<InvoiceAmount>>;
   /** `maxMsat` is the cap the review showed; it is sent as is. */
   pay: (bolt11: string, msat: number, maxMsat: number) => Promise<Outcome<PaymentReceipt>>;
@@ -800,6 +802,7 @@ function SendView(props: {
     return sendPrecheck({
       ready: !props.moneyBlocked && !props.hold,
       cooldown: false,
+      cooldownUntilMs: props.actions.approvalsPausedUntil?.() ?? null,
       allInMsat: p.maxMsat,
       spendableSats: props.spendableSats,
       budget: props.budget,

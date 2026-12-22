@@ -68,6 +68,8 @@ export type NodeStatus = {
   box_slow?: boolean;
   /** The box this app started has ended by itself; nothing starts it again meanwhile. */
   box_stopped?: boolean;
+  /** This app started the box and it still runs; absent from an older host. */
+  box_started_here?: boolean;
   ready: boolean;
   node_id: string | null;
   error: string | null;

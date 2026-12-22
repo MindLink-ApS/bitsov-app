@@ -5,7 +5,7 @@ import { deviceWord, isMobilePlatform } from '../platform';
 import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { ActionError } from './types';
 import { approvalReason, refusalText, secondsLeft, shortKey, termLines, type ApprovalView, type ApproveWhere } from './ownerApproval';
-import { pausedUntilText } from './WeeklyBudget';
+import { pausedHoursLeft } from './WeeklyBudget';
 
 type Outcome<T> = { ok: true; value: T } | { ok: false; error: ActionError };
 
@@ -185,8 +185,8 @@ export async function approveOwnerRequest(props: OwnerApprovalsProps, memory: Ap
  * waiting here: the node has no cancel; the request expires by itself.
  */
 /** Where to approve, in words: the owner device by name, or the pause; otherwise the general line. */
-function whereLine(where: ApproveWhere | null | undefined) {
-  if (where?.kind === 'paused') return tr('weeklyPaused', pausedUntilText(where.untilMs));
+function whereLine(where: ApproveWhere | null | undefined, now: number) {
+  if (where?.kind === 'paused') return tr('weeklyPaused', pausedHoursLeft(where.untilMs, now));
   if (where?.kind === 'devices' && where.names.length) return tr('uiApproveOnNamed', where.names.join(tr('uiOrJoin')));
   return tr('caOpenBitSovThereAndApproveItThisDeviceCannot');
 }
@@ -253,7 +253,7 @@ export function OwnerApprovalWait(props: {
         </Show>
       }</Show>}>
         <p>
-          <strong>{tr('caWaitingForYourApprovalOnYourOtherOwnerDevice')}</strong>{' '}{whereLine(props.where)}</p>
+          <strong>{tr('caWaitingForYourApprovalOnYourOtherOwnerDevice')}</strong>{' '}{whereLine(props.where, props.now)}</p>
         <ul class="owner-approval-terms" role="list"><For each={termLines(view())}>{(line, i) => <li classList={{ lead: i() === 0 }}>{line}</li>}</For></ul>
         <TestMoneyMark />
         <Show when={props.after}><p data-approval-wait-after>{props.after}</p></Show>

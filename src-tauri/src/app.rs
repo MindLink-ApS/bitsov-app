@@ -1007,9 +1007,9 @@ impl NodeState {
         #[cfg(any(mobile, feature = "mobile"))]
         let local_setup_needed = false;
         #[cfg(all(desktop, not(feature = "mobile")))]
-        let box_stopped = self.box_stopped();
+        let (box_stopped, box_started_here) = (self.box_stopped(), self.child_running());
         #[cfg(any(mobile, feature = "mobile"))]
-        let box_stopped = false;
+        let (box_stopped, box_started_here) = (false, false);
         let (unlock_state, pending_device) = home_unlock::locked_view(self);
         // A signed Mac package carries the private Keychain entitlement; an
         // unsigned development build does not and says so in owner setup.
@@ -1038,6 +1038,7 @@ impl NodeState {
             link_unreadable: self.link_unreadable.load(Ordering::SeqCst),
             box_slow: self.box_slow.load(Ordering::SeqCst),
             box_stopped,
+            box_started_here,
             // A transport cooldown pauses reads; it does not revoke pairing. A box whose
             // process is gone answers nothing, so nothing may be sent through it.
             ready: *self.ready.lock().unwrap() && !box_stopped,
@@ -1205,6 +1206,9 @@ struct Status {
     box_slow: bool,
     /// The box this app started has ended by itself. Nothing starts it again meanwhile.
     box_stopped: bool,
+    /// This app started the box and its process still runs: a box on this computer that
+    /// answers while this is false was started some other way, and this app never stops it.
+    box_started_here: bool,
     ready: bool,
     node_id: Option<String>,
     error: Option<String>,

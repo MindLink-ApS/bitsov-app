@@ -1,6 +1,7 @@
 import { TestMoneyMark } from './testMoney';
+import { pausedHoursLeft } from './pauseHours';
 import { createEffect, createSignal, For, onCleanup, Show, type JSX } from 'solid-js';
-import { language, t } from '../i18n';
+import { t } from '../i18n';
 import { deviceWord, isMobilePlatform } from '../platform';
 import type { ActionError, SpendView } from './types';
 import { BETA_DAY_MSAT, BETA_PER_PAYMENT_MSAT, BETA_WEEK_MSAT } from './betaSpendLimits';
@@ -57,9 +58,7 @@ export const asksForOurTerms = (v: ApprovalView, ours: WeeklyOffer['asked'] = WE
 
 const clock = (secs: number) => `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
 
-/** The pause's end, in the app language and the owner's own clock. */
-export const pausedUntilText = (ms: number) =>
-  new Date(ms).toLocaleString(language() === 'da' ? 'da-DK' : 'en-GB', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+export { pausedHoursLeft } from './pauseHours';
 
 /**
  * Where spending waits on the box (node #696): instead of the console card,
@@ -211,7 +210,7 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
         </details>
       </>}>
         {(until) => <p class="spend-line" data-weekly-paused>
-          <span class="dot warn" /> <span class="line-text">{t('weeklyPaused', pausedUntilText(until()))}</span>
+          <span class="dot warn" /> <span class="line-text">{t('weeklyPaused', pausedHoursLeft(until()))}</span>
         </p>}
       </Show>
       </Show>

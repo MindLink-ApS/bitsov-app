@@ -1578,6 +1578,40 @@ mod lifecycle_tests {
                 .map(std::ffi::OsString::from)
         );
     }
+    /// A box set up by today's app never meets "Touch ID approvals are off": every start
+    /// of its committed identity passes `--local-owner-device`, and the node turns device
+    /// approvals on for that start whatever `[pairing] unattended_device_approvals` says
+    /// (which the app never writes), with this Mac's setup key as the starting point, so no
+    /// key-change pause either. Only a plaintext identity (an older setup) starts otherwise.
+    #[test]
+    fn a_box_set_up_by_this_app_always_starts_with_this_macs_approvals() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(root.path()).unwrap();
+        let config = dir.join("konsensus.toml");
+        write_bootstrap_config_full(&config, "signet", None, true).unwrap();
+        let value: toml::Table = toml::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+        assert!(value["pairing"].get("unattended_device_approvals").is_none(), "not needed, never written");
+        // Setup: no identity yet, owner mode on.
+        assert!(launch_enabled(true, &config).unwrap());
+        assert!(!launch_without_touch_id(true, &config, true).unwrap());
+        // The node commits an encrypted identity and names it in the config.
+        let (txt, enc) = (["mnemonic", "txt"].join("."), ["mnemonic", "enc"].join("."));
+        let committed = dir.join("identity").join(&enc);
+        std::fs::create_dir_all(committed.parent().unwrap()).unwrap();
+        std::fs::write(&committed, b"encrypted").unwrap();
+        let text = std::fs::read_to_string(&config).unwrap().replace(&txt, &enc);
+        std::fs::write(&config, text).unwrap();
+        // Every later start: owner mode, this Mac's device, the password on a descriptor.
+        assert!(launch_enabled(true, &config).unwrap());
+        assert!(!launch_without_touch_id(true, &config, true).unwrap());
+        let args = start_args(&config, false, true, true);
+        assert_eq!(&args[args.len() - 3..], ["--password-fd", "0", "--local-owner-device"].map(std::ffi::OsString::from));
+        // An older box whose words are plain text is the one that starts without it.
+        std::fs::write(dir.join("identity").join(&txt), b"plain").unwrap();
+        let text = std::fs::read_to_string(&config).unwrap().replace(&enc, &txt);
+        std::fs::write(&config, text).unwrap();
+        assert!(!launch_enabled(true, &config).unwrap());
+    }
     #[test]
     fn fresh_owner_launch_persists_only_config_after_password() {
         let root = tempfile::tempdir().unwrap();

@@ -1418,6 +1418,70 @@ describe('acting from the track', () => {
       .toBe(method === 'invoice' ? 'lntb10n1abc' : '5');
   });
 
+  describe('the box on this Mac cannot approve: no dead end', () => {
+    const SENDS_AWAY = /person who set it up|den, der har sat den op|only be done on the computer|kun gøres på den computer|nothing more to do here|ikke gøre mere her|konsensus\s|--op\b|Terminal|terminal|kommando|command/;
+    const off = (reason: string | null) => () => ({
+      available: true, state: 'off', fingerprint: null, owner_action: null, expires_at_ms: null,
+      off_reason: reason, off_message: reason ? 'Encrypt your recovery phrase … run `konsensus seed encrypt --config <path>`' : null,
+    });
+    const box = (startedHere: boolean | undefined, reason: string | null, remote = false) => {
+      const host = stubHost({
+        node_status: () => ({ ready: true, node_id: OWN, error: null, ...(startedHere === undefined ? {} : { box_started_here: startedHere }) }),
+        pairing_status: () => ({ ...paired, remote }),
+        device_key_status: off(reason),
+        spend_cancel: () => (host.spend.v = view('locked')),
+      });
+      return host;
+    };
+    const ring = async () => {
+      type('[data-composer] textarea', 'gm Robin');
+      submit();
+      await waitFor(() => expect($('[data-own-mac-off]') ?? $('[data-approval="pending"]')).not.toBeNull());
+    };
+
+    it.each([
+      ['en', false, 'seed_password_not_typed', 'not_started_here', 'The box is running, but BitSov did not start it, so it cannot approve with Touch ID.', 'Quit BitSov (Cmd-Q), restart your Mac, and open BitSov again. BitSov then starts the box itself.'],
+      ['da', false, 'seed_password_not_typed', 'not_started_here', 'Boksen kører, men er ikke startet af BitSov, og kan derfor ikke godkende med Touch ID.', 'Afslut BitSov (Cmd-Q), genstart din Mac, og åbn BitSov igen. Så starter BitSov selv boksen.'],
+      ['da', true, 'seed_not_encrypted', 'no_password', 'Boksen på denne Mac blev sat op, før BitSov kunne godkende med Touch ID, og denne version kan ikke slå det til.', 'Modtagelse virker stadig.'],
+      ['en', true, 'seed_not_encrypted', 'no_password', 'The box on this Mac was set up before BitSov could approve with Touch ID, and this version cannot turn that on.', 'Receiving still works.'],
+      ['da', true, 'owner_key_unavailable', 'reopen', 'Touch ID-godkendelser er slået fra på boksen på denne Mac.', 'Afslut BitSov (Cmd-Q), og åbn den igen.'],
+    ] as const)('%s, started here %s, %s: the true reason, one step, the request withdrawn', async (lang, startedHere, reason, kind, why, step) => {
+      const host = box(startedHere, reason);
+      await openShell();
+      setLanguagePref(lang);
+      await ring();
+      await waitFor(() => expect(host.used('spend_cancel')).toHaveLength(1));
+      const card = $(`[data-own-mac-off="${kind}"]`)!;
+      expect(card.textContent).toContain(why);
+      expect(card.textContent).toContain(step);
+      await waitFor(() => expect($('[data-own-mac-withdrawn]')).not.toBeNull());
+      expect(text('[data-own-mac-withdrawn]')).toBe(lang === 'da' ? 'Anmodningen er trukket tilbage. Intet er betalt.' : 'The request was withdrawn. Nothing was paid.');
+      // Nowhere on the page: not the old card, not the off line with its command.
+      expect($('[data-approval="pending"]')).toBeNull();
+      expect($('[data-device-settings-hint]')).toBeNull();
+      expect(mount.textContent).not.toMatch(SENDS_AWAY);
+      // One withdrawal per request, however many bars show it.
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(host.used('spend_cancel')).toHaveLength(1);
+    });
+
+    it('a box at home keeps its words: the owner is somebody else there', async () => {
+      const host = box(false, 'seed_password_not_typed', true);
+      await openShell();
+      await ring();
+      expect($('[data-own-mac-off]')).toBeNull();
+      expect(host.used('spend_cancel')).toHaveLength(0);
+    });
+
+    it('an older host that does not say who started the box changes nothing', async () => {
+      const host = box(undefined, 'seed_password_not_typed');
+      await openShell();
+      await ring();
+      expect($('[data-own-mac-off]')).toBeNull();
+      expect(host.used('spend_cancel')).toHaveLength(0);
+    });
+  });
+
   describe('amount-first Pay and Request', () => {
     afterEach(() => setDenom('sats'));
     const direct = () => [...mount.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Direct')!.click();
