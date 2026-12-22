@@ -68,6 +68,15 @@ describe('send when back (pure)', () => {
       done();
     });
   });
+  it('reads a contact the same whatever case its id comes in', () => {
+    createRoot((done) => {
+      const w = createBackWatch();
+      w.observe([{ node_id: 'ABCDEF', connected: true }], 10);
+      expect(w.since('abcdef')).toBe(10);
+      expect(w.since('ABCDEF')).toBe(10);
+      done();
+    });
+  });
   it('knows the offline refusal in the node’s and the host’s words, nothing else', () => {
     expect(refusedAsOffline({ message: OFFLINE })).toBe(true);
     expect(refusedAsOffline({ message: 'They’re offline. Nothing was sent or paid.' })).toBe(true);
@@ -163,5 +172,64 @@ describe('send when back', () => {
     expect($('[data-both-awake]')).toBeNull();
     type('');
     await vi.waitFor(() => expect($('[data-both-awake]')).not.toBeNull());
+  });
+
+  // Every way to send asks the same question at the moment of the press: offline means kept, unpaid.
+  const ways: [string, () => void][] = [
+    ['Enter in the field', () => area().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))],
+    ['the form being submitted', () => $<HTMLFormElement>('[data-composer]')!.closest('form')!.requestSubmit()],
+    ['the button, as VoiceOver presses it', () => $<HTMLButtonElement>('[data-send-when-back]')!.click()],
+  ];
+  it.each(ways)('offline, %s keeps the message and pays nothing', async (_way, go) => {
+    const { source } = offlineSource();
+    await open(source);
+    type('kept either way');
+    await vi.waitFor(() => expect($('[data-send-when-back]')).not.toBeNull());
+    go();
+    await vi.waitFor(() => expect(cards()).toHaveLength(1));
+    expect(cards()[0].textContent).toContain('kept either way');
+    expect(area().value).toBe('');
+    expect(source.send).not.toHaveBeenCalled();
+  });
+
+  it('a price read while they were online does not pay once the list says they are gone', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { source, state } = offlineSource();
+    state.online = true;
+    await open(source);
+    type('cached price');
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')?.disabled).toBe(false));
+    // They go; the price stays the one read while they were here.
+    state.online = false;
+    source.priceQuote = async () => quote;
+    await vi.advanceTimersByTimeAsync(16_000);
+    $<HTMLFormElement>('[data-composer]')!.closest('form')!.requestSubmit();
+    await vi.waitFor(() => expect(cards()).toHaveLength(1));
+    expect(source.send).not.toHaveBeenCalled();
+  });
+
+  it('two waiting cards with the same words, both pressed before either answer: both wait again when refused offline', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { source, state } = offlineSource();
+    await open(source);
+    await keep('same words');
+    await keep('same words');
+    await comeBack(state);
+    await vi.waitFor(() => expect(mount.querySelectorAll('[data-back-send]')).toHaveLength(2));
+    const fails: ((e: unknown) => void)[] = [];
+    source.send = vi.fn(() => new Promise((_ok, fail) => fails.push(fail))) as never;
+    mount.querySelectorAll<HTMLButtonElement>('[data-back-send]')[0].click();
+    await vi.waitFor(() => expect(cards()).toHaveLength(1));
+    await vi.waitFor(() => expect($('[data-back-send]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-back-send]')!.click();
+    await vi.waitFor(() => expect(cards()).toHaveLength(0));
+    await vi.waitFor(() => expect(fails).toHaveLength(1));
+    const offline = { code: 'not_dispatched', message: 'They’re offline. Nothing was sent or paid.' };
+    fails[0](offline);
+    await vi.waitFor(() => expect(fails).toHaveLength(2));
+    fails[1](offline);
+    await vi.waitFor(() => expect(cards()).toHaveLength(2));
+    expect(mount.querySelector('[data-unsent="refused"]')).toBeNull();
+    expect(area().value).toBe('');
   });
 });

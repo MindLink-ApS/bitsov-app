@@ -21,6 +21,9 @@ export function backState(until: number | undefined, since: number | null, now: 
   return since !== null && now - since >= BACK_HOLD_MS ? 'back' : 'waiting';
 }
 
+/** A contact's id as the chats key it (`trackKey` lowercases): the one place both sides meet. */
+const peerKey = (id: string) => id.toLowerCase();
+
 /**
  * Since when each contact has been connected without a break, from the peer list the shell
  * already polls. A disconnect clears it, so a contact that drops and returns starts again.
@@ -31,12 +34,12 @@ export function createBackWatch() {
     observe(peers: readonly { node_id: string; connected?: boolean }[], now: number) {
       setSince((old) => {
         const next: Record<string, number> = {};
-        for (const p of peers) if (p.connected === true) next[p.node_id] = old[p.node_id] ?? now;
+        for (const p of peers) if (p.connected === true) next[peerKey(p.node_id)] = old[peerKey(p.node_id)] ?? now;
         const same = Object.keys(next).length === Object.keys(old).length && Object.keys(next).every((k) => old[k] === next[k]);
         return same ? old : next;
       });
     },
-    since: (peer: string): number | null => since()[peer] ?? null,
+    since: (peer: string): number | null => since()[peerKey(peer)] ?? null,
   };
 }
 export type BackWatch = ReturnType<typeof createBackWatch>;

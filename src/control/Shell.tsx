@@ -525,8 +525,8 @@ export const quoteRetryAfterMs = (error: unknown): number | null => {
 export function ControlCenter(props: Props) {
   const notifications = isTauri() ? createMessageNotifications({ mobile: isMobilePlatform(), ios: appPlatform() === 'ios' }) : null;
   const backWatch = createBackWatch();
-  /** Sends pressed on a "send when back" card (track and text → its `until`): refused as offline, the card waits again. */
-  const backPresses = new Map<string, number | undefined>();
+  /** Sends pressed on a "send when back" card, by the card's own id, in press order: refused as offline, the card waits again. */
+  const backPresses = new Map<string, { chat: string; text: string; until?: number }>();
   onMount(() => { void notifications?.checkPermission(); });
   onCleanup(() => notifications?.dispose());
   const phoneLayout = createPhoneLayout();
@@ -1797,10 +1797,11 @@ export function ControlCenter(props: Props) {
           : tr('caNotSentNothingPaidAnEarlierMessageWasPaid515');
       }
       const here = box && box.key() === trackKey(t) ? box : null;
-      const backKey = `${trackKey(t)}\n${text}`;
-      const fromBack = backPresses.has(backKey);
-      const until = backPresses.get(backKey);
-      backPresses.delete(backKey);
+      // Sends go in press order: the earliest card pressed with this chat and text is this one, even with equal texts.
+      const card = [...backPresses].find(([, p]) => p.chat === trackKey(t) && p.text === text);
+      if (card) backPresses.delete(card[0]);
+      const fromBack = !!card;
+      const until = card?.[1].until;
       if (!r.ok && outcome === 'refused' && fromBack && refusedAsOffline(r.error)) {
         // Gone again by the time it went: nothing was paid, and the card waits for them again.
         addArtifact(t, { type: 'unsent', text, why: 'back', reason: '', until });
@@ -2697,7 +2698,7 @@ export function ControlCenter(props: Props) {
     sendUnsent: (t, id, msat) => {
       const a = typed.cards(typedBox(), trackKey(t)).find((x) => x.id === id);
       if (a?.why !== 'back') return;
-      backPresses.set(`${trackKey(t)}\n${a.text}`, a.until);
+      backPresses.set(id, { chat: trackKey(t), text: a.text, until: a.until });
       setPrefill({ seq: ++prefillSeq, key: trackKey(t), mode: 'message', text: a.text, sats: null, unsentId: id, sendAt: msat });
     },
     settleWaiting: (t, id, reason) => {
@@ -8646,6 +8647,9 @@ function Composer(props: {
    * Approve & send continuing after its approval (its words are in its bubble).
    */
   const submit = async (shownMsat?: number | null, pressed: Pressed | null = null, budgetChoice?: FirstSpendChoice) => {
+    // What "send" means is read here, at the press, for every way in (button, Enter, the form, a sheet's
+    // Allow, a card's Send): offline now means kept for when they are back, unpaid, whatever a label said before.
+    if (!pressed && keepForBack()) { keep(); return; }
     if (!pressed && consent() && mode() === 'message' && !approvalCleared()) {
       setNote(tr('uiAMessageIsAlreadyWaitingForApprovalIn'));
       return;
