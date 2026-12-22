@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
 import { setLanguagePref } from '../src/i18n';
 import { INITIAL_PAIRING } from '../src/onboarding/pairing';
+import { showWords } from './helpers/showWords';
 
 // A first-time Mac owner goes from the first screen to a saved identity on
 // the bundled node with clicks only: the app starts the node, writes its own
@@ -130,7 +131,7 @@ describe.each(['en', 'da'] as const)('setting up this Mac with no terminal step 
     await press(() => mount.querySelector<HTMLButtonElement>('[data-local-setup-confirm]'));
 
     // 2. The app-run box is up and shows the recovery words once, without pressing "Create identity".
-    await vi.waitFor(() => expect(mount.textContent).toContain('abandon'));
+    await vi.waitFor(() => expect(showWords(mount)).toContain('abandon'));
     look();
     expect(button(lang === 'en' ? 'Create identity' : 'Opret identitet')()).toBeUndefined();
     expect(invoke.mock.calls.filter(([cmd]) => cmd === 'local_owner_create')).toHaveLength(1);
@@ -172,7 +173,7 @@ describe.each(['en', 'da'] as const)('a Mac without Touch ID (%s)', lang => {
     expect(before).not.toMatch(CLI);
     expect(mount.querySelector('[data-local-owner]')!.textContent).not.toMatch(/Touch ID (for|til) /);
     await press(() => mount.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)'));
-    await vi.waitFor(() => expect(mount.textContent).toContain('abandon'));
+    await vi.waitFor(() => expect(showWords(mount)).toContain('abandon'));
     expect(invoke.mock.calls.filter(([cmd]) => cmd === 'local_owner_create')).toHaveLength(1);
     await press(() => mount.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)'));
     await vi.waitFor(() => expect(mount.querySelectorAll('[data-local-owner] input')).toHaveLength(3));
@@ -319,7 +320,7 @@ it('preserves create intent across a stale non-owner status read before local_ow
 
   await vi.advanceTimersByTimeAsync(1500);
   expect(mount.querySelector('[data-local-owner]')).not.toBeNull();
-  expect(mount.textContent).toContain('abandon');
+  expect(showWords(mount)).toContain('abandon');
   expect(button('Create identity')()).toBeUndefined();
   expect(invoke.mock.calls.filter(([cmd]) => cmd === 'local_owner_create')).toHaveLength(1);
 });
@@ -369,7 +370,7 @@ it('preserves create intent when a delayed stale status reply resolves after boo
   // Next poll delivers local_owner: true and the ceremony consumes the preserved create intent.
   await vi.advanceTimersByTimeAsync(1500);
   expect(mount.querySelector('[data-local-owner]')).not.toBeNull();
-  expect(mount.textContent).toContain('abandon');
+  expect(showWords(mount)).toContain('abandon');
   expect(button('Create identity')()).toBeUndefined();
   expect(invoke.mock.calls.filter(([cmd]) => cmd === 'local_owner_create')).toHaveLength(1);
 });
@@ -383,7 +384,7 @@ it('remounting LocalOwnerCeremony after a brief status blip does not auto-create
   await vi.advanceTimersByTimeAsync(1);
 
   expect(mount.querySelector('[data-local-owner]')).not.toBeNull();
-  expect(mount.textContent).toContain('abandon');
+  expect(showWords(mount)).toContain('abandon');
   expect(invoke.mock.calls.filter(([cmd]) => cmd === 'local_owner_create')).toHaveLength(1);
 
   // One poll briefly flips local_owner off, unmounting the ceremony, then restores it.

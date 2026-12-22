@@ -21,7 +21,7 @@ function open(props: { remote?: boolean; error: string | null }) {
 }
 
 it.each([
-  [false, 'local', 'Box stopped', 'Try again. If it stays like this, quit and reopen BitSov.'],
+  [false, 'local', 'Box stopped', 'Try again. If it stays like this, quit BitSov and open it again.'],
   [true, 'remote', 'Can’t reach your box', 'Check that your box is plugged in and online, then try again.'],
 ] as const)('remote=%s: a stuck pill opens Box settings on what to do, with Try now', async (remote, where, pill, todo) => {
   open({ remote, error: 'connection refused' });
