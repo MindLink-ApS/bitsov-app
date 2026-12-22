@@ -1,0 +1,201 @@
+// Day three of a thread: reading older messages, the view stays exactly where it is. New messages
+// from the friend are counted on one "↓ N new messages" pill above the composer; a press, or reaching
+// the end, takes it away. Near the end, after opening the thread or after sending, it follows the newest.
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { render } from 'solid-js/web';
+import { setLanguagePref } from '../src/i18n';
+const native = vi.hoisted(() => ({ isFocused: vi.fn(), isPermissionGranted: vi.fn(), requestPermission: vi.fn(), sendNotification: vi.fn(), onAction: vi.fn(), registerActionTypes: vi.fn(), show: vi.fn(), unminimize: vi.fn(), setFocus: vi.fn(), setBadgeCount: vi.fn(), requestUserAttention: vi.fn() }));
+vi.mock('@tauri-apps/api/core', async original => {
+  const api = await original<typeof import('@tauri-apps/api/core')>();
+  return { ...api, invoke: (command: string, args: { options: unknown }) => command === 'plugin:notification|notify' ? native.sendNotification(args.options) : api.invoke(command, args) };
+});
+vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => native }));
+vi.mock('@tauri-apps/plugin-notification', () => native);
+let dispose: (() => void) | undefined;
+let mount: HTMLElement | undefined;
+const mac = () => { vi.stubGlobal('__TAURI_INTERNALS__', {}); vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Macintosh'); };
+beforeEach(() => {
+  vi.resetAllMocks(); localStorage.clear();
+  localStorage.setItem('bitsov.notifications.enabled', 'true'); localStorage.setItem('bitsov.notifications.asked', 'true');
+  native.isFocused.mockResolvedValue(false); native.isPermissionGranted.mockResolvedValue(true); native.requestPermission.mockResolvedValue('granted');
+  native.onAction.mockResolvedValue({ unregister: vi.fn() }); native.setBadgeCount.mockResolvedValue(undefined); native.requestUserAttention.mockResolvedValue(undefined);
+});
+afterEach(() => { dispose?.(); dispose = undefined; mount?.remove(); mount = undefined; setLanguagePref('en'); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
+const message = { id: 'm', kind: 0, sender: 'peer', recipient: 'me', timestamp: 1, plaintext: 'SECRET content', payment_amount_msat: 2000 };
+const bodies = () => native.sendNotification.mock.calls.map(([o]) => o.body as string);
+
+async function shell(tune?: (source: ReturnType<typeof import('../src/control/sample').sampleSource>) => void) {
+  const { ControlCenter } = await import('../src/control/Shell');
+  const { sampleSource, SAMPLE_OWN_ID } = await import('../src/control/sample');
+  mac(); vi.stubGlobal('isTauri', true);
+  const source = sampleSource({ firstLiveMs: 1e9 });
+  tune?.(source);
+  let live!: Parameters<typeof source.onLive>[0];
+  source.onLive = async callback => { live = callback; return () => {}; };
+  mount = document.createElement('div'); document.body.append(mount);
+  dispose = render(() => <ControlCenter source={source} remote active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={null} />, mount);
+  await vi.waitFor(() => expect(live).toBeTypeOf('function'));
+  return { live: (m: Partial<typeof message>) => live({ type: 'message', room_id: null, message: { ...message, recipient: SAMPLE_OWN_ID, timestamp: Date.now(), ...m } }), root: mount! };
+}
+
+
+const robin = 'a'.repeat(64);
+const STREAM_TOP = 100;
+/** The stream's geometry: content height, view height and each row's place in the content. */
+const geo = { height: 5000, view: 500, rows: new Map<Element, number>() };
+let scrolls: number[] = [];
+function geometry() {
+  geo.height = 5000; geo.view = 500; geo.rows = new Map(); scrolls = [];
+  vi.spyOn(HTMLElement.prototype, 'scrollTo').mockImplementation(function (this: HTMLElement, o?: ScrollToOptions | number) {
+    if (this.matches('[data-stream]') && typeof o === 'object') { scrolls.push(o.top ?? -1); this.scrollTop = Math.min(o.top ?? 0, geo.height - geo.view); }
+  });
+  vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.matches('[data-stream]') ? geo.height : 0; });
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.matches('[data-stream]') ? geo.view : 0; });
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const stream = document.querySelector<HTMLElement>('[data-stream]');
+    const at = geo.rows.get(this);
+    const top = this.matches('[data-stream]') ? STREAM_TOP : at !== undefined && stream ? STREAM_TOP + at - stream.scrollTop : 0;
+    const height = at !== undefined ? 100 : 0;
+    return { top, bottom: top + height, left: 0, right: 0, width: 0, height, x: 0, y: top, toJSON: () => ({}) } as DOMRect;
+  });
+}
+const stream = (root: HTMLElement) => root.querySelector<HTMLElement>('[data-stream]')!;
+/** The person scrolls the thread to this place: the stream's own scroll event. */
+const scrollTo = async (root: HTMLElement, top: number) => { stream(root).scrollTop = top; stream(root).dispatchEvent(new Event('scroll')); await flush(); };
+const settled = async () => { await flush(); await new Promise(r => setTimeout(r, 0)); await flush(); };
+const pill = (root: HTMLElement) => root.querySelector<HTMLButtonElement>('[data-thread-newer]');
+
+async function thread(tune?: Parameters<typeof shell>[0]) {
+  geometry();
+  const s = await shell(tune);
+  await vi.waitFor(() => expect(s.root.querySelector(`[data-track="peer:${robin}"]`)).not.toBeNull());
+  s.root.querySelector<HTMLButtonElement>(`[data-track="peer:${robin}"]`)!.click();
+  await vi.waitFor(() => expect(s.root.querySelector('[data-stream]')).not.toBeNull());
+  await settled();
+  return s;
+}
+
+it.each(['en', 'da'] as const)('reading older messages, a new one does not move the view by a pixel; one pill counts them (%s)', async lang => {
+  setLanguagePref(lang);
+  const { live, root } = await thread();
+  await scrollTo(root, 1000);
+  scrolls = [];
+  live({ id: 'new-1', sender: robin, timestamp: Date.now() + 1 }); await settled();
+  expect(scrolls).toEqual([]);
+  expect(stream(root).scrollTop).toBe(1000);
+  expect(pill(root)!.textContent).toBe(lang === 'en' ? '↓ 1 new message' : '↓ 1 ny besked');
+  live({ id: 'new-2', sender: robin, timestamp: Date.now() + 2 }); await settled();
+  expect(pill(root)!.textContent).toBe(lang === 'en' ? '↓ 2 new messages' : '↓ 2 nye beskeder');
+  expect(scrolls).toEqual([]);
+  // The arrow is not read out; the words are the button's name.
+  expect(pill(root)!.querySelector('[aria-hidden="true"]')!.textContent).toBe('↓');
+  expect(pill(root)!.hasAttribute('aria-label')).toBe(false);
+  // Its own row between the thread and the composer: never over a card's button or the composer.
+  const row = root.querySelector('[data-thread-newer-row]')!;
+  expect(row.closest('[data-stream]')).toBeNull();
+  expect(row.nextElementSibling?.matches('[data-composer]') || !!row.nextElementSibling?.querySelector('[data-composer]')).toBe(true);
+});
+
+it('a press on the pill goes to the newest and the pill goes; it takes no focus from the message box', async () => {
+  const { live, root } = await thread();
+  await scrollTo(root, 1000);
+  live({ id: 'new-1', sender: robin, timestamp: Date.now() + 1 }); await settled();
+  const box = root.querySelector<HTMLTextAreaElement>('[data-message-draft]')!;
+  box.focus();
+  const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+  pill(root)!.dispatchEvent(down);
+  expect(down.defaultPrevented).toBe(true);
+  pill(root)!.click(); await settled();
+  expect(scrolls[scrolls.length - 1]).toBe(5000);
+  expect(pill(root)).toBeNull();
+  expect(document.activeElement).toBe(box);
+});
+
+it('reaching the end by scrolling takes the pill away, and from there new messages are followed', async () => {
+  const { live, root } = await thread();
+  await scrollTo(root, 1000);
+  live({ id: 'new-1', sender: robin, timestamp: Date.now() + 1 }); await settled();
+  expect(pill(root)).not.toBeNull();
+  // Within the last 120 px counts as there.
+  await scrollTo(root, 5000 - 500 - 100);
+  expect(pill(root)).toBeNull();
+  scrolls = [];
+  live({ id: 'new-2', sender: robin, timestamp: Date.now() + 2 }); await settled();
+  expect(scrolls).toEqual([5000]);
+  expect(pill(root)).toBeNull();
+});
+
+it('opened, a thread follows its newest message', async () => {
+  const { live, root } = await thread();
+  scrolls = [];
+  live({ id: 'new-1', sender: robin, timestamp: Date.now() + 1 }); await settled();
+  expect(scrolls).toEqual([5000]);
+  expect(pill(root)).toBeNull();
+});
+
+it.each(['en', 'da'] as const)('far up with nothing new below, the pill is only an arrow with a name for screen readers (%s)', async lang => {
+  setLanguagePref(lang);
+  const { root } = await thread();
+  // Less than a screen up: nothing.
+  await scrollTo(root, 5000 - 500 - 300);
+  expect(pill(root)).toBeNull();
+  await scrollTo(root, 0);
+  expect(pill(root)!.textContent).toBe('↓');
+  expect(pill(root)!.getAttribute('aria-label')).toBe(lang === 'en' ? 'Go to the newest message' : 'Gå til den nyeste besked');
+});
+
+it('a message I sent goes back to the newest, and is not counted', async () => {
+  const { live, root } = await thread();
+  const { SAMPLE_OWN_ID } = await import('../src/control/sample');
+  await scrollTo(root, 1000);
+  live({ id: 'new-1', sender: robin, timestamp: Date.now() + 1 }); await settled();
+  expect(pill(root)!.getAttribute('data-thread-newer')).toBe('1');
+  scrolls = [];
+  const rows = root.querySelector('[data-stream] .chat-column')!.children.length;
+  live({ id: 'mine-1', sender: SAMPLE_OWN_ID, recipient: robin, timestamp: Date.now() + 2 }); await settled();
+  expect(root.querySelector('[data-stream] .chat-column')!.children.length).toBeGreaterThan(rows);
+  expect(scrolls).toEqual([5000]);
+  expect(pill(root)).toBeNull();
+});
+
+it('a row above that grows while I read leaves the row I read where it was', async () => {
+  let resized: (() => void) | undefined;
+  vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { resized = cb; } observe() {} disconnect() {} });
+  const { root } = await thread();
+  const rows = [...root.querySelector('[data-stream] .chat-column')!.children];
+  expect(rows.length).toBeGreaterThan(1);
+  rows.forEach((el, i) => geo.rows.set(el, i * 100));
+  // Row 1 is the first in view, 50 px above the stream's top edge.
+  await scrollTo(root, 150);
+  scrolls = [];
+  // Row 0 (a card, a clock line) grows by 40 px: everything below it moves down.
+  rows.forEach((el, i) => { if (i > 0) geo.rows.set(el, i * 100 + 40); });
+  geo.height += 40;
+  resized!(); await settled();
+  expect(stream(root).scrollTop).toBe(190);
+  expect(scrolls).toEqual([]);
+});
+
+function paste(box: HTMLElement, files: File[], text = '') {
+  const e = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(e, 'clipboardData', { value: { files, getData: () => text, types: text ? ['text/plain'] : ['Files'] } });
+  box.dispatchEvent(e);
+  return e;
+}
+it.each(['en', 'da'] as const)('a picture pasted into the message box says how to send it; text pastes as before (%s)', async lang => {
+  setLanguagePref(lang);
+  const { root } = await thread();
+  const box = root.querySelector<HTMLTextAreaElement>('[data-message-draft]')!;
+  const text = paste(box, [], 'hello'); await flush();
+  expect(text.defaultPrevented).toBe(false);
+  expect(root.querySelector('[data-paste-not-yet]')).toBeNull();
+  const picture = paste(box, [new File(['x'], 'photo.jpg', { type: 'image/jpeg' })]); await flush();
+  expect(picture.defaultPrevented).toBe(false);
+  expect(root.querySelector('[data-paste-not-yet]')!.textContent).toBe(lang === 'en'
+    ? 'Pictures and files cannot be pasted yet. Press + and choose the picture or file.'
+    : 'Billeder og filer kan ikke sættes ind endnu. Tryk + og vælg billedet eller filen.');
+  // Typing again takes the line away.
+  box.value = 'hi'; box.dispatchEvent(new Event('input', { bubbles: true })); await flush();
+  expect(root.querySelector('[data-paste-not-yet]')).toBeNull();
+});

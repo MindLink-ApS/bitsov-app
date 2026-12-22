@@ -1,3 +1,4 @@
+import { composingKey } from '../composingKey';
 import { CallCues, IncomingCallAlerts, OutgoingRingback } from './IncomingCallAlerts';
 import { copyPlainText } from '../assistant/copy';
 import { HelpLink, HelpPage } from './HelpPage';
@@ -4343,23 +4344,89 @@ function Conversation(props: {
     stream.scrollTo?.({ top: Math.max(0, line.getBoundingClientRect().top - stream.getBoundingClientRect().top + stream.scrollTop) });
     return true;
   };
-  createEffect(
-    on(
-      () => props.messages.length + props.artifacts.length,
-      () => queueMicrotask(() => {
-        if (holdAt !== null && toUnread(holdAt)) return;
-        stream?.scrollTo?.({ top: stream.scrollHeight });
-      }),
-    ),
-  );
+  /**
+   * The thread follows the newest only while the person is there: the view was near the end at its
+   * last scroll (measured then, never after a new row is drawn), the thread was just opened, or the
+   * person sent something. Reading older messages, the view stays exactly where it is: new rows
+   * below do not move it, and a row above that changes height is made up for, so the row read
+   * stays put. Messages from others that arrive below are counted for the "↓ N new" pill.
+   */
+  let following = true;
+  /** The first row in view and its distance from the stream's top, at the last scroll. */
+  let anchor: { el: Element; top: number } | null = null;
+  const [below, setBelow] = createSignal(0);
+  const [farUp, setFarUp] = createSignal(false);
+  const firstInView = (): { el: Element; top: number } | null => {
+    const column = stream?.firstElementChild;
+    if (!stream || !column) return null;
+    const top = stream.getBoundingClientRect().top;
+    for (const el of column.children) {
+      const r = el.getBoundingClientRect();
+      if (r.bottom > top) return { el, top: r.top - top };
+    }
+    return null;
+  };
+  /** On the stream's own scroll event: where the view is now. */
+  const measure = () => {
+    if (!stream) return;
+    const left = stream.scrollHeight - stream.scrollTop - stream.clientHeight;
+    following = left <= THREAD_NEAR_END_PX;
+    setFarUp(left > Math.max(stream.clientHeight, THREAD_NEAR_END_PX));
+    if (following) setBelow(0);
+    anchor = following ? null : firstInView();
+  };
+  const toEnd = () => {
+    following = true; anchor = null;
+    setBelow(0); setFarUp(false);
+    stream?.scrollTo?.({ top: stream.scrollHeight });
+  };
+  /** After rows were added or changed size: follow the end, hold the "N new" line, or keep the row read in place. */
+  const settle = () => {
+    if (!stream) return;
+    if (holdAt !== null && toUnread(holdAt)) return;
+    if (following) { stream.scrollTo?.({ top: stream.scrollHeight }); return; }
+    if (!anchor?.el.isConnected) return;
+    const moved = anchor.el.getBoundingClientRect().top - stream.getBoundingClientRect().top - anchor.top;
+    if (Math.abs(moved) >= 1) stream.scrollTop += moved;
+  };
+  createEffect(on(() => props.messages.length + props.artifacts.length, () => queueMicrotask(settle)));
+  // A card changing state, a clock line, a picture loading: a row's height changes without a new row.
+  onMount(() => {
+    const column = stream?.firstElementChild;
+    if (typeof ResizeObserver !== 'function' || !column) return;
+    const ro = new ResizeObserver(() => settle());
+    ro.observe(column);
+    onCleanup(() => ro.disconnect());
+  });
+  // Messages from others that came in below the view since it left the end (not cards, not call lines).
+  let counted: { track: string; keys: Set<string>; last: string | undefined } | null = null;
+  createEffect(on([() => trackKey(props.track), items], ([track, rows]) => {
+    const keys = rows.map((row) => row.type === 'message' ? `message:${row.message.id}` : `artifact:${row.artifact.id}`);
+    if (counted?.track !== track) {
+      // Another thread opened: it starts at its end (or its "N new" line), nothing counted.
+      if (counted) { following = true; anchor = null; setBelow(0); setFarUp(false); }
+    } else if (!following) {
+      const after = counted.last === undefined ? -1 : keys.indexOf(counted.last);
+      if (after >= 0 || counted.last === undefined) {
+        const seen = counted.keys;
+        const fresh = rows.filter((row, i) => i > after && row.type === 'message' && !seen.has(keys[i]));
+        // Something the person sent (here or from another device of theirs): back to the newest, where it shows.
+        if (fresh.some((row) => row.type === 'message' && isOutgoing(row.message, props.ownId))) { following = true; anchor = null; setBelow(0); setFarUp(false); }
+        else if (fresh.length > 0) setBelow((n) => n + fresh.length);
+      }
+    }
+    counted = { track, keys: new Set(keys), last: keys[keys.length - 1] };
+  }));
   createEffect(on(() => props.unreadFrom?.id ?? null, (id) => {
     holdAt = id;
     if (id) queueMicrotask(() => { if (holdAt === id) toUnread(id); });
   }));
+  /** The person sent something: back to the newest, where it shows. */
+  const sentBySelf = () => { release(); toEnd(); };
   const heldActions = createMemo<Actions>(() => ({
     ...props.actions,
-    send: (...args) => { release(); return props.actions.send(...args); },
-    file: (...args) => { release(); return props.actions.file(...args); },
+    send: (...args) => { sentBySelf(); return props.actions.send(...args); },
+    file: (...args) => { sentBySelf(); return props.actions.file(...args); },
   }));
   /** Only the person's own scrolling lets go of the line; a press on the scrollbar lands on the stream itself. */
   const scrolledByPerson = (e: Event) => { if (e.type !== 'pointerdown' || e.target === stream) release(); };
@@ -4409,7 +4476,7 @@ function Conversation(props: {
         <p class="hint thread-read-status" role="status" data-thread-not-read>{tr('caChatNotReadYet')}</p>
       </Show>
       <StreamFrame>
-      <div class="stream" ref={stream} data-stream onWheel={scrolledByPerson} onTouchMove={scrolledByPerson} onKeyDown={scrolledByPerson} onPointerDown={scrolledByPerson}>
+      <div class="stream" ref={stream} data-stream onScroll={measure} onWheel={scrolledByPerson} onTouchMove={scrolledByPerson} onKeyDown={scrolledByPerson} onPointerDown={scrolledByPerson}>
         <div class="chat-column">
         <Show when={props.track.kind === 'peer' && props.peer && !petnameOf(props.track.id) ? props.peer : null}>
           {(p) => (
@@ -4531,6 +4598,23 @@ function Conversation(props: {
         </div>
       </div>
       </StreamFrame>
+      {/* Its own row between the thread and the composer, so it never covers a card's button or the
+          composer; it never takes focus by itself. */}
+      <Show when={below() > 0 || farUp()}>
+        <div class="thread-newer-row" data-thread-newer-row>
+          <button
+            type="button"
+            class="thread-newer"
+            data-thread-newer={below()}
+            aria-label={below() > 0 ? undefined : tr('threadToNewest')}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => { release(); toEnd(); }}
+          >
+            <span aria-hidden="true">↓</span>
+            <Show when={below() > 0}>{' '}{below() === 1 ? tr('threadNewOne') : tr('threadNewMany', below())}</Show>
+          </button>
+        </div>
+      </Show>
 
       <Composer
         admissionResume={props.artifacts.flatMap((a) => a.type === 'restored' ? [a.op] : a.type === 'failed' && !a.confirmedBy && a.op ? [a.op] : [])
@@ -6100,6 +6184,8 @@ const DELIVERY_TEXT: Record<Delivery['status'], string> = {
 
 /** A paid message still sending after this long says so (and not to send it again). A UI cue, not a result. */
 export const STILL_SENDING_MS = 10_000;
+/** A thread whose view is this close to its end follows new messages; further up it stays put. */
+export const THREAD_NEAR_END_PX = 120;
 /** When each bubble was first seen sending, by its id; an entry goes when its bubble does. */
 const sendingSince = new Map<string, number>();
 /** How many bubbles' send times are kept (for the pin that a finished bubble leaves none behind). */
@@ -7027,6 +7113,8 @@ function Composer(props: {
   createEffect(on(draft, (text) => { if (text.trim()) setPaidLine(null); }));
   const [busy, setBusy] = createSignal(false);
   const [note, setNote] = createSignal<string | null>(null);
+  /** A picture or file was pasted into the message box, where it cannot go yet. */
+  const [pasteNote, setPasteNote] = createSignal(false);
   // A request the ceiling lowered: the sats it now asks for.
   const [lowered, setLowered] = createSignal<number | null>(null);
   // A request refused for an unsaved recovery phrase: the same line, note and button as Receive.
@@ -8533,6 +8621,7 @@ function Composer(props: {
    * Approve & send continuing after its approval (its words are in its bubble).
    */
   const submit = async (shownMsat?: number | null, pressed: Pressed | null = null, budgetChoice?: FirstSpendChoice) => {
+    setPasteNote(false);
     if (!pressed && consent() && mode() === 'message' && !approvalCleared()) {
       setNote(tr('uiAMessageIsAlreadyWaitingForApprovalIn'));
       return;
@@ -9319,7 +9408,7 @@ function Composer(props: {
       data-mode={mode()}
       onInput={() => { cancelOwner(); composerRevision++; withdrawSelf(); setPaidLine(null); setWaitShown(false); }}
       onKeyDown={(e) => {
-        if (e.key === 'Enter' && e.repeat && !e.shiftKey && !e.isComposing) e.preventDefault();
+        if (e.key === 'Enter' && e.repeat && !e.shiftKey && !composingKey(e)) e.preventDefault();
       }}
       onSubmit={(e) => {
         e.preventDefault();
@@ -9547,13 +9636,16 @@ function Composer(props: {
           data-message-draft
           value={draft()}
           disabled={mode() !== 'message'}
-          onInput={(e) => setDraft(e.currentTarget.value)}
+          onInput={(e) => { setDraft(e.currentTarget.value); if (e.inputType !== 'insertFromPaste') setPasteNote(false); }}
+          // A picture or file pasted here is not sent and the box shows nothing: say how it can be.
+          // Text pastes as before. (A drop on the window is taken by the app, never by the page.)
+          onPaste={(e) => setPasteNote(modes().includes('file') && (e.clipboardData?.files.length ?? 0) > 0)}
           // A phone keyboard has no Shift+Return: Return is a new line there and only Send sends,
           // so a stray key never spends.
           enterkeyhint={isMobilePlatform() ? 'enter' : 'send'}
           onKeyDown={(e) => {
             // Signal-like on a computer: Enter sends, Shift+Enter is a new line.
-            if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !isMobilePlatform()) {
+            if (e.key === 'Enter' && !e.shiftKey && !composingKey(e) && !isMobilePlatform()) {
               e.preventDefault();
               // A first message to a card just read pays their entry fee: only the button sends it.
               if (!e.repeat && !pendingDoor()) void submit();
@@ -9689,6 +9781,9 @@ function Composer(props: {
       </Show>
       <Show when={blocked()}>
         <p class="err-note" data-room-blocked>{blocked()}</p>
+      </Show>
+      <Show when={pasteNote() && mode() === 'message'}>
+        <p class="hint" data-paste-not-yet role="status">{tr('composerPasteNotYet')}</p>
       </Show>
       <Show when={note() && note() !== MONEY_NOT_READY}>
         <p class="err-note" data-composer-note role="status">{plainLine(note()!)}</p>

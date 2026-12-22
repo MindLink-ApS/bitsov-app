@@ -1,3 +1,4 @@
+import { composingKey } from '../composingKey';
 import { t } from '../i18n';
 import { hostText } from '../control/hostCopy';
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show, untrack } from 'solid-js';
@@ -172,7 +173,7 @@ export function LocalOwnerCeremony(props: {
   }, { defer: true }));
   /** Enter goes to the next word, then to the button. It never confirms: the notice is confirmed by the button alone. */
   const nextWord = (event: KeyboardEvent, at: number) => {
-    if (event.key !== 'Enter' || event.isComposing) return;
+    if (event.key !== 'Enter' || composingKey(event)) return;
     event.preventDefault();
     if (event.repeat) return;
     if (at < 2) field(at + 1)?.focus();

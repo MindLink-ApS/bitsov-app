@@ -1,3 +1,4 @@
+import { composingKey } from '../composingKey';
 import { t as tr } from '../i18n';
 /**
  * Rooms MVP UI (room.ts): the "New room" picker and a room's thread.
@@ -341,7 +342,7 @@ export function RoomThread(props: {
                 <textarea rows={1} data-room-draft placeholder={t('uiMessage', title())} value={draft()} onInput={(e) => setDraft(e.currentTarget.value)}
                   aria-label={t('roomMessage')} disabled={props.moneyBlocked}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+                    if (e.key === 'Enter' && !e.shiftKey && !composingKey(e)) {
                       e.preventDefault();
                       if (!e.repeat) openReview();
                     }
