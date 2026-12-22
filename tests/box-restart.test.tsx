@@ -16,8 +16,8 @@ import { START_STUCK_MS } from '../src/onboarding/BoxStarting';
 
 // A box that ended: said only as far as it is known, one thing to press at most, and a press
 // is one call to the host, which makes the one start.
-const START: BoxEnd[] = ['tries', 'closed', 'not_started', 'busy', 'disk'];
-const QUIT: BoxEnd[] = ['newer', 'updated', 'password', 'data', 'config'];
+const START: BoxEnd[] = ['tries', 'closed', 'not_started', 'disk'];
+const QUIT: BoxEnd[] = ['busy', 'newer', 'updated', 'password', 'key_missing', 'moved', 'data', 'config'];
 
 let dispose: (() => void) | undefined;
 let mount: HTMLElement;
@@ -97,8 +97,14 @@ describe('while the app is open', () => {
   it('every end has words of its own', () => {
     for (const lang of ['da', 'en'] as const) {
       setLanguagePref(lang);
-      expect(new Set([...START, ...QUIT, 'again' as const].map(boxEndLine)).size).toBe(11);
+      expect(new Set([...START, ...QUIT, 'again' as const].map(boxEndLine)).size).toBe(13);
     }
+  });
+
+  it('a box that came from another Mac is never offered a second start, and somebody to call is named', () => {
+    setLanguagePref('da');
+    for (const end of ['moved', 'key_missing'] as const) expect(boxEndLine(end)).toMatch(/to steder\. Ring til den, der inviterede dig\.$/);
+    expect(boxEndLine('busy')).toContain('Genstart din Mac');
   });
 
   it('a crash is a box that is starting, then one that is started again, and a stopped one only when it stays so', () => {

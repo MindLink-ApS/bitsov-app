@@ -15,7 +15,7 @@ const RAN_WELL: Duration = Duration::from_secs(600);
 const QUIET: Duration = Duration::from_secs(10);
 
 /// Tests run the same steps a hundred times faster.
-const fn paced(time: Duration) -> Duration { if cfg!(test) { Duration::from_millis(time.as_millis() as u64 / 100) } else { time } }
+pub(super) const fn paced(time: Duration) -> Duration { if cfg!(test) { Duration::from_millis(time.as_millis() as u64 / 100) } else { time } }
 
 /// Why the box's process ended, from its exit status and its last words (v0.3.0-rc25).
 /// Ordered: when an error names several, the later one says more.
@@ -26,8 +26,13 @@ pub(super) enum End {
     Config,
     Data,
     Password,
+    /// Nothing in this Mac's Keychain unlocks it.
+    KeyMissing,
     Disk,
+    /// Another box holds the data (a second BitSov, or a leftover that does not end).
     Busy,
+    /// Its data came from another Mac or disk: the original may still run there.
+    Moved,
     /// Its data was written by a newer box than this one.
     Newer,
     /// Killed by a signal nobody sends politely, or a panic.
@@ -41,14 +46,14 @@ pub(super) enum End {
 impl End {
     /// A press can help: what stood in the way is outside the box and may be gone now.
     fn may_press(self) -> bool {
-        matches!(self, End::Closed | End::Disk | End::Busy | End::Crashed | End::NotStarted)
+        matches!(self, End::Closed | End::Disk | End::Crashed | End::NotStarted)
     }
 }
 
 /// What the page shows of it (`Status::box_end`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Shown { Starting, Again, Tries, Closed, NotStarted, Busy, Disk, Newer, Updated, Password, Data, Config }
+pub(super) enum Shown { Starting, Again, Tries, Closed, NotStarted, Busy, Disk, Newer, Updated, Password, KeyMissing, Moved, Data, Config }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Phase {
@@ -118,12 +123,17 @@ impl Keeper {
             Phase::Ended(End::Newer) => Shown::Newer,
             Phase::Ended(End::Updated) => Shown::Updated,
             Phase::Ended(End::Password) => Shown::Password,
+            Phase::Ended(End::KeyMissing) => Shown::KeyMissing,
+            Phase::Ended(End::Moved) => Shown::Moved,
             Phase::Ended(End::Data) => Shown::Data,
             Phase::Ended(End::Config) => Shown::Config,
         })
     }
 
     pub(super) fn restarting(&self) -> bool { matches!(self.book.lock().unwrap().phase, Phase::Restarting { .. }) }
+
+    /// The start was refused before there was a process.
+    pub(super) fn refused(&self, end: End) { self.set(Phase::Ended(end)); }
 
     fn set(&self, phase: Phase) { self.book.lock().unwrap().phase = phase; }
 }
@@ -153,8 +163,9 @@ impl LastWords {
 }
 
 fn reason(line: &str) -> Option<End> {
-    const SAID: [(End, &[&str]); 6] = [
+    const SAID: [(End, &[&str]); 7] = [
         (End::Newer, &["state_generation_newer", "newer than this binary", "missing in the resolved migrations"]),
+        (End::Moved, &["host_binding_mismatch"]),
         (End::Busy, &["state_generation_busy", "database is locked"]),
         (End::Disk, &["(os error 28)", "database or disk is full"]),
         (End::Password, &["wrong password or corrupted file", "mnemonic-file encryption password", "password descriptor", "password must be"]),
@@ -166,6 +177,9 @@ fn reason(line: &str) -> Option<End> {
     ];
     SAID.iter().find(|(_, words)| words.iter().any(|w| line.contains(w))).map(|(end, _)| *end)
 }
+
+/// This app could not start the process, for a reason with words of its own.
+pub(super) fn never_started(error: &str) -> Option<End> { (error == owner_password::MISSING).then_some(End::KeyMissing) }
 
 /// A reason it gave wins over how it ended. Only a signal nobody sends politely (a fault, an
 /// abort, a kill) or Rust's own panic exit is a crash: every refusal of the box's own is an
@@ -314,8 +328,9 @@ async fn start(app: &AppHandle<impl tauri::Runtime>, child: &Arc<SharedChild>) {
         spawn_node(app, &config)
     };
     if let Err(error) = spawned {
+        let end = never_started(&error).unwrap_or(End::NotStarted);
         set_error(&state, error);
-        return keeper.set(Phase::Ended(End::NotStarted));
+        return keeper.refused(end);
     }
     // If it ends again, its exit has already decided what comes next (`ended`).
     if wait_while_starting(&state).await.is_err() { return; }

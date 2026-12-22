@@ -35,8 +35,9 @@ fn every_refusal_of_the_box_is_named_and_never_a_crash() {
         (End::Data, &["Error: state_generation_invalid"]),
         (End::Data, &["Error: failed to prepare startup from /x/konsensus.toml", "", "Caused by:",
             "    refusing to start: the node is initialized (initialized_store_corrupt). Repair: restore konsensus.db"]),
-        (End::Data, &["Error: refusing state startup: this may be a restored copy.", "", "Caused by:", "    host_binding_mismatch: machine or filesystem changed"]),
+        (End::Moved, &["Error: refusing state startup: this may be a restored copy.", "", "Caused by:", "    host_binding_mismatch: machine or filesystem changed"]),
         (End::Config, &["Error: failed to prepare startup from /x/konsensus.toml", "", "Caused by:", "    TOML parse error at line 3, column 1"]),
+        (End::Data, &["Error: refusing state startup: this may be a restored copy.", "", "Caused by:", "    host_binding_unavailable: cannot obtain machine/filesystem identity"]),
         (End::Config, &["Error: mainnet_not_approved: approve it first"]),
         (End::Closed, &["Error: something this app has not heard before"]),
     ];
@@ -44,6 +45,15 @@ fn every_refusal_of_the_box_is_named_and_never_a_crash() {
         let mut words = LastWords::default();
         for line in *lines { words.hear(line); }
         assert_eq!(end_of(&Ok(exit(1)), &words), *end, "{lines:?}");
+    }
+}
+
+#[test]
+fn a_key_missing_from_the_keychain_has_its_own_reason_and_no_press_where_none_can_help() {
+    assert_eq!(never_started(owner_password::MISSING), Some(End::KeyMissing));
+    assert_eq!(never_started("node start failed"), None);
+    for end in [End::Busy, End::Moved, End::KeyMissing, End::Password, End::Data, End::Config, End::Newer, End::Updated] {
+        assert!(!end.may_press(), "{end:?}");
     }
 }
 

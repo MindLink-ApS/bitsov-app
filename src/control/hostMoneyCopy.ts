@@ -76,6 +76,7 @@ export const HOST_COPY_MONEY_DA: readonly (readonly [string, string])[] = [
   ['BitSov is not waiting for a node choice.', 'BitSov venter ikke på, at du vælger en boks.'],
   ['BitSov is set to use your node at home. Forget that link first.', 'BitSov er sat til at bruge din boks derhjemme. Glem det link først.'],
   ['A phone connects to your node; it cannot run one.', 'En telefon forbinder til din boks; den kan ikke selv køre en.'],
+  ['An earlier box is still running and did not close. Restart your Mac, then open BitSov again.', 'En tidligere boks kører stadig og lukkede ikke. Genstart din Mac, og åbn BitSov igen.'],
   ['A phone has no box of its own to start.', 'En telefon har ikke sin egen boks at starte.'],
   ['There is no stopped box to start.', 'Der er ingen stoppet boks at starte.'],
   ['Starting the box again cannot help here.', 'Det hjælper ikke at starte boksen igen her.'],

@@ -94,6 +94,9 @@ mod device_key;
 #[cfg(all(desktop, not(feature = "mobile")))]
 #[path = "box_restart.rs"]
 mod box_restart;
+#[cfg(all(desktop, not(feature = "mobile"), unix))]
+#[path = "leftover_box.rs"]
+mod leftover_box;
 #[cfg(all(desktop, not(feature = "mobile")))]
 #[path = "local_owner.rs"]
 mod local_owner;
@@ -1533,6 +1536,8 @@ fn spawn_node(app: &AppHandle<impl tauri::Runtime>, config: &Path) -> Result<(),
     let network = configured_network(config);
     let child = state.spawn_child(&mut cmd)?;
     state.box_keeper.runs(&program);
+    #[cfg(unix)]
+    leftover_box::note(config, child.id());
     if let Some(password) = password {
         if owner_password::deliver(child.take_stdin(), password).is_err() {
             stop_supervised_node(&child, Duration::from_secs(1));
@@ -2498,7 +2503,13 @@ async fn run_local_node(
 
     *state.config.lock().unwrap() = Some(config.to_path_buf());
 
+    // A box an earlier, crashed app left behind holds the data: it ends first, or none is started.
+    if !leftover_box::clear(state, config).await {
+        state.box_keeper.refused(box_restart::End::Busy);
+        return set_error(state, "An earlier box is still running and did not close. Restart your Mac, then open BitSov again.");
+    }
     if let Err(e) = spawn_node(app, config) {
+        if let Some(end) = box_restart::never_started(&e) { state.box_keeper.refused(end); }
         return set_error(state, e);
     }
     if let Err(e) = wait_while_starting(state).await {
