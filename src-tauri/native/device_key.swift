@@ -22,6 +22,9 @@ import CryptoKit
 import Foundation
 import LocalAuthentication
 import Security
+#if os(macOS)
+import CoreGraphics
+#endif
 
 private let okStatus: Int32 = 0
 private let errUnavailable: Int32 = -1
@@ -54,6 +57,21 @@ public func bitsov_dk_biometry() -> Int32 {
         return ok ? okStatus : errBiometryUnavailable
     }
 }
+
+#if os(macOS)
+/// 1 when this login session is on the console and its screen is not locked,
+/// else 0. Reads session state only: no key, Keychain item or prompt.
+func sessionUnlocked(_ session: [String: Any]?) -> Int32 {
+    guard let session = session else { return 0 }
+    if (session["CGSSessionScreenIsLocked"] as? Bool) == true { return 0 }
+    return (session[kCGSessionOnConsoleKey] as? Bool) == true ? 1 : 0
+}
+
+@_cdecl("bitsov_dk_session_unlocked")
+public func bitsov_dk_session_unlocked() -> Int32 {
+    return sessionUnlocked(CGSessionCopyCurrentDictionary() as? [String: Any])
+}
+#endif
 
 /// Every enclave key is usable only on this device and only while it is unlocked.
 let deviceKeyAccessibility = kSecAttrAccessibleWhenUnlockedThisDeviceOnly

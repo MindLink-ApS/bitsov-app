@@ -109,6 +109,9 @@ fn build_device_key_swift() {
     if ios {
         println!("cargo:rustc-link-lib=framework=UIKit");
         println!("cargo:rustc-link-lib=framework=AVFAudio");
+    } else {
+        // The session lock probe (`bitsov_dk_session_unlocked`).
+        println!("cargo:rustc-link-lib=framework=CoreGraphics");
     }
     for framework in ["CryptoKit", "LocalAuthentication", "Security", "Foundation"] {
         println!("cargo:rustc-link-lib=framework={framework}");

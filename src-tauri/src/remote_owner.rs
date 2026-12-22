@@ -270,8 +270,9 @@ async fn run_pending(state: &NodeState, setup: &mut Setup, input: Input) -> Resu
                 }
                 Some(key) => key,
                 None => {
-                    let (blob, public) = tokio::task::spawn_blocking(|| {
-                        device_key::create(production_device_policy())
+                    let policy = production_device_policy();
+                    let (blob, public) = tokio::task::spawn_blocking(move || {
+                        device_key::create(policy)
                     })
                     .await
                     .map_err(|_| "Creating the Secure Enclave key stopped.")?
@@ -281,6 +282,7 @@ async fn run_pending(state: &NodeState, setup: &mut Setup, input: Input) -> Resu
                         ..Default::default()
                     };
                     let _guard = state.device_lifecycle.lock().unwrap();
+                    device::mark_policy(&ctx.store, policy_signs_unlocked(policy)).map_err(|e| e.message)?;
                     device::save_blob(&ctx.store, &blob).map_err(|e| e.message)?;
                     device::save_record(&ctx.store, &record).map_err(|e| e.message)?;
                     (device_signing_key(&ctx.store, &record, blob).map_err(|e| e.message)?, record)

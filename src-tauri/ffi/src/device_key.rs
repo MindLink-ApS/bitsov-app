@@ -93,6 +93,8 @@ mod ffi {
     unsafe extern "C" {
         pub fn bitsov_dk_available() -> i32;
         pub fn bitsov_dk_biometry() -> i32;
+        #[cfg(target_os = "macos")]
+        pub fn bitsov_dk_session_unlocked() -> i32;
         pub fn bitsov_dk_public(blob: *const u8, blob_len: usize, out_pub: *mut u8) -> i32;
         pub fn bitsov_dk_create(
             policy: i32,
@@ -124,6 +126,17 @@ mod ffi {
             context: *mut std::ffi::c_void,
         ) -> i32;
     }
+}
+
+/// Whether this Mac's login session is on the console with its screen not
+/// locked. Session state only: no key, Keychain item or prompt. Anything else
+/// (another platform, an unreadable session) answers no.
+pub fn session_unlocked() -> bool {
+    #[cfg(target_os = "macos")]
+    // SAFETY: no arguments; reads the current session's dictionary.
+    { unsafe { ffi::bitsov_dk_session_unlocked() == 1 } }
+    #[cfg(not(target_os = "macos"))]
+    { false }
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]

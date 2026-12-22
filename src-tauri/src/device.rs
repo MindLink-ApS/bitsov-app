@@ -37,6 +37,10 @@ pub fn registration_name(platform: &str) -> &'static str {
 pub const BLOB_FILE: &str = "device-key.blob";
 /// What the node said about the key, under the pairing store.
 pub const RECORD_FILE: &str = "device-key.json";
+/// Beside a key made with the unlocked-Mac policy, which signs within the
+/// weekly ceiling without a prompt. Without it the key is taken to ask on
+/// every use (every key made before that policy). Public metadata only.
+pub const UNLOCKED_FILE: &str = "device-key.unlocked";
 
 /// Contact envelope defaults (research doc: 200 sats in total for the window).
 pub const DEFAULT_BUDGET_MSAT: u64 = 200_000;
@@ -402,6 +406,26 @@ pub fn save_blob(store: &Path, blob: &[u8]) -> Result<(), ActionError> {
 }
 
 /// Forget the key (the owner revoked it, or it no longer works on this Mac).
+/// Note whether the key just made signs on an unlocked Mac without a prompt.
+pub fn mark_policy(store: &Path, unlocked: bool) -> Result<(), ActionError> {
+    let path = store.join(UNLOCKED_FILE);
+    let result = if unlocked {
+        write_private(&path, b"1")
+    } else {
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        }
+    };
+    result.map_err(|e| ActionError::new("device_key", format!("Could not save the device key policy: {e}")))
+}
+
+/// Whether the stored key was made to sign on an unlocked Mac without a
+/// prompt. Metadata only: no key, Keychain item or prompt is touched.
+pub fn signs_unlocked(store: &Path) -> bool {
+    std::fs::symlink_metadata(store.join(UNLOCKED_FILE)).is_ok_and(|m| m.is_file())
+}
+
 pub fn forget(store: &Path) {
     let _ = forget_with(store, || delete_protected(store));
 }
@@ -428,7 +452,7 @@ fn forget_with(store: &Path, delete: impl FnOnce() -> Result<(), String>) -> Res
     let publication = write_private(&intent, b"delete-pending").map_err(|e| e.to_string());
     let deletion = delete();
     let mut cleanup = Ok(());
-    for name in [BLOB_FILE, RECORD_FILE, "device-key.keychain", "device-key.blob.tmp", "device-key.json.tmp", "device-key.public"] {
+    for name in [BLOB_FILE, RECORD_FILE, "device-key.keychain", "device-key.blob.tmp", "device-key.json.tmp", "device-key.public", UNLOCKED_FILE] {
         if let Err(error) = std::fs::remove_file(store.join(name)) {
             if error.kind() != std::io::ErrorKind::NotFound && cleanup.is_ok() { cleanup = Err(error.to_string()); }
         }
@@ -508,6 +532,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_unlocked_policy_marker_is_set_cleared_and_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!signs_unlocked(dir.path()));
+        mark_policy(dir.path(), true).unwrap();
+        assert!(signs_unlocked(dir.path()));
+        mark_policy(dir.path(), false).unwrap();
+        assert!(!signs_unlocked(dir.path()));
+        mark_policy(dir.path(), false).unwrap();
+        mark_policy(dir.path(), true).unwrap();
+        forget_with(dir.path(), || Ok(())).unwrap();
+        assert!(!signs_unlocked(dir.path()));
+        // A folder by that name is not a marker.
+        std::fs::create_dir(dir.path().join(UNLOCKED_FILE)).unwrap();
+        assert!(!signs_unlocked(dir.path()));
+    }
+
+    #[test]
     fn public_metadata_recovers_interrupted_record_publication_without_secret_reads() {
         let dir = tempfile::tempdir().unwrap();
         let public = [4; 65];
@@ -532,7 +573,7 @@ mod tests {
     #[test]
     fn forget_cleans_marker_record_and_temporary_files_even_if_native_delete_fails() {
         let dir = tempfile::tempdir().unwrap();
-        for name in [BLOB_FILE, RECORD_FILE, "device-key.keychain", "device-key.blob.tmp", "device-key.json.tmp", "device-key.public"] {
+        for name in [BLOB_FILE, RECORD_FILE, "device-key.keychain", "device-key.blob.tmp", "device-key.json.tmp", "device-key.public", UNLOCKED_FILE] {
             std::fs::write(dir.path().join(name), b"synthetic").unwrap();
         }
         assert!(forget_with(dir.path(), || Err("unavailable".into())).is_err());

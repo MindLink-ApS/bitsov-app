@@ -182,18 +182,24 @@ pub(crate) fn classify(message: &str) -> Option<Ask> {
     }
 }
 
-/// Decide the presence for one signature, and count it when no prompt is
-/// asked. The count is written before the signature, so a crash or a refusal
-/// later can only make the next approval more likely to ask.
-pub(crate) fn reserve(scope: &Scope, message: &str, now_s: i64) -> Presence {
-    let Some(ask) = classify(message) else { return Presence::Biometric };
-    let _guard = LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let Ok(mut ledger) = load(scope) else { return Presence::Biometric };
+/// What signing an approval now does to the tally: the one rule, shared by
+/// the signer (`reserve`) and the read-only question (`prompts`).
+enum Decision {
+    /// Over the ceiling, or any doubt: Touch ID.
+    Ask,
+    /// A first contact inside a card of its own pairing: no prompt, nothing
+    /// new to count.
+    Covered,
+    /// No prompt, once this entry is counted.
+    Count(Entry),
+}
+
+fn decide(ledger: &mut Ledger, ask: Ask, now_s: i64) -> Decision {
     // An entry counts until 7 days after it can last spend. One dated after
     // now (a clock set back) is still counted.
     ledger.entries.retain(|e| e.until.saturating_add(WEEK_SECS) > now_s);
     if ledger.entries.len() >= LEDGER_MAX_ENTRIES {
-        return Presence::Biometric;
+        return Decision::Ask;
     }
     // By the node's signed times, or by this Mac's clock if that is later.
     let end = |ends: i64, lasts: i64| ends.max(now_s.saturating_add(lasts));
@@ -209,21 +215,62 @@ pub(crate) fn reserve(scope: &Scope, message: &str, now_s: i64) -> Presence {
                 .max_by_key(|e| e.at)
                 .is_some_and(|c| c.until.saturating_sub(SPEND_GRACE_SECS) > now_s && msat <= c.msat);
             if covered {
-                return Presence::Unlocked;
+                return Decision::Covered;
             }
             (msat, end(ends, lasts), None)
         }
     };
     let counted = ledger.entries.iter().fold(0u64, |s, e| s.saturating_add(e.msat));
     if counted.saturating_add(msat) > WEEKLY_CEILING_MSAT {
-        return Presence::Biometric;
+        return Decision::Ask;
     }
     let until = until.saturating_add(SPEND_GRACE_SECS);
-    ledger.entries.push(Entry { at: now_s, until, msat, card });
-    match save(scope, ledger) {
-        Ok(()) => Presence::Unlocked,
-        Err(()) => Presence::Biometric,
+    Decision::Count(Entry { at: now_s, until, msat, card })
+}
+
+/// Decide the presence for one signature, and count it when no prompt is
+/// asked. The count is written before the signature, so a crash or a refusal
+/// later can only make the next approval more likely to ask.
+pub(crate) fn reserve(scope: &Scope, message: &str, now_s: i64) -> Presence {
+    let Some(ask) = classify(message) else { return Presence::Biometric };
+    let _guard = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let Ok(mut ledger) = load(scope) else { return Presence::Biometric };
+    match decide(&mut ledger, ask, now_s) {
+        Decision::Ask => Presence::Biometric,
+        Decision::Covered => Presence::Unlocked,
+        Decision::Count(entry) => {
+            ledger.entries.push(entry);
+            match save(scope, ledger) {
+                Ok(()) => Presence::Unlocked,
+                Err(()) => Presence::Biometric,
+            }
+        }
     }
+}
+
+/// What `reserve` would decide for `message` now, by the same rule, without
+/// counting, reserving or writing anything. If the tally changes before the
+/// signature, the signer's own decision counts.
+pub(crate) fn prompts(scope: &Scope, message: &str, now_s: i64) -> Presence {
+    let Some(ask) = classify(message) else { return Presence::Biometric };
+    let _guard = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let Ok(mut ledger) = load(scope) else { return Presence::Biometric };
+    match decide(&mut ledger, ask, now_s) {
+        Decision::Ask => Presence::Biometric,
+        Decision::Covered | Decision::Count(_) => Presence::Unlocked,
+    }
+}
+
+/// The pairing lines of the latest card counted for `client`, if any: what a
+/// first contact of that client must name to be inside it. Read-only.
+pub(crate) fn card_pairing(scope: &Scope, client: &str) -> Option<String> {
+    let _guard = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let ledger = load(scope).ok()?;
+    let line = format!("client:{client}");
+    ledger.entries.into_iter()
+        .filter(|e| e.card.as_deref().is_some_and(|p| p.split('\n').any(|l| l == line)))
+        .max_by_key(|e| e.at)
+        .and_then(|e| e.card)
 }
 
 static LOCK: Mutex<()> = Mutex::new(());
@@ -598,6 +645,28 @@ mod tests {
         assert_eq!(reserve(&scope, &intent(1), lapses), Presence::Unlocked);
     }
 
+    #[test]
+    fn asking_counts_reserves_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LEDGER_FILE);
+        let scope = Scope::File(path.clone());
+        for _ in 0..100 {
+            assert_eq!(prompts(&scope, &card(25_000 * SAT), NOW), Presence::Unlocked);
+            assert_eq!(prompts(&scope, &intent(25_000 * SAT), NOW), Presence::Unlocked);
+        }
+        assert!(!path.exists(), "a question writes no tally");
+        assert_eq!(reserve(&scope, &card(25_000 * SAT), NOW), Presence::Unlocked);
+        let written = std::fs::read(&path).unwrap();
+        for _ in 0..100 {
+            assert_eq!(prompts(&scope, &intent(1), NOW + 1), Presence::Biometric);
+            assert_eq!(prompts(&scope, &first_contact(100 * SAT, 500 * SAT), NOW + 1), Presence::Unlocked);
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), written);
+        assert_eq!(card_pairing(&scope, "requester").as_deref(), Some("node:fp\nclient:requester\nclient_pubkey:AB\nepoch:2"));
+        assert_eq!(card_pairing(&scope, "request"), None);
+        assert_eq!(prompts(&scope, "not an approval", NOW), Presence::Biometric);
+    }
+
     /// A small fixed generator, so a failing sequence can be replayed.
     struct Steps(u64);
     impl Steps {
@@ -701,7 +770,10 @@ mod tests {
                         (for_pairing(&m, &client), model.first_contact(pairing, now, expires_at, msat))
                     }
                 };
+                // The read-only question answers what the signer then does.
+                let question = prompts(&scope, &message, now);
                 let presence = reserve(&scope, &message, now);
+                assert_eq!(question, presence, "run {run}: {trail:?}");
                 trail.push((kind, pairing, msat, now - NOW, presence));
                 if presence == Presence::Unlocked {
                     prompt_free += 1;

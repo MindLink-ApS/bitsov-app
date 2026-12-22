@@ -90,3 +90,83 @@ fn tests_and_other_platforms_keep_the_biometric_policy() {
     assert_eq!(production_device_policy(), device_key::Policy::Biometry);
     assert_eq!(*NodeState::for_api("http://127.0.0.1:1/api/v1").device_policy.lock().unwrap(), device_key::Policy::Biometry);
 }
+
+/// `approval_prompts` on this key's own tally, as on an unlocked Mac with a
+/// key made to sign there without a prompt, paired as `client`.
+fn prompts(blob: &[u8], kind: &str, budget: Option<u64>, client: &str) -> bool {
+    approval_prompts_with(kind, budget, true, Some((presence_scope(&blob.to_vec()), true)), Some(client), now_unix())
+}
+
+#[tokio::test]
+async fn the_question_answers_what_the_signer_then_does() {
+    let blob = key(0x51);
+    let card = weekly(weekly_budget::ASKED.weekly_msat);
+    // Under the ceiling: no sheet, and the signer agrees.
+    assert!(!prompts(&blob, "weekly_budget", None, "me"));
+    assert_eq!(asked(&blob, card.clone()).await, Presence::Unlocked);
+    // A first contact inside that card, of the same pairing: no sheet.
+    assert!(!prompts(&blob, "first_contact", Some(500_000), "me"));
+    assert_eq!(asked(&blob, first_contact(500_000)).await, Presence::Unlocked);
+    // Over the ceiling: a second card asks, and the signer agrees.
+    assert!(prompts(&blob, "weekly_budget", None, "me"));
+    assert_eq!(asked(&blob, card).await, Presence::Biometric);
+    // A first contact without a contact budget always asks.
+    assert!(prompts(&blob, "first_contact", None, "me"));
+    let missing = first_contact(100_000).replace("budget_msat:100000", "budget_msat:-");
+    assert_eq!(asked(&blob, missing).await, Presence::Biometric);
+}
+
+#[tokio::test]
+async fn a_new_or_outside_client_is_asked_for() {
+    let blob = key(0x52);
+    assert_eq!(asked(&blob, weekly(weekly_budget::ASKED.weekly_msat)).await, Presence::Unlocked);
+    // Another client has no card here: its contact counts on its own.
+    assert!(prompts(&blob, "first_contact", Some(10_000_000), "other"));
+    let outside = first_contact(10_000_000).replace("client:me\n", "client:other\n");
+    assert_eq!(asked(&blob, outside).await, Presence::Biometric);
+    // Pairing, new devices or clients, grants and unknown kinds always ask.
+    for kind in ["", "pairing", "add_device", "device_register", "spend_grant", "breaker_reset", "relation", "WEEKLY_BUDGET"] {
+        assert!(prompts(&key(0x53), kind, Some(1), "me"), "{kind}");
+    }
+}
+
+#[test]
+fn a_locked_mac_an_older_key_or_no_pairing_is_asked_for() {
+    let blob = key(0x54);
+    let scope = || Some((presence_scope(&blob), true));
+    let now = now_unix();
+    assert!(!approval_prompts_with("weekly_budget", None, true, scope(), Some("me"), now));
+    // Screen locked or off the console.
+    assert!(approval_prompts_with("weekly_budget", None, false, scope(), Some("me"), now));
+    // A key made before the unlocked-Mac policy asks on every use.
+    assert!(approval_prompts_with("weekly_budget", None, true, Some((presence_scope(&blob), false)), Some("me"), now));
+    // No registered key, or no paired owner session.
+    assert!(approval_prompts_with("weekly_budget", None, true, None, Some("me"), now));
+    assert!(approval_prompts_with("weekly_budget", None, true, scope(), None, now));
+}
+
+#[tokio::test]
+async fn asking_a_hundred_times_changes_nothing() {
+    let blob = key(0x55);
+    for _ in 0..100 {
+        assert!(!prompts(&blob, "weekly_budget", None, "me"));
+        assert!(!prompts(&blob, "first_contact", Some(25_000_000), "me"));
+    }
+    // Nothing was counted: the full ceiling is still there for a lone contact.
+    let full = first_contact(100_000).replace("budget_msat:100000", "budget_msat:25000000");
+    assert_eq!(asked(&blob, full).await, Presence::Unlocked);
+    assert!(prompts(&blob, "weekly_budget", None, "me"));
+}
+
+#[test]
+fn the_probe_is_a_message_the_signer_reads() {
+    let now = 1_790_000_000;
+    let weekly = approval_probe("weekly_budget", None, "me", None, now).unwrap();
+    let t = weekly_budget::ASKED;
+    assert!(matches!(presence::classify(&weekly), Some(presence::Ask::Card { msat, .. }) if msat == t.weekly_msat));
+    let pairing = "node:fp\nclient:me\nclient_pubkey:AB\nepoch:2".to_string();
+    let contact = approval_probe("first_contact", Some(500_000), "me", Some(pairing.clone()), now).unwrap();
+    assert!(matches!(presence::classify(&contact), Some(presence::Ask::Contact { msat: 500_000, pairing: p, .. }) if p == pairing));
+    assert_eq!(approval_probe("first_contact", None, "me", None, now), None);
+    assert_eq!(approval_probe("spend_grant", Some(1), "me", None, now), None);
+}

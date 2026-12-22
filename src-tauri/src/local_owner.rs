@@ -715,6 +715,7 @@ pub async fn finalize(
             };
             {
                 let _guard = state.device_lifecycle.lock().unwrap();
+                device::mark_policy(&store, policy_signs_unlocked(policy)).map_err(|e| e.message)?;
                 device::save_blob(&store, &blob).map_err(|e| e.message)?;
                 device::save_record(&store, &record).map_err(|e| e.message)?;
             }

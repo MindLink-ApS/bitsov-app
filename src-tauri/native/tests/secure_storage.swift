@@ -149,4 +149,17 @@ do {
     checks += 9
 }
 
+do {
+    // The lock probe reads session state only: locked, off the console or
+    // unreadable counts as locked.
+    let on = kCGSessionOnConsoleKey
+    precondition(sessionUnlocked(nil) == 0)
+    precondition(sessionUnlocked([:]) == 0)
+    precondition(sessionUnlocked([on: false]) == 0)
+    precondition(sessionUnlocked([on: true, "CGSSessionScreenIsLocked": true]) == 0)
+    precondition(sessionUnlocked([on: true, "CGSSessionScreenIsLocked": false]) == 1)
+    precondition(sessionUnlocked([on: true]) == 1)
+    checks += 6
+}
+
 print("Completed \(checks) secure storage checks")

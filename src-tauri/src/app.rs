@@ -10773,6 +10773,14 @@ fn production_device_policy() -> device_key::Policy {
     device_key::Policy::Biometry
 }
 
+/// Whether a key made with `policy` signs on an unlocked Mac without a prompt.
+fn policy_signs_unlocked(policy: device_key::Policy) -> bool {
+    #[cfg(all(target_os = "macos", not(feature = "mobile")))]
+    { policy == device_key::Policy::UnlockedMac }
+    #[cfg(not(all(target_os = "macos", not(feature = "mobile"))))]
+    { let _ = policy; false }
+}
+
 /// Whether this signature shows the Touch ID sheet before the key signs. A
 /// setup's first unlock reuses the registration's approval. Apple signer.
 #[cfg_attr(not(any(target_os = "ios", all(target_os = "macos", not(feature = "mobile")))), allow(dead_code))]
@@ -10864,6 +10872,78 @@ async fn device_sign(blob: DeviceSigningKey, message: String, reason: String) ->
         .await
         .map_err(|_| ActionError::new("device_key", "The biometric request stopped unexpectedly."))?
         .map(hex::encode)
+}
+
+/// Whether approving `kind` (`weekly_budget` or `first_contact`) on this
+/// device now would bring a Touch ID sheet, by the signer's own rule
+/// (`presence::prompts`). Read-only: asking counts, reserves and signs
+/// nothing. Any doubt answers yes. If anything changes before the press, the
+/// signer decides again and the sheet simply comes.
+#[tauri::command]
+async fn approval_prompts(state: State<'_, NodeState>, kind: String, budget_msat: Option<u64>) -> Result<bool, ActionError> {
+    let key = owner_approval::registered_key(state.inner()).ok().and_then(|(key, _)| {
+        let store = device_store(state.inner()).ok()?;
+        Some((presence_scope(&key), device::signs_unlocked(&store)))
+    });
+    let client = owner_approval::remote_client(state.inner()).ok();
+    let unlocked = mac_session_unlocked();
+    Ok(tokio::task::spawn_blocking(move || {
+        approval_prompts_with(&kind, budget_msat, unlocked, key, client.as_deref(), now_unix())
+    })
+    .await
+    .unwrap_or(true))
+}
+
+/// This Mac's login session is on the console with its screen not locked.
+/// Session state only. Everything but a Mac answers no.
+fn mac_session_unlocked() -> bool {
+    #[cfg(all(not(test), target_os = "macos", not(feature = "mobile")))]
+    { device_key::session_unlocked() }
+    #[cfg(not(all(not(test), target_os = "macos", not(feature = "mobile"))))]
+    { false }
+}
+
+/// `approval_prompts` on resolved inputs: whether the session is unlocked;
+/// this device's registered key, as its tally and whether it was made to sign
+/// on an unlocked Mac; and the paired client.
+fn approval_prompts_with(kind: &str, budget_msat: Option<u64>, unlocked: bool,
+    key: Option<(presence::Scope, bool)>, client: Option<&str>, now_s: i64) -> bool {
+    let (Some((scope, signs_unlocked)), Some(client)) = (key, client) else { return true };
+    if !unlocked || !signs_unlocked {
+        return true;
+    }
+    let pairing = presence::card_pairing(&scope, client);
+    let Some(message) = approval_probe(kind, budget_msat, client, pairing, now_s) else { return true };
+    presence::prompts(&scope, &message, now_s) == presence::Presence::Biometric
+}
+
+/// The approval this device would sign for `kind`, as the signer reads it:
+/// this app's weekly terms, or a first contact with this contact budget. Its
+/// pairing is that of this client's latest card, if any. `None`: any other
+/// kind, or a first contact without a contact budget (the signer asks).
+fn approval_probe(kind: &str, budget_msat: Option<u64>, client: &str, pairing: Option<String>, now_s: i64) -> Option<String> {
+    let pairing = pairing.unwrap_or_else(|| format!("node:-\nclient:{client}\nclient_pubkey:-\nepoch:0"));
+    let (node, rest) = pairing.split_once('\n')?;
+    // The node lets an approval be signed for 5 minutes.
+    let expires_at = now_s.saturating_add(300);
+    let head = format!("bitsov-owner-approval-v1\n{node}\nkind:{kind}\n{rest}\ngrant_op:-");
+    match kind {
+        "weekly_budget" => {
+            let t = weekly_budget::ASKED;
+            Some(format!(
+                "{head}\nrecipient:-\nmax_total_msat:{w}\nbudget_msat:{w}\nper_call_max_msat:{}\nwindow_secs:{}\nop_id:-\nnonce:-\nexpires_at:{expires_at}\ndaily_msat:{}\nself_approval:true",
+                t.per_call_max_msat, i64::from(t.days) * 86_400, t.daily_msat, w = t.weekly_msat,
+            ))
+        }
+        "first_contact" => {
+            let budget = budget_msat?;
+            Some(format!(
+                "{head}\nrecipient:{}\nmax_total_msat:{}\nbudget_msat:{budget}\nper_call_max_msat:-\nwindow_secs:-\nop_id:-\nnonce:-\nexpires_at:{expires_at}\nself_approval:true",
+                "0".repeat(64), budget.min(100_000),
+            ))
+        }
+        _ => None,
+    }
 }
 
 #[cfg(all(not(test), any(target_os = "ios", all(target_os = "macos", not(feature = "mobile")))))]
@@ -11149,6 +11229,7 @@ async fn do_device_key_register(state: &NodeState) -> Result<device::DeviceView,
             let record = device::Record { public_key: hex::encode(public), ..Default::default() };
             {
                 let _guard = state.device_lifecycle.lock().unwrap();
+                device::mark_policy(&store, policy_signs_unlocked(policy))?;
                 device::save_blob(&store, &blob)?;
                 device::save_record(&store, &record)?;
             }
@@ -13610,6 +13691,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             weekly_budget_self_approve,
             first_contact_self_approve,
             first_contact_self_withdraw,
+            approval_prompts,
             weekly_budget_open,
             owner_device_keys,
             add_device,
@@ -35223,6 +35305,7 @@ mod assistant_acl_tests {
                 "weekly_budget_self_approve",
                 "first_contact_self_approve",
                 "first_contact_self_withdraw",
+                "approval_prompts",
                 "weekly_budget_open",
                 "owner_device_keys",
                 "add_device",
