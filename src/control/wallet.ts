@@ -46,14 +46,52 @@ export function splitBalance(w: WalletOverview): BalanceSplit {
 }
 
 /**
+ * Channels this box could use at some point, by id, kept on this device. A channel in the list says only
+ * whether it can be used this moment; that it could before tells one that lost its connection from one that is
+ * still opening for the first time.
+ */
+const USABLE_KEY = 'bitsov.channels.usable.v1';
+const MAX_USABLE = 100;
+let usable: string[] | null = null;
+const usableBefore = (): string[] => {
+  if (usable) return usable;
+  try {
+    const kept = JSON.parse(localStorage.getItem(USABLE_KEY) ?? '[]') as unknown;
+    usable = Array.isArray(kept) ? kept.filter((id): id is string => typeof id === 'string') : [];
+  } catch { usable = []; }
+  return usable;
+};
+/** Called with every wallet read, before it is shown. */
+export function rememberUsable(w: WalletOverview): void {
+  const known = usableBefore();
+  const fresh = w.channels.filter((c) => c.active && !known.includes(c.channel_id)).map((c) => c.channel_id);
+  if (fresh.length === 0) return;
+  usable = [...known, ...fresh].slice(-MAX_USABLE);
+  try { localStorage.setItem(USABLE_KEY, JSON.stringify(usable)); } catch { /* known until the app closes */ }
+}
+export function resetUsableChannelsForTests(o: { keepStored?: boolean } = {}): void {
+  usable = null;
+  if (!o.keepStored) localStorage.removeItem(USABLE_KEY);
+}
+
+/** Whole sats; or the money is there and its channel is only waiting for its connection; or not known. */
+export type SpendNow = number | 'connecting' | null;
+
+/**
  * What the person can spend now, from the host's `lightning_spendable_sats` only (whole sats,
  * shown as is). Unknown, never 0, when the field is missing or null, or when the box is not
  * ready for money (offline or not caught up).
+ *
+ * The box counts only channels it can use this moment. When it counts 0 because none of them is connected,
+ * and one that worked before still holds money of ours, that is no figure: the money is there.
  */
-export function spendNow(w: WalletOverview | null, moneyBlocked: boolean): number | null {
+export function spendNow(w: WalletOverview | null, moneyBlocked: boolean): SpendNow {
   if (!w || moneyBlocked) return null;
   const n = w.lightning_spendable_sats;
-  return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : null;
+  if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0) return null;
+  if (n === 0 && !w.channels.some((c) => c.active)
+    && w.channels.some((c) => c.local_balance_msat > 0 && usableBefore().includes(c.channel_id))) return 'connecting';
+  return n;
 }
 
 /**
@@ -61,7 +99,7 @@ export function spendNow(w: WalletOverview | null, moneyBlocked: boolean): numbe
  * and none while this app holds its sends (the headline shows no figure then either). Never the
  * legacy `balance_msat`, which the host documents as not a spendable balance.
  */
-export function menuSpendNow(w: WalletOverview | null, notReady: boolean, held: boolean): number | null {
+export function menuSpendNow(w: WalletOverview | null, notReady: boolean, held: boolean): SpendNow {
   return held ? null : spendNow(w, notReady);
 }
 

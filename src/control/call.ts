@@ -438,6 +438,8 @@ export type CallDeps = {
   nameOf?: (peer: string) => string;
   /** Display a replacement-budget request after a total-budget refusal. */
   onBudgetNeeded?: (amountMsat: number | null) => void;
+  /** The box's money is there and its channel is only waiting for its connection. */
+  moneyConnecting?: () => boolean;
   /** M6: media goes through the node link (`nodeRoutedConnection.ts`), not a direct connection. Copy only. */
   routed?: boolean;
   /** Node-routed video is on (flag `VITE_CALL_VIDEO`): a routed call may carry the camera. */
@@ -1918,7 +1920,9 @@ export function createCallEngine(deps: CallDeps) {
         if (r.error.code === 'grant_exhausted') deps.onBudgetNeeded?.(needed);
         // A refusal the app words itself stays the line; the node's own text goes under Details.
         const plain = session ? refusalWords(r.error) : null;
-        if (plain) endSaying(plain, r.error.message, callRefusal(r.error));
+        // Its own channel is away: that is why nothing could be held, not that there is too little in it.
+        if (r.error.code === 'call_liquidity_insufficient' && deps.moneyConnecting?.()) endSaying(() => tr('callMoneyConnecting'), r.error.message);
+        else if (plain) endSaying(plain, r.error.message, callRefusal(r.error));
         // No minutes session, but the code is proven unpaid: the app's words, the host's text under Details.
         else if (r.error.code === 'call_liquidity_insufficient') endSaying(() => tr('caCallLiquidityRefused'), r.error.message);
         // Refused under the grant before anything was reserved or paid: the same words with or without minutes.
