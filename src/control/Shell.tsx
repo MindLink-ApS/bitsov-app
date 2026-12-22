@@ -3282,7 +3282,8 @@ export function ControlCenter(props: Props) {
               </p>
             )}
           </Show>
-          <Show when={weeklyNeeded() && !weeklyLater() ? weeklyCard(actions) : null}>
+          {/* While the call's approval shows the weekly card, it is not shown twice. */}
+          <Show when={weeklyNeeded() && !weeklyLater() && !callApproval() ? weeklyCard(actions) : null}>
             {(w) => (
               <div class="weekly-home" data-weekly-home>
                 <WeeklyBudgetCard offer={w().offer} actions={w().actions} now={now()}
@@ -3700,7 +3701,10 @@ export function ControlCenter(props: Props) {
         approval={<Show when={callApproval()}>
           <div data-call-approval>
             <strong>{tr(canStillAnswer() || answerCallEnded() ? 'caApproveSpendingBeforeAnswering' : 'caApproveSpendingBeforeCalling')}</strong>
-            <p class="hint">{tr(answerCallEnded() ? 'caApproveAfterEndedCall' : 'caSpendingNeedsApprovalAfterApprovalPressCallOrAccept')}</p>
+            {/* One reason: a placed call that waits on the weekly budget or its contact's budget says that alone. */}
+            <Show when={canStillAnswer() || answerCallEnded() || !(weeklyNeeded() || (callApprovalPeer() && callApprovalMost() !== null))}>
+              <p class="hint">{tr(answerCallEnded() ? 'caApproveAfterEndedCall' : 'caSpendingNeedsApprovalAfterApprovalPressCallOrAccept')}</p>
+            </Show>
             {/* One approval sized for the call, with its true most: the contact's own budget cannot hold it. */}
             <Show when={callApprovalPeer() && callApprovalMost() !== null ? callApprovalMost() : null}>
               {(most) => <p class="hint" data-call-approval-most={most()}>{tr('callApproveOnce', peerPlainName(callApprovalPeer()!), fmtAmount(most(), 'up'))}</p>}
@@ -5003,11 +5007,17 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   const gateId = props.gateId ?? createUniqueId();
   // A failed price read is said the same way: one visible line, which the held buttons point to.
   const whyId = createUniqueId();
-  const whyShown = () => (phoneGate() === null && !props.blocked && armed() === null ? why() : null);
+  // An offline contact's one reason is that they are offline; an unread price is not said beside it.
+  const whyShown = () => (phoneGate() === null && !props.blocked && armed() === null && !(props.offline && buttonOff()) ? why() : null);
   const gateDescribed = () => (phoneGate() !== null ? gateId : whyShown() !== null ? whyId : undefined);
   const off = () => phoneGate() !== null || props.blocked || cost() === null || props.actions.callActive() || noMinutePrice() || noMinutesPaid();
+  // The beta's one true cost line, the same words as the card, for the button's name and tooltip.
+  const oneCost = () => {
+    const f = betaSpendLimitsEnabled() && quote()?.block_msat != null ? fit() : null;
+    return f ? tr('callCostOne', fmtAmount(quote()!.block_msat!, 'up'), fmtAmount(f.mostMsat, 'up'), String(f.minutes)) : null;
+  };
   const title = () =>
-    phoneGate() ?? (props.blocked ? tr(props.actions.linkDown?.() ? 'callWaitsForConnection' : 'callWaitsForPayments') : null) ?? why() ?? (noMinutePrice() ? tr('caMinutesNoPrice') : noMinutesPaid() ? tr('caMinutesOwnerSession') : quote() && cost() === null ? (props.offline ? tr('caContactOfflineCannotRing', props.name) : tr('uiSNodeDoesNotTakeCallsYet', possessive(props.name))) : cost() !== null
+    phoneGate() ?? (props.blocked ? tr(props.actions.linkDown?.() ? 'callWaitsForConnection' : 'callWaitsForPayments') : null) ?? (props.offline && buttonOff() ? offWhy() : null) ?? why() ?? oneCost() ?? (noMinutePrice() ? tr('caMinutesNoPrice') : noMinutesPaid() ? tr('caMinutesOwnerSession') : quote() && cost() === null ? (props.offline ? tr('caContactOfflineCannotRing', props.name) : tr('uiSNodeDoesNotTakeCallsYet', possessive(props.name))) : cost() !== null
       // A node-routed call pays each minute through the node: say that price, never "not billed".
       ? (nodeRoutedAudio() && quote()!.block_msat != null
         ? tr('uiUpToToRingNodeRouted', fmtAmount(cost()!, 'up'), fmtAmount(quote()!.offer_msat! + quote()!.offer_max_routing_fee_msat, 'up'), feeCeiling(quote()!.offer_max_routing_fee_msat), fmtAmount(signalCost(quote()!), 'up'), fmtAmount(callCost(quote()!)!, 'up'), tr('uiCallMinutePrice', fmtAmount(quote()!.block_msat!, 'up'), fmtAmount(quote()!.block_max_routing_fee_msat ?? 0, 'up')), callStunLabel())
@@ -5126,7 +5136,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   return (
     <>
     <div class="call-buttons" data-call-buttons ref={wrap}>
-      <button type="button" class={props.callbackMedia ? "soft call-button" : "soft call-button icon-btn"} data-call={props.callbackMedia ?? 'audio'} data-call-back={props.callbackMedia ? '' : undefined} data-call-offline={offlineOnly() && buttonOff() ? '' : undefined} aria-disabled={offlineOnly() && buttonOff() ? 'true' : undefined} disabled={buttonOff() && !offlineOnly()} aria-describedby={gateDescribed()} title={title()} aria-label={props.callbackMedia ? tr('incomingCallBack') : offWhy() ? `${tr('uiCall95', props.name, '')}. ${offWhy()}` : tr('uiCall95', props.name, cost() !== null ? tr('uiUpTo', fmtAmount(cost()!, 'up')) + minuteSpoken() : '')} aria-haspopup="dialog" aria-expanded={armed() === (props.callbackMedia ?? 'audio')} onClick={() => arm(props.callbackMedia ?? 'audio')}>
+      <button type="button" class={props.callbackMedia ? "soft call-button" : "soft call-button icon-btn"} data-call={props.callbackMedia ?? 'audio'} data-call-back={props.callbackMedia ? '' : undefined} data-call-offline={offlineOnly() && buttonOff() ? '' : undefined} aria-disabled={offlineOnly() && buttonOff() ? 'true' : undefined} disabled={buttonOff() && !offlineOnly()} aria-describedby={gateDescribed()} title={title()} aria-label={props.callbackMedia ? tr('incomingCallBack') : offWhy() ? `${tr('uiCall95', props.name, '')}. ${offWhy()}` : oneCost() ? `${tr('uiCall95', props.name, '')}. ${oneCost()}` : tr('uiCall95', props.name, cost() !== null ? tr('uiUpTo', fmtAmount(cost()!, 'up')) + minuteSpoken() : '')} aria-haspopup="dialog" aria-expanded={armed() === (props.callbackMedia ?? 'audio')} onClick={() => arm(props.callbackMedia ?? 'audio')}>
         <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z" /></svg>
         <Show when={props.callbackMedia}>{tr('incomingCallBack')}</Show>
       </button>
@@ -7095,7 +7105,8 @@ function InCallPay(props: {
     <Show when={result()}>{(r) => <p class={r().state === 'failed' ? 'err-note' : 'hint'} role="status" data-call-pay-status={r().state}>{r().text}</p>}</Show>
     <Show when={result()?.error}>{(error) => <NodeText message={error()} />}</Show>
     <Show when={minuteOpen()}><p class="err-note" role="alert" data-call-lost-minute>{tr(minuteUndelivered() ? 'caUndeliveredMinuteWarning' : 'caLostMinuteWarning')}</p></Show>
-    <Show when={props.pending || result()?.state === 'unknown' || minuteOpen()}>
+    {/* While a call is being placed its own offer is on its way, not in doubt: the check waits until it rings. */}
+    <Show when={(props.pending && !(props.view.outgoing && (props.view.phase === 'calling' || props.view.phase === 'connecting'))) || result()?.state === 'unknown' || minuteOpen()}>
       <Reconcile actions={props.actions} hasPending={!(minuteOpen() && minuteStop())} stopId={minuteOpen() ? minuteStop() : null} onGone={minuteClosed} onChecked={(text) => {
         if (result()?.state === 'unknown') setResult({ state: 'checked', text });
       }} />

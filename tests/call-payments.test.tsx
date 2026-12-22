@@ -10,6 +10,7 @@
  * payment stops the call ends it with a plain reason; afterwards the card says
  * what was paid and what was released.
  */
+import { readFileSync } from 'node:fs';
 import { callHoldMsat } from '../src/control/ringBudget';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
@@ -3265,6 +3266,21 @@ describe('the shell: consent, running cost, stop states and summary', () => {
       : 'Robin er offline, så du kan ikke ringe lige nu. Der er ikke betalt noget. Prøv igen, når der står online ved Robins navn.');
     expect($('[data-call-confirm-box]')).toBeNull();
     expect(host.used('call_signal')).toHaveLength(0);
+    // One reason everywhere: the tooltip says the same as the button's name, and no unread price is said beside it.
+    const reason = lang === 'en' ? 'Robin is offline, so you can’t call them right now.' : 'Robin er offline, så du kan ikke ringe til dem lige nu.';
+    expect(icon.title).toBe(reason);
+    expect(icon.getAttribute('aria-label')).toContain(reason);
+    expect(document.body.textContent).not.toMatch(/price can’t be read|Prisen kan ikke hentes/i);
+  });
+
+  it('the call card shows one cost: the beta line replaces the price on the phone button, and an approval card keeps its buttons in view', () => {
+    const shell = readFileSync('src/control/Shell.tsx', 'utf8');
+    expect(shell).toContain("oneCost() ? `${tr('uiCall95', props.name, '')}. ${oneCost()}` :");
+    expect(shell).toContain("?? (props.offline && buttonOff() ? offWhy() : null) ?? why() ?? oneCost() ??");
+    // The weekly card is not shown twice while the call's approval shows it, and that approval gives one reason.
+    expect(shell).toContain('weeklyNeeded() && !weeklyLater() && !callApproval() ? weeklyCard(actions) : null');
+    expect(shell).toContain("!(weeklyNeeded() || (callApprovalPeer() && callApprovalMost() !== null))");
+    expect(readFileSync('src/styles.css', 'utf8')).toContain('.call-panel > .call-actions:empty { display: none; }');
   });
 
   it('from the Ring press the call stays in view with Cancel while the box has not answered, and says nothing about payment', async () => {
