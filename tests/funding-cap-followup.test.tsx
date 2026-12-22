@@ -1,0 +1,146 @@
+/**
+ * The funding ceiling, after #957: an invoice that takes the last room stays usable, a gift is
+ * checked against the room before it is asked for and then counted like any open invoice, and an
+ * on-chain deposit target above the room is refused.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { render } from 'solid-js/web';
+import { setLanguagePref } from '../src/i18n';
+import { WalletPage } from '../src/control/WalletPage';
+import {
+  assumeWordsSavedForTests, BETA_CAP_REACHED, fundingGate, fundingSource, markWordsSaved, openInvoiceMsat, resetSponsorAsks,
+} from '../src/control/fundingGate';
+import type { Source } from '../src/control/source';
+import type { InvoiceView, WalletOverview } from '../src/control/types';
+import { artifactActivity, logActivity, loggedActivity, resetActivityLog } from '../src/control/wallet';
+
+const NODE = 'ef'.repeat(32);
+const SPONSOR = '02'.padEnd(66, '3');
+const walletOf = (sats: number): WalletOverview => ({ balance_msat: sats * 1000, lightning_outbound_msat: 0, onchain_total_sats: sats, channels: [] });
+const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+
+let host: HTMLElement | undefined;
+let dispose: (() => void) | undefined;
+beforeEach(() => { assumeWordsSavedForTests(false); markWordsSaved(NODE); resetActivityLog(); resetSponsorAsks(); setLanguagePref('en'); });
+afterEach(() => { dispose?.(); host?.remove(); dispose = undefined; host = undefined; resetActivityLog(); resetSponsorAsks(); setLanguagePref('en'); });
+
+describe('an invoice that takes the last room', () => {
+  it('stays on screen with its QR and copy button after it is logged; only a new request is held back', async () => {
+    const wallet: WalletOverview = { balance_msat: 30_000_000, lightning_outbound_msat: 30_000_000, onchain_total_sats: 0,
+      channels: [{ channel_id: 'c1', peer_pubkey: '02'.padEnd(66, '1'), capacity_msat: 100_000_000, local_balance_msat: 30_000_000, remote_balance_msat: 0, active: true }] };
+    // The wallet action as the app runs it: the invoice becomes an artifact, and the artifact is logged.
+    const invoice = vi.fn(async (msat: number) => {
+      const value: InvoiceView = { bolt11: 'lnbc200u1lastroom', amount_msat: msat, note: null, expires_at_ms: Date.now() + 600_000 };
+      const entry = artifactActivity({ type: 'invoice', invoice: value, at: Date.now() } as never, null);
+      logActivity([entry!]);
+      return { ok: true as const, value };
+    });
+    const unused = async (): Promise<never> => { throw new Error('unexpected'); };
+    host = document.createElement('div'); document.body.append(host);
+    dispose = render(() => <WalletPage tab="receive" onTab={() => {}} onClose={() => {}}
+      wallet={wallet} moneyBlocked={false} spend={null} spendGate={null}
+      now={Date.now()} ownId={NODE} histories={[]} threadMessages={[]} nameOf={id => id}
+      actions={{ readInvoice: unused, pay: unused, keysend: unused, invoice, approve: unused }}
+      reads={{ messages: async () => [], fundingAddress: unused, invoiceStatus: async () => ({ state: 'waiting', amount_msat: null }) }} onRefresh={() => {}}
+      fundGate={fundingGate(NODE, wallet, false, 50_000)} />, host);
+    await flush();
+    const input = host.querySelector<HTMLInputElement>('[data-receive-amount], input[inputmode]')!;
+    input.value = '20000';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await flush();
+    host.querySelector<HTMLFormElement>('form.wallet-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flush();
+    expect(invoice).toHaveBeenCalledWith(20_000_000, '');
+    expect(loggedActivity().some((a) => a.bolt11 === 'lnbc200u1lastroom')).toBe(true);
+    expect(fundingGate(NODE, wallet, false, 50_000)).toMatchObject({ full: true, openFull: true });
+    const shown = host.querySelector('[data-receive-invoice]');
+    expect(shown).not.toBeNull();
+    expect(shown!.querySelector('[data-bolt11]')!.textContent).toBe('lnbc200u1lastroom');
+    expect(shown!.querySelector('svg, img, canvas, .qr')).not.toBeNull();
+    expect(shown!.querySelector('button')).not.toBeNull();
+    // New requests are held: no create button and no amount field.
+    expect(host.querySelector('[data-receive-create]')).toBeNull();
+    expect(host.querySelector('[data-fund-cap-open]')).not.toBeNull();
+    // "New request" closes it; with no room left the form does not come back.
+    host.querySelector<HTMLButtonElement>('[data-receive-new]')!.click();
+    await flush();
+    expect(host.querySelector('[data-receive-invoice]')).toBeNull();
+    expect(host.querySelector('[data-receive-create]')).toBeNull();
+  });
+});
+
+function sponsorSource(wallet: WalletOverview, giftMsat: number) {
+  let n = 0;
+  const calls: { request: number; status: string[] } = { request: 0, status: [] };
+  const source = {
+    wallet: async () => wallet,
+    introductionRead: async () => ({ node_id: SPONSOR, starter: { gift_msat: giftMsat, expires_at: 2_000_000_000 } }),
+    sponsorRequest: async () => {
+      calls.request++;
+      n++;
+      return { request: `bitsov://fund#${n}`, code: '123456', sponsor: SPONSOR, amount_msat: giftMsat, payment_hash: String(n).padStart(64, 'a'), expires_at: Math.floor(Date.now() / 1000) + 3600 };
+    },
+    sponsorRequestStatus: async (hash: string) => { calls.status.push(hash); return { payment_hash: hash, state: 'received' as const, amount_msat: giftMsat }; },
+  } as unknown as Source;
+  return { source, calls, guarded: fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000) };
+}
+
+describe('an open invoice the box cannot read', () => {
+  it('still takes its share of the room: it may yet be paid', () => {
+    const at = Date.now();
+    logActivity([{ id: 'i:u', at, kind: 'invoice', direction: 'in', msat: 5_000_000, who: null, status: 'unknown', bolt11: 'lnbc1u', expiresAt: at + 600_000 },
+      { id: 'i:p', at, kind: 'invoice', direction: 'in', msat: 7_000_000, who: null, status: 'paid', bolt11: 'lnbc1p', expiresAt: at + 600_000 },
+      { id: 'i:f', at, kind: 'invoice', direction: 'in', msat: 9_000_000, who: null, status: 'failed', bolt11: 'lnbc1f', expiresAt: at + 600_000 }] as never);
+    expect(openInvoiceMsat()).toBe(5_000_000);
+  });
+});
+
+describe('a gift (sponsor request) under the ceiling', () => {
+  it('a gift larger than the room is refused before any invoice is made, in plain words', async () => {
+    const { guarded, calls } = sponsorSource(walletOf(49_000), 20_000_000);
+    await expect(guarded.sponsorRequest('bitsov://introduce#x')).rejects.toMatchObject({ code: BETA_CAP_REACHED, message: 'The gift is 20,000 sats. Only 1,000 sats fit under the ceiling.' });
+    setLanguagePref('da');
+    await expect(guarded.sponsorRequest('bitsov://introduce#x')).rejects.toMatchObject({ message: 'Gaven er 20.000 sats. Loftet giver kun plads til 1.000 sats.' });
+    expect(calls.request).toBe(0);
+  });
+
+  it('an open gift request takes its share of the room, so repeated requests cannot pass the ceiling', async () => {
+    const { guarded, calls } = sponsorSource(walletOf(20_000), 20_000_000);
+    await guarded.sponsorRequest('bitsov://introduce#x');
+    expect(openInvoiceMsat()).toBe(20_000_000);
+    expect(fundingGate(NODE, walletOf(20_000), true, 50_000).roomMsat).toBe(10_000_000);
+    await expect(guarded.sponsorRequest('bitsov://introduce#x')).rejects.toMatchObject({ code: BETA_CAP_REACHED });
+    expect(calls.request).toBe(1);
+    // A normal invoice sees the same reservation.
+    expect(fundingGate(NODE, walletOf(20_000), true, 50_000, openInvoiceMsat()).roomMsat).toBe(10_000_000);
+  });
+
+  it('once the gift arrives it counts in the balance, not twice as an open request', async () => {
+    const { guarded } = sponsorSource(walletOf(20_000), 20_000_000);
+    const ask = await guarded.sponsorRequest('bitsov://introduce#x');
+    expect(openInvoiceMsat()).toBe(20_000_000);
+    await guarded.sponsorRequestStatus(ask.payment_hash);
+    expect(openInvoiceMsat()).toBe(0);
+  });
+
+  it('a gift whose amount cannot be read is not asked for', async () => {
+    const { source } = sponsorSource(walletOf(1_000), 1_000_000);
+    (source as unknown as { introductionRead: () => Promise<unknown> }).introductionRead = async () => ({ node_id: SPONSOR });
+    const calls = { request: 0 };
+    (source as unknown as { sponsorRequest: () => Promise<unknown> }).sponsorRequest = async () => { calls.request++; return {}; };
+    const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000);
+    await expect(guarded.sponsorRequest('bitsov://introduce#x')).rejects.toBeTruthy();
+    expect(calls.request).toBe(0);
+  });
+});
+
+describe('an on-chain deposit target', () => {
+  it('above the room is refused before the box starts it; within the room it goes through', async () => {
+    const started: number[] = [];
+    const source = { wallet: async () => walletOf(45_000), fundStart: async (sats: number) => { started.push(sats); return null; } } as unknown as Source;
+    const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000);
+    await expect(guarded.fundStart(10_000)).rejects.toMatchObject({ code: BETA_CAP_REACHED, message: 'Only 5,000 more sats fit under the ceiling.' });
+    await guarded.fundStart(5_000);
+    expect(started).toEqual([5_000]);
+  });
+});

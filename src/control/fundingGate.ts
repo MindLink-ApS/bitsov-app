@@ -84,14 +84,37 @@ export function heldSats(wallet: WalletOverview | null | undefined): number | nu
 }
 
 /**
- * What invoices this app made, still open and not expired, may yet bring in, in
- * msat. Read from the app's own activity log (all boxes on this device, so it
- * can only count too much, never too little).
+ * Gift (sponsor) requests this app asked for and not yet seen arrive: each is an invoice to this
+ * box the giver may still pay. Kept on this device (all boxes, so it can only count too much),
+ * keyed by payment hash so asking again for the same invoice counts it once.
+ */
+type SponsorAsk = { hash: string; msat: number; expiresAtMs: number };
+const SPONSOR_KEY = 'bitsov.sponsor-asks';
+const [sponsorAsks, setSponsorAsks] = createSignal<SponsorAsk[]>(readSponsorAsks());
+function readSponsorAsks(): SponsorAsk[] {
+  try {
+    const raw = JSON.parse(globalThis.localStorage?.getItem(SPONSOR_KEY) ?? '[]');
+    return Array.isArray(raw) ? raw.filter((a) => a && typeof a.hash === 'string' && known(a.msat) > 0 && known(a.expiresAtMs) > 0) : [];
+  } catch { return []; }
+}
+function saveSponsorAsks(next: SponsorAsk[]): void {
+  const live = next.filter((a) => a.expiresAtMs > Date.now());
+  setSponsorAsks(live);
+  try { globalThis.localStorage?.setItem(SPONSOR_KEY, JSON.stringify(live)); } catch { /* this session still counts them */ }
+}
+/** Test seam. */
+export function resetSponsorAsks(): void { saveSponsorAsks([]); }
+
+/**
+ * What requests this app made, still open and not expired, may yet bring in, in msat: invoices
+ * from the activity log (any not known paid or failed: one the box cannot read may still be paid)
+ * and open gift requests. Read on this device for all boxes, so it can only count too much.
  */
 export function openInvoiceMsat(now = Date.now()): number {
-  return loggedActivity()
-    .filter((a) => a.kind === 'invoice' && a.status === 'waiting' && (a.expiresAt ?? 0) > now)
+  const invoices = loggedActivity()
+    .filter((a) => a.kind === 'invoice' && a.status !== 'paid' && a.status !== 'failed' && (a.expiresAt ?? 0) > now)
     .reduce((sum, a) => sum + known(a.msat), 0);
+  return invoices + sponsorAsks().filter((a) => a.expiresAtMs > now).reduce((sum, a) => sum + a.msat, 0);
 }
 
 export type FundingGate = {
@@ -177,6 +200,14 @@ export function fundingSource(
     get(_target, key: keyof Source) {
       const value = get()[key];
       if (typeof value !== 'function') return value;
+      // A gift seen arriving is in the balance now: it stops counting as an open request.
+      if (key === 'sponsorRequestStatus') {
+        return async (hash: string) => {
+          const st = await get().sponsorRequestStatus(hash);
+          if (st?.state === 'received') saveSponsorAsks(sponsorAsks().filter((a) => a.hash !== hash));
+          return st;
+        };
+      }
       if (!fundingMethods.has(key)) return value.bind(get());
       return async (...args: unknown[]) => {
         const { nodeId, exempt } = scope();
@@ -186,7 +217,24 @@ export function fundingSource(
           const gate = fundingGate(nodeId, await get().wallet().catch(() => null), true, limit);
           if (gate.heldSats === null) throw { code: BETA_CAP_UNREAD, message: t('fundCapUnread') };
           if (gate.full) throw { code: BETA_CAP_REACHED, message: t(gate.openFull ? 'fundCapOpen' : 'fundCapReached') };
+          const room = gate.roomMsat!;
           if (key === 'invoiceCreate') args[0] = capInvoiceMsat(Number(args[0]), gate);
+          // A deposit target is what the box will wait for: never more than the room.
+          if (key === 'fundStart' && !(Number(args[0]) * 1000 <= room)) {
+            throw { code: BETA_CAP_REACHED, message: t('fundCapRoomOnly', capNumber(room / 1000)) };
+          }
+          // A gift's amount is the giver's, not ours: read it first, and ask only if it fits the room.
+          if (key === 'sponsorRequest') {
+            const gift = (await get().introductionRead(String(args[0])))?.starter?.gift_msat;
+            if (typeof gift !== 'number' || !Number.isSafeInteger(gift) || gift <= 0) throw { code: 'invalid', message: t('fundGiftUnread') };
+            if (gift > room) throw { code: BETA_CAP_REACHED, message: t('fundCapGiftTooBig', capNumber(Math.ceil(gift / 1000)), capNumber(room / 1000)) };
+            const ask = await (get().sponsorRequest(String(args[0])));
+            if (ask && typeof ask.payment_hash === 'string' && known(ask.amount_msat) > 0) {
+              const expiresAtMs = known(ask.expires_at) > 0 ? ask.expires_at * 1000 : Date.now() + 3_600_000;
+              saveSponsorAsks([...sponsorAsks().filter((a) => a.hash !== ask.payment_hash), { hash: ask.payment_hash, msat: ask.amount_msat, expiresAtMs }]);
+            }
+            return ask;
+          }
         }
         return Reflect.apply(get()[key] as (...a: unknown[]) => unknown, get(), args);
       };

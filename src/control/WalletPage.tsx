@@ -635,11 +635,37 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
     return typed === null && amount().trim() !== '' ? null : bitcoinUri(a.address, typed);
   };
 
+  // A made invoice stays visible and usable until it is paid or expires, even once it takes the last room under the ceiling.
+  const ShownInvoice = () => (
+    <Show when={invoice()}>
+      {(inv) => (
+        <div class="wallet-request" data-receive-invoice data-receive-status={status() ?? ''}>
+          <Show when={received()?.status === 'paid'} fallback={<>
+            <QR value={inv().bolt11.toUpperCase()} label={t('receiveInvoiceQR')} />
+            <span class="wallet-request-amount"><AmountWithExact msat={inv().amount_msat} round="down" /></span>
+          </>}>
+            <SettledPayment direction="received" msat={received()?.msat ?? null} />
+          </Show>
+          <span class="wallet-status" classList={{ ok: received()?.status === 'paid' }} data-receive-state>{status()}</span>
+          <Show when={check() === 'unread'}><p class="hint" role="status" data-receive-unread>{tr('caInvoiceNotChecked')}</p></Show>
+          <Show when={check() === 'unknown'}><p class="hint" role="status" data-receive-unknown>{tr('caInvoiceUnknownHint')}</p></Show>
+          <code class="address" data-bolt11>{inv().bolt11}</code>
+          <div class="row wallet-request-actions">
+            <CopyButton text={inv().bolt11} label={t('receiveCopyInvoice')} />
+            <button type="button" class="link" data-receive-new onClick={() => { setInvoice(null); setAmount(''); setNote(''); }}>{t('receiveNew')}</button>
+          </div>
+          <p class="hint">{t('receiveExpires', clock(inv().expires_at_ms))}</p>
+        </div>
+      )}
+    </Show>
+  );
+
   return (
     <section class="wallet-panel wallet-receive" data-wallet-receive={how()}>
       <Show when={props.gate.words} fallback={<WordsFirst nodeId={props.gate.nodeId} />}>
       <CapLines gate={props.gate} />
-      <Show when={!props.gate.full}>
+      {/* At the ceiling only new requests stop: an invoice already made stays with its QR and copy button. */}
+      <Show when={!props.gate.full} fallback={<Show when={how() === 'lightning'}><ShownInvoice /></Show>}>
       <div class="modes soft" role="tablist" aria-label={t('receiveHow')}>
         <button type="button" role="tab" aria-selected={how() === 'lightning'} data-receive-how="lightning" onClick={() => setHow('lightning')}>{t('receiveLightning')}</button>
         <button type="button" role="tab" aria-selected={how() === 'onchain'} data-receive-how="onchain" onClick={() => setHow('onchain')}>{t('receiveOnChain')}</button>
@@ -694,27 +720,7 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
             </Show>
           </Show>
         </form>
-        <Show when={invoice()}>
-          {(inv) => (
-            <div class="wallet-request" data-receive-invoice data-receive-status={status() ?? ''}>
-              <Show when={received()?.status === 'paid'} fallback={<>
-                <QR value={inv().bolt11.toUpperCase()} label={t('receiveInvoiceQR')} />
-                <span class="wallet-request-amount"><AmountWithExact msat={inv().amount_msat} round="down" /></span>
-              </>}>
-                <SettledPayment direction="received" msat={received()?.msat ?? null} />
-              </Show>
-              <span class="wallet-status" classList={{ ok: received()?.status === 'paid' }} data-receive-state>{status()}</span>
-              <Show when={check() === 'unread'}><p class="hint" role="status" data-receive-unread>{tr('caInvoiceNotChecked')}</p></Show>
-              <Show when={check() === 'unknown'}><p class="hint" role="status" data-receive-unknown>{tr('caInvoiceUnknownHint')}</p></Show>
-              <code class="address" data-bolt11>{inv().bolt11}</code>
-              <div class="row wallet-request-actions">
-                <CopyButton text={inv().bolt11} label={t('receiveCopyInvoice')} />
-                <button type="button" class="link" data-receive-new onClick={() => { setInvoice(null); setAmount(''); setNote(''); }}>{t('receiveNew')}</button>
-              </div>
-              <p class="hint">{t('receiveExpires', clock(inv().expires_at_ms))}</p>
-            </div>
-          )}
-        </Show>
+        <ShownInvoice />
       </Show>
       <Show when={error()}>{(e) => <div data-receive-error><SoftError message={e()} /></div>}</Show>
       </Show>
