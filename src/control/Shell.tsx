@@ -141,7 +141,7 @@ import {
   type Denom,
   type ThemePref,
 } from './prefs';
-import { markVerified, petnameClash, petnameOf, petnameTakenByOther, reconcileKeyChange, setPetname, shortFingerprint, verifyState } from './petnames';
+import { markVerified, petnameClash, petnameOf, petnameShownOf, petnameTakenByOther, reconcileKeyChange, setPetname, shortFingerprint, verifyState } from './petnames';
 import { addRequest, addRequestToken, inviteText, pasteKind, readAddRequest, readInviteText, readOwnName, rememberOwnName, type AddRequestProblem } from './addRequest';
 import { ACCEPT_WAIT_MS, meetState, quoteCost } from './meetState';
 import { PersonCode } from './CodeToCompare';
@@ -5606,7 +5606,7 @@ export function CallPanel(props: {
         aria-labelledby={props.approvalOpen ? undefined : nameId}
         aria-describedby={props.approvalOpen ? undefined : statusId}>
         <Show when={!props.approvalOpen || v().phase !== 'idle'}>
-          <CallSheetHead view={v()} name={who()} known={person().known} nameId={nameId} statusId={statusId} now={tick()} />
+          <CallSheetHead view={v()} name={who()} known={person().known} initials={person().initials} nameId={nameId} statusId={statusId} now={tick()} />
         </Show>
         <Show when={props.ringQuiet && v().phase === 'incoming'}><p class="hint" role="status" data-call-ring-quiet>{tr('callRingSilenced')}</p></Show>
         <Show when={props.waiting && props.answerBlocked && v().phase === 'incoming'}><p class="hint">{tr('incomingWaiting')}</p></Show>
@@ -11689,11 +11689,13 @@ function NewTrack(props: {
   createEffect(on(() => props.ownInvites === true && job() === null, (yes) => { if (yes) void loadOpen(); }));
   /** Someone the box has a session with has joined: their invite is only waiting to run out. */
   const waitingInvites = () => openInvites().filter((i) => i.expires_at_ms > props.now && props.contacts()?.get(i.invitee)?.session !== true);
+  // The name typed for them (to edit), and the name shown for them (`petnameShownOf`).
   const openName = (i: OpenInvite) => petnameOf(i.invitee) ?? sentInviteName(props.ownId, i.invitee) ?? '';
+  const openShown = (i: OpenInvite) => petnameShownOf(i.invitee) ?? sentInviteName(props.ownId, i.invitee) ?? '';
   const showOpen = (i: OpenInvite) => {
     batch(() => {
       setErrs('create', undefined); setCancelled(false); setInviteCopied(null); setOwnAsk(null);
-      setMade({ link: i.invite_link, until: i.expires_at_ms, id: i.invite_id, invitee: i.invitee, name: openName(i), sharedNet: addressKind(i.addr) === 'private', again: true });
+      setMade({ link: i.invite_link, until: i.expires_at_ms, id: i.invite_id, invitee: i.invitee, name: openShown(i), sharedNet: addressKind(i.addr) === 'private', again: true });
       // Kept as who the next question is about, should they want a new one.
       if (invitee() !== i.invitee) setRequestText(i.invitee);
     });
@@ -11774,7 +11776,7 @@ function NewTrack(props: {
   );
   /** A name someone gives themselves, said as a claim; or that it looks like someone already known. */
   const Claim = (p: { id: string; name: string | null; invite?: boolean }) => (
-    <Show when={!petnameOf(p.id)} fallback={<p data-meet-known>{petnameOf(p.id)}</p>}><p class="hint" data-meet-claim>{p.name === null ? tr(p.invite ? 'meetNoClaimInvite' : 'meetNoClaim') : selfNameClash(p.id, p.name) ? tr('meetClaimClash', p.name) : tr('meetClaims', p.name)}</p></Show>
+    <Show when={!petnameOf(p.id)} fallback={<p data-meet-known>{petnameShownOf(p.id)}</p>}><p class="hint" data-meet-claim>{p.name === null ? tr(p.invite ? 'meetNoClaimInvite' : 'meetNoClaim') : selfNameClash(p.id, p.name) ? tr('meetClaimClash', p.name) : tr('meetClaims', p.name)}</p></Show>
   );
   /** The codes differ: what was pasted is dropped, and nothing is approved. */
   /** Back to the fields of this job; what the box stated is dropped, nothing is approved. */
@@ -12007,7 +12009,7 @@ function NewTrack(props: {
                   <For each={waitingInvites()}>
                     {(i) => (
                       <li class="meet-open" data-meet-open={i.invite_id}>
-                        <span>{openName(i) || personCode(i.invitee)}{' · '}{tr('meetOpenUntil', day(i.expires_at_ms))}</span>{' '}
+                        <span>{openShown(i) || personCode(i.invitee)}{' · '}{tr('meetOpenUntil', day(i.expires_at_ms))}</span>{' '}
                         <button type="button" class="soft" data-meet-open-show onClick={() => showOpen(i)}>{tr('meetOpenShow')}</button>
                       </li>
                     )}

@@ -13,7 +13,7 @@
 
 import { createRoot, createSignal } from 'solid-js';
 import { t } from '../i18n';
-import { petnameOf, setPetname } from './petnames';
+import { petnameOf, petnameShownOf, setPetname } from './petnames';
 
 const STORE_KEY = 'bitsov.invites.sent.v1';
 const MAX_PER_BOX = 50;
@@ -136,11 +136,9 @@ export function takeJoined(box: string, key: string, sign: JoinSign = {}): SentI
  * shown as unnamed contacts are, so the thread asks who it is. Never part of the key.
  */
 export function nameInvitedContact(key: string, wanted?: string | null): string {
-  const own = petnameOf(key);
-  if (own) return own;
   const typed = (wanted ?? '').trim();
-  if (typed) setPetname(key, typed);
-  return petnameOf(key) ?? t('contactNew');
+  if (!petnameOf(key) && typed) setPetname(key, typed);
+  return petnameShownOf(key) ?? t('contactNew');
 }
 
 /*

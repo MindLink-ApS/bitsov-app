@@ -209,10 +209,19 @@ export function petnamesOfOthers(nodeId: string): string[] {
 export function petnameClash(nodeId: string, name: string): string | null {
   contactRevision();
   const key = normId(nodeId);
-  const want = foldName(name.trim());
+  const want = compareForm(name);
   if (!want) return null;
-  const hit = Object.values(store().byId).find((c) => c.nodeKey !== key && !!c.petname?.trim() && foldName(c.petname) === want);
+  const hit = Object.values(store().byId).find((c) => c.nodeKey !== key && !!c.petname?.trim() && compareForm(c.petname) === want);
   return hit ? hit.petname!.trim() : null;
+}
+
+/**
+ * The form two names are compared in: folded, or, for a name that folds to nothing (only dots or
+ * dashes), its own trimmed lower-case text, so "." and "..." are compared as typed and never skipped.
+ */
+function compareForm(name: string): string {
+  const raw = name.trim();
+  return raw ? foldName(raw) || `raw:${raw.toLocaleLowerCase()}` : '';
 }
 
 /** True when a different contact already carries this name, or one that looks like it (`petnameClash`). */
@@ -221,7 +230,8 @@ export function petnameTakenByOther(nodeId: string, name: string): boolean {
 }
 
 /**
- * The owner's name for this contact as every place shows it where one chooses, writes, calls or pays:
+ * The one function that gives the owner's name for a contact as shown (a source test finds every other
+ * reader of `petnameOf`). The name as every place shows it where one chooses, writes, calls or pays:
  * with the start of the key beside it while another contact has the same or a look-alike name (two
  * named so before the check existed), so the two can be told apart until one is renamed. Null if none.
  */

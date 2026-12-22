@@ -83,6 +83,15 @@ describe('a name another contact already has, or one that looks like it, is neve
     expect(mount.querySelector('[data-contact-name-taken]')).toBeNull();
   });
 
+  it('a name of only dots or dashes folds to nothing, so it is compared as typed', () => {
+    expect(setPetname(ANNA, '.')).toBe(true);
+    expect(setPetname(OTHER, '.')).toBe(false);
+    expect(petnameClash(OTHER, ' . ')).toBe('.');
+    expect(setPetname(OTHER, '...')).toBe(true);
+    expect(setPetname(THIRD, '...')).toBe(false);
+    expect(petnameOf(THIRD)).toBe(null);
+  });
+
   it('an invite never names a contact by eight characters of its key: it stays unnamed', () => {
     setPetname(ANNA, 'Anna');
     expect(nameInvitedContact(OTHER, LOOKALIKE)).toBe('New contact');
@@ -111,6 +120,24 @@ describe('two contacts that already share a name (from before this check)', () =
     expect(callPersonName(ANNA).name).toBe('Anna · a1a1a1a1');
     // The names themselves are kept as they were.
     expect(petnameOf(ANNA)).toBe('Anna');
+  });
+
+  it('the join notice, the accept line and Write get the same shown name', () => {
+    both();
+    expect(nameInvitedContact(ANNA, 'whatever')).toBe('Anna · a1a1a1a1');
+    expect(petnameOf(ANNA)).toBe('Anna');
+  });
+
+  it('the call avatar takes its letters from the name alone, never from the key piece', () => {
+    both();
+    localStorage.setItem('bitsov.contacts.v2', JSON.stringify({ v: 2, byId: {
+      x: { id: 'x', nodeKey: ANNA, petname: 'Anna Berg' },
+      y: { id: 'y', nodeKey: OTHER, petname: 'anna berg' },
+    } }));
+    reloadContactsFromStorageForTests();
+    const p = callPersonName(ANNA);
+    expect(p.name).toBe('Anna Berg · a1a1a1a1');
+    expect(p.initials).toBe('AB');
   });
 
   it('until one is renamed', () => {

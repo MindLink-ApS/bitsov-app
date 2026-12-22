@@ -17,6 +17,7 @@ import {
   markVerified,
   petnameClash,
   petnameOf,
+  petnameShownOf,
   reconcileKeyChange,
   replaceContactKey,
   setPetname,
@@ -210,7 +211,7 @@ export function ContactPanel(props: {
           <h3>{tr('caVerify')}</h3>
           <Show when={state() !== 'verified'}>
             <p class="hint" data-contact-not-confirmed>{tr('contactNameNotConfirmed')}</p>
-            <p>{tr('meetCompareAsk', petnameOf(contactKey()) ?? tr('meetThem'))}</p>
+            <p>{tr('meetCompareAsk', petnameShownOf(contactKey()) ?? tr('meetThem'))}</p>
           </Show>
           <PersonCode id={contactKey()} />
           <p class="hint">{tr('meetCompareProves')}{' '}{tr('meetCompareNotWho')}</p>
