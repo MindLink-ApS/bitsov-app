@@ -949,6 +949,14 @@ describe('test money in the app, from the box\'s own network', () => {
     expect($('[data-message="in-1"] [data-request-card] [data-test-money]')!.textContent).toBe('Test money');
     // A message and its price stamp carry no mark.
     expect($('[data-message="in-2"]')!.querySelector('[data-test-money]')).toBeNull();
+    // A pasted invoice: its amount carries the mark while it is read, before any review.
+    $<HTMLButtonElement>('[data-composer-mode="pay"]')!.click();
+    const paste = $<HTMLTextAreaElement>('[data-pay-invoice]')!;
+    paste.value = bolt11;
+    paste.dispatchEvent(new Event('input', { bubbles: true }));
+    await vi.waitFor(() => expect($('[data-pay-invoice-amount="21000"]')).not.toBeNull());
+    expect($('[data-pay-invoice-amount]')!.parentElement!.querySelector('[data-test-money]')?.textContent).toBe('Test money');
+    $<HTMLButtonElement>('[data-composer-close]')!.click();
     $<HTMLButtonElement>('[data-request-pay]')!.click();
     await vi.waitFor(() => expect($('[data-composer] [data-test-money]')).not.toBeNull());
     await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());

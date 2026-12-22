@@ -1,3 +1,4 @@
+import { TestMoneyMark } from './testMoney';
 import { createEffect, createSignal, For, onCleanup, Show, type JSX } from 'solid-js';
 import { language, t } from '../i18n';
 import { deviceWord, isMobilePlatform } from '../platform';
@@ -145,7 +146,7 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
     <div class="approval weekly-budget" data-weekly-budget={phase()}>
       <Show when={props.offer.pausedUntilMs} fallback={<>
         <p>
-          <strong>{t('weeklyAskTitle')}.</strong>{' '}
+          <strong>{t('weeklyAskTitle')}.</strong> <TestMoneyMark />{' '}
           {t('weeklyAskTerms', approvalSats(terms().daily_msat), approvalSats(terms().per_call_max_msat), terms().days)}
         </p>
         <p class="hint" data-weekly-hint>{props.offer.self ? t('weeklyAskSelfHint', device()) : t('weeklyAskOtherHint')}</p>

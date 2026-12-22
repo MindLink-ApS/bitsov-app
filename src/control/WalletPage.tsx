@@ -466,6 +466,7 @@ function ActivityView(props: {
         </div>
       </div>
       <Show when={!loading() && incomplete()}><p class="err-note" role="status" data-activity-incomplete>{t('caActivityNotComplete')}</p></Show>
+      <TestMoneyMark />
       <p class="wallet-totals" data-activity-totals>
         <span>{t('extraReceived')} <strong data-activity-in={totals().in}><AmountWithExact msat={totals().in} round="down" /></strong></span>
         <span>{t('extraSent')} <strong data-activity-out={totals().out}><AmountWithExact msat={totals().out} round="up" /></strong></span>
@@ -530,6 +531,7 @@ function ChannelsView(props: { wallet: WalletOverview | null; nameOf: (id: strin
   return (
     <section class="wallet-panel" data-wallet-channels>
       <Show when={!props.waiting && props.wallet} fallback={<Show when={!props.error} fallback={<SoftError message={props.error!} data="channels-read" onReconnect={props.onReconnect} />}><Show when={props.waiting} fallback={<DelayedSpinner />}><p class="hint" role="status" data-money-not-ready>{t('moneyNotReady')}</p></Show></Show>}>
+        <TestMoneyMark />
         <p class="wallet-totals" data-channels-summary>
           <span>{open().length}{' '}{tr('uiOf')}{' '}{channels().length}{' '}{tr('caOpen867')}</span>
           <span>{tr('caYouCanSend')}{' '}<strong>{fmtAmount(canSend(), 'down')}</strong></span>
@@ -865,6 +867,7 @@ function SendView(props: {
 
   return (
     <section class="wallet-panel wallet-send" data-wallet-send>
+      <TestMoneyMark />
       <Show
         when={review()}
         fallback={

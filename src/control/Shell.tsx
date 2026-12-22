@@ -106,7 +106,7 @@ import { bigEmojiCount, insertEmoji, loadRecent, nextRecent, pickerMove, saveRec
 import { EmojiPicker } from './EmojiPicker';
 import { initials, lastLine } from './trackPreview';
 import { hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice, requestIn } from './bolt11';
-import { CopyInvoice, OwnRequestCard, OwnText, RequestCard } from './RequestCards';
+import { CopyInvoice, OwnRequestCard, OwnText, RequestCard, requestFinal } from './RequestCards';
 import { type ChatRequest, createPaymentRecords, endAttempt, startAttempt, type PaymentRecords } from './paymentRecords';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
 import type { PaymentReceipt, PaymentRecord, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
@@ -4070,6 +4070,7 @@ function Rail(props: {
               <button type="button" role="menuitem" class="avatar-menu-item wallet" data-open-wallet onClick={() => choose(props.onWallet)}>
                 <span class="name">{tr('uiWallet')}</span>
                 <Show when={props.spendableSats !== null}>
+                  <TestMoneyMark />
                   <span class="meta sats" data-avatar-balance>{fmtAmount(props.spendableSats! * 1000, 'down', true)}</span>
                 </Show>
               </button>
@@ -4944,7 +4945,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
             <p class="call-confirm-text">
               <strong>{callWord(media())} {props.name}?</strong>
               {/* A node-routed call with a minute price says it all in its one cost line below. */}
-              <Show when={priceReady() && cost() !== null && !(nodeRoutedAudio() && quote()?.block_msat != null && quote()?.reservation_max_msat != null)}>{' '}<span class="hint">{tr('uiUpTo105')} {fmtAmount(cost()!, 'up')}{tr('uiNothingIsPaidUntilYouPressRing')}</span></Show>
+              <Show when={priceReady() && cost() !== null && !(nodeRoutedAudio() && quote()?.block_msat != null && quote()?.reservation_max_msat != null)}>{' '}<TestMoneyMark /> <span class="hint">{tr('uiUpTo105')} {fmtAmount(cost()!, 'up')}{tr('uiNothingIsPaidUntilYouPressRing')}</span></Show>
             </p>
             <Show when={!priceReady() || fetching()}><p class="hint" role="status" data-call-fetching={fetching() ? '' : undefined}>{why() ?? tr('callFetchingPrice')}</p></Show>
             <Show when={nodeRoutedAudio()}>
@@ -5033,7 +5034,8 @@ function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null }) {
       </Show>
     </>
   );
-  return (
+  return (<>
+    <TestMoneyMark />
     <Show when={whole()} fallback={rules()}>
       {(w) => (
         <>
@@ -5051,7 +5053,7 @@ function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null }) {
         </>
       )}
     </Show>
-  );
+  </>);
 }
 
 /**
@@ -5458,6 +5460,8 @@ export function CallPanel(props: {
         <Show when={v().media === 'audio'}>
           <MediaView stream={props.streams.remote} video={false} muted={false} kind="remote" />
         </Show>
+        {/* One mark for what this call cost or costs, wherever its lines stand on the card. */}
+        <Show when={v().paidMsat > 0 || v().pendingMsat > 0 || v().unknownMsat > 0 || minutesShown()}><TestMoneyMark /></Show>
         {/* The host reports each signal's ceiling, not settled fees: after the call, "up to" is the honest total. */}
         <Show when={v().phase === 'ended'} fallback={
           <Show when={v().paidMsat > 0 && !minutesShown() && !preLive()}>
@@ -5794,6 +5798,7 @@ function MeetingPanel(props: {
           <Show when={!props.nodeMeets}><p class="hint" data-meeting-node-update>{tr('caYourNodeNeedsAnUpdateBeforeItCanHold590')}</p></Show>
           <Show when={props.blocked}><p class="hint" data-meeting-blocked>{tr('caPaymentsAreNotReadyYetSoNobodyCanBe')}</p></Show>
           <p class="hint" data-meeting-note>{tr('caYouRingEachPersonYouPickTheirCallPrice')}</p>
+          <TestMoneyMark />
           <div class="call-actions">
             <button type="button" class="primary soft money" data-meeting-invite disabled={planCost() === null} onClick={() => props.invite(props.plan!, 'audio', shown(props.plan!))}
               aria-label={tr('caInviteExtra500', planCost() !== null ? tr('uiUpTo', fmtAmount(planCost()!, 'up')) : '')}>
@@ -5810,6 +5815,7 @@ function MeetingPanel(props: {
       <Show when={v().phase !== 'idle' && !planning()}>
         <aside class="call-panel meeting-panel" data-meeting-panel={v().phase} role="dialog" aria-label={tr('caMeetingPhase', tr(({ idle: 'caMeetingIdle', invited: 'caMeetingInvited', active: 'caMeetingActive', ended: 'caMeetingEndedPhase' } as const)[v().phase]))}>
           <header>
+            <TestMoneyMark />
             <strong data-meeting-title>{v().phase === 'invited' ? tr('caMeetingInvite') : v().phase === 'ended' ? tr('caMeetingEnded') : tr('caMeetingPeople', v().roster.length)}</strong>
             <span class="who">{v().phase === 'invited' ? tr('caInvitesYouWith', host(), others() || tr('caNobodyElse')) : ''}</span>
           </header>
@@ -9549,6 +9555,7 @@ function Composer(props: {
                     <span class="amount-value">{invoiceMsat() === null ? '0' : sats(invoiceMsat()!, 'up')}</span>
                     <span class="amount-unit">{invoiceMsat() === null ? unitName() : satUnit(invoiceMsat()!, 'up')}</span>
                   </div>
+                  <TestMoneyMark />
                   <textarea data-pay-invoice rows={2} placeholder={tr('uiPasteAnInvoiceFrom', moneyWho())} value={bolt11()} onInput={(e) => setBolt11(e.currentTarget.value)} aria-label={tr('uiLightningInvoice')} />
                 </Show>
               </div>
@@ -9637,7 +9644,8 @@ function Composer(props: {
               {(inv) => (
                 <div class="composer-bar" data-request-created>
                   <span class="basis">
-                    {tr('uiInvoiceFor')} <AmountWithExact msat={inv().amount_msat} round="down" /> {tr('uiIsReadySendItTo')} {moneyWho()} {tr('uiAsAChatMessageItPaysLikeAny')}
+                    {tr('uiInvoiceFor')} <AmountWithExact msat={inv().amount_msat} round="down" /> {tr('uiIsReadySendItTo')} {moneyWho()} {tr('uiAsAChatMessageItPaysLikeAny')}{' '}
+                    <span data-request-final>{requestFinal(inv().expires_at_ms, props.now)}</span>
                   </span>
                   <button type="button" class="primary soft money" data-send-in-chat disabled={props.moneyBlocked || busy() || contactWaiting()} onClick={() => void sendInChat()}>
                     {tr('uiSendInChat')}{chatPrice()}
@@ -10242,7 +10250,7 @@ export function TouchApproval(props: { peer: string; name: string; priceMsat: nu
           {/* The petname is local; Touch ID names the same key, never a name. */}
           <strong>
             {tr('uiApprove')} {props.name} {tr('extraNode')} <code data-touch-peer>{shortId(props.peer)}</code>{tr('extraWith')} {mobile ? tr('biometrics') : tr('uiTouchID')}.
-          </strong> {tr('uiUpTo105')} <span data-touch-budget>{fmtAmount(ENVELOPE_BUDGET_MSAT, 'up')}</span> {tr('extraInTotalFor24HoursAtMost')}{' '}
+          </strong> <TestMoneyMark /> {tr('uiUpTo105')} <span data-touch-budget>{fmtAmount(ENVELOPE_BUDGET_MSAT, 'up')}</span> {tr('extraInTotalFor24HoursAtMost')}{' '}
           <span data-touch-per-act>{fmtAmount(perAct(), 'up')}</span> {tr('extraPerMessage')}
         </span>
       </p>
@@ -10453,7 +10461,7 @@ function BudgetBar(props: {
               </Show>
               <Show when={st().again}>
                 <p>
-                  <strong>{tr('uiAdmit')} {who()} {tr('uiAgain')}</strong> {tr('uiAskedOnceAfterItYourNodePaysA')} {who()} {tr('uiFromTheirBudgetWithoutAskingUpTo')}
+                  <strong>{tr('uiAdmit')} {who()} {tr('uiAgain')}</strong> {tr('uiAskedOnceAfterItYourNodePaysA')} {who()} {tr('uiFromTheirBudgetWithoutAskingUpTo')} <TestMoneyMark />
                 </p>
               </Show>
               {/* No picker (owner decision): the first Send gives this budget; Change opens the Budget tab. */}
@@ -10477,6 +10485,7 @@ function BudgetBar(props: {
         <Match when={props.stand.kind === 'contact_used' && (props.stand as Extract<BudgetStandT, { kind: 'contact_used' }>)}>
           {(st) => (
             <div class="approval budget-used" data-budget-used="contact">
+              <TestMoneyMark />
               <p>
                 <strong>{tr('uiBudgetFor')} {who()} {tr('uiUsedUp')}</strong> {fmtAmount(st().spent, 'up')} {tr('uiOf')} {fmtAmount(st().limit, 'down')} {tr('uiInTheLast24HoursAndThisMessage')} {props.priceMsat === null ? '…' : fmtAmount(props.priceMsat, 'up')}.
                 <Show when={budgetNote(props.budget.rows.find(r => r.target === props.target && r.room === props.room))}>{note => <> {note()}.</>}</Show>
@@ -10505,6 +10514,7 @@ function BudgetBar(props: {
         <Match when={props.stand.kind === 'total_used' && (props.stand as Extract<BudgetStandT, { kind: 'total_used' }>)}>
           {(st) => (
             <div class="approval budget-used" data-budget-used="total">
+              <TestMoneyMark />
               <p>
                 <strong>{tr('uiYourAppAllInLimitIsUsedUp')}</strong> {fmtAmount(st().spent, 'up')} {tr('uiOf')} {fmtAmount(st().ceiling, 'down')} {tr('uiInTheLast24HoursRaisingItIs')} {budgetNote(props.budget)}
               </p>
@@ -10621,6 +10631,7 @@ function BudgetPanel(props: {
                 </p>
               )}
             </Show>
+            <TestMoneyMark />
             <div class="tally" data-tally>
               <span class="label">{tr('caKnownPaidInTheLast24Hours')}</span>
               <span class="sats big" data-tally-total>
@@ -11107,6 +11118,7 @@ function NewTrack(props: {
                   when={mine()?.starter}
                   fallback={
                     <>
+                      <TestMoneyMark />
                       <button type="button" class="quiet" data-starter-include disabled={props.moneyBlocked} onClick={() => void includeStarter()}>
                         {open() ? tr('caIncludeStarterBitcoin', fmtAmount(sponsor()!.gift_msat, 'up')) : tr('caIncludeStarterBitcoinApproveFirst')}
                       </button>
@@ -11119,7 +11131,7 @@ function NewTrack(props: {
                   {(st) => (
                     <>
                       <p data-starter-offered>
-                        {tr('caStarterBitcoinUpTo')}{' '}<strong>{fmtAmount(st().gift_msat, 'up')}</strong>{tr('caAfterYouApproveTheirRequestItIsTheirsOnce')}</p>
+                        {tr('caStarterBitcoinUpTo')}{' '}<strong>{fmtAmount(st().gift_msat, 'up')}</strong>{tr('caAfterYouApproveTheirRequestItIsTheirsOnce')}{' '}<TestMoneyMark /></p>
                       <code class="address" data-intro-link>{mine()!.offer_link ?? mine()!.link}</code>
                     </>
                   )}
@@ -11159,6 +11171,7 @@ function NewTrack(props: {
                 when={m().starter}
                 fallback={
                   <Show when={sponsor()?.enabled}>
+                    <TestMoneyMark />
                     <button type="button" class="quiet" data-starter-include disabled={props.moneyBlocked} onClick={() => void includeStarter()}>
                       {open() ? tr('caIncludeStarterBitcoin', fmtAmount(sponsor()!.gift_msat, 'up')) : tr('caIncludeStarterBitcoinApproveFirst')}
                     </button>
@@ -11170,7 +11183,7 @@ function NewTrack(props: {
               >
                 {(st) => (
                   <p data-starter-offered>
-                    {tr('caStarterBitcoinUpTo')}{' '}<strong>{fmtAmount(st().gift_msat, 'up')}</strong>{tr('caAfterYouApproveTheirRequestItIsTheirsOnce')}</p>
+                    {tr('caStarterBitcoinUpTo')}{' '}<strong>{fmtAmount(st().gift_msat, 'up')}</strong>{tr('caAfterYouApproveTheirRequestItIsTheirsOnce')}{' '}<TestMoneyMark /></p>
                 )}
               </Show>
               <Show when={kitErr() && kitErr() !== MONEY_NOT_READY}>
@@ -11214,6 +11227,7 @@ function NewTrack(props: {
                 {(c) => (
                   <div class="artifact" data-starter-candidate={c().newcomer}>
                     <span class="kind">{tr('caStarterBitcoin')}{' '}{shortId(c().newcomer)}</span>
+                    <TestMoneyMark />
                     <p>
                       {tr('caLightningGift')}{' '}<strong>{fmtAmount(c().gift_msat, 'up')}</strong>{tr('caNetworkFeeAtMost')}{' '}{fmtAmount(c().fee_max_msat, 'up')}.
                     </p>
@@ -11268,7 +11282,8 @@ function NewTrack(props: {
                       ? tr('caSentItIsTheirsNow', fmtAmount(g().paid_msat, 'up'))
                       : g().state === 'paying' || g().state === 'unknown'
                         ? tr('caPaymentPendingDoNotSendAgainYourNodeKeeps')
-                        : tr('caGiftThisKitIsClosed', g().state)}
+                        : tr('caGiftThisKitIsClosed', g().state)}{' '}
+                    <TestMoneyMark />
                   </p>
                 )}
               </Show>
@@ -11314,6 +11329,7 @@ function NewTrack(props: {
                   <Show when={c().starter}>
                     {(st) => (
                       <div class="door-starter" data-door-starter>
+                        <TestMoneyMark />
                         <p>
                           {tr('caStarterBitcoinAvailableAfterTheyApprove')}{' '}<strong>{fmtAmount(st().gift_msat, 'down')}</strong>.
                         </p>

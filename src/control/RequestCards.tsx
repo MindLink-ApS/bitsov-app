@@ -15,6 +15,8 @@ export function paidWhen(at: number | null, now: number): string {
   if (at === null) return tr('chatPaidPlain');
   return day(at) === day(now) ? tr('chatPaidAt', clock(at)) : tr('chatPaidOn', day(at), clock(at));
 }
+/** Said before a request is sent and on it while it can be paid: nothing takes it back before the time the request itself carries. */
+export const requestFinal = (at: number, now: number) => (day(at) === day(now) ? tr('chatRequestFinalToday', clock(at)) : tr('chatRequestFinalOn', day(at), clock(at)));
 const expiresWhen = (at: number, now: number) => (day(at) === day(now) ? tr('chatExpiresToday', clock(at)) : tr('chatExpiresOn', day(at), clock(at)));
 
 /**
@@ -114,7 +116,7 @@ export function OwnRequestCard(props: { msat: number; purpose: string | null; ex
         </Match>
         <Match when={checking()}><span class="hint" role="status">{tr('chatRequestChecking')}</span></Match>
         <Match when={expired()}><span class="hint" data-request-expired>{tr('chatRequestExpired')}</span></Match>
-        <Match when={true}><span class="hint" data-own-request-open>{expiresWhen(props.expiresAtMs, props.now)}</span></Match>
+        <Match when={true}><span class="hint" data-own-request-open>{requestFinal(props.expiresAtMs, props.now)}</span></Match>
       </Switch>
       <Show when={!paid() && !expired()}>{props.children}</Show>
     </div>
