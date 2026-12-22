@@ -45,6 +45,7 @@ import { sendPromptReason } from './sendPrompt';
 import { passFits, passFor, refusalBlocks, type DoorPass, type DoorRefusal } from './doorPass';
 import { knockInSendEnabled } from './knockInSend';
 import { isTestNetworkNode } from './testNetwork';
+import { giftLine } from './giftMoney';
 import { pausedUntilText, WeeklyBudgetCard, type WeeklyActions } from './WeeklyBudget';
 import { HubTrustInfo } from './HubTrust';
 import { CopyVersions, VersionRows } from './BuildVersions';
@@ -3155,6 +3156,7 @@ export function ControlCenter(props: Props) {
                 </Match>
                 <Match when={t().kind === 'new'}>
                   <NewTrack
+                    network={starterReadFor(ownId(), overview()).network}
                     fundGate={fundGate()}
                     nodeRooms={nodeRooms()}
                     moneyBlocked={moneyBlocked()}
@@ -10583,6 +10585,8 @@ function NewTrack(props: {
   nodeRooms: boolean;
   moneyBlocked: boolean;
   ownId: string;
+  /** The network this box says it is on; unknown until its own read. */
+  network?: string | null;
   /** This key is connected right now: then being connected later is no sign an invite was taken. */
   connectedNow: (key: string) => boolean;
   source: Source;
@@ -10946,7 +10950,7 @@ function NewTrack(props: {
                   fallback={
                     <>
                       <button type="button" class="quiet" data-starter-include disabled={props.moneyBlocked} onClick={() => void includeStarter()}>
-                        {open() ? tr('caIncludeStarterBitcoin', fmtAmount(sponsor()!.gift_msat, 'up')) : tr('caIncludeStarterBitcoinApproveFirst')}
+                        {open() ? giftLine(props.network, 'caIncludeStarterBitcoin', fmtAmount(sponsor()!.gift_msat, 'up')) : giftLine(props.network, 'caIncludeStarterBitcoinApproveFirst')}
                       </button>
                       <p class="hint" data-starter-purse>
                         {tr('caYouFundItFromYourOwnNodeOnlyAfter')}{' '}{fmtAmount(sponsor()!.purse_used_msat, 'up')}{' '}{tr('uiOf')}{' '}
@@ -10957,7 +10961,7 @@ function NewTrack(props: {
                   {(st) => (
                     <>
                       <p data-starter-offered>
-                        {tr('caStarterBitcoinUpTo')}{' '}<strong>{fmtAmount(st().gift_msat, 'up')}</strong>{tr('caAfterYouApproveTheirRequestItIsTheirsOnce')}</p>
+                        {giftLine(props.network, 'caStarterBitcoinUpTo')}{' '}<strong>{fmtAmount(st().gift_msat, 'up')}</strong>{tr('caAfterYouApproveTheirRequestItIsTheirsOnce')}</p>
                       <code class="address" data-intro-link>{mine()!.offer_link ?? mine()!.link}</code>
                     </>
                   )}
@@ -10998,7 +11002,7 @@ function NewTrack(props: {
                 fallback={
                   <Show when={sponsor()?.enabled}>
                     <button type="button" class="quiet" data-starter-include disabled={props.moneyBlocked} onClick={() => void includeStarter()}>
-                      {open() ? tr('caIncludeStarterBitcoin', fmtAmount(sponsor()!.gift_msat, 'up')) : tr('caIncludeStarterBitcoinApproveFirst')}
+                      {open() ? giftLine(props.network, 'caIncludeStarterBitcoin', fmtAmount(sponsor()!.gift_msat, 'up')) : giftLine(props.network, 'caIncludeStarterBitcoinApproveFirst')}
                     </button>
                     <p class="hint" data-starter-purse>
                       {tr('caYouFundItFromYourOwnNodeOnlyAfter')}{' '}{fmtAmount(sponsor()!.purse_used_msat, 'up')}{' '}{tr('uiOf')}{' '}
@@ -11008,7 +11012,7 @@ function NewTrack(props: {
               >
                 {(st) => (
                   <p data-starter-offered>
-                    {tr('caStarterBitcoinUpTo')}{' '}<strong>{fmtAmount(st().gift_msat, 'up')}</strong>{tr('caAfterYouApproveTheirRequestItIsTheirsOnce')}</p>
+                    {giftLine(props.network, 'caStarterBitcoinUpTo')}{' '}<strong>{fmtAmount(st().gift_msat, 'up')}</strong>{tr('caAfterYouApproveTheirRequestItIsTheirsOnce')}</p>
                 )}
               </Show>
               <Show when={kitErr() && kitErr() !== MONEY_NOT_READY}>
@@ -11029,7 +11033,7 @@ function NewTrack(props: {
                 void reviewRequest();
               }}
             >
-              <h2>{tr('caStarterBitcoinRequest')}</h2>
+              <h2>{giftLine(props.network, 'caStarterBitcoinRequest')}</h2>
               <p class="hint">{tr('caPasteTheRequestShownOnTheirScreenAfterThey')}</p>
               <textarea
                 data-starter-request-text
@@ -11043,7 +11047,7 @@ function NewTrack(props: {
                   setTheirCode('');
                   setRequest(e.currentTarget.value);
                 }}
-                aria-label={tr('caStarterBitcoinRequest')}
+                aria-label={giftLine(props.network, 'caStarterBitcoinRequest')}
               />
               <button type="submit" class="primary" classList={{ money: !open() }} data-starter-request-submit disabled={!request().trim() || requestLocked()}>
                 {open() ? tr('ownerApprovalReview') : tr('caApproveFirst')}
@@ -11051,7 +11055,7 @@ function NewTrack(props: {
               <Show when={cand()}>
                 {(c) => (
                   <div class="artifact" data-starter-candidate={c().newcomer}>
-                    <span class="kind">{tr('caStarterBitcoin')}{' '}{shortId(c().newcomer)}</span>
+                    <span class="kind">{giftLine(props.network, 'caStarterBitcoin')}{' '}{shortId(c().newcomer)}</span>
                     <p>
                       {tr('caLightningGift')}{' '}<strong>{fmtAmount(c().gift_msat, 'up')}</strong>{tr('caNetworkFeeAtMost')}{' '}{fmtAmount(c().fee_max_msat, 'up')}.
                     </p>
@@ -11153,7 +11157,7 @@ function NewTrack(props: {
                     {(st) => (
                       <div class="door-starter" data-door-starter>
                         <p>
-                          {tr('caStarterBitcoinAvailableAfterTheyApprove')}{' '}<strong>{fmtAmount(st().gift_msat, 'down')}</strong>.
+                          {giftLine(props.network, 'caStarterBitcoinAvailableAfterTheyApprove')}{' '}<strong>{fmtAmount(st().gift_msat, 'down')}</strong>.
                         </p>
                         <Show
                           when={ask()}
@@ -11163,7 +11167,7 @@ function NewTrack(props: {
                                 <span class="hint">
                                   {tr('caRequestingMakesOneInvoiceToYourOwnNodeFor')}</span>
                                 <button type="button" class="quiet" data-door-request-starter disabled={props.moneyBlocked || props.fundGate?.full === true} onClick={requestStarter}>
-                                  {tr('caRequestStarterBitcoin')}</button>
+                                  {giftLine(props.network, 'caRequestStarterBitcoin')}</button>
                               </Show>
                             </>
                           }
@@ -11171,7 +11175,7 @@ function NewTrack(props: {
                           {(a) => (
                             <>
                               <Show when={askQr()}>
-                                <svg class="qr" viewBox={`0 0 ${askQr()!.extent} ${askQr()!.extent}`} shape-rendering="crispEdges" role="img" aria-label={tr('caYourStarterBitcoinRequestAsAQRCode')}>
+                                <svg class="qr" viewBox={`0 0 ${askQr()!.extent} ${askQr()!.extent}`} shape-rendering="crispEdges" role="img" aria-label={giftLine(props.network, 'caYourStarterBitcoinRequestAsAQRCode')}>
                                   <rect width={askQr()!.extent} height={askQr()!.extent} fill="#ffffff" />
                                   <path d={askQr()!.path} fill="#000000" />
                                 </svg>
@@ -11181,7 +11185,7 @@ function NewTrack(props: {
                               <p class="hint" data-starter-status={arrived() ? 'received' : 'waiting'}>
                                 {arrived()
                                   ? tr('caReceivedInYourOwnNode', fmtAmount(arrived()!.amount_msat, 'down'))
-                                  : tr('caWaitingForStarterBitcoin')}
+                                  : giftLine(props.network, 'caWaitingForStarterBitcoin')}
                               </p>
                               <code class="address" data-starter-request>{a().request}</code>
                             </>

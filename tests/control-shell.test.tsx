@@ -1460,7 +1460,7 @@ describe('control center shell', () => {
     expect(mount.querySelector('[data-cost]')?.textContent).toContain('Robin’s price');
     // Until the owner approves, the one action on screen is the approval itself.
     await waitFor(() => expect(mount.querySelector('[data-send]')?.textContent).toBe('Send'));
-    expect(mount.querySelector('[data-spend="locked"]')?.textContent).toContain('never saved');
+    expect(mount.querySelector('[data-spend="locked"]')?.textContent).toContain('One approval lasts ten minutes');
 
     // A live message for the open track lands in the stream; one for another peer counts unread.
     emitLive({ type: 'link', state: 'open', detail: null });

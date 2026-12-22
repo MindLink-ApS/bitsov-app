@@ -483,11 +483,11 @@ describe('N4: app decisions from a fresh first start to the first paid message',
       welcome('Add money').click();
       await waitFor(() => expect($('[data-starter-entry]')).not.toBeNull());
     });
-    await person.step('ONLY', '"Get your starter balance" (opens the next step)', async () => {
+    await person.step('ONLY', '"Get your test money" (opens the next step)', async () => {
       $<HTMLButtonElement>('[data-starter-entry]')!.click();
-      await waitFor(() => expect(button('Get starter balance')).toBeDefined());
+      await waitFor(() => expect(button('Get test money')).toBeDefined());
     });
-    await person.step('CHOICE', '"Get starter balance" (or "Not now")', () => { button('Get starter balance')!.click(); });
+    await person.step('CHOICE', '"Get test money" (or "Not now")', () => { button('Get test money')!.click(); });
     await waitFor(() => expect(host.used('starter_request')).toHaveLength(1));
     await person.step('WAIT', 'Starter balance arrives', () => host.starterArrives());
     await backToWelcome(person, 'Back, Back to the start screen (task done)');
@@ -500,8 +500,8 @@ describe('N4: app decisions from a fresh first start to the first paid message',
       '1 TYPED Type 3 of the words, "Confirm with Touch ID"',
       `0 ONLY Touch ID sheet for the backup ("${BACKUP_SHEET}")`,
       '1 CHOICE Start screen: "Add money" (of three)',
-      '0 ONLY "Get your starter balance" (opens the next step)',
-      '1 CHOICE "Get starter balance" (or "Not now")',
+      '0 ONLY "Get your test money" (opens the next step)',
+      '1 CHOICE "Get test money" (or "Not now")',
       '0 WAIT Starter balance arrives',
       '0 ONLY Back, Back to the start screen (task done)',
       '1 CHOICE Start screen: "Paste a contact\'s card" (of three)',

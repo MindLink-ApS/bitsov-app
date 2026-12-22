@@ -74,13 +74,13 @@ export function onchainMore(w: WalletOverview | null, moneyBlocked: boolean): nu
 
 // ---- channels ----------------------------------------------------------------
 
-/** One channel in plain words. */
-export function channelWords(c: Channel): { state: 'open' | 'offline'; title: string; line: string } {
+/** One channel in plain words. One in use needs no line: its figures say it. */
+export function channelWords(c: Channel): { state: 'open' | 'offline'; title: string; line: string | null } {
   if (c.active) {
     return {
       state: 'open',
-      title: tr('caOpen'),
-      line: tr('caYouCanSendUpToAndReceiveUpTo', fmtAmount(c.local_balance_msat, 'down'), fmtAmount(c.remote_balance_msat, 'down')),
+      title: tr('caChannelInUse'),
+      line: null,
     };
   }
   return {

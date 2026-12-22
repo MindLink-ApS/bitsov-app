@@ -5299,13 +5299,13 @@ async fn sponsor_node(state: &NodeState) -> Result<(), ActionError> {
     if node_offers(state, bitsov_app::sponsor::CAPABILITY).await {
         Ok(())
     } else {
-        Err(ActionError::new("sponsor_unavailable", "Your node cannot run starter-bitcoin kits yet."))
+        Err(ActionError::new("sponsor_unavailable", "Your box cannot give or receive gifts yet."))
     }
 }
 
 async fn read_sponsor_status(state: &NodeState) -> Result<bitsov_app::sponsor::SponsorStatus, String> {
     if !node_offers(state, bitsov_app::sponsor::CAPABILITY).await {
-        return Err("Your node cannot run starter-bitcoin kits yet.".into());
+        return Err("Your box cannot give or receive gifts yet.".into());
     }
     get_json(state, "/sponsor").await
 }
@@ -5350,7 +5350,7 @@ async fn do_sponsor_candidate(state: &NodeState, request: &str) -> Result<bitsov
     sponsor_node(state).await?;
     let request = request.trim();
     if request.len() > bitsov_app::introduction::MAX_ENCODED_LEN || !request.starts_with(bitsov_app::sponsor::REQUEST_LINK_PREFIX) {
-        return Err(ActionError::invalid("That is not a starter-bitcoin request (bitsov://sponsor-request#…)."));
+        return Err(ActionError::invalid("That is not a gift request (bitsov://sponsor-request#…)."));
     }
     let text = gated_post(state, "/sponsor/candidate", serde_json::json!({ "request": request })).await.map_err(sponsor_error)?;
     let candidate: bitsov_app::sponsor::Candidate = decode_act("/sponsor/candidate", &text)?;
@@ -5435,7 +5435,7 @@ async fn sponsor_cancel(
 
 async fn do_sponsor_request(state: &NodeState, text: &str) -> Result<bitsov_app::sponsor::FundingAsk, ActionError> {
     let (card, offer) = bitsov_app::sponsor::read(text, now_unix().max(0) as u64).map_err(ActionError::invalid)?;
-    let offer = offer.ok_or_else(|| ActionError::invalid("This introduction offers no starter bitcoin."))?;
+    let offer = offer.ok_or_else(|| ActionError::invalid("This introduction offers no gift."))?;
     sponsor_node(state).await?;
     let door = bitsov_app::sponsor::door(&card, Some(&offer)).map_err(ActionError::node)?;
     let link = door.offer_link.unwrap_or_default();
@@ -5717,14 +5717,14 @@ async fn payments_overview(
 async fn read_starter_current(state: &NodeState, node_id: &str) -> Result<bitsov_app::starter::Status, String> {
     require_starter_build()?;
     read_starter_current_enabled(state, node_id).await
-        .map_err(|_| "Could not read starter balance status.".into())
+        .map_err(|_| "Could not read the test money status.".into())
 }
 
 // Private enabled paths let boundary tests exercise both modes without mutating
 // process environment. IPC always enters through the build-gated wrappers.
 fn require_starter_build() -> Result<(), String> {
     if option_env!("VITE_STARTER_BALANCE") == Some("1") { Ok(()) }
-    else { Err("Starter balance is disabled in this build.".into()) }
+    else { Err("Test money is turned off in this version.".into()) }
 }
 
 async fn read_starter_current_enabled(state: &NodeState, node_id: &str) -> Result<bitsov_app::starter::Status, String> {
@@ -5737,7 +5737,7 @@ async fn read_starter_on_connection(state: &NodeState, node_id: &str) -> Result<
     let overview = read_node_overview(state).await?;
     if overview.node_id != node_id || overview.network.as_deref() != Some("signet")
         || !overview.capabilities.iter().any(|c| c == "starter_channel_request_v1") {
-        return Err("Starter balance is unavailable for this node.".into());
+        return Err("Test money is not available for this box.".into());
     }
     get_json(state, bitsov_app::starter::PATH).await
 }
@@ -5749,7 +5749,7 @@ async fn do_starter_request(
     require_starter_build()?;
     do_starter_request_enabled(state, node_id, request_id).await
         .map_err(|e| if e.starts_with(bitsov_app::starter::NOT_READY_PREFIX) { e }
-            else { "Could not confirm the starter balance request.".into() })
+            else { "Could not confirm the test money request.".into() })
 }
 
 async fn do_starter_request_enabled(

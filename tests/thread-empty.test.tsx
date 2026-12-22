@@ -217,7 +217,7 @@ it('localizes the room empty state, notices, composer and payment outcomes in Da
   expect($('[data-room-honesty]')?.textContent).toContain('krypteres fra din node til hvert medlems node');
   expect($('[data-room-honesty]')?.textContent).toContain('Begge endenoder kan læse den');
   expect($('[data-room-earlier]')?.textContent).toBe('Vis tidligere beskeder');
-  expect($('[data-room-blocked]')?.textContent).toBe('Betalinger er ikke klar endnu, så der kan ikke sendes fra dette rum.');
+  expect($('[data-room-blocked]')?.textContent).toBe('Betaling er ikke klar endnu, så der kan ikke sendes fra dette rum.');
   expect($('[data-room-draft]')?.getAttribute('placeholder')).toBe('Besked til Ada');
   $('[data-room-leave]')!.click();
   expect($('[data-room-leave-confirm]')?.textContent).toContain('Vil du forlade dette rum?');

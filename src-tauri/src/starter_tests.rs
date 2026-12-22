@@ -109,8 +109,8 @@ async fn starter_holds_node_connection_until_post_response_and_fences_discovery(
 async fn starter_build_flag_off_refuses_before_any_network() {
     if option_env!("VITE_STARTER_BALANCE") == Some("1") { return; }
     let (node, _dir) = paired_fake(starter_routes("signet", true));
-    assert_eq!(do_starter_request(&node.state, OWN, STARTER_ID).await.unwrap_err(), "Starter balance is disabled in this build.");
-    assert_eq!(read_starter_current(&node.state, OWN).await.unwrap_err(), "Starter balance is disabled in this build.");
+    assert_eq!(do_starter_request(&node.state, OWN, STARTER_ID).await.unwrap_err(), "Test money is turned off in this version.");
+    assert_eq!(read_starter_current(&node.state, OWN).await.unwrap_err(), "Test money is turned off in this version.");
     assert!(node.targets().is_empty());
 }
 
@@ -153,10 +153,10 @@ async fn starter_build_flag_on_allows_requests_and_drops_raw_errors() {
         });
         let (node, _dir) = paired_fake(routes);
         assert_eq!(do_starter_request(&node.state, OWN, STARTER_ID).await.unwrap_err(),
-            "Could not confirm the starter balance request.");
+            "Could not confirm the test money request.");
         if !fail_post {
             assert_eq!(read_starter_current(&node.state, OWN).await.unwrap_err(),
-                "Could not read starter balance status.");
+                "Could not read the test money status.");
         }
     }
 }
@@ -181,7 +181,7 @@ async fn starter_request_passes_a_known_setup_refusal_and_nothing_raw() {
     if option_env!("VITE_STARTER_BALANCE") != Some("1") { return; }
     for (reason, expected) in [
         ("trust_no_reserve_required", "starter_not_ready:trust_no_reserve_required"),
-        ("NODE_SECRET raw reason", "Could not confirm the starter balance request."),
+        ("NODE_SECRET raw reason", "Could not confirm the test money request."),
     ] {
         let routes: Routes = Arc::new(move |m, p, b| {
             if m == "POST" && p == "/onboarding/starter-channel" {

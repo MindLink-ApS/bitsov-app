@@ -1,6 +1,6 @@
 # Signet starter balance
 
-The wallet's “Get your starter balance” entry is disabled by default. A build
+The wallet's “Get your test money” entry is disabled by default. A build
 for a test network enables both the renderer and host: set
 `BITSOV_BUILD_NETWORK=signet` (or `regtest`) in the parent process environment
 (for example, `BITSOV_BUILD_NETWORK=signet npm run tauri -- build`). That also

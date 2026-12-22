@@ -65,7 +65,7 @@ impl Offer {
     }
 
     pub fn decode(text: &str) -> Result<Self, String> {
-        let bad = || "The starter-bitcoin offer is not readable.".to_string();
+        let bad = || "The gift offer is not readable.".to_string();
         let bytes = b64::decode(text.trim()).ok_or_else(bad)?;
         let mut at = 0usize;
         let mut take = |n: usize| -> Result<&[u8], String> {
@@ -74,7 +74,7 @@ impl Offer {
             Ok(s)
         };
         if take(1)?[0] != VERSION {
-            return Err("This starter-bitcoin offer uses a version this app cannot read.".into());
+            return Err("This gift offer uses a version this app cannot read.".into());
         }
         let n = take(1)?[0] as usize;
         let network = String::from_utf8(take(n)?.to_vec()).map_err(|_| bad())?;
@@ -93,19 +93,19 @@ impl Offer {
     /// its network, within the kit ceiling and its ten-minute life.
     pub fn verify(&self, now_unix: u64, card: &Card) -> Result<(), String> {
         if hex::encode(self.sponsor) != card.node_id || hex::encode(self.intro_id) != card.intro_id {
-            return Err("The starter-bitcoin offer does not belong to this introduction.".into());
+            return Err("The gift offer does not belong to this introduction.".into());
         }
         if self.network != card.network {
-            return Err("The starter-bitcoin offer is for another Bitcoin network.".into());
+            return Err("The gift offer is for another Bitcoin network.".into());
         }
         if self.gift_msat == 0 || self.gift_msat > MAX_KIT_MSAT {
-            return Err("The starter-bitcoin offer is outside the allowed amount.".into());
+            return Err("The gift offer is outside the allowed amount.".into());
         }
         if self.expires_at <= now_unix {
-            return Err("The starter-bitcoin offer has expired.".into());
+            return Err("The gift offer has expired.".into());
         }
         if self.expires_at > now_unix.saturating_add(OFFER_LIFETIME_SECS + 60) {
-            return Err("The starter-bitcoin offer claims to live too long.".into());
+            return Err("The gift offer claims to live too long.".into());
         }
         intro::verify_strict_raw(&self.sponsor, &self.signing_digest(), &self.sig)
     }

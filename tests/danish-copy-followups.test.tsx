@@ -24,7 +24,7 @@ it('retains the payment, on-chain and fee meanings in Danish copy', () => {
   expect(t('uiOnChainFundsHeldForAnchorChannelClosing')).toContain('tilbageholdt til gebyrer ved lukning');
   expect(t('uiLocalOKMoneyReady')).toBe('Klar til at betale');
   expect(t('extraLocalOKMoneyReady', 'x')).toBe('Lokalt OK · Betalinger klar · x');
-  expect(t('moneyNotReady')).toBe('Betalinger er ikke klar endnu. Det vises her, når de er.');
+  expect(t('moneyNotReady')).toBe('Betaling er ikke klar endnu. Det vises her, når den er.');
 });
 it('changes every provider card and the dismiss accessible name with the language', () => {
   setLanguagePref('en');
