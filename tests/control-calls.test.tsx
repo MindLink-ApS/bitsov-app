@@ -2517,6 +2517,28 @@ describe('calls in the shell', () => {
     expect(FakePc.made[0].closed).toBe(false);
   });
 
+  it.each([
+    ['not_dispatched', 'failed', 'Not sent - nothing was paid. Payment failed: no path', 'Payment failed: no path'],
+    ['spend_unknown', 'unknown', 'Outcome unknown; another spend is blocked until reconciled. /payments/keysend failed (502): no answer', '/payments/keysend failed (502): no answer'],
+  ])('in-call Pay keeps the box\'s own reason for %s under Details', async (code, state, message, reason) => {
+    payHost({ payment_keysend: () => { throw { code, message }; } });
+    await liveCall(); enterCallAmount();
+    $<HTMLButtonElement>('[data-call-pay-confirm]')!.click();
+    await vi.waitFor(() => expect($(`[data-call-pay-status="${state}"]`)).not.toBeNull());
+    expect(text('[data-call-pay-status]')).not.toContain(reason);
+    const details = $<HTMLDetailsElement>('[data-in-call-pay] [data-node-text]')!;
+    expect(details.open).toBe(false);
+    expect(details.querySelector('p')!.textContent).toBe(reason);
+  });
+
+  it('in-call Pay shows no Details when the host said it all', async () => {
+    payHost({ payment_keysend: () => { throw { code: 'not_dispatched', message: 'Not sent - nothing was paid. Your box is low on disk space. Free up space, then try again.' }; } });
+    await liveCall(); enterCallAmount();
+    $<HTMLButtonElement>('[data-call-pay-confirm]')!.click();
+    await vi.waitFor(() => expect(text('[data-call-pay-status]')).toContain('Free up space'));
+    expect($('[data-in-call-pay] [data-node-text]')).toBeNull();
+  });
+
   it('in-call Pay cannot dispatch after hangup or while another spend is pending', async () => {
     const host = payHost({ budget_status: () => ({ ...openBudget(), unsettled_msat: 1000 }) });
     await liveCall();

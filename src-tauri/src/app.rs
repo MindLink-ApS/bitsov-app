@@ -10352,22 +10352,25 @@ async fn porch_post(state: &NodeState, auth: Auth, body: serde_json::Value, max_
     }
     let text = response.text().await.map_err(|_| spend_journal::unknown("The response was interrupted."))?;
     let code = status.as_u16();
-    let nothing_paid = if act::readiness_refusal(code, &text) {
+    // As for a send (`money_post_with`): a record that may hold a payment is never
+    // read as unpaid, whatever the refusal says.
+    let may_hold_payment = act::may_hold_payment(&text);
+    let nothing_paid = if !may_hold_payment && act::readiness_refusal(code, &text) {
         Some(act::readiness_error(code, &text))
-    } else if act::not_dispatched_refusal(code, &text) {
+    } else if !may_hold_payment && act::not_dispatched_refusal(code, &text) {
         Some(ActionError::new("not_dispatched", act::not_dispatched_message(&text)))
-    } else if let Some(refusal) = grant::refusal(code, &text) {
+    } else if let Some(refusal) = (!may_hold_payment).then(|| grant::refusal(code, &text)).flatten() {
         let known = state.node_grant.lock().unwrap().clone();
         if refusal.ends_grant() { drop_grant(state); }
         Some(refusal.error(known.as_ref()))
-    } else if act::readmission_capped_refusal(code, &text) {
+    } else if !may_hold_payment && act::readmission_capped_refusal(code, &text) {
         Some(porch::refused("porch_readmission"))
-    } else if status == reqwest::StatusCode::CONFLICT
+    } else if !may_hold_payment && status == reqwest::StatusCode::CONFLICT
         && serde_json::from_str::<serde_json::Value>(&text).ok().is_some_and(|v| v["code"] == "price_cap_exceeded") {
         Some(ActionError::new("price_cap_exceeded", "The node refused the changed price before any payment. Refresh the quote."))
     } else {
         match porch::answer(code, &text) {
-            Some(porch::Answer::Refused(e)) => Some(e),
+            Some(porch::Answer::Refused(e)) => (!may_hold_payment).then_some(e),
             Some(porch::Answer::Paid { paid_msat, error }) => {
                 if paid_msat > max_msat {
                     pending.over_budget = true;
@@ -27998,6 +28001,36 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             assert_eq!(fetches(&node).len(), 1);
             assert_eq!((budget_now(&node.state).spent_msat, budget_now(&node.state).unsettled_msat), (0, 0), "{reason}");
             assert!(spend_journal(&node.state).unwrap().pending().unwrap().is_none(), "{reason}");
+        }
+    }
+
+    /// The node wraps a read's refusal in the message operation's own record. Where that record may hold a
+    /// payment, no refusal of a read says that nothing was paid.
+    #[tokio::test]
+    async fn a_refused_read_whose_record_may_hold_a_payment_stays_unknown() {
+        for (status, refusal) in [
+            (503, r#"{"code":"not_ready","money_ready":false,"error":"offline"}"#),
+            (400, r#"{"code":"not_dispatched","error":"session recovery handover is pending; retry shortly"}"#),
+            (409, r#"{"code":"budget_exceeded","reason":"total","remaining_msat":0,"error":"used"}"#),
+            (409, r#"{"code":"price_cap_exceeded","reason":"readmission_required","error":"capped"}"#),
+            (409, r#"{"code":"price_cap_exceeded","error":"capped"}"#),
+            (409, r#"{"code":409,"reason":"porch_unreachable","error":"porch_unreachable: gone"}"#),
+        ] {
+            for (record, unpaid) in [
+                (serde_json::json!({"state": "rejected_retryable", "payment_hash": "ab", "retry_allowed": true, "settled_msat": 1000, "paid": true}), false),
+                (serde_json::json!({"state": "payment_unknown", "payment_hash": "ab", "retry_allowed": false, "settled_msat": 0, "paid": null}), false),
+                (serde_json::json!({"state": "released", "payment_hash": null, "retry_allowed": true, "settled_msat": 0, "paid": false}), true),
+            ] {
+                let mut reply: serde_json::Value = serde_json::from_str(refusal).unwrap();
+                for (key, value) in record.as_object().unwrap() { reply[key] = value.clone(); }
+                let body = reply.to_string();
+                let (node, peer, _) = porch_node(Arc::new(move |_, _, _| (status, body.clone())));
+                porch_budget(&node, &peer).await;
+                let err = do_porch_read(&node.state, &peer, "/index.md", 6_000).await.unwrap_err();
+                assert_eq!(err.code != "spend_unknown", unpaid, "{reply}: {}", err.code);
+                assert_eq!(pending(&node).is_none(), unpaid, "{reply}");
+                assert_eq!(budget_now(&node.state).unsettled_msat == 0, unpaid, "{reply}");
+            }
         }
     }
 

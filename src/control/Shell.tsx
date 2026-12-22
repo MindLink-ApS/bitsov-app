@@ -6436,7 +6436,7 @@ function InCallPay(props: {
   const [amount, setAmount, amountCleared] = createAmountDraft({ clearOnUnitChange: true });
   const [busy, setBusy] = createSignal(false);
   const [approving, setApproving] = createSignal(false);
-  const [result, setResult] = createSignal<{ state: 'sent' | 'failed' | 'unknown' | 'checked'; text: string } | null>(null);
+  const [result, setResult] = createSignal<{ state: 'sent' | 'failed' | 'unknown' | 'checked'; text: string; /** The host's whole refusal: the box's own part of it goes under Details. */ error?: string } | null>(null);
   const destination = createMemo(() => props.lightningId && /^(02|03)[0-9a-f]{64}$/i.test(props.lightningId) ? props.lightningId.toLowerCase() : null);
   const live = () => props.view.callId === props.callId && props.view.peer === peer && props.view.phase === 'live';
   const open = () => spendLine(props.spend, props.now).open;
@@ -6513,8 +6513,8 @@ function InCallPay(props: {
             : { state: 'unknown', text: tr('uiPaymentInProgressSettlementIsNotConfirmedCheck') });
       } else {
         setResult(provenUnpaid(r.error.code)
-          ? { state: 'failed', text: tr('uiPaymentNotSent', plainLine(r.error.message)) }
-          : { state: 'unknown', text: tr('uiPaymentOutcomeUnknownCheckPendingResultBeforePaying', plainLine(r.error.message)) });
+          ? { state: 'failed', text: tr('uiPaymentNotSent', plainLine(r.error.message)), error: r.error.message }
+          : { state: 'unknown', text: tr('uiPaymentOutcomeUnknownCheckPendingResultBeforePaying', plainLine(r.error.message)), error: r.error.message });
       }
     } catch {
       setResult({ state: 'unknown', text: tr('uiPaymentOutcomeUnknownCheckPendingResultBeforePaying169') });
@@ -6552,6 +6552,7 @@ function InCallPay(props: {
     </Show>
     <Show when={busy()}><p class="hint" role="status" data-call-pay-status="sending">{tr('uiSendingPayment')}</p></Show>
     <Show when={result()}>{(r) => <p class={r().state === 'failed' ? 'err-note' : 'hint'} role="status" data-call-pay-status={r().state}>{r().text}</p>}</Show>
+    <Show when={result()?.error}>{(error) => <NodeText message={error()} />}</Show>
     <Show when={minuteOpen()}><p class="err-note" role="alert" data-call-lost-minute>{tr(minuteUndelivered() ? 'caUndeliveredMinuteWarning' : 'caLostMinuteWarning')}</p></Show>
     <Show when={props.pending || result()?.state === 'unknown' || minuteOpen()}>
       <Reconcile actions={props.actions} hasPending={!(minuteOpen() && minuteStop())} stopId={minuteOpen() ? minuteStop() : null} onGone={minuteClosed} onChecked={(text) => {
