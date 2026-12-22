@@ -36499,8 +36499,13 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert_eq!((after.id, after.direct, after.accounting_msat), (held.id, held.direct, held.accounting_msat));
         assert_eq!(book(&node), entries);
         node.state.test_unproven_answer_ok.store(true, Ordering::SeqCst);
-        assert_eq!(do_spend_reconcile(&node.state).await.unwrap_err().code, "spend_unknown");
-        assert_eq!(keysend_bodies(&node).len(), 2, "the same request, asked once the box is there");
+        // The box is back and answers from its record: settled, the first time it was paid.
+        let told = do_spend_reconcile(&node.state).await.unwrap();
+        assert!(told.starts_with("Previous action settled"), "{told}");
+        assert!(pending(&node).is_none());
+        let asked = keysend_bodies(&node);
+        assert_eq!(asked.len(), 2, "asked once the box is there");
+        assert_eq!(asked[0]["request_id"], asked[1]["request_id"], "the same request, never a second payment");
     }
 
     /// A replay refused at sign-in is not re-authenticated and sent again.
