@@ -11196,6 +11196,9 @@ const PASTE_PROBLEM: Record<Exclude<AddRequestProblem, 'invite'>, CopyKey> = {
 type MeetJob = 'added' | 'paste' | 'add' | 'accept';
 /** The page's one heading while a job is open. */
 const JOB_TITLE: Record<MeetJob, CopyKey> = { added: 'meetInviteFriend', paste: 'meetHaveCode', add: 'meetAddTitle', accept: 'caAcceptAnInvite' };
+/** How often a contact's computer is tried while the boxes have not met, and the gap that starts the count over. */
+const REACH_LOOK_MS = 20_000;
+const REACH_GAP_MS = 90_000;
 /** The two ways in, by the same words as on the first screen and in the messages friends send. */
 const MEET_JOBS: readonly { job: 'added' | 'paste'; words: CopyKey }[] = [
   { job: 'added', words: 'meetInviteFriend' }, { job: 'paste', words: 'meetHaveCode' },
@@ -11922,15 +11925,22 @@ function NewTrack(props: {
   });
   // After a minute without them, on such a network: whether their computer answers at all. Tried again now and
   // then while it stands, so the words follow what is true.
-  const [reach, setReach] = createSignal<ContactReach | null>(null);
+  // With when it began and was last seen: the same answer again goes on, anything else starts over, and so does
+  // a gap between two looks (the Mac slept).
+  const [reached, setReached] = createSignal<{ is: ContactReach; since: number; seen: number } | null>(null);
+  const reach = () => reached()?.is ?? null;
+  const saw = (is: ContactReach | null) => setReached((last) => {
+    const now = Date.now();
+    return is === null ? null : { is, since: last?.is === is && now - last.seen < REACH_GAP_MS ? last.since : now, seen: now };
+  });
   const reachWaits = createMemo(() => (acceptWaits() && tailscale.state() === 'on' && props.now - redeemed()!.at >= ACCEPT_WAIT_MS ? redeemed()!.inviter : null));
   createEffect(on(reachWaits, (peer) => {
-    setReach(null);
+    setReached(null);
     if (!peer) return;
     let current = true;
-    const look = () => void props.source.contactReach(peer).then((r) => { if (current) setReach(r); }, () => {});
+    const look = () => void props.source.contactReach(peer).then((r) => { if (current) saw(r); }, () => {});
     look();
-    const timer = setInterval(look, 20_000);
+    const timer = setInterval(look, REACH_LOOK_MS);
     onCleanup(() => { current = false; clearInterval(timer); });
   }));
   const tailscaleHelps = () => tailscale.state() === 'missing' || tailscale.state() === 'off';
@@ -12127,6 +12137,7 @@ function NewTrack(props: {
     net: addressKind(r.addr),
     tailscale: tailscale.state(),
     reach: reach(),
+    answering: reached() ? reached()!.seen - reached()!.since : 0,
     onThisMac: !props.remote && isMacOS(),
     connected: props.connectedNow(r.inviter),
     // A connection, a message or an admission shows the box reached them, also one that came and
@@ -12723,6 +12734,13 @@ function NewTrack(props: {
                   <Show when={acceptState(r()).next}>{(next) => <div data-redeemed-next>{next()}</div>}</Show>
                   <For each={acceptState(r()).also ?? []}>{(also) => <div data-redeemed-also>{also}</div>}</For>
                   <Show when={acceptState(r()).needsTailscale}><Tailscale /></Show>
+                  {/* Asking is the message with the own id, and the answer goes in on the same page. */}
+                  <Show when={acceptState(r()).needsNewInvite && !old()}>
+                    <div class="row" data-redeemed-anew>
+                      <button type="button" class="soft" data-redeemed-ask onClick={() => go('added')}>{tr('meetAskNewButton')}</button>
+                      <button type="button" class="soft" data-redeemed-paste onClick={() => go('paste')}>{tr('meetPasteNewInvite')}</button>
+                    </div>
+                  </Show>
                   {/* Always here while it is what is missing, also after "Not now" on the first screen. */}
                   <Show when={acceptState(r()).needsBudget}><div data-redeemed-approve>{props.budgetCard?.()}</div></Show>
                   <Show when={acceptState(r()).canWrite}>
