@@ -181,10 +181,12 @@ export function Onboarding(props: {
     phone() || props.pairing().remote || props.initialPairingLink !== undefined ? 'network' : 'local',
   );
   const localUnavailable = () => props.status().network_refusal === 'local_unavailable';
+  // Nor is a new box here offered beside somebody's link that could not be read.
+  const noLocal = () => localUnavailable() || props.status().link_unreadable === true;
   // This Mac is the default. A home box stays available under Advanced, so the first screen's choice is create or restore.
   // Folded only while This Mac is the choice: a home box already chosen (a pairing link, a saved box) stays in view and in one group.
-  const foldHome = () => !phone() && !localUnavailable() && stage() === 'node' && target() === 'local';
-  const target = () => localUnavailable() ? 'network' : props.selectedTarget ?? internalTarget();
+  const foldHome = () => !phone() && !noLocal() && stage() === 'node' && target() === 'local';
+  const target = () => noLocal() ? 'network' : props.selectedTarget ?? internalTarget();
   const setTarget = (t: NodeTarget) => {
     setInternalTarget(t);
     props.onTargetChange?.(t);
@@ -369,7 +371,7 @@ export function Onboarding(props: {
         <h2 class="node-target-title" classList={{ 'sr-only': stage() === 'node' }}>{t('obNodeLocation')}</h2>
         <div class="node-target-grid" role="radiogroup" aria-label={t('obChooseLocation')}>
           {/* Option 1: This computer (local node). A phone has no node of its own to run. */}
-          <Show when={!phone() && !localUnavailable()}>
+          <Show when={!phone() && !noLocal()}>
           <button
             type="button"
             class="node-target-card"
@@ -441,11 +443,11 @@ export function Onboarding(props: {
           </details>
         </Show>
         <Show when={!foldHome() && !phone() && stage() === 'node'}>
-          <ChoiceDetails localAvailable={!localUnavailable()} />
+          <ChoiceDetails localAvailable={!noLocal()} />
         </Show>
 
         <p class="hint connect-line">
-          {props.pairing().remote ? t('obConnectsRemote') : phone() ? t('obDeviceNotConnected', device()) : t('obConnectsMac')}
+          {props.pairing().remote || props.status().link_unreadable ? t('obConnectsRemote') : phone() ? t('obDeviceNotConnected', device()) : t('obConnectsMac')}
           <Show when={!props.pairing().remote && target() !== 'local'}> {phone() ? t('obDeviceConnectsOnSave', device()) : t('obLinkNextStart')}</Show>
           <Show when={isEnrolled()}>
             {mobileBiometrics()
@@ -456,11 +458,11 @@ export function Onboarding(props: {
       </div>
 
       {/* "Use this Mac instead" means nothing on a phone. */}
-      <Show when={!phone() && !localUnavailable() && props.onForgetRemote && (props.pairing().remote || target() !== 'local' || remoteChoiceEdited())}>
+      <Show when={!phone() && !noLocal() && props.onForgetRemote && (props.pairing().remote || target() !== 'local' || remoteChoiceEdited())}>
         <LocalNodeSwitch onForget={forgetRemote} disabled={busy()} remoteRevision={remoteRevision()} />
       </Show>
 
-      <Show when={!phone() && !localUnavailable() && props.onSetupLocal && props.status().local_setup_needed && !props.pairing().remote && target() === 'local'}>
+      <Show when={!phone() && !noLocal() && props.onSetupLocal && props.status().local_setup_needed && !props.pairing().remote && target() === 'local'}>
         <LocalNodeSetup onConfirm={props.onSetupLocal!} onIntent={props.onSetupIntent} />
       </Show>
 

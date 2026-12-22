@@ -66,7 +66,6 @@ export const DANISH_LONGER: Record<string, number> = {
   obTrustSaveFailed: 7,
   obUseOwnerDevice: 20,
   uiApproveAgainToKeepSending: 8,
-  uiCallsMayNotConnectAcrossNetworksYet: 10,
   uiMicOffNote: 17,
   uiPriceUnavailableFirstContactQuoteUnavailable: 9,
   uiYourDailyApprovalEnded: 7,
