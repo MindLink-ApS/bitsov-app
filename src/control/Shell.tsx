@@ -7484,7 +7484,12 @@ function Composer(props: {
   // file
   const [file, setFile] = createSignal<File | null>(null);
   /** The picture made ready from the chosen one: only while it is the file that goes. */
-  const [photo, setPhoto] = createSignal<{ file: File; smaller: boolean; clean: boolean; preview: string | null } | null>(null);
+  const [photo, setPhoto] = createSignal<{ file: File; smaller: boolean; clean: boolean; heicAsIs: boolean; preview: string | null; place: string } | null>(null);
+  /** The box and contact a picture is prepared for: its result lands only there. */
+  const photoPlace = () => `${props.ownId}\n${trackKey(props.track)}`;
+  /** A file goes only where it was prepared; a file that is not a prepared picture has no place. */
+  const photoHere = (f: File | null) => { const p = untrack(photo); return !p || p.file !== f || p.place === untrack(photoPlace); };
+  let photoPending = false;
   let fileInput: HTMLInputElement | undefined;
   let draftInput: HTMLTextAreaElement | undefined;
   const [emojiOpen, setEmojiOpen] = createSignal(false);
@@ -7599,6 +7604,13 @@ function Composer(props: {
     r?.rec.cancel();
   };
   onCleanup(dropRecording);
+  // Another contact, room or box: a picture still being prepared (or a prepared one) belongs to
+  // the place it was chosen for, so its late result is dropped and nothing of it stays here.
+  createEffect(on(photoPlace, () => {
+    attachmentEdit++;
+    if (untrack(photo)) { setPhoto(null); setFile(null); if (fileInput) fileInput.value = ''; }
+    if (photoPending) { photoPending = false; setNote(null); }
+  }, { defer: true }));
   // Leaving the window stops an active recording (clip stays as an unsent
   // preview). If the mic prompt is still open (`starting`), bump generation so
   // a late grant does not start capture while the user is not looking. Do not
@@ -9613,6 +9625,12 @@ function Composer(props: {
         {
           const frozenFile = file()!;
           const frozenCap = shown().msat!;
+          // Once more where it goes: a picture prepared for another box or contact never goes here.
+          if (!photoHere(frozenFile)) {
+            setPhoto(null); setFile(null); if (fileInput) fileInput.value = '';
+            setNote(tr('photoChooseAgain'));
+            break;
+          }
           const atPress = dialAtPress();
           const unreachable = await dialFirst(t, atPress.card, atPress.dial);
           r = unreachable ? { ok: false as const, error: unreachable } : await props.actions.file(t, frozenFile, frozenCap);
@@ -10004,14 +10022,19 @@ function Composer(props: {
           // come out are the ones priced, approved and sent. Another choice starts over.
           if (picked && isPicture(picked)) {
             const edit = attachmentEdit;
+            const place = photoPlace();
             const input = e.currentTarget;
+            // Still the very choice, for the very box and contact it was made for.
+            const current = () => edit === attachmentEdit && place === untrack(photoPlace);
             setFile(null);
             setNote(tr('photoPreparing'));
+            photoPending = true;
             void fitPicture(picked).then(async (fit) => {
-              if (edit !== attachmentEdit) return;
+              if (!current()) return;
+              photoPending = false;
               if (fit.kind === 'refused') {
                 input.value = '';
-                setNote(`${tr(fit.why === 'too_many_pixels' ? 'photoTooManyPixels' : 'uiThatFileIsOver14MB', picked.name)} ${tr('photoTip')}`);
+                setNote(`${tr(fit.why === 'too_many_pixels' ? 'photoTooManyPixels' : fit.why === 'failed' ? 'photoNotMadeReady' : 'uiThatFileIsOver14MB', picked.name)} ${tr('photoTip')}`);
                 return;
               }
               const ready = fit.kind === 'not_picture' ? picked : fit.file;
@@ -10020,14 +10043,17 @@ function Composer(props: {
                 setNote(tr('uiThatFileIsOver14MB', picked.name));
                 return;
               }
+              photoPending = true;
               const preview = fit.kind === 'not_picture' ? null : await dataUrlOf(ready).catch(() => null);
-              if (edit !== attachmentEdit) return;
+              if (!current()) return;
+              photoPending = false;
               composerRevision++; withdrawSelf();
               setNote(null);
-              setPhoto(fit.kind === 'not_picture' ? null : { file: ready, smaller: fit.kind === 'smaller', clean: fit.clean, preview });
+              setPhoto(fit.kind === 'not_picture' ? null : { file: ready, smaller: fit.kind === 'smaller', clean: fit.clean, heicAsIs: fit.kind === 'as_is' && fit.heic === true, preview, place });
               setFile(ready);
             }, () => {
-              if (edit !== attachmentEdit) return;
+              if (!current()) return;
+              photoPending = false;
               input.value = '';
               setNote(`${tr('uiThatFileIsOver14MB', picked.name)} ${tr('photoTip')}`);
             });
@@ -10075,6 +10101,7 @@ function Composer(props: {
                             <span class="file-name">{f().name}</span>
                             <Show when={p().smaller}><span class="hint" data-photo-smaller>{tr('photoMadeSmaller', megabytes(f().size, language()))}</span></Show>
                             <Show when={p().clean}><span class="hint" data-photo-no-place>{tr('photoNoPlace')}</span></Show>
+                            <Show when={p().heicAsIs}><span class="hint" data-photo-place-may-be-in>{tr('photoPlaceMayBeIn')}</span></Show>
                           </span>
                         )}
                       </Show>

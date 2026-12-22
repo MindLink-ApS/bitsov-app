@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
-  fitPicture, isPicture, jpegInfo, megabytes, pngInfo, PHOTO_EDGES, PHOTO_MAX_EDGE, PHOTO_QUALITIES, PHOTO_TARGET_BYTES,
-  stripJpeg, stripPng, type Encode,
+  browserEncode, fitPicture, isPicture, jpegInfo, megabytes, pngInfo, PHOTO_DATA_URL_MAX_BYTES, PHOTO_EDGES, PHOTO_MAX_EDGE, PHOTO_MAX_PIXELS,
+  PHOTO_QUALITIES, PHOTO_TARGET_BYTES, stripJpeg, stripPng, type Encode,
 } from '../src/control/photoFit';
 import { FILE_MAX_BYTES } from '../src/control/voice';
 
@@ -158,7 +158,7 @@ describe('a picture over the limit is drawn again as JPEG until it fits with a m
       const hang: Encode = () => new Promise(() => {});
       const r = fitPicture(big(JPEG, 'slow.jpg', 'image/jpeg', 3_000_000), { encode: hang, timeoutMs: 1000 });
       await vi.advanceTimersByTimeAsync(1001);
-      expect(await r).toEqual({ kind: 'refused', why: 'undecodable' });
+      expect(await r).toEqual({ kind: 'refused', why: 'failed' });
     } finally { vi.useRealTimers(); }
   });
 });
@@ -175,8 +175,58 @@ describe('HEIC', () => {
   it('a HEIC this window cannot read: one that fits goes as before; one over the limit is refused', async () => {
     const cannot: Encode = async () => { throw new Error('undecodable'); };
     const small = new File([new Uint8Array(64)], 'IMG_0005.heic', { type: 'image/heic' });
-    expect(await fitPicture(small, { encode: cannot })).toEqual({ kind: 'as_is', file: small, clean: false });
+    expect(await fitPicture(small, { encode: cannot })).toEqual({ kind: 'as_is', file: small, clean: false, heic: true });
     expect(await fitPicture(big(new Uint8Array(64), 'IMG_0006.heic', 'image/heic', 3_000_000), { encode: cannot })).toEqual({ kind: 'refused', why: 'undecodable' });
+  });
+
+  it('a HEIC that fits but has too many pixels, takes too long or is not encoded is refused, never sent as the original', async () => {
+    const small = () => new File([new Uint8Array(64)], 'IMG_0007.heic', { type: 'image/heic' });
+    const tooMany: Encode = async () => { throw new Error('too_many_pixels'); };
+    expect(await fitPicture(small(), { encode: tooMany })).toEqual({ kind: 'refused', why: 'too_many_pixels' });
+    const notEncoded: Encode = async () => { throw new Error('not_encoded'); };
+    expect(await fitPicture(small(), { encode: notEncoded })).toEqual({ kind: 'refused', why: 'failed' });
+    vi.useFakeTimers();
+    try {
+      const hang: Encode = () => new Promise(() => {});
+      const r = fitPicture(small(), { encode: hang, timeoutMs: 1000 });
+      await vi.advanceTimersByTimeAsync(1001);
+      expect(await r).toEqual({ kind: 'refused', why: 'failed' });
+    } finally { vi.useRealTimers(); }
+  });
+});
+
+describe('the image element fallback (the app shows images from data: only, never blob:)', () => {
+  it('a picture the bitmap decoder cannot read goes to the image element as a data: URL; no blob: URL is ever made', async () => {
+    const srcs: string[] = [];
+    const desc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src')!;
+    const created = vi.spyOn(URL, 'createObjectURL');
+    const bitmap = vi.fn(async () => { throw new Error('no'); });
+    vi.stubGlobal('createImageBitmap', bitmap);
+    Object.defineProperty(HTMLImageElement.prototype, 'src', { configurable: true, get() { return desc.get!.call(this); }, set(v: string) { if (v) srcs.push(v); desc.set!.call(this, v); } });
+    const decode = vi.spyOn(HTMLImageElement.prototype, 'decode').mockRejectedValue(new Error('no'));
+    try {
+      const heic = new File([new Uint8Array([1, 2, 3])], 'IMG_0008.heic', { type: 'image/heic' });
+      await expect(browserEncode(heic, { maxEdge: 2048, quality: 0.8, maxPixels: PHOTO_MAX_PIXELS })).rejects.toThrow('undecodable');
+      expect(bitmap).toHaveBeenCalledTimes(1);
+      expect(decode).toHaveBeenCalledTimes(1);
+      expect(srcs).toHaveLength(1);
+      expect(srcs[0].startsWith('data:image/heic;base64,')).toBe(true);
+      expect(srcs.some((s) => s.startsWith('blob:'))).toBe(false);
+      expect(created).not.toHaveBeenCalled();
+      // Bounded: a picture over the data: URL limit is refused before any copy is made.
+      const huge = big(new Uint8Array(8), 'IMG_0009.heic', 'image/heic', PHOTO_DATA_URL_MAX_BYTES + 1);
+      await expect(browserEncode(huge, { maxEdge: 2048, quality: 0.8, maxPixels: PHOTO_MAX_PIXELS })).rejects.toThrow('undecodable');
+      expect(srcs).toHaveLength(1);
+      expect(decode).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(HTMLImageElement.prototype, 'src', desc);
+      decode.mockRestore(); created.mockRestore(); vi.unstubAllGlobals();
+    }
+  });
+
+  it('the source says no blob: anywhere it gives an image', () => {
+    const src = readFileSync(resolve(__dirname, '../src/control/photoFit.ts'), 'utf8');
+    expect(src).not.toMatch(/createObjectURL/);
   });
 });
 

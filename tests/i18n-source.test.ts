@@ -42,7 +42,7 @@ const protocol: Record<string, Record<string, string[]>> = {
   'control/wallet.ts': { artifactActivity: ['Paid an invoice', 'Paid a node directly', 'Invoice · {0}'], activityLabel: ['Invoice · '] },
   'control/StarterBalance.tsx': { StarterStep: ['storage', 'request', 'read'] },
   // Codes only: fitPicture turns them into its own result, never into words on screen.
-  'control/photoFit.ts': { withTimeout: ['timeout'], browserEncode: ['undecodable', 'too_many_pixels'], dataUrlOf: ['unreadable'] },
+  'control/photoFit.ts': { withTimeout: ['timeout'], browserEncode: ['undecodable', 'too_many_pixels', 'not_encoded'], dataUrlOf: ['unreadable'] },
   'control/Shell.tsx#errors': { ReceivedFile: ['large', 'response', 'gone', 'save'] },
   'control/sample.ts': {
     SAMPLE_PEERS: ['Gamma VM'],

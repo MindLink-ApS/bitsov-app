@@ -25,18 +25,30 @@ export const PHOTO_TARGET_BYTES = Math.floor(FILE_MAX_BYTES * 0.9);
 export const PHOTO_MAX_PIXELS = 60_000_000;
 /** A decode or an encode that takes longer is refused, never waited on. */
 export const PHOTO_TIMEOUT_MS = 20_000;
+/**
+ * The most a picture the bitmap decoder cannot read is copied into a data: URL for the image
+ * element (the app's pages load images from 'self' and data: only, never blob:). A data: URL is
+ * a third larger than the file and held as one string; larger pictures are refused instead.
+ */
+export const PHOTO_DATA_URL_MAX_BYTES = 16 * 1024 * 1024;
 
-/** Draws a picture again as JPEG: its own turn applied, longest side at most `maxEdge`, a white ground. */
+/**
+ * Draws a picture again as JPEG: its own turn applied, longest side at most `maxEdge`, a white
+ * ground. It rejects with `Error('undecodable')` only when this window cannot read the picture,
+ * `Error('too_many_pixels')` over `maxPixels`; any other failure is a failure to make it ready.
+ */
 export type Encode = (source: Blob, opts: { maxEdge: number; quality: number; maxPixels: number }) => Promise<Blob>;
 
 export type FitResult =
   /** Not a picture: the old rules hold. */
   | { kind: 'not_picture' }
-  /** Fits as it is; `clean` when its place data was taken out (or it had none). */
-  | { kind: 'as_is'; file: File; clean: boolean }
+  /** Fits as it is; `clean` when its place data was taken out (or it had none). `heic`: a HEIC
+   * this window cannot read, sent as the original, so its place data may be in it. */
+  | { kind: 'as_is'; file: File; clean: boolean; heic?: true }
   /** Drawn again to fit (or HEIC turned into JPEG); never any place data. */
   | { kind: 'smaller'; file: File; clean: true }
-  | { kind: 'refused'; why: 'undecodable' | 'too_many_pixels' | 'too_large' };
+  /** `failed`: it could be read but not made ready (too slow, or the canvas gave nothing). */
+  | { kind: 'refused'; why: 'undecodable' | 'too_many_pixels' | 'too_large' | 'failed' };
 
 const PICTURE = /\.(jpe?g|png|heic|heif|gif|webp|bmp|tiff?)$/i;
 const HEIC = /\.(heic|heif)$/i;
@@ -208,8 +220,10 @@ export async function fitPicture(file: File, opts: { encode?: Encode; limit?: nu
       let out: Blob;
       try { out = await withTimeout(encode(file, { maxEdge, quality, maxPixels: PHOTO_MAX_PIXELS }), timeout); }
       catch (e) {
-        if (heic && file.size <= limit) return { kind: 'as_is', file, clean: false };
-        return { kind: 'refused', why: e instanceof Error && e.message === 'too_many_pixels' ? 'too_many_pixels' : 'undecodable' };
+        const why = e instanceof Error ? e.message : '';
+        // Only "this window cannot read it" lets a fitting HEIC go as the original (said so).
+        if (why === 'undecodable') return heic && file.size <= limit ? { kind: 'as_is', file, clean: false, heic: true } : { kind: 'refused', why: 'undecodable' };
+        return { kind: 'refused', why: why === 'too_many_pixels' ? 'too_many_pixels' : 'failed' };
       }
       if (out.size <= target) return { kind: 'smaller', file: fileOf(out, jpegName(file.name), 'image/jpeg'), clean: true };
     }
@@ -233,15 +247,17 @@ export const browserEncode: Encode = async (source, { maxEdge, quality, maxPixel
   let image: ImageBitmap | HTMLImageElement;
   let width: number;
   let height: number;
-  let url: string | null = null;
   try {
     image = await createImageBitmap(source, { imageOrientation: 'from-image' });
     width = image.width; height = image.height;
   } catch {
-    url = URL.createObjectURL(source);
+    // A data: URL, never blob: (the app's pages do not load images from blob:), and bounded.
+    if (source.size > PHOTO_DATA_URL_MAX_BYTES) throw new Error('undecodable');
     const img = new Image();
-    img.src = url;
-    try { await img.decode(); } catch { URL.revokeObjectURL(url); throw new Error('undecodable'); }
+    try {
+      img.src = await dataUrlOf(source);
+      await img.decode();
+    } catch { img.src = ''; throw new Error('undecodable'); }
     image = img; width = img.naturalWidth; height = img.naturalHeight;
   }
   try {
@@ -253,7 +269,7 @@ export const browserEncode: Encode = async (source, { maxEdge, quality, maxPixel
     const canvas = document.createElement('canvas');
     canvas.width = w; canvas.height = h;
     const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('undecodable');
+    if (!ctx) throw new Error('not_encoded');
     // A see-through picture turned into JPEG needs a ground: white, as on paper.
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, w, h);
@@ -261,11 +277,11 @@ export const browserEncode: Encode = async (source, { maxEdge, quality, maxPixel
     ctx.drawImage(image, 0, 0, w, h);
     const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
     canvas.width = 0; canvas.height = 0;
-    if (!blob) throw new Error('undecodable');
+    if (!blob) throw new Error('not_encoded');
     return blob;
   } finally {
     if ('close' in image) image.close();
-    if (url) URL.revokeObjectURL(url);
+    else image.src = '';
   }
 };
 

@@ -372,6 +372,24 @@ describe('received files and emoji in the thread', () => {
       expect(host.used('file_send')).toHaveLength(0);
     });
 
+    it('a HEIC this window cannot read goes as it is and says the place may be in it; one that fails otherwise is refused', async () => {
+      vi.useRealTimers();
+      usePictureEncoder(async () => { throw new Error('undecodable'); });
+      stubHost();
+      await openShell();
+      $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+      choose(new File([new Uint8Array(64)], 'IMG_0010.heic', { type: 'image/heic' }));
+      await vi.waitFor(() => expect($('[data-photo-chip]')).not.toBeNull());
+      expect(text('[data-photo-place-may-be-in]')).toBe('Sent as it is: location data may be in it.');
+      expect($('[data-photo-no-place]')).toBeNull();
+      expect(text('[data-photo-chip] .file-name')).toBe('IMG_0010.heic');
+      usePictureEncoder(async () => { throw new Error('not_encoded'); });
+      choose(new File([new Uint8Array(64)], 'IMG_0011.heic', { type: 'image/heic' }));
+      await vi.waitFor(() => expect(text('[data-composer-note]')).toBe('IMG_0011.heic could not be made ready here. Nothing was sent or paid. Tip: save it as a JPEG, then choose it again.'));
+      expect($('[data-photo-chip]')).toBeNull();
+      expect($('[data-file-chip] .file-name')).toBeNull();
+    });
+
     it('a picture with too many pixels is refused at once with the tip; videos and other files keep their words', async () => {
       vi.useRealTimers();
       usePictureEncoder(async () => { throw new Error('too_many_pixels'); });
