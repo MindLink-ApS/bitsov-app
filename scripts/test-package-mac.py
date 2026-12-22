@@ -124,6 +124,9 @@ elif name == "hdiutil":
         print("framework       : 999")
         if scenario == "volume-mounted":
             print("/dev/disk9s1\tApple_HFS\t/Volumes/BitSov")
+        if scenario == "check-stuck":
+            # An earlier check that could not detach, at its own folder in this target.
+            print("/dev/disk9s1\tApple_HFS\t" + os.getcwd() + "/src-tauri/target/image-check-stuck1")
     elif args[0] == "create":
         image = pathlib.Path(args[args.index("-srcfolder") + 1])
         # The app, the link and the window's picture and layout: nothing else.
@@ -162,6 +165,21 @@ elif name == "hdiutil":
             # Cancelled while the image is mounted: the check itself gets the signal.
             import signal
             os.kill(os.getppid(), getattr(signal, stop))
+        if scenario == "hup-job-while-attached":
+            # A closed terminal: HUP to the whole job, the package script included.
+            import signal
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+            os.killpg(os.getpgid(0), signal.SIGHUP)
+    elif args[0] == "detach" and scenario == "hup-job-while-attached" and not pathlib.Path("hup-detached").exists():
+        import time
+        time.sleep(1)
+        staged = list(pathlib.Path("src-tauri/target").glob("dmg-stage.*/" + dmg.name))
+        pathlib.Path("hup-detached").write_text("staged image present" if staged else "staged image gone")
+        for child in pathlib.Path(args[1]).iterdir():
+            if child.is_dir() and not child.is_symlink():
+                shutil.rmtree(child)
+            else:
+                child.unlink()
     elif args[0] == "detach" and scenario == "detach-stuck":
         print("hdiutil: couldn't eject - Resource busy", file=sys.stderr)
         sys.exit(16)
@@ -360,12 +378,15 @@ class PackagingTests(unittest.TestCase):
             git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "fixture")
             if dirty:
                 (root / "src-tauri/tauri.conf.json").write_text((root / "src-tauri/tauri.conf.json").read_text() + "\n")
+            # Its own process group, as a job in a terminal is: a HUP to the job stays inside it.
             result = subprocess.run(
                 ["bash", "scripts/package-mac.sh", "--use-existing-sidecar"]
                 + (["--dmg"] if dmg else []) + (["--call-seal"] if call_seal else [])
                 + (["--beta"] if beta else []) + (["--release"] if release else []),
                 cwd=root, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                start_new_session=True,
             )
+            self.hup_detached = (root / "hup-detached").read_text() if (root / "hup-detached").exists() else None
             if keep is not None:
                 keep.update({str(p.relative_to(root)): p.read_text() for p in (root / "src-tauri/target/release/bundle/dmg").glob("*.manifest.txt")})
                 keep["dist/build-flags.json"] = (root / "dist/build-flags.json").read_text() if (root / "dist/build-flags.json").exists() else None
@@ -673,9 +694,27 @@ class ReleaseTests(unittest.TestCase):
                 self.assert_nothing_left(result, scenario)
                 self.assertEqual(self.mount_folders, [], "the mount folder stays")
 
+    def test_a_closed_terminal_detaches_before_the_staging_folder_goes(self):
+        result, events, kept = self.release("hup-job-while-attached")
+        self.assertEqual(result.returncode, 129, result.stdout)
+        self.assertEqual(self.hup_detached, "staged image present", "the staging folder went while the image was mounted")
+        ops = [e[1][0] for e in events if e[0] == "hdiutil" and e[1][0] in ("attach", "detach")]
+        self.assertEqual(ops, ["attach", "detach"], ops)
+        self.assert_nothing_left(result, "HUP to the job")
+        self.assertEqual(self.mount_folders, [], "the mount folder stays")
+
+    def test_a_check_still_mounted_refuses_the_next_build(self):
+        result, events, image = self.run_package("check-stuck", prepare=lambda root: (root / "src-tauri/target/image-check-stuck1").mkdir())
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn('An earlier image check is still mounted at src-tauri/target/image-check-stuck1. Eject it with: '
+                      'hdiutil detach -force "src-tauri/target/image-check-stuck1" Then build again. Nothing was built.', result.stdout)
+        self.assertEqual([e[0] for e in events if e[0] != "uname"], [], "nothing fetched, built or imaged")
+
     def test_a_detach_that_fails_says_the_volume_is_still_mounted(self):
         result, events, kept = self.release("detach-stuck")
-        self.assertIn("IMAGE CHECK: the image is still mounted; eject the BitSov volume before the next build", result.stdout)
+        self.assertRegex(result.stdout, r'IMAGE CHECK: the image is still mounted at src-tauri/target/image-check-[^;/]+; '
+                                        r'eject it with: hdiutil detach -force "src-tauri/target/image-check-[^"/]+"')
+        self.assertIn("IMAGE CHECK: the next build is refused while it stays mounted", result.stdout)
         ops = [e[1] for e in events if e[0] == "hdiutil" and e[1][0] == "detach"]
         self.assertEqual([op[:2] for op in ops], [["detach", ops[0][1]], ["detach", "-force"]])
         self.assert_nothing_left(result, "detach-stuck")

@@ -177,8 +177,12 @@ cleanup() {
   if [ -n "$GPG_TMP" ]; then rm -rf "$GPG_TMP"; fi
 }
 trap cleanup EXIT
+# A closed terminal sends HUP to the whole job. The shell runs these only once
+# the running step has ended, so the image check detaches before the staging
+# folder is removed.
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
 # The start of the build cleans the bundle folder and the dmg folder in it, and
 # stages under the target folder: never through a link to somewhere else.
 LINK_AT="$TARGET_DIR"
@@ -197,9 +201,23 @@ while :; do
 done
 # The image is made under the volume name BitSov: one already mounted under
 # that name would leave the check reading the wrong volume.
-if [ "$WANT_DMG" = 1 ] && hdiutil info 2>/dev/null | awk -F'\t' '$NF == "/Volumes/BitSov" { found = 1 } END { exit !found }'; then
-  echo "A volume named BitSov is already mounted. Eject it, then build again. Nothing was built." >&2
-  exit 2
+if [ "$WANT_DMG" = 1 ]; then
+  MOUNTS="$(hdiutil info 2>/dev/null | awk -F'\t' 'NF > 1 { print $NF }')" || MOUNTS=""
+  if printf '%s\n' "$MOUNTS" | grep -qx '/Volumes/BitSov'; then
+    echo "A volume named BitSov is already mounted. Eject it, then build again. Nothing was built." >&2
+    exit 2
+  fi
+  # An earlier image check that could not detach stays mounted at its own folder here.
+  while IFS= read -r mounted; do
+    case "${mounted##*/}" in
+      image-check-*)
+        if [ -d "$TARGET_DIR/${mounted##*/}" ]; then
+          echo "An earlier image check is still mounted at $TARGET_DIR/${mounted##*/}. Eject it with: hdiutil detach -force \"$TARGET_DIR/${mounted##*/}\" Then build again. Nothing was built." >&2
+          exit 2
+        fi
+        ;;
+    esac
+  done <<< "$MOUNTS"
 fi
 
 # The certificate must already be imported/unlocked by the caller. Keep the

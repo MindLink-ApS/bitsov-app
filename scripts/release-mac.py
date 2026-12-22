@@ -440,7 +440,10 @@ def cmd_image(args):
             except OSError:
                 pass
     if still_mounted:
-        print("IMAGE CHECK: the image is still mounted; eject the BitSov volume before the next build")
+        # Mounted out of Finder's sight at the check's own folder, not under /Volumes: name it.
+        shown = os.path.join(args.work_dir, os.path.basename(mount))
+        print(f"IMAGE CHECK: the image is still mounted at {shown}; eject it with: hdiutil detach -force \"{shown}\"")
+        print("IMAGE CHECK: the next build is refused while it stays mounted")
         print("IMAGE CHECK: FAIL")
         return 1
     if cancelled is not None:

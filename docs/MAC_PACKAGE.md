@@ -414,8 +414,12 @@ An attach that fails is a failed check. The check reads `.background` and
 `.DS_Store` only as what they are: a link there fails, and nothing is read
 through it. Ctrl-C, a stop or a closed terminal (INT, TERM, HUP) during the
 check, the attach itself included, waits for the attach, detaches and then
-ends the run. If even a forced detach fails, the check says that the volume
-is still mounted and fails.
+ends the run. A closed terminal sends HUP to the whole job: the package
+script also traps it, and runs its cleanup only after the check has detached.
+The check mounts out of Finder's sight at its own `image-check-*` folder in
+the target folder, not under `/Volumes`. If even a forced detach fails, it
+names that folder and the `hdiutil detach -force` line that ejects it, and
+fails; the next `--dmg` build is refused while that mount stands.
 
 The Mac Package job runs these checks on real `hdiutil` images; the layout
 tests in `scripts/test-package-mac.py` mount real images there and run
