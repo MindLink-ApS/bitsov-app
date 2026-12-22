@@ -684,6 +684,16 @@ export type BudgetView = BudgetAccounting & {
   ledger_full?: boolean;
   /** What an owner device may approve on this box (`spend_bounds_v1`), or this version's defaults (`reported` false). Absent on older hosts. */
   spend_bounds?: SpendBoundsView;
+  /** This pairing's live weekly budget at the box: its rolling day and week left. Absent without one, and on older hosts. */
+  box_budget?: BoxBudgetView;
+};
+
+/** A live weekly budget as the box counts it, msat. `day_left_msat` leaves out what an open approval already holds. */
+export type BoxBudgetView = {
+  daily_msat: number;
+  day_left_msat: number;
+  weekly_msat: number;
+  week_left_msat: number;
 };
 
 /** The box's spend bounds, msat. `max_msat_per_10_minutes` is the bound, not the room left. */

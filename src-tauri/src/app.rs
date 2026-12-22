@@ -436,6 +436,9 @@ struct NodeState {
     /// The box's spend bounds as last read (`spend_bounds_v1`); None: this
     /// version's defaults (`grant::SpendBounds::DEFAULT`). Memory only.
     spend_bounds: Mutex<Option<grant::SpendBounds>>,
+    /// This pairing's live weekly budget at the box as last read (its day and
+    /// week left); None without one. Memory only.
+    box_budget: Mutex<Option<budget::BoxBudgetView>>,
     /// This run observed the fee-aware quote contract for this node identity.
     all_in_caps_node: Mutex<Option<String>>,
     /// The contact's re-admission quote the owner was last asked about
@@ -1084,6 +1087,7 @@ impl NodeState {
             held_calls: Mutex::new(HeldCalls::default()),
             node_grant: Mutex::new(None),
             spend_bounds: Mutex::new(None),
+            box_budget: Mutex::new(None),
             all_in_caps_node: Mutex::new(None),
             readmission_ask: Mutex::new(None),
             budget_io: Mutex::new(()),
@@ -7503,14 +7507,24 @@ async fn read_grant_with_envelope_ids(state: &NodeState, envelope_ids: bool) -> 
 }
 
 /// `GET /pair/grant` → `spend_bounds`, from a box that advertises
-/// `spend_bounds_v1`. None (this version's defaults) otherwise, or when the
-/// reply is not as such a box reports it.
-async fn read_spend_bounds(state: &NodeState) -> Option<grant::SpendBounds> {
-    if !node_offers(state, grant::SPEND_BOUNDS_CAPABILITY).await {
-        return None;
+/// `spend_bounds_v1` (None, this version's defaults, otherwise or when the
+/// reply is not as such a box reports it), and → `allowance`, this pairing's
+/// live weekly budget (None without one). One read, only from a box that
+/// offers either.
+async fn read_box_terms(state: &NodeState) -> (Option<grant::SpendBounds>, Option<budget::BoxBudgetView>) {
+    let bounds = node_offers(state, grant::SPEND_BOUNDS_CAPABILITY).await;
+    if !bounds && !node_offers(state, weekly_budget::CAPABILITY).await {
+        return (None, None);
     }
-    let (status, body) = call_api(state, reqwest::Method::GET, "/pair/grant", None).await.ok()?;
-    status.is_success().then(|| grant::parse_spend_bounds(&body)).flatten()
+    let Ok((status, body)) = call_api(state, reqwest::Method::GET, "/pair/grant", None).await else {
+        return (None, None);
+    };
+    if !status.is_success() {
+        return (None, None);
+    }
+    let now_s = (now_ms() / 1000) as i64;
+    let weekly = grant::parse_allowance(&body).ok().flatten().and_then(|a| budget::BoxBudgetView::of(&a, now_s));
+    (bounds.then(|| grant::parse_spend_bounds(&body)).flatten(), weekly)
 }
 
 /// The bounds in effect: what the box reported, or this version's defaults.
@@ -11638,7 +11652,8 @@ fn budget_view(state: &NodeState) -> Result<budget::BudgetView, ActionError> {
     let waiting = state.wants.lock().unwrap().budget.is_some() && state.spend.lock().unwrap().view(now).pending.is_some();
     let node_grant = state.node_grant.lock().unwrap().as_ref().filter(|g| g.live(now)).map(grant::GrantSummary::from);
     let spend_bounds = budget::SpendBoundsView::of(*state.spend_bounds.lock().unwrap());
-    with_book(state, false, |book| Ok(budget::BudgetView { armed_by_request, node_grant, spend_bounds, ..budget::view(book, autopay, waiting, now) }))
+    let box_budget = *state.box_budget.lock().unwrap();
+    with_book(state, false, |book| Ok(budget::BudgetView { armed_by_request, node_grant, spend_bounds, box_budget, ..budget::view(book, autopay, waiting, now) }))
 }
 
 fn budget_target(target: &str, room: bool) -> Result<String, ActionError> {
@@ -11724,8 +11739,11 @@ async fn do_budget_status(state: &NodeState) -> Result<budget::BudgetView, Actio
         return budget_view(state);
     }
     let mut node = read_grant(state).await?.filter(|g| g.live(now_ms()));
-    // The box's spend bounds, only from a box that says it reports them.
-    *state.spend_bounds.lock().unwrap() = read_spend_bounds(state).await;
+    // The box's spend bounds, only from a box that says it reports them, and
+    // this pairing's live weekly budget, its day and week left.
+    let (bounds, weekly) = read_box_terms(state).await;
+    *state.spend_bounds.lock().unwrap() = bounds;
+    *state.box_budget.lock().unwrap() = weekly;
     if !state.approvals_restored.load(Ordering::SeqCst) && node.is_some()
         && matches!(&*state.auth.lock().unwrap(), AuthMode::Paired(s) if !s.scopes.iter().any(|s| s == "spend")) {
         // Only startup restoration reissues a token here. During a session,

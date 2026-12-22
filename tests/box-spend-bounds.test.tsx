@@ -1,13 +1,14 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { setLanguagePref } from '../src/i18n';
 import { sendPrecheck, type SendPrecheckInput } from '../src/control/sendPrecheck';
-import { boxBelowBeta, DEFAULT_SPEND_BOUNDS, HARD_MAX_SPEND_BOUNDS, WEEKLY_BUDGET_TERMS_BETA, WEEKLY_BUDGET_TERMS_STANDARD, weeklyBudgetTerms, weeklyOffer, type DeviceKeysView } from '../src/control/ownerApproval';
+import { BETA_SPEND_BOUNDS, boxBelowBeta, DEFAULT_SPEND_BOUNDS, HARD_MAX_SPEND_BOUNDS, WEEKLY_BUDGET_TERMS_BETA, WEEKLY_BUDGET_TERMS_STANDARD, weeklyBudgetTerms, weeklyOffer, type DeviceKeysView } from '../src/control/ownerApproval';
 import { allIn } from '../src/control/format';
 import type { BudgetView, NodeGrantSummary, SpendBoundsView } from '../src/control/types';
 
 const NOW = 1_800_000_000_000;
 const BETA = { VITE_BETA_SPEND_LIMITS: '1' };
-const bounds = (over: Partial<SpendBoundsView> = {}): SpendBoundsView => ({ ...HARD_MAX_SPEND_BOUNDS, reported: true, ...over });
+/** A box with the beta `[spend]` section, as it reports it. */
+const bounds = (over: Partial<SpendBoundsView> = {}): SpendBoundsView => ({ ...BETA_SPEND_BOUNDS, reported: true, ...over });
 const grant = (over: Partial<NodeGrantSummary> = {}): NodeGrantSummary => ({
   expires_at_ms: NOW + 86_400_000, budget_msat: 25_000_000, remaining_msat: 25_000_000, per_call_max_msat: 6_000_000, ...over,
 });
@@ -42,7 +43,12 @@ describe('the box reports its spend bounds', () => {
   });
 
   it('flag on: the weekly card asks the owner’s figures on a box that allows them, never the box’s 6 010', () => {
-    expect(weeklyBudgetTerms(BETA, bounds())).toEqual({ weekly_msat: 25_000_000, daily_msat: 25_000_000, per_call_max_msat: 6_000_000, days: 7 });
+    // 12 500 a day and 25 000 a week: two numbers, not one.
+    const beta = { weekly_msat: 25_000_000, daily_msat: 12_500_000, per_call_max_msat: 6_000_000, days: 7 };
+    expect(BETA_SPEND_BOUNDS).toEqual({ per_payment_max_msat: 6_010_000, daily_max_msat: 12_500_000, weekly_max_msat: 25_000_000, max_msat_per_10_minutes: 12_100_000 });
+    expect(weeklyBudgetTerms(BETA, bounds())).toEqual(beta);
+    // A box raised further than the beta: still the owner's figures.
+    expect(weeklyBudgetTerms(BETA, HARD_MAX_SPEND_BOUNDS)).toEqual(beta);
   });
 
   it('a box that allows less is asked for what it allows, figure by figure, and never more', () => {
@@ -52,7 +58,7 @@ describe('the box reports its spend bounds', () => {
       .toEqual({ weekly_msat: 10_000_000, daily_msat: 2_000_000, per_call_max_msat: 500_000, days: 7 });
     // Flag off on a beta box: what it always asked.
     expect(weeklyBudgetTerms({}, bounds())).toEqual(WEEKLY_BUDGET_TERMS_STANDARD);
-    for (const per of [1_000, 700_000, 2_500_000, 6_010_000]) for (const daily of [per, Math.max(per, 2_500_000), 25_000_000]) for (const weekly of [daily, 25_000_000]) {
+    for (const per of [1_000, 700_000, 2_500_000, 6_010_000]) for (const daily of [per, Math.max(per, 2_500_000), 12_500_000, 25_000_000]) for (const weekly of [daily, 25_000_000]) {
       const b = bounds({ per_payment_max_msat: per, daily_max_msat: daily, weekly_max_msat: weekly });
       for (const env of [{}, BETA]) {
         const t = weeklyBudgetTerms(env, b);
@@ -66,7 +72,7 @@ describe('the box reports its spend bounds', () => {
 
   it('the weekly offer carries the terms the card asks for on this box', () => {
     const offer = weeklyOffer(CAPS, keys(), true, NOW, bounds(), BETA);
-    expect(offer?.asked).toEqual({ weekly_msat: 25_000_000, daily_msat: 25_000_000, per_call_max_msat: 6_000_000, days: 7 });
+    expect(offer?.asked).toEqual({ weekly_msat: 25_000_000, daily_msat: 12_500_000, per_call_max_msat: 6_000_000, days: 7 });
     expect(weeklyOffer(CAPS, keys(), true, NOW)?.asked).toEqual(weeklyBudgetTerms());
   });
 
@@ -78,6 +84,11 @@ describe('the box reports its spend bounds', () => {
     const rust = (v: number) => v.toLocaleString('en').replace(/,/g, '_');
     for (const [k, v] of Object.entries(DEFAULT_SPEND_BOUNDS)) expect(grantRs).toMatch(new RegExp(`DEFAULT: Self = Self \\{[^}]*${k}: ${rust(v)},`));
     for (const [k, v] of Object.entries(HARD_MAX_SPEND_BOUNDS)) expect(grantRs).toMatch(new RegExp(`HARD_MAX: Self = Self \\{[^}]*${k}: ${rust(v)},`));
+    for (const [k, v] of Object.entries(BETA_SPEND_BOUNDS)) expect(grantRs).toMatch(new RegExp(`BETA: Self = Self \\{[^}]*${k}: ${rust(v)},`));
+    // The section the app writes, in sats: the same numbers.
+    const owner = fs.readFileSync('src-tauri/src/local_owner.rs', 'utf8');
+    expect(owner).toContain('"max_per_payment_sats": 6_010, "max_daily_sats": 12_500,');
+    expect(owner).toContain('"max_weekly_sats": 25_000, "breaker_sats_per_10_minutes": 12_100');
   });
 });
 
@@ -112,22 +123,25 @@ describe('a box whose reported limits are below the beta’s says so in one line
     expect(boxBelowBeta({ ...DEFAULT_SPEND_BOUNDS, reported: false }, BETA)).toBeNull();
     expect(boxBelowBeta(null, BETA)).toBeNull();
     expect(boxBelowBeta(undefined, BETA)).toBeNull();
-    expect(boxBelowBeta(bounds({ per_payment_max_msat: 3_000_000 }), BETA)).toEqual({ perPaymentMsat: 3_000_000, weekMsat: 25_000_000 });
-    expect(boxBelowBeta(bounds({ weekly_max_msat: 10_000_000 }), BETA)).toEqual({ perPaymentMsat: 6_000_000, weekMsat: 10_000_000 });
+    expect(boxBelowBeta({ ...HARD_MAX_SPEND_BOUNDS, reported: true }, BETA)).toBeNull();
+    expect(boxBelowBeta(bounds({ per_payment_max_msat: 3_000_000 }), BETA)).toEqual({ perPaymentMsat: 3_000_000, dayMsat: 12_500_000, weekMsat: 25_000_000 });
+    expect(boxBelowBeta(bounds({ weekly_max_msat: 12_500_000 }), BETA)).toEqual({ perPaymentMsat: 6_000_000, dayMsat: 12_500_000, weekMsat: 12_500_000 });
+    // A lower day alone is said too.
+    expect(boxBelowBeta(bounds({ daily_max_msat: 10_000_000 }), BETA)).toEqual({ perPaymentMsat: 6_000_000, dayMsat: 10_000_000, weekMsat: 25_000_000 });
     // A day bound caps the week as the box counts it.
-    expect(boxBelowBeta(bounds({ daily_max_msat: 2_000_000 }), BETA)).toEqual({ perPaymentMsat: 2_000_000, weekMsat: 14_000_000 });
+    expect(boxBelowBeta(bounds({ daily_max_msat: 2_000_000 }), BETA)).toEqual({ perPaymentMsat: 2_000_000, dayMsat: 2_000_000, weekMsat: 14_000_000 });
     // A person's edited file with the node's defaults, reported.
-    expect(boxBelowBeta({ ...DEFAULT_SPEND_BOUNDS, reported: true }, BETA)).toEqual({ perPaymentMsat: 2_500_000, weekMsat: 17_500_000 });
+    expect(boxBelowBeta({ ...DEFAULT_SPEND_BOUNDS, reported: true }, BETA)).toEqual({ perPaymentMsat: 2_500_000, dayMsat: 2_500_000, weekMsat: 17_500_000 });
   });
 
   it('the weekly offer carries it, and the card shows it under the limits (en, da)', async () => {
     const offer = weeklyOffer(CAPS, keys(), true, NOW, bounds({ per_payment_max_msat: 3_000_000 }), BETA)!;
-    expect(offer.below).toEqual({ perPaymentMsat: 3_000_000, weekMsat: 25_000_000 });
+    expect(offer.below).toEqual({ perPaymentMsat: 3_000_000, dayMsat: 12_500_000, weekMsat: 25_000_000 });
     expect(weeklyOffer(CAPS, keys(), true, NOW, bounds(), BETA)!.below).toBeUndefined();
     const { render } = await import('solid-js/web');
     const { WeeklyBudgetCard } = await import('../src/control/WeeklyBudget');
     const never = async () => ({ ok: false as const, error: { code: 'node' as const, message: 'x' } });
-    for (const [lang, words] of [['en', 'This box allows at most 3 000 sats a payment and 25 000 sats a week'], ['da', 'Denne boks tillader højst 3 000 sats pr. betaling og 25 000 sats om ugen']] as const) {
+    for (const [lang, words] of [['en', 'This box allows at most 3 000 sats a payment, 12 500 sats a day and 25 000 sats a week, less than the beta’s 6 000 sats, 12 500 sats and 25 000 sats'], ['da', 'Denne boks tillader højst 3 000 sats pr. betaling, 12 500 sats om dagen og 25 000 sats om ugen']] as const) {
       setLanguagePref(lang);
       const mount = document.createElement('div');
       const dispose = render(() => <WeeklyBudgetCard offer={offer} actions={{ weeklyAsk: never, weeklySelfApprove: never, weeklyOpen: never, approvalStatus: never }}
@@ -141,5 +155,60 @@ describe('a box whose reported limits are below the beta’s says so in one line
       expect(plain.querySelector('[data-weekly-box-below]')).toBeNull();
       gone();
     }
+  });
+});
+
+describe('the weekly card states the day and the week in one line', () => {
+  it('a beta box: 12 500 a day and 25 000 in all over 7 days, 6 000 a payment (en, da)', async () => {
+    const offer = weeklyOffer(CAPS, keys(), true, NOW, bounds(), BETA)!;
+    const { render } = await import('solid-js/web');
+    const { WeeklyBudgetCard } = await import('../src/control/WeeklyBudget');
+    const never = async () => ({ ok: false as const, error: { code: 'node' as const, message: 'x' } });
+    for (const [lang, words] of [
+      ['en', 'Up to 12 500 sats a day and 25 000 sats in all over 7 days, at most 6 000 sats a payment.'],
+      ['da', 'Op til 12 500 sats om dagen og 25 000 sats i alt over 7 dage, højst 6 000 sats pr. betaling.'],
+    ] as const) {
+      setLanguagePref(lang);
+      const mount = document.createElement('div');
+      const dispose = render(() => <WeeklyBudgetCard offer={offer} actions={{ weeklyAsk: never, weeklySelfApprove: never, weeklyOpen: never, approvalStatus: never }}
+        now={NOW} other={<p />} />, mount);
+      expect(mount.textContent?.replace(/\u202f/g, ' ')).toContain(words);
+      dispose();
+    }
+  });
+});
+
+describe('the check before Confirm knows the box’s day', () => {
+  const day = (over: Partial<NonNullable<BudgetView['box_budget']>> = {}): NonNullable<BudgetView['box_budget']> => ({
+    daily_msat: 12_500_000, day_left_msat: 12_500_000, weekly_msat: 25_000_000, week_left_msat: 25_000_000, ...over,
+  });
+
+  it('the day is used and the week is not: said as the day, with the week left (en, da)', () => {
+    const used = input({ budget: book({ node_grant: grant({ remaining_msat: 1_000_000 }), box_budget: day({ day_left_msat: 0, week_left_msat: 12_500_000 }) }) });
+    const r = sendPrecheck(used);
+    expect(r?.code).toBe('day_used');
+    expect(r?.line.replace(/\u202f/g, ' ')).toBe('Today’s amount is used (12 500 sats a day). It opens again as the last 24 hours roll on; 12 500 sats are left this week.');
+    setLanguagePref('da');
+    expect(sendPrecheck(used)?.line.replace(/\u202f/g, ' '))
+      .toBe('Dagens beløb er brugt (12 500 sats om dagen). Det åbner igen, efterhånden som de seneste 24 timer går; der er 12 500 sats tilbage denne uge.');
+  });
+
+  it('without an open approval too, and only for what does not fit the day', () => {
+    expect(sendPrecheck(input({ budget: book({ node_grant: null, box_budget: day({ day_left_msat: 3_000_000 }) }) }))?.code).toBe('day_used');
+    expect(sendPrecheck(input({ budget: book({ node_grant: null, box_budget: day({ day_left_msat: 6_000_000 }) }) }))).toBeNull();
+  });
+
+  it('what the open approval still holds is not the day’s: a payment that fits it passes', () => {
+    expect(sendPrecheck(input({ budget: book({ node_grant: grant({ remaining_msat: 6_000_000 }), box_budget: day({ day_left_msat: 0 }) }) }))).toBeNull();
+  });
+
+  it('the week used up is said as the week', () => {
+    const r = sendPrecheck(input({ budget: book({ node_grant: null, box_budget: day({ day_left_msat: 0, week_left_msat: 2_000_000 }) }) }));
+    expect(r?.code).toBe('week_left');
+    expect(r?.line.replace(/\u202f/g, ' ')).toBe('At most 2 000 sats are left to send this week.');
+  });
+
+  it('without a weekly budget at the box, nothing changes', () => {
+    expect(sendPrecheck(input({ budget: book({ box_budget: undefined }) }))).toBeNull();
   });
 });

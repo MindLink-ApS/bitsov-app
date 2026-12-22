@@ -134,6 +134,13 @@ impl SpendBounds {
         weekly_max_msat: 17_500_000,
         max_msat_per_10_minutes: 1_000_000,
     };
+    /// A signet box with the beta section (local_owner.rs `spend_section`).
+    pub const BETA: Self = Self {
+        per_payment_max_msat: 6_010_000,
+        daily_max_msat: 12_500_000,
+        weekly_max_msat: 25_000_000,
+        max_msat_per_10_minutes: 12_100_000,
+    };
     /// The most a box ever reports (its hard maximums).
     pub const HARD_MAX: Self = Self {
         per_payment_max_msat: 6_010_000,
@@ -615,6 +622,8 @@ mod tests {
         let mut more = beta;
         more["next"] = serde_json::json!(1);
         assert_eq!(parse_spend_bounds(&body(more)), Some(SpendBounds::HARD_MAX));
+        // The beta section's own report: a day below the week.
+        assert_eq!(parse_spend_bounds(&body(serde_json::to_value(SpendBounds::BETA).unwrap())), Some(SpendBounds::BETA));
     }
 
     use super::*;

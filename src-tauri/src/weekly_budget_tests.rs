@@ -647,9 +647,12 @@ fn the_card_asks_what_the_box_allows_at_most_the_beta_figures() {
     let box_bounds = |per: u64, daily: u64, weekly: u64| grant::SpendBounds {
         per_payment_max_msat: per, daily_max_msat: daily, weekly_max_msat: weekly, max_msat_per_10_minutes: 12_100_000,
     };
-    // A box with the beta [spend]: the owner's figures, never the box's 6,010 per payment.
-    assert_eq!(asked(true, grant::SpendBounds::HARD_MAX),
-        Terms { weekly_msat: 25_000_000, daily_msat: 25_000_000, per_call_max_msat: 6_000_000, days: 7 });
+    // A box with the beta [spend]: the owner's figures, never the box's 6,010 per payment;
+    // 12,500 a day and 25,000 a week, two numbers.
+    let beta = Terms { weekly_msat: 25_000_000, daily_msat: 12_500_000, per_call_max_msat: 6_000_000, days: 7 };
+    assert_eq!(asked(true, grant::SpendBounds::BETA), beta);
+    // A box raised further than the beta: still the owner's figures.
+    assert_eq!(asked(true, grant::SpendBounds::HARD_MAX), beta);
     // A box that allows less: what it allows, each figure on its own.
     assert_eq!(asked(true, box_bounds(3_000_000, 10_000_000, 20_000_000)),
         Terms { weekly_msat: 20_000_000, daily_msat: 10_000_000, per_call_max_msat: 3_000_000, days: 7 });
@@ -661,7 +664,7 @@ fn the_card_asks_what_the_box_allows_at_most_the_beta_figures() {
         Terms { weekly_msat: 10_000_000, daily_msat: 2_000_000, per_call_max_msat: 500_000, days: 7 });
     // Never above the box, in any figure, whatever it reports.
     for per in [1, 500_000, 2_500_000, 6_010_000] {
-        for daily in [per, 2_500_000.max(per), 25_000_000] {
+        for daily in [per, 2_500_000.max(per), 12_500_000, 25_000_000] {
             for weekly in [daily, 17_500_000.max(daily), 25_000_000] {
                 let b = box_bounds(per, daily, weekly);
                 for beta in [false, true] {
