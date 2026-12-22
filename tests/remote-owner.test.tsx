@@ -67,7 +67,7 @@ it('reveals backup only after Match and polls only a submitted confirmation awai
   window.dispatchEvent(new Event('blur'));
   expect(root.innerHTML).not.toContain('three');
   click(root, SHOW);
-  expect(root.querySelector('[data-phrase-brings-back]')?.textContent).toBe('Your phrase brings back your account and your wallet. Money in open payment channels comes back only after the other side closes each channel. That can take days or longer.');
+  expect(root.querySelector('[data-phrase-brings-back]')?.textContent).toBe('Your phrase brings back your account and your wallet. Money in open payment channels needs a helper to run the recovery. That takes days.');
   click(root, 'I wrote it down'); await flush();
   expect(root.textContent).not.toContain('one two three');
   expect(root.querySelector('[data-screen-seen]')).not.toBeNull();

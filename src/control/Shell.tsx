@@ -45,8 +45,10 @@ import { createMessageEntrance } from './messageEntrance';
 import { LocalNodeSwitch } from '../onboarding/LocalNodeSwitch';
 import { PairAnotherNode } from '../onboarding/PairAnotherNode';
 import { cameraQrScannerAvailable, scanPairingLinkWithCamera } from '../cameraQrScanner';
-import { appPlatform, deviceWord, isMacOS, isMobilePlatform, keepsRunningOnClose } from '../platform';
+import { appPlatform, deviceWord, isIpad, isMacOS, isMobilePlatform, keepsRunningOnClose } from '../platform';
+import { DeviceList } from './DeviceList';
 import { DeviceApprovals } from '../onboarding/DeviceApprovals';
+import type { LiveStoreBackup } from '../onboarding/pairing';
 import { approvalMemory, BreakerCard, breakerReason, OwnerApprovals, OwnerApprovalWait, type BreakerReason } from './OwnerApprovals';
 import { directPath, payPath, type PayPath, unsignedOnOneApproval } from './payOnce';
 import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, OWNER_DEVICE_FIRST_CONTACT_SELF, OWNER_DEVICE_LOCAL_INVITES, OWNER_DEVICE_LOCAL_SELF, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, approveWhere, WEEKLY_BUDGET_TERMS, type ApproveWhere, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
@@ -298,6 +300,8 @@ type Props = {
   /** What becomes of it: being started again, or why not. */
   boxEnd?: BoxEnd | null;
   onStartBox?: () => Promise<void>;
+  /** The box on this computer's live stores and Time Machine (`NodeStatus.live_store_backup`). */
+  liveStoreBackup?: LiveStoreBackup | null;
   error: string | null;
   /** The pill's own ready/error, debounced in App so one missed status read does not flip it. */
   pillStatus?: PillStatus;
@@ -1005,6 +1009,16 @@ export function ControlCenter(props: Props) {
     setTrack({ kind: 'peer', id: card.node_id.toLowerCase() });
   };
   const [tab, setTab] = createSignal<'general' | 'body' | 'node' | 'devices' | 'wallet' | 'budget' | 'frontdoor' | 'help'>('body');
+  // Help's lost-device cap: read when Help opens, on a phone or iPad only (see the Help match). A failed read is null: no sentence, never a guess.
+  const [weeklyRead] = createResource(() => tab() === 'help' && isMobilePlatform(), () => source.weeklyFigure().catch(() => null));
+  const weeklyFigure = () => (weeklyRead.error ? null : weeklyRead() ?? null);
+  // The device list reads again when Settings opens again on Devices (switching to the tab
+  // mounts it afresh), and after this device enrolled, left or added a device.
+  const [deviceListSeq, setDeviceListSeq] = createSignal(0);
+  const rereadDevices = () => setDeviceListSeq((n) => n + 1);
+  createEffect(on(contextOpen, (open, was) => { if (open && was === false && untrack(tab) === 'devices') rereadDevices(); }));
+  createEffect(on(() => `${device()?.state ?? ''}|${device()?.fingerprint ?? ''}|${device()?.owner_device_count ?? ''}`, rereadDevices, { defer: true }));
+  const afterDeviceChange = <T,>(done: Promise<T>) => done.then((value) => { rereadDevices(); return value; });
   // Organism view (O1): readings the organs are drawn from, each with its age.
   const [openedAt, setOpenedAt] = createSignal(Date.now());
   const [membrane, setMembrane] = createSignal<MembraneEntry[]>([]);
@@ -3955,7 +3969,9 @@ export function ControlCenter(props: Props) {
           <button class="quiet context-toggle" data-settings-close data-ios-back="settings" onClick={() => setContextOpen(false)} aria-label={tr('uiCloseSettings')}>{tr('uiClose')}</button>
         </div>
         <Switch>
-          <Match when={tab() === 'help'}><HelpPage onDevices={() => { setTab('devices'); setContextOpen(true); }} /></Match>
+          {/* The weekly figure is this pairing's own: on a phone or iPad it is what that device could spend if lost. On a
+              computer it is not the phone's, so no cap sentence shows there. */}
+          <Match when={tab() === 'help'}><HelpPage onDevices={() => { setTab('devices'); setContextOpen(true); }} weeklyMsat={weeklyFigure()} localBox={props.remote !== true && !isMobilePlatform()} liveStoreBackup={isMacOS() ? props.liveStoreBackup ?? null : null} /></Match>
           <Match when={tab() === 'general'}>
             <SettingsDisplay own={ownStun()} />
             <Show when={notifications}>{n => <NotificationSettings notifications={n()} />}</Show>
@@ -4033,11 +4049,12 @@ export function ControlCenter(props: Props) {
           </Match>
           <Match when={tab() === 'devices'}>
             {/* The host offers Add a device only to a remote node (add_device::supported checks remote mode). */}
-            <AddDevice api={input => source.addDevice(input)} mobile={isMobilePlatform()} local={props.remote !== true} />
+            <AddDevice api={input => afterDeviceChange(source.addDevice(input))} mobile={isMobilePlatform()} local={props.remote !== true} />
             <DeviceApprovals device={actions.device()} remote={props.remote === true} mobile={isMobilePlatform()} showRegistered
-              joinDevice={input => source.joinDevice(input)}
+              joinDevice={input => afterDeviceChange(source.joinDevice(input))}
               onRegister={async () => setDevice(await source.deviceKeyRegister())}
               onCancel={async () => setDevice(await source.deviceKeyCancel())} />
+            <DeviceList loadPaired={() => source.pairedDevices()} load={() => source.deviceKeys()} ownFingerprint={() => device()?.fingerprint ?? null} kind={!isMobilePlatform() ? 'computer' : isIpad() ? 'tablet' : 'phone'} reread={deviceListSeq} />
           </Match>
           <Match when={tab() === 'wallet'}>
             <button type="button" class="primary soft" data-open-wallet-page onClick={() => openWallet()}>{tr('caOpenWallet')}</button>

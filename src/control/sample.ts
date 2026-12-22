@@ -1116,6 +1116,9 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
     deviceKeys: () => ok({ device_approvals: 'unavailable', owner_device_count: 0, device_keys: [] }),
     weeklySelfApprove: () => refuse('approval_off', tr('caApprovalsFromYourDevicesAreNotAvailableInSample')),
     weeklyOpen: () => refuse('approval_off', tr('caApprovalsFromYourDevicesAreNotAvailableInSample')),
+    // Sample data: this device only, and no weekly budget (so Help shows no cap sentence).
+    pairedDevices: () => ok([{ name: 'Demo', added_at: 1_765_000_000, this_device: true }]),
+    weeklyFigure: () => ok(null),
     firstContactSelfApprove: () => refuse('approval_off', tr('caApprovalsFromYourDevicesAreNotAvailableInSample')),
     firstContactSelfWithdraw: async () => undefined,
     joinDevice: () => ok({state:'idle'} as const),

@@ -205,6 +205,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ["The device's Noise session is not connected.", 'Enhedens krypterede forbindelse er ikke oprettet.'],
   ['Your node returned an invalid grant expiry.', 'Din boks svarede med en ugyldig udløbstid for budgettet.'],
   ['Your node returned an unreadable approval response.', 'Din boks svarede med et ulæseligt godkendelsessvar.'],
+  ['Your node returned an unreadable device list.', 'Din boks svarede med en ulæselig liste over enheder.'],
   ['Your node returned an unreadable pending approval list.', 'Din boks svarede med en ulæselig liste over ventende godkendelser.'],
   ['Your node returned no approval requester.', 'Din boks oplyste ikke, hvem der beder om godkendelsen.'],
   ['Your node returned unreadable approval terms.', 'Din boks svarede med ulæselige godkendelsesvilkår.'],

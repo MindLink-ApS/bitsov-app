@@ -715,6 +715,7 @@ function AppScreen() {
         boxStartedHere={status().box_started_here}
         boxEnd={status().box_end}
         onStartBox={startBoxAgain}
+        liveStoreBackup={status().live_store_backup ?? null}
         error={status().error}
         pillStatus={pillStatus()}
         ownId={status().node_id}
@@ -949,6 +950,7 @@ function IdentityGate(props: {
           <p class="hint">
             {t('obRestoreHint')}</p>
           <p class="hint" data-phrase-brings-back>{t('obPhraseBringsBack')}</p>
+          <p class="hint" data-never-restore-folder>{t('obNeverRestoreFolderNote')}</p>
           <div class="row">
             <button type="submit" class="primary" disabled={busy()}>
               {busy() ? t('obRestoring') : t('obRestore')}

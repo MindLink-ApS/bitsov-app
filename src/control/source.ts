@@ -2,7 +2,7 @@ import type { StarterStatus } from './starter';
 import type { AddInput, AddView, JoinInput, JoinView } from '../onboarding/AddDevice';
 import type { WatchSample, WatchUpdate } from './watches';
 import type { AssistantId, AssistantThread, ThreadRequest, LocalTurn } from './assistants';
-import type { ApprovalRequest, ApprovalView, DeviceKeysView } from './ownerApproval';
+import type { ApprovalRequest, ApprovalView, DeviceKeysView, PairedDevice } from './ownerApproval';
 // Where the shell's data comes from: the Rust host (Tauri commands + the
 // `node-live` event), or sample data in dev mode. The renderer never talks to
 // the node directly — no socket, no HTTP, no token (Gate G2). Every node call
@@ -258,6 +258,10 @@ export interface Source {
   approvalPrompts?(kind: 'weekly_budget' | 'first_contact' | 'invite', budgetMsat?: number): Promise<boolean>;
   /** Node #696: after a weekly budget was approved, withdraw the console request and ask again inside it. */
   weeklyOpen(): Promise<SpendView>;
+  /** Read only: the devices paired to the box (GET /pair), by name and day added. */
+  pairedDevices(): Promise<PairedDevice[]>;
+  /** Read only: this pairing's live weekly budget total in msat, or null without one. */
+  weeklyFigure(): Promise<number | null>;
   /**
    * Node #818, called only from the composer's Send: approve this pairing's own
    * first_contact request (the box's only owner device), for exactly this
@@ -481,6 +485,8 @@ export const hostSource: Source = {
   // A first contact is answered for its contact budget: without one the host says a prompt will come.
   approvalPrompts: (kind, budgetMsat) => invoke<boolean>('approval_prompts', { kind, budgetMsat: budgetMsat ?? null }).then((v) => v !== false, () => true),
   weeklyOpen: () => invoke<SpendView>('weekly_budget_open'),
+  pairedDevices: () => invoke<PairedDevice[]>('paired_devices'),
+  weeklyFigure: () => invoke<number | null>('weekly_budget_figure'),
   firstContactSelfApprove: (opId, approvalMessage, recipient, maxMsat, budgetMsat) =>
     invoke<OwnerContactApproval>('first_contact_self_approve', { opId, approvalMessage, recipient, maxMsat, budgetMsat: budgetMsat ?? null }),
   firstContactSelfWithdraw: () => invoke<void>('first_contact_self_withdraw'),

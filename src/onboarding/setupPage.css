@@ -22,9 +22,12 @@
 }
 .setup-page .recovery-phrase li { padding: var(--s-2) 0; overflow-wrap: anywhere; }
 .setup-page .recovery-phrase li:not(:nth-child(6n)), .setup-page .recovery-phrase.long li:not(:nth-child(12n)) { border-bottom: 1px solid var(--line); }
-/* Twenty-four, as the box makes them: closer, so the button under them is still in the window. */
-.setup-page .recovery-phrase.long { font-size: 1.125rem; }
-.setup-page .recovery-phrase.long li { padding: 3px 0; }
+/* Twenty-four, as the box makes them: closer, so the button under them is still in the window
+   of a small Mac (1100 x 700). The words keep their size, big enough to copy by hand. */
+.setup-page .recovery-phrase.long { font-size: 1.125rem; padding-block: var(--s-1); }
+.setup-page .recovery-phrase.long li { padding: 2px 0; }
+/* The note under the words and the folder note are one thought: a short gap, not the page's. */
+.setup-page > [data-phrase-brings-back] + [data-never-restore-folder] { margin-top: calc(var(--s-1) - var(--s-3)); }
 .setup-page .recovery-phrase .nr { display: inline-block; min-width: 2.2em; color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
 
 .setup-page .word-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--s-3); align-items: start; }

@@ -18,6 +18,8 @@ import { BETA_DAY_MSAT, BETA_PER_PAYMENT_MSAT, BETA_WEEK_MSAT, betaSpendLimitsEn
  *                                     owner device it is (node #696, OWNER_DEVICE_WEEKLY_BUDGET_SELF): the host reads the
  *                                     op twice, checks every field against the node's bytes, signs, posts
  *   weeklyOpen()                    → weekly_budget_open       withdraws the console request and asks again inside the budget
+ *   pairedDevices()                 → paired_devices           GET  /pair, read only: name, day added, this device (no id, scope or spend)
+ *   weeklyFigure()                  → weekly_budget_figure     GET  /pair/grant, read only: this pairing's live weekly total, or null
  *   firstContactSelfApprove(opId, message, recipient, maxMsat, budgetMsat)
  *                                   → first_contact_self_approve  this pairing's own first_contact, on Send, on a box whose only
  *                                     owner device it is (node #818, OWNER_DEVICE_FIRST_CONTACT_SELF): the same checks and key as
@@ -209,6 +211,9 @@ export type ApprovalView = {
 };
 
 /** GET /pair/device-keys: whether this pairing can approve, and its owner devices. */
+/** One row of the Devices list, as the host passes it from `GET /pair`: no id, key, scope or spend. */
+export type PairedDevice = { name: string; added_at: number; this_device: boolean };
+
 export type DeviceKeysView = {
   /** "enabled", or the reason approvals are off */
   device_approvals: string;

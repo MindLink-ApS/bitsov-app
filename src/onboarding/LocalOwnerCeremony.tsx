@@ -341,6 +341,7 @@ export function LocalOwnerCeremony(props: {
         <ScreenSeen />
         <p class="hint">{t('obOwnerRestoreNote')}</p>
         <p class="hint" data-phrase-brings-back>{t('obPhraseBringsBack')}</p>
+        <p class="hint" data-never-restore-folder>{t('obNeverRestoreFolderNote')}</p>
         <button type="submit" class="quiet" data-owner-restore-submit disabled={busy()}>
           {busy() ? t('obRestoring') : t('obRestore')}</button>
         <button type="button" class="quiet" disabled={busy()} onClick={() => { clear(); setError(''); setStep('start'); }}>
@@ -356,6 +357,7 @@ export function LocalOwnerCeremony(props: {
         <For each={phrase().split(/\s+/).filter(Boolean)}>{(word, i) => <li><span class="nr">{i() + 1}.</span> {word}</li>}</For>
       </ol>
       <p data-phrase-brings-back>{t('obPhraseBringsBack')}</p>
+      <p class="hint" data-never-restore-folder>{t('obNeverRestoreFolderNote')}</p>
       {timeLeft()}
       <button type="button" class="primary" data-words-written disabled={busy()} onClick={e => { if (e.detail > 1) return; clearSecrets(); setStep('backup'); }}>{t('obWroteItDown')}</button>
     </Show>
