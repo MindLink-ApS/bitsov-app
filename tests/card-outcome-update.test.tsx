@@ -22,6 +22,9 @@ const UNKNOWN = 'We don’t know yet if this payment went through.';
 
 async function open(outcome: () => 'settled' | 'open' | 'unknown', box?: (own: ReturnType<typeof sampleSource>) => ReturnType<typeof sampleSource>) {
   const source = sampleSource({ firstLiveMs: 1e9 });
+  // A 1,250-sat payment needs an app all-in limit that holds it, or the check before its review says so (as the host would).
+  const book = source.budgetStatus.bind(source);
+  source.budgetStatus = async () => ({ ...(await book()), ceiling_msat: 2_000_000 });
   source.spendStatus = async () => ({ state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 600000, pending: null, window_ms: 600000 });
   source.keysend = vi.fn(async (_d: string, msat: number): Promise<PaymentReceipt> =>
     ({ method: 'keysend', status: 'pending', amount_msat: msat, max_routing_fee_msat: 10_000, paid_at_ms: Date.now(), pending_id: 'h1' }));

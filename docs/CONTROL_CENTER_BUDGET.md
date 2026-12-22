@@ -126,7 +126,10 @@ invoice or payment.
 1. `plan_message` (before any request): pause → the target's budget → if the
    budget approval is open: first-contact confirmation, then the daily total
    → otherwise the ten-minute window. Refusals: `budget_paused`,
-   `budget_exhausted`, `first_contact`, `ceiling_exhausted`, `spend_locked`.
+   `budget_exhausted`, `first_contact`, `ceiling_exhausted`, `spend_locked`,
+   and in beta builds `week_exhausted` (the rolling 7-day limit; it names
+   when the week has room again, when the book knows it). Each is refused
+   before anything is reserved or sent.
 2. `max_total_msat` = the displayed price, as in slice B. The node enforces it
    per message (`paid_send_caps_v1`); the budget can only refuse, never widen it.
 3. Under the journal lock, the book is re-read and re-planned, and the full
