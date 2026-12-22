@@ -73,10 +73,11 @@ describe('the first time in the wallet', () => {
     expect(first()).toBe('This is test money. It is worth nothing and cannot be cashed out.');
     dispose(); dispose = render(() => <TestMoneyFirst />, host);
     expect(first()).toBeNull();
-    // Another test box: its own first time.
+    // Another test box, chosen while the wallet is open: its own first time, then seen.
     setMoneyNetwork(B, 'regtest');
-    dispose(); dispose = render(() => <TestMoneyFirst />, host);
     expect(first()).not.toBeNull();
+    dispose(); dispose = render(() => <TestMoneyFirst />, host);
+    expect(first()).toBeNull();
   });
 
   it('never on mainnet or an unknown network, and not used up there', () => {
@@ -87,8 +88,32 @@ describe('the first time in the wallet', () => {
     dispose(); dispose = render(() => <TestMoneyFirst />, host);
     expect(first()).toBeNull();
     setMoneyNetwork(A, 'signet');
-    dispose(); dispose = render(() => <TestMoneyFirst />, host);
     expect(first()).not.toBeNull();
+  });
+
+  it('the network arrives after the wallet opened: the sentence shows then, and only then counts as seen', () => {
+    dispose = render(() => <TestMoneyFirst />, host);
+    expect(first()).toBeNull();
+    setMoneyNetwork(A, null);
+    expect(first()).toBeNull();
+    expect(localStorage.getItem(`bitsov.test-money-seen.${A}`)).toBeNull();
+    setMoneyNetwork(A, 'signet');
+    expect(first()).toBe('This is test money. It is worth nothing and cannot be cashed out.');
+    dispose(); dispose = render(() => <TestMoneyFirst />, host);
+    expect(first()).toBeNull();
+  });
+
+  it('another test box chosen while the wallet stays open: its own first time shows', () => {
+    setMoneyNetwork(A, 'mainnet');
+    dispose = render(() => <TestMoneyFirst />, host);
+    expect(first()).toBeNull();
+    setMoneyNetwork(B, 'regtest');
+    expect(first()).not.toBeNull();
+    // Back to a test box already seen in this visit and then left: not again.
+    setMoneyNetwork(A, 'signet');
+    expect(first()).not.toBeNull();
+    setMoneyNetwork(B, 'regtest');
+    expect(first()).toBeNull();
   });
 
   it('goes away at once if the box turns out not to be a test box', () => {

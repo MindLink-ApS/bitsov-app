@@ -1,4 +1,4 @@
-import { createSignal, onMount, Show } from 'solid-js';
+import { createEffect, createSignal, Show } from 'solid-js';
 import { t } from '../i18n';
 
 /**
@@ -47,19 +47,27 @@ function seen(box: string): boolean {
 }
 
 /**
- * The first time the wallet is opened on a box with test money: one sentence, once per box.
- * It stays for that visit and is not shown again.
+ * The first time the wallet shows test money for a box: one sentence, once per box. It follows the
+ * box's answer while the wallet is open (the network may arrive later, or another box be chosen),
+ * and a box counts as seen only once the sentence has been on the screen for it.
  */
 export function TestMoneyFirst() {
-  const box = reading()?.box ?? '';
-  const first = isTestMoney() && !!box && !seen(box);
-  onMount(() => {
-    if (!first) return;
-    seenNow.add(box);
-    try { localStorage.setItem(seenKey(box), '1'); } catch { /* this session remembers */ }
+  const [shownFor, setShownFor] = createSignal<string | null>(null);
+  const box = () => (isTestMoney() ? reading()?.box ?? '' : '');
+  const show = () => {
+    const b = box();
+    return !!b && (shownFor() === b || !seen(b));
+  };
+  createEffect(() => {
+    const b = box();
+    if (!b || !show() || shownFor() === b) return;
+    // Rendered for this box now: from here it counts as seen.
+    seenNow.add(b);
+    try { localStorage.setItem(seenKey(b), '1'); } catch { /* this session remembers */ }
+    setShownFor(b);
   });
   return (
-    <Show when={first && isTestMoney() && reading()?.box === box}>
+    <Show when={show()}>
       <p class="hint test-money-first" role="note" data-test-money-first>{t('testMoneyFirst')}</p>
     </Show>
   );
