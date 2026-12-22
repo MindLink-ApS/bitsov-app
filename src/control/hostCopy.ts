@@ -68,6 +68,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['Your box lists no such invite.', 'Din boks har ikke den invitation på sin liste.'],
   ['Your box still lists the invite as open.', 'Invitationen står stadig som åben på din boks.'],
   ['Your box does not list the inviter.', 'Din boks har ikke den, der inviterede dig, på sin liste.'],
+  ['Your box made a different invite than the one shown.', 'Din boks lavede en anden invitation end den viste.'],
   ['Your box accepted a different invite than the one shown.', 'Din boks accepterede en anden invitation end den viste.'],
   ['Your box did not cancel the invite.', 'Din boks annullerede ikke invitationen.'],
   ['This pairing cannot approve its own request.', 'Denne parring kan ikke godkende sin egen anmodning.'],
