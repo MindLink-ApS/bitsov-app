@@ -52,6 +52,8 @@ export type PaymentFacts = { paymentKnown: boolean; fenceCleared: boolean };
 const CLEAR: PaymentFacts = { paymentKnown: true, fenceCleared: true };
 const HELD: PaymentFacts = { paymentKnown: true, fenceCleared: false };
 const UNKNOWN: PaymentFacts = { paymentKnown: false, fenceCleared: false };
+/** Not known whether it was paid, and nothing held any more: the box's final "unknown". */
+const UNKNOWN_CLEARED: PaymentFacts = { paymentKnown: false, fenceCleared: true };
 
 /** Paid and refused for good: the host accounts it and clears its record. */
 const PAID_AND_CLOSED = 'failed_paid';
@@ -66,7 +68,8 @@ const PAID_AND_HELD = new Set(['payment_settled_undelivered', 'undelivered_pendi
 
 /** The host's refusal of a send. A proven-unpaid refusal leaves no record that holds anything. */
 export function sendFacts(code: string): PaymentFacts {
-  if (provenUnpaid(code) || code === PAID_AND_CLOSED || code === PAYMENT_UNKNOWN_FINAL) return CLEAR;
+  if (provenUnpaid(code) || code === PAID_AND_CLOSED) return CLEAR;
+  if (code === PAYMENT_UNKNOWN_FINAL) return UNKNOWN_CLEARED;
   return PAID_AND_HELD.has(code) ? HELD : UNKNOWN;
 }
 
@@ -76,6 +79,35 @@ export function sendFacts(code: string): PaymentFacts {
  * Any other failure says nothing about the record, whatever its code.
  */
 export function checkFacts(outcome: { ok: true } | { ok: false; error: { code: string } }): PaymentFacts {
-  if (outcome.ok || outcome.error.code === PAID_AND_CLOSED || outcome.error.code === PAYMENT_UNKNOWN_FINAL) return CLEAR;
+  if (outcome.ok || outcome.error.code === PAID_AND_CLOSED) return CLEAR;
+  if (outcome.error.code === PAYMENT_UNKNOWN_FINAL) return UNKNOWN_CLEARED;
   return PAID_AND_HELD.has(outcome.error.code) ? HELD : UNKNOWN;
 }
+
+/**
+ * Every code the host can send, by what it says about the money. Each code is in
+ * exactly one class (tests/payment-code-classes.test.ts reads the ActionError union):
+ * a new code without one fails, so it is never sorted by accident.
+ * `unpaid`: proven nothing was paid (PROVEN_UNPAID). `paidClosed`: paid, refused for
+ * good. `paidHeld`: paid, not delivered, record kept. `unknownFinal`: never known,
+ * nothing held. `partial`: a room send that reached some members. `unsure`: the
+ * money may have moved, or the code says nothing about it.
+ */
+export const CODE_CLASSES = {
+  unpaid: UNPAID_CODES,
+  paidClosed: [PAID_AND_CLOSED],
+  paidHeld: [...PAID_AND_HELD],
+  unknownFinal: [PAYMENT_UNKNOWN_FINAL],
+  partial: ['room_partial'],
+  unsure: [
+    'spend_unknown', 'budget_unreadable', 'payment_unknown', 'app_not_ready', 'node', 'spend_not_saved',
+    'device_not_registered', 'device_biometry', 'device_cancelled', 'device_unavailable', 'device_invalid', 'device_key',
+    'device_unsupported', 'device_remote_unsupported', 'device_approvals_off',
+    'porch_knock_first', 'porch_unreachable', 'porch_busy', 'porch_own_node', 'porch_path_invalid', 'porch_not_found',
+    'porch_quote_unavailable', 'porch_quote_invalid', 'porch_room', 'porch_unsupported', 'porch_unavailable',
+    'porch_needs_contact', 'porch_readmission', 'porch_timeout', 'porch_reply_invalid', 'porch_card_mismatch',
+    'approval_forbidden', 'approval_budget_exceeded', 'approval_expired', 'approval_unknown', 'approval_rate_limited',
+    'approval_invalid', 'approval_unsaved', 'approval_self', 'weekly_budget_unknown',
+    'words_not_saved', 'beta_cap_reached', 'beta_cap_unread', 'budget_not_armed', 'call_not_found', 'hangup_in_flight',
+  ],
+} as const;

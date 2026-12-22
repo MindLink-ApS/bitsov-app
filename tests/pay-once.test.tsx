@@ -34,8 +34,8 @@ describe('which way a request is paid', () => {
   });
   it('the box’s final “unknown” is never unpaid, yet holds nothing; and the in-flight words', () => {
     expect(provenUnpaid('payment_unknown_final')).toBe(false);
-    expect(checkFacts({ ok: false, error: { code: 'payment_unknown_final' } })).toEqual({ paymentKnown: true, fenceCleared: true });
-    expect(sendFacts('payment_unknown_final')).toEqual({ paymentKnown: true, fenceCleared: true });
+    expect(checkFacts({ ok: false, error: { code: 'payment_unknown_final' } })).toEqual({ paymentKnown: false, fenceCleared: true });
+    expect(sendFacts('payment_unknown_final')).toEqual({ paymentKnown: false, fenceCleared: true });
     const none = { payment_hash: 'ab', direction: null, state: 'none' as const, amount_msat: null, at_ms: null };
     expect(payerState({ settled: null, record: none, tried: false, session: undefined, expired: false, unknown: true })).toBe('unknown');
     expect(payerState({ settled: { direction: 'sent', msat: 1, at: 1 }, record: none, tried: false, session: undefined, expired: false, unknown: true })).toBe('settled');

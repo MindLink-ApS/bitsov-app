@@ -2523,7 +2523,8 @@ export function ControlCenter(props: Props) {
       // The box's final "unknown" for the payment the host held: kept as unknown, never offered again as unpaid.
       if (!r.ok && r.error.code === PAYMENT_UNKNOWN_FINAL && props.ownId) markTriedUnknown(props.ownId);
       setLastCheck({});
-      if (facts.paymentKnown) {
+      // Known either way, or the host let go of its record (the box's final "unknown").
+      if (facts.paymentKnown || facts.fenceCleared) {
         if (facts.fenceCleared) setReconciled((v) => v + 1);
         setLastReconciliation({ ...facts, text: r.ok ? r.value : r.error.message, pendingId: r.ok ? null : r.error.pending_id ?? null });
         // The check cleared the host's record (e.g. a lost Deliver again that did arrive): the app hold ends too.

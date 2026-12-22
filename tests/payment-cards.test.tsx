@@ -339,7 +339,8 @@ describe('attempts and reads', () => {
   const failedAt = (at: number | null) => (h: string) => row(h, 'failed', 'sent', at);
   it.each<[string, ((h: string) => PaymentRecord) | null, (h: string) => PaymentRecord, boolean]>([
     ['nothing before, a failure since', none, failedAt(NOW + 1000), false],
-    ['nothing before, a failure without a time', none, failedAt(null), false],
+    ['nothing before, a failure older than the attempt', none, failedAt(T), true],
+    ['nothing before, a failure without a time', none, failedAt(null), true],
     ['an older failure, a newer one since', failedAt(T), failedAt(NOW + 1000), false],
     ['the same older failure', failedAt(T), failedAt(T), true],
     ['an older failure, one without a time', failedAt(T), failedAt(null), true],
@@ -359,19 +360,35 @@ describe('attempts and reads', () => {
     expect(records.tried(HASH)).toBe(kept);
   });
 
-  it('a failure clears nothing while two attempts are open: it does not say whose it is', async () => {
+  it('two windows, the first fails, the second is in flight: that failure is not the second one\'s', async () => {
     let answer: (h: string) => PaymentRecord = none;
-    const { records } = window_([{ hash: HASH }], (h) => answer(h));
+    const { records, check } = window_([{ hash: HASH }], (h) => answer(h));
     await records.refresh();
     const first = startAttempt(SAMPLE_OWN_ID, HASH);
-    startAttempt(SAMPLE_OWN_ID, HASH);
+    startAttempt(SAMPLE_OWN_ID, HASH, 'second');
+    // Written after both began: newer than the second attempt, and still the first one's.
     answer = failedAt(NOW + 1000);
     await records.refresh();
     expect(records.tried(HASH)).toBe(true);
-    // The first one's own answer: one is left, and what failed is its.
     endAttempt(SAMPLE_OWN_ID, HASH, first, 'not_paid');
     await records.refresh();
+    await check();
+    expect(records.tried(HASH)).toBe(true);
+    // Its own answer, or "paid" at the box, ends it.
+    endAttempt(SAMPLE_OWN_ID, HASH, 'second', 'not_paid');
     expect(records.tried(HASH)).toBe(false);
+  });
+
+  it('an attempt right after a failure that was not read yet is not ended by that failure', async () => {
+    let answer: (h: string) => PaymentRecord = none;
+    const { records } = window_([{ hash: HASH }], (h) => answer(h));
+    await records.refresh();
+    endAttempt(SAMPLE_OWN_ID, HASH, startAttempt(SAMPLE_OWN_ID, HASH), 'not_paid');
+    // Also where the box's clock is ahead of this device's.
+    answer = failedAt(NOW + 5000);
+    startAttempt(SAMPLE_OWN_ID, HASH);
+    await records.refresh();
+    expect(records.tried(HASH)).toBe(true);
   });
 
   it('a new attempt opens a request that was closed unpaid', async () => {
@@ -398,6 +415,25 @@ describe('attempts and reads', () => {
     await records.refresh(hashOf(3));
     expect(reads.slice(before)).toEqual([[hashOf(3)]]);
   });
+
+  // The device keeps the newest 300 settled ones: an older one is settled all the same.
+  it.each([[true, 'received', '[data-own-request-paid]', 'Paid at 08:00. You received 400 sats.'], [false, 'sent', '[data-request-paid]', 'Paid at 08:00.']] as const)(
+    'an old request the box says is settled is paid, however many newer ones are kept (own: %s)', async (own, direction, line, words) => {
+      const early = new Date(2026, 11, 22, 8, 0, 0).getTime();
+      const { records } = window_(Array.from({ length: 300 }, (_, i) => ({ hash: hashOf(i) })), (h) => row(h, 'settled', 'received', NOW));
+      await records.refresh();
+      expect(records.settled(hashOf(0))).not.toBeNull();
+      dispose!();
+      const { source, reads } = box([message('old', request(HASH, 'dinner', NOW - 6 * HOUR), own)], new Map([[HASH, row(HASH, 'settled', direction, early)]]));
+      await open(source);
+      await vi.waitFor(() => expect(text(line)).toBe(words));
+      expect($('[data-request-expired]')).toBeNull();
+      // Settled is settled: not asked for again while this chat is open.
+      const asked = reads.mock.calls.length;
+      window.dispatchEvent(new Event('focus'));
+      await vi.advanceTimersByTimeAsync(3 * POLL_MS);
+      expect(reads).toHaveBeenCalledTimes(asked);
+    });
 
   it('the repeated read asks only for what can change by itself', async () => {
     const { reads } = window_([...Array.from({ length: 60 }, (_, i) => ({ hash: hashOf(i) })), { hash: HASH, own: true }], (h) => row(h, 'none', null));
