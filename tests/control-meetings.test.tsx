@@ -293,6 +293,40 @@ describe('meeting engine', () => {
   });
 });
 
+describe('the box stops, or another one is chosen, under a meeting', () => {
+  beforeEach(() => { FakePc.made = []; });
+
+  it('with nobody through yet it ends: capture off, nothing more sent', async () => {
+    const { e, sent, captures, last } = engine();
+    await e.invite([A, B], 'video', SHOWN);
+    e.cancelSetup();
+    expect(last().phase).toBe('ended');
+    expect(captures[0].getTracks().every((t) => vi.mocked(t.stop).mock.calls.length > 0)).toBe(true);
+    expect(sent.map((s) => s.kind)).toEqual([400, 400]);
+  });
+
+  it('a leg that runs goes on; one still being set up ends', async () => {
+    const { e, sent, captures, last } = engine();
+    await e.invite([A, B], 'audio', SHOWN);
+    await e.receive(sig(401, A, cid(1), { sdp: 'v=0 answer' }), OWN);
+    FakePc.made[0].connect();
+    e.cancelSetup();
+    expect(last().phase).toBe('active');
+    expect(last().legs.map((l) => l.state)).toEqual(['live', 'nolink']);
+    expect(captures[0].getTracks()[0].stop).not.toHaveBeenCalled();
+    expect(sent).toHaveLength(2);
+    e.endLocal();
+  });
+
+  it('an invite that still rings keeps ringing', async () => {
+    const { e, last } = engine();
+    await e.receive(offer(A, cid(9), [A, OWN, B]), OWN);
+    e.cancelSetup();
+    expect(last().phase).toBe('invited');
+    e.endLocal();
+  });
+});
+
 describe('meeting legs through a drop', () => {
   beforeEach(() => { FakePc.made = []; vi.useFakeTimers(); });
   afterEach(() => vi.useRealTimers());

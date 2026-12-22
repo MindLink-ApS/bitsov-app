@@ -5,6 +5,7 @@ import brandMark from '../assets/bitsov-mark.png';
 import { createMissedCalls } from './missedCalls';
 import { createDoNotRing, createRepeatRings, foldMissed, WAITING_CARDS_SHOWN } from './doNotRing';
 import { DoNotRingOn, DoNotRingSettings, linkDoNotRingToMenuBar } from './DoNotRingPanel';
+import { onCaptureRelease, openCapture, releaseCaptures } from '../capture';
 import { askedMicrophone, createMicOffer, MicOfferPanel } from './MicOffer';
 import { createPhoneLayout, createPhoneNavigationGuard, PhoneTabs, type PhoneTab } from './PhoneShell';
 import { MediaView } from './CallMedia';
@@ -91,7 +92,7 @@ import { plainDialFailure } from './dialFailure';
 import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, settleCard, spendNow, updatePayment, type LoggedActivity } from './wallet';
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
-import { answerCost, callCost, callPerPaymentMax, createCallEngine, NO_MEDIA_DEVICES, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
+import { answerCost, callCost, callPerPaymentMax, createCallEngine, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
 import { CallReportCopy } from './CallReportCopy';
 import { createMeetingEngine, declineCost, inviteCost, joinCost, MAX_PARTICIPANTS, MEETING_IDLE, type LegState, type MeetingView, type ShownQuotes } from './meeting';
 import { nodeRoutedAudio, nodeRoutedVideo, sealedAudio } from './callFlags';
@@ -520,7 +521,7 @@ export function ControlCenter(props: Props) {
   if (isTauri() && keepsRunningOnClose()) linkDoNotRingToMenuBar(doNotRing, { invoke: (cmd, args) => invoke(cmd, args), listen: (event, handler) => listen(event, handler) });
   const micOffer = createMicOffer({
     enabled: macSettingsButton(),
-    getUserMedia: (c) => navigator.mediaDevices?.getUserMedia ? navigator.mediaDevices.getUserMedia(c) : Promise.reject(new DOMException('', 'NotFoundError')),
+    getUserMedia: openCapture,
   });
   onMount(() => { void notifications?.checkPermission(); });
   onCleanup(() => notifications?.dispose());
@@ -2245,9 +2246,7 @@ export function ControlCenter(props: Props) {
       return r;
     },
     // Marked as asked, with the system's answer, so the microphone offer does not come again after a call.
-    getUserMedia: (c) => askedMicrophone((c) => navigator.mediaDevices?.getUserMedia
-      ? navigator.mediaDevices.getUserMedia(c)
-      : Promise.reject(Object.assign(new Error(tr('caNoMediaDevicesInThisWebview')), { name: NO_MEDIA_DEVICES })), c),
+    getUserMedia: (c) => askedMicrophone(openCapture, c),
     peerConnection: routedCalls
       ? () => createNodeRoutedConnection({
           callId: () => callView().callId,
@@ -2335,8 +2334,6 @@ export function ControlCenter(props: Props) {
   const stunSource = (): StunSource => (stunOff() ? 'off' : effectiveStunSource() === 'own' ? 'node' : effectiveStunSource() === 'configured' ? 'custom' : overview() ? 'none' : 'checking');
   // Closing the window ends the call here without paying; only Hang up pays.
   onCleanup(() => calls.endLocal());
-  // A box that has stopped: an answer or a ring still being set up opens no microphone.
-  createEffect(() => { if (props.boxStopped) calls.cancelSetup(); });
   if (isMobilePlatform()) {
     const visibility = () => calls.setBackgrounded(document.visibilityState === 'hidden');
     document.addEventListener('visibilitychange', visibility);
@@ -2360,9 +2357,7 @@ export function ControlCenter(props: Props) {
       return r;
     },
     // Marked as asked, with the system's answer, so the microphone offer does not come again after a call.
-    getUserMedia: (c) => askedMicrophone((c) => navigator.mediaDevices?.getUserMedia
-      ? navigator.mediaDevices.getUserMedia(c)
-      : Promise.reject(Object.assign(new Error(tr('caNoMediaDevicesInThisWebview')), { name: NO_MEDIA_DEVICES })), c),
+    getUserMedia: (c) => askedMicrophone(openCapture, c),
     peerConnection: (config) => new RTCPeerConnection(config),
     ownId: () => ownId(),
     canMeet: (peer) => nodeMeets() && peerById().get(peer.toLowerCase())?.meetings === true,
@@ -2373,6 +2368,15 @@ export function ControlCenter(props: Props) {
     provenUnpaid: (code) => provenUnpaid(code),
   });
   onCleanup(() => meetings.endLocal());
+  // The page is locked or goes: whatever else holds the microphone or camera ends with it.
+  onCleanup(releaseCaptures);
+  // The box stopped, or another one was chosen: a call or meeting still being set up on it ends, in every
+  // state until it runs. No microphone opens, a late one is stopped, and nothing more is sent or paid.
+  const cancelSetups = () => { calls.cancelSetup(); meetings.cancelSetup(); };
+  createEffect(() => { if (props.boxStopped) untrack(cancelSetups); });
+  createEffect(on(ownId, (now, before) => { if (before && now && now !== before) cancelSetups(); return now || before; }));
+  /** Who the meeting that is on (or rings) is with, for the question before it ends. */
+  const meetingWith = () => (meetingOn() ? roomName(meetingView().roster.filter((id) => id !== ownId().toLowerCase()).map(callNameOf)) : null);
 
   // Voice notes: one object URL per message, revoked when the shell goes.
   // A just-sent clip plays from its own bytes; a received one is read once.
@@ -2963,13 +2967,16 @@ export function ControlCenter(props: Props) {
     () => {
       const v = callView();
       if (keepRunning) {
+        const meeting = meetingWith();
+        if (meeting !== null) return meeting;
         const peer = callToEndOnHide(v, waitingCalls());
         return peer ? callNameOf(peer) : null;
       }
+      if (meetingView().phase === 'active') return meetingWith();
       return (v.phase === 'live' || v.phase === 'reconnecting') && v.peer ? callNameOf(v.peer) : null;
     },
     () => (isTauri() && !isMobilePlatform() ? getCurrentWindow() : null),
-    () => (keepRunning ? { hide: () => closeNotice.hide(), endCall: () => calls.endForClose() } : null),
+    () => (keepRunning ? { hide: () => closeNotice.hide(), endCall: () => { const meeting = meetingOn(); meetings.endLocal(); return calls.endForClose(meeting); } } : null),
   );
   /** Resolve only an unambiguous mapping reported by the node. */
   const channelName = (pubkey: string) => {
@@ -3647,7 +3654,7 @@ export function ControlCenter(props: Props) {
         confirmMinutes={() => { if (!moneyBlocked()) void calls.confirmMinutes(); }}
       />
       <Show when={quitGuard.asking()}>
-        {(name) => <QuitConfirm name={name()} keepRunning={keepRunning} others={missedOnHide(callView(), waitingCalls()).length} onStay={() => quitGuard.stay()} onClose={() => quitGuard.quit()} />}
+        {(name) => <QuitConfirm name={name()} keepRunning={keepRunning} others={missedOnHide(callView(), waitingCalls(), meetingOn()).length} onStay={() => quitGuard.stay()} onClose={() => quitGuard.quit()} />}
       </Show>
       <Show when={!routedCalls}>
       <MeetingPanel
@@ -7306,6 +7313,8 @@ function Composer(props: {
   const onVisibility = () => { if (document.visibilityState === 'hidden') onLeave(); };
   window.addEventListener('blur', onLeave);
   document.addEventListener('visibilitychange', onVisibility);
+  // Said by the app itself too, where the window hides: a hidden page is not always told.
+  onCleanup(onCaptureRelease(onLeave));
   onCleanup(() => {
     window.removeEventListener('blur', onLeave);
     document.removeEventListener('visibilitychange', onVisibility);
@@ -7354,7 +7363,7 @@ function Composer(props: {
       setRecordedMs(0);
       setRecording({ rec, startedAt: Date.now() });
     } catch (e) {
-      setNote(e instanceof Error ? e.message : tr('uiThisWindowCannotRecordAudio'));
+      if (generation === voiceGeneration) setNote(e instanceof Error ? e.message : tr('uiThisWindowCannotRecordAudio'));
     } finally {
       setStarting(false);
     }
