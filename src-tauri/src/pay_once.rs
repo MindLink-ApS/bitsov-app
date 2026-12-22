@@ -284,6 +284,16 @@ fn key_changed() -> ActionError {
     error
 }
 
+/// An owner-approval refusal that keeps its own meaning wherever the box
+/// gives it: a key-change pause (in this app's words), or approvals off.
+fn kept_refusal(general: &ActionError) -> Option<ActionError> {
+    match general.code {
+        owner_approval::KEY_COOLDOWN => Some(key_changed()),
+        "approval_off" => Some(general.clone()),
+        _ => None,
+    }
+}
+
 /// A box refusal before the payment: the reason's own words, else a plain
 /// line (an owner-approval refusal such as "device approvals are off" keeps its own).
 fn refusal(status: u16, body: &str) -> ActionError {
@@ -292,12 +302,8 @@ fn refusal(status: u16, body: &str) -> ActionError {
     let mut error = match refusal_words(reason) {
         Some(words) => ActionError::new("pay_refused", words),
         None => {
-            let e = owner_approval::refusal(status, body);
-            if e.code == owner_approval::KEY_COOLDOWN {
-                return key_changed();
-            }
-            if e.code == "approval_off" {
-                return e;
+            if let Some(kept) = kept_refusal(&owner_approval::refusal(status, body)) {
+                return kept;
             }
             ActionError::new("pay_refused", CANT_NOW)
         }
@@ -396,35 +402,6 @@ pub(crate) async fn prepare(state: &NodeState, client: &str, key_id: &str, payme
         return Err(changed());
     }
     Ok((op_id, first, stated))
-}
-
-/// The box's `result` for this approved payment, as a receipt: settled, in
-/// flight, or failed (the box proves nothing left), for exactly this hash and
-/// amount. Anything else is not a result.
-fn receipt(result: &Value, stated: &Stated) -> Option<act::PaymentReceipt> {
-    let status = match result["status"].as_str()? {
-        "settled" => "settled",
-        "in_flight" => "inflight",
-        "failed" => "failed",
-        _ => return None,
-    };
-    if result["payment_hash"].as_str()? != stated.payment_hash || result["amount_msat"].as_u64()? != stated.amount_msat {
-        return None;
-    }
-    let fee = result["fee_paid_msat"].as_u64();
-    if fee.is_some_and(|f| f > stated.max_fee_msat) {
-        return None;
-    }
-    Some(act::PaymentReceipt {
-        fee_paid_msat: fee,
-        max_routing_fee_msat: stated.max_fee_msat,
-        method: "invoice",
-        amount_msat: stated.amount_msat,
-        status: status.into(),
-        paid_at_ms: now_ms(),
-        pending_id: None,
-        unknown_from_ms: (status == "inflight").then(|| unknown_from_ms(&result["unknown_from"])).flatten(),
-    })
 }
 
 /// The box's `unknown_from` (Unix seconds, its own clock) as ms; nothing else.
@@ -721,36 +698,54 @@ async fn send(state: &NodeState, key_id: &str, ready: Ready<'_>) -> Result<act::
             None => (None, None),
         },
     };
-    // Final for the person, with no proof either way: counted at its most,
-    // other payments free again, never offered as unpaid.
-    if answer.as_ref().is_some_and(|a| proven(a, &stated.payment_hash, stated.max_total_msat) == Proven::Unknown) {
-        finish(state, &journal, &mut pending, Proven::Unknown)?;
-        return Err(unknown_final());
-    }
-    let Some(receipt) = answer.as_ref().and_then(|a| receipt(&a["result"], &stated)) else {
-        if let Some(words) = not_taken(refused.as_ref(), answer.as_ref(), read_status, &op_id, &stated.payment_hash) {
+    // One reader for this answer and for every later check (`settle`), so
+    // both always come to the same.
+    let hash = stated.payment_hash.as_str();
+    match answer.as_ref().map(|a| proven(a, &op_id, hash, stated.max_total_msat)) {
+        // Final for the person, with no proof either way: counted at its most,
+        // other payments free again, never offered as unpaid.
+        Some(Proven::Unknown) => {
+            finish(state, &journal, &mut pending, Proven::Unknown)?;
+            return Err(unknown_final());
+        }
+        Some(Proven::Settled { msat, fee_known }) => {
+            finish(state, &journal, &mut pending, Proven::Settled { msat, fee_known })?;
+            return Ok(settled_receipt(&stated, msat, fee_known));
+        }
+        Some(Proven::Unpaid) => {
             finish(state, &journal, &mut pending, Proven::Unpaid)?;
-            return Err(words);
-        }
-        // The approval's record cannot say (used, without its result; or not
-        // found for this pairing): the wallet's own record of this hash. Its
-        // Only its `settled` proves anything: that route names no time, so its
-        // `failed` may be an earlier attempt's.
-        if record_silent(answer.as_ref(), read_status) {
-            match by_hash(state, &stated.payment_hash, stated.max_total_msat).await {
-                Proven::Open | Proven::Unknown | Proven::Unpaid => {}
-                Proven::Settled { msat, fee_known } => {
-                    finish(state, &journal, &mut pending, Proven::Settled { msat, fee_known })?;
-                    return Ok(settled_receipt(&stated, msat, fee_known));
-                }
+            // A payment that failed; else an approval that ran out unused.
+            if answer.as_ref().is_some_and(|a| a["result"].is_object()) {
+                return Ok(failed_receipt(&stated));
             }
+            return Err(not_taken(refused.as_ref(), answer.as_ref(), read_status, &op_id, hash)
+                .unwrap_or_else(|| ActionError::new("pay_refused", RAN_OUT)));
         }
-        return Err(spend_journal::unknown(if used { USED } else { UNKNOWN }));
-    };
-    let proven = proven(answer.as_ref().unwrap(), &stated.payment_hash, stated.max_total_msat);
-    finish(state, &journal, &mut pending, proven)?;
+        Some(Proven::Open) | None => {}
+    }
     // In flight: the journal keeps it until the box's record settles it.
-    Ok(receipt)
+    if let Some(from) = answer.as_ref().and_then(|a| in_flight(a, &op_id, hash)) {
+        let mut r = failed_receipt(&stated);
+        r.status = "inflight".into();
+        r.unknown_from_ms = from;
+        return Ok(r);
+    }
+    // Refused, and its record proves the approval was never used.
+    if let Some(words) = not_taken(refused.as_ref(), answer.as_ref(), read_status, &op_id, hash) {
+        finish(state, &journal, &mut pending, Proven::Unpaid)?;
+        return Err(words);
+    }
+    // The approval's record cannot say (used, without its result; or not
+    // found for this pairing): the wallet's own record of this hash. Only its
+    // `settled` proves anything: that route names no time, so its `failed`
+    // may be an earlier attempt's.
+    if record_silent(answer.as_ref(), read_status) {
+        if let Proven::Settled { msat, fee_known } = by_hash(state, hash, stated.max_total_msat).await {
+            finish(state, &journal, &mut pending, Proven::Settled { msat, fee_known })?;
+            return Ok(settled_receipt(&stated, msat, fee_known));
+        }
+    }
+    Err(spend_journal::unknown(if used { USED } else { UNKNOWN }))
 }
 
 /// What the box's record of an approval proves about its one payment.
@@ -802,15 +797,10 @@ pub(crate) fn wallet_row(row: &Value, hash: &str, max_msat: u64) -> Proven {
         return Proven::Open;
     }
     match lower("status").as_deref() {
-        Some("settled") => {
-            let Some(amount) = row["amount_msat"].as_u64() else { return Proven::Open };
-            match row["fee_paid_msat"].as_u64().and_then(|f| amount.checked_add(f)) {
-                Some(paid) if paid <= max_msat => Proven::Settled { msat: paid, fee_known: true },
-                Some(_) => Proven::Open,
-                None if amount <= max_msat => Proven::Settled { msat: max_msat, fee_known: false },
-                None => Proven::Open,
-            }
-        }
+        Some("settled") => match row["amount_msat"].as_u64() {
+            Some(amount) => settled_cost(amount, row["fee_paid_msat"].as_u64(), max_msat),
+            None => Proven::Open,
+        },
         // `failed` or `expired` may be an earlier attempt's: never this one's proof.
         _ => Proven::Open,
     }
@@ -834,11 +824,6 @@ fn settled_receipt(stated: &Stated, msat: u64, fee_known: bool) -> act::PaymentR
     r.status = "settled".into();
     r.fee_paid_msat = fee_known.then(|| msat.saturating_sub(stated.amount_msat));
     r
-}
-
-/// `GET /pair/approval/{op}`: the box's record, or nothing.
-async fn read_approval(state: &NodeState, op_id: &str) -> Option<Value> {
-    read_record(state, op_id).await.and_then(|(_, view)| view)
 }
 
 /// `GET /pair/approval/{op}` with its status kept: `None` when no answer came.
@@ -867,10 +852,7 @@ pub(crate) fn not_taken(
     let gone = |s: u16| matches!(s, 401 | 403 | 404);
     let ran_out = match view {
         Some(view) => {
-            if !view["result"].is_null()
-                || view["op_id"].as_str() != Some(op_id)
-                || view["payment"]["payment_hash"].as_str() != Some(hash)
-            {
+            if !view["result"].is_null() || !is_this(view, op_id, hash) {
                 return None;
             }
             match view["status"].as_str() {
@@ -886,9 +868,10 @@ pub(crate) fn not_taken(
         None => return None,
     };
     let general = owner_approval::refusal(*status, body);
+    if let Some(kept) = kept_refusal(&general) {
+        return Some(kept);
+    }
     let mut error = match *status {
-        _ if general.code == owner_approval::KEY_COOLDOWN => return Some(key_changed()),
-        _ if general.code == "approval_off" => return Some(general),
         _ if ran_out => ActionError::new("pay_refused", RAN_OUT),
         409 if general.code == "approval_expired" => ActionError::new("pay_refused", RAN_OUT),
         404 => ActionError::new("pay_refused", RAN_OUT),
@@ -900,9 +883,20 @@ pub(crate) fn not_taken(
     Some(error)
 }
 
-/// The box's record of the approval, read for exactly this hash and at most
-/// this cost. A missing record (a restart, or one pruned later) proves nothing.
-pub(crate) fn proven(view: &Value, hash: &str, max_msat: u64) -> Proven {
+/// The box's record of this approval (`op_id`), read for exactly this hash
+/// and at most this cost: the one reader, for the answer to the send and for
+/// every later check. A missing record (a restart, or one pruned later)
+/// proves nothing; neither does anything unclear.
+///
+/// - `failed` for this approval and hash: unpaid, whatever else it says.
+/// - `settled`: only with its amount, the one the box stated for this
+///   approval, and amount and fee together at most `max_msat`.
+/// - `unknown`: the box's final word, never unpaid.
+/// - No result, and the approval ran out: unpaid.
+pub(crate) fn proven(view: &Value, op_id: &str, hash: &str, max_msat: u64) -> Proven {
+    if !is_this(view, op_id, hash) {
+        return Proven::Open;
+    }
     let result = &view["result"];
     if result.is_object() {
         if result["payment_hash"].as_str() != Some(hash) {
@@ -911,24 +905,46 @@ pub(crate) fn proven(view: &Value, hash: &str, max_msat: u64) -> Proven {
         return match result["status"].as_str() {
             Some("failed") => Proven::Unpaid,
             Some("unknown") => Proven::Unknown,
-            Some("settled") => {
-                let Some(amount) = result["amount_msat"].as_u64() else { return Proven::Open };
-                let fee = result["fee_paid_msat"].as_u64();
-                match fee.and_then(|f| amount.checked_add(f)) {
-                    Some(paid) if paid <= max_msat => Proven::Settled { msat: paid, fee_known: true },
-                    Some(_) => Proven::Open,
-                    None if amount <= max_msat => Proven::Settled { msat: max_msat, fee_known: false },
-                    None => Proven::Open,
-                }
-            }
+            Some("settled") => match (result["amount_msat"].as_u64(), view["payment"]["amount_msat"].as_u64()) {
+                (Some(amount), Some(asked)) if amount == asked => settled_cost(amount, result["fee_paid_msat"].as_u64(), max_msat),
+                _ => Proven::Open,
+            },
             _ => Proven::Open,
         };
     }
     // Never approved, and now it never can be: its approval ran out unused.
-    if view["status"] == "expired" && view["payment"]["payment_hash"].as_str() == Some(hash) {
+    if view["status"] == "expired" {
         return Proven::Unpaid;
     }
     Proven::Open
+}
+
+/// The box's view of this very approval, for this very payment.
+fn is_this(view: &Value, op_id: &str, hash: &str) -> bool {
+    view["op_id"].as_str() == Some(op_id) && view["payment"]["payment_hash"].as_str() == Some(hash)
+}
+
+/// A settled payment's cost from what a record reports, at most `max_msat`:
+/// amount and fee, or its most when the fee is not said. Above it, or a sum
+/// that does not fit, proves nothing. The one rule for both records.
+fn settled_cost(amount: u64, fee: Option<u64>, max_msat: u64) -> Proven {
+    match fee.map(|f| amount.checked_add(f)) {
+        Some(Some(paid)) if paid <= max_msat => Proven::Settled { msat: paid, fee_known: true },
+        Some(_) => Proven::Open,
+        None if amount <= max_msat => Proven::Settled { msat: max_msat, fee_known: false },
+        None => Proven::Open,
+    }
+}
+
+/// Still under way, for this approval and hash, at the amount the box stated:
+/// from when it can end as unknown, if the box says. Proves nothing.
+fn in_flight(view: &Value, op_id: &str, hash: &str) -> Option<Option<u64>> {
+    let result = &view["result"];
+    let same = is_this(view, op_id, hash)
+        && result["status"] == "in_flight"
+        && result["payment_hash"].as_str() == Some(hash)
+        && result["amount_msat"].as_u64().is_some_and(|a| Some(a) == view["payment"]["amount_msat"].as_u64());
+    same.then(|| unknown_from_ms(&result["unknown_from"]))
 }
 
 /// Book and journal follow what is proven: settled at its cost, released
@@ -961,7 +977,7 @@ pub(crate) async fn settle(state: &NodeState, journal: &Journal, pending: &mut s
         return Ok(None);
     };
     let Some((status, view)) = read_record(state, &op_id).await else { return Ok(None) };
-    let mut proven = view.as_ref().map_or(Proven::Open, |view| proven(view, &hash, pending.max_msat));
+    let mut proven = view.as_ref().map_or(Proven::Open, |view| proven(view, &op_id, &hash, pending.max_msat));
     // The approval's record cannot say: the wallet's own record of this hash.
     // Only its `settled` counts: a `failed` there names no time.
     if proven == Proven::Open && record_silent(view.as_ref(), Some(status)) {

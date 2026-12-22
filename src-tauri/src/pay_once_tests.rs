@@ -449,12 +449,18 @@ fn the_record_proves_only_this_payment_at_most_its_cost() {
     let max = p.amount_msat + p.max_fee_msat;
     let with = |r: Value| { let mut v = statement(&p); v["status"] = json!("consumed"); v["result"] = r; v };
     let h = p.payment_hash.as_str();
-    assert_eq!(proven(&with(json!({"status": "settled", "payment_hash": h, "amount_msat": 1_000, "fee_paid_msat": 3})), h, max), Proven::Settled { msat: 1_003, fee_known: true });
-    assert_eq!(proven(&with(json!({"status": "settled", "payment_hash": h, "amount_msat": 1_000})), h, max), Proven::Settled { msat: max, fee_known: false });
-    assert_eq!(proven(&with(json!({"status": "settled", "payment_hash": h, "amount_msat": 1_000, "fee_paid_msat": max})), h, max), Proven::Open);
-    assert_eq!(proven(&with(json!({"status": "failed", "payment_hash": "00".repeat(32)})), h, max), Proven::Open);
-    assert_eq!(proven(&with(json!({"status": "in_flight", "payment_hash": h, "amount_msat": 1_000})), h, max), Proven::Open);
-    assert_eq!(proven(&statement(&p), h, max), Proven::Open);
+    assert_eq!(proven(&with(json!({"status": "settled", "payment_hash": h, "amount_msat": 1_000, "fee_paid_msat": 3})), OP, h, max), Proven::Settled { msat: 1_003, fee_known: true });
+    assert_eq!(proven(&with(json!({"status": "settled", "payment_hash": h, "amount_msat": 1_000})), OP, h, max), Proven::Settled { msat: max, fee_known: false });
+    assert_eq!(proven(&with(json!({"status": "settled", "payment_hash": h, "amount_msat": 1_000, "fee_paid_msat": max})), OP, h, max), Proven::Open);
+    assert_eq!(proven(&with(json!({"status": "failed", "payment_hash": "00".repeat(32)})), OP, h, max), Proven::Open);
+    assert_eq!(proven(&with(json!({"status": "in_flight", "payment_hash": h, "amount_msat": 1_000})), OP, h, max), Proven::Open);
+    assert_eq!(proven(&statement(&p), OP, h, max), Proven::Open);
+    // Another approval's record, even for the same payment, proves nothing about this one.
+    let failed = with(json!({"status": "failed", "payment_hash": h}));
+    assert_eq!(proven(&failed, OP, h, max), Proven::Unpaid);
+    assert_eq!(proven(&failed, "87654321-4321-4321-4321-cba987654321", h, max), Proven::Open);
+    // A fee too large to add is never read as a fee not said.
+    assert_eq!(proven(&with(json!({"status": "settled", "payment_hash": h, "amount_msat": 1_000, "fee_paid_msat": u64::MAX})), OP, h, max), Proven::Open);
 }
 
 #[tokio::test]
@@ -899,7 +905,7 @@ async fn a_final_unknown_frees_other_payments_but_is_never_unpaid() {
     let max = p.amount_msat + p.max_fee_msat;
     let mut unknown = settled(&p);
     unknown["result"] = json!({"status": "unknown", "payment_hash": p.payment_hash, "amount_msat": p.amount_msat});
-    assert_eq!(proven(&unknown, &p.payment_hash, max), Proven::Unknown);
+    assert_eq!(proven(&unknown, OP, &p.payment_hash, max), Proven::Unknown);
 
     // Live: the approval's answer says unknown.
     let mut replies = up_to_signature(&p);
@@ -1301,6 +1307,64 @@ async fn a_forged_name_never_hides_whom_the_payment_goes_to() {
             assert!(said.contains(&format!("{name} ({short}),")), "{said}");
             assert!(!said.contains(&other[..8]), "{said}");
             assert_eq!(said.matches('…').count(), 1, "one key only: {said}");
+        }
+    }
+}
+
+/// One reader for the answer to the send and for the check after a restart:
+/// every status, with its amount present, missing or another, its fee within
+/// or above the most, for this hash or another, comes to the same book and
+/// journal both ways. `failed` for this approval and hash is unpaid with or
+/// without an amount; `settled` needs all of it; anything unclear stays open.
+#[tokio::test]
+async fn the_answer_and_the_later_check_read_the_box_the_same_way() {
+    let p = payment();
+    let max = p.amount_msat + p.max_fee_msat;
+    let outcome = |state: &NodeState| (pending(state).is_some(), book(state));
+    for status in ["settled", "failed", "in_flight", "unknown", "odd"] {
+        for amount in ["present", "missing", "another"] {
+            for fee_ok in [true, false] {
+                for same in [true, false] {
+                    let what = format!("{status} amount {amount} fee {} hash {}", if fee_ok { "ok" } else { "above" }, if same { "same" } else { "other" });
+                    let fee = if fee_ok { 3 } else { p.max_fee_msat + 1 };
+                    let mut view = settled(&p);
+                    view["result"]["status"] = json!(status);
+                    view["result"]["fee_paid_msat"] = json!(fee);
+                    match amount {
+                        "missing" => { view["result"].as_object_mut().unwrap().remove("amount_msat"); }
+                        "another" => view["result"]["amount_msat"] = json!(p.amount_msat - 1),
+                        _ => {}
+                    }
+                    if !same { view["result"]["payment_hash"] = json!("00".repeat(32)); }
+                    let want = match (same, status) {
+                        (false, _) => (true, vec![(max, false)]),
+                        (true, "failed") => (false, vec![]),
+                        (true, "unknown") => (false, vec![(max, true)]),
+                        (true, "settled") if amount == "present" && fee_ok => (false, vec![(p.amount_msat + 3, true)]),
+                        _ => (true, vec![(max, false)]),
+                    };
+                    // The box answers the send.
+                    let mut replies = up_to_signature(&p);
+                    replies.push((approve(), 200, view.clone()));
+                    let (state, _seen, server) = scripted(replies).await;
+                    let _dir = with_journal(&state);
+                    let said = approve_and_pay(&state, "requester", KEY, &p, signs).await;
+                    server.await.unwrap();
+                    assert_eq!(outcome(&state), want, "{what}: the answer");
+                    if status == "failed" && same {
+                        assert_eq!(said.map(|r| r.status).ok().as_deref(), Some("failed"), "{what}");
+                    }
+                    // The answer is lost; after a restart the box's record says the same.
+                    let (lost, _seen, server) = scripted(up_to_signature(&p)).await;
+                    let dir = with_journal(&lost);
+                    approve_and_pay(&lost, "requester", KEY, &p, signs).await.unwrap_err();
+                    server.abort();
+                    let (later, server) = restarted_with(&dir, vec![(approval(), 200, view.clone())]).await;
+                    let _ = do_spend_reconcile(&later).await;
+                    server.await.unwrap();
+                    assert_eq!(outcome(&later), want, "{what}: the later check");
+                }
+            }
         }
     }
 }
