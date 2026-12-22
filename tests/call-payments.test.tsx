@@ -696,6 +696,17 @@ describe('paying the minutes of one outgoing call', () => {
     expect(s.deps.pay).toHaveBeenCalledTimes(MAX_ATTEMPTS);
   });
 
+  it('a minute refused at the call\'s time limit ends the call once, never as an unknown payment', async () => {
+    const node = fakeNode({ now: () => Date.now() });
+    const said = 'This call has reached its longest time. The next minute was not paid. Call again to keep talking.';
+    const s = session(node, async () => fail('call_duration_cap', said));
+    await s.confirmed();
+    s.minutes.start();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(s.deps.pay).toHaveBeenCalledTimes(1);
+    expect(s.stops.map((x) => [x.code, x.raw])).toEqual([['node_ended', said]]);
+  });
+
   it('after the call it pays nothing more and reads the node until the reservation is released', async () => {
     const node = fakeNode({ now: () => Date.now() });
     const s = session(node);

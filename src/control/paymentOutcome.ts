@@ -17,6 +17,8 @@ const PROVEN_UNPAID = new Set([
   'call_needs_node_upgrade', 'call_admission_open', 'call_identity_changed',
   // The host refused a call minute before its payment request left: this device sends no call audio.
   'call_uplink_silent',
+  // The node's call time limit, or its limit on the hang-up: refused before this minute or offer was paid.
+  'call_duration_cap', 'call_closing_above_limit',
   // Refused by the host before any reservation or request for this call.
   'call_unsupported', 'call_needs_contact',
   // A new call's offer the host gave up before anything was reserved, journaled or sent.

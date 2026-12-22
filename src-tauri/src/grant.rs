@@ -471,6 +471,20 @@ impl Refusal {
                 "grant_ledger",
                 "Your node could not record the spend, so it refused. Nothing was sent. Try again shortly.",
             ),
+            // This payment's hash or request id was used before under the grant: that one may have gone through.
+            "duplicate_payment" => ActionError::new(
+                "grant_refused",
+                "Your box has already used this payment, so it may have gone through. Nothing new was paid. Check your payments first.",
+            ),
+            "payee_not_allowed" => ActionError::new(
+                "grant_refused",
+                "Your box is not allowed to pay this recipient. Nothing was paid. Ask its owner to allow them.",
+            ),
+            // A call's hold also reserves its hang-up: checked before anything is reserved, held or paid.
+            "call_closing_above_limit" => ActionError::new(
+                "call_closing_above_limit",
+                "Hanging up would cost more than your box allows for one payment, so it refused the call. Nothing new was paid. Ask them about their price.",
+            ),
             _ => ActionError::new("grant_refused", "Your node refused this under its spend budget. Nothing was sent."),
         }
     }
@@ -657,6 +671,21 @@ mod tests {
             }
             assert!(super::refusal(403, &body).is_none());
             assert!(super::refusal(409, &serde_json::json!({"code":"other", "reason":reason}).to_string()).is_none());
+        }
+    }
+
+    /// Refused at the node's reservation, before any invoice or payment: each says what happened and what to do.
+    #[test]
+    fn unlisted_budget_reasons_have_their_own_words() {
+        for (reason, code, message) in [
+            ("duplicate_payment", "grant_refused", "Your box has already used this payment, so it may have gone through. Nothing new was paid. Check your payments first."),
+            ("payee_not_allowed", "grant_refused", "Your box is not allowed to pay this recipient. Nothing was paid. Ask its owner to allow them."),
+            ("call_closing_above_limit", "call_closing_above_limit", "Hanging up would cost more than your box allows for one payment, so it refused the call. Nothing new was paid. Ask them about their price."),
+            ("something_new", "grant_refused", "Your node refused this under its spend budget. Nothing was sent."),
+        ] {
+            let body = serde_json::json!({"code":"budget_exceeded", "reason":reason}).to_string();
+            let error = refusal(409, &body).unwrap().error(None);
+            assert_eq!((error.code, error.message.as_str()), (code, message));
         }
     }
 
