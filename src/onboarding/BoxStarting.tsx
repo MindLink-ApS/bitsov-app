@@ -1,6 +1,7 @@
 import { createEffect, createSignal, onCleanup, Show } from 'solid-js';
 import { t } from '../i18n';
 import { DelayedSpinner } from '../control/DelayedSpinner';
+import { HelpStatusLine } from '../control/HelpPage';
 import { hostText } from '../control/hostCopy';
 import { QuitButton } from '../control/QuitButton';
 import './boxStarting.css';
@@ -54,6 +55,7 @@ export function BoxStarting(props: {
       <h1 ref={title} tabindex="-1">{t(state() === 'failed' ? (props.remote ? 'startStoppedTitleRemote' : 'startStoppedTitle') : state() === 'sign-in' ? 'startSignInTitle' : props.remote ? 'startTitleRemote' : 'startTitle')}</h1>
       <p role="status">{t(state() === 'failed' ? (props.linkUnreadable ? 'startLinkUnreadable' : props.remote ? 'startStoppedRemote' : 'startStopped') : state() === 'sign-in' ? 'startSignIn' : state() === 'slow' ? (verySlow() && !props.remote ? 'startVerySlow' : 'startSlow') : 'startSoon')}</p>
       <Show when={state() === 'starting' || state() === 'slow'}><DelayedSpinner /></Show>
+      <Show when={state() !== 'starting'}><HelpStatusLine /></Show>
       <Show when={state() === 'sign-in' || (state() === 'failed' && props.remote)}>
         <button type="button" class="primary" data-start-retry disabled={retrying()} onClick={async () => {
           setRetrying(true);
