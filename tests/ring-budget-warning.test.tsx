@@ -172,9 +172,17 @@ describe('sizing a call before Ring from what the box takes now', () => {
   it('one true most: the card, the contact check and the request all say 921 sats for 60 minutes and 321 for 20', () => {
     // 60 × 15 (price and routing) + 15 (the offer with its routing) + 6 (one closing hangup, kept inside the hold).
     expect(callHoldMsat(QUOTE, BOX)).toBe(HOLD60);
-    expect(callFit(QUOTE, BOX, window(12_100_000, 0), BETA, NOW, false)).toEqual({ minutes: 60, mostMsat: 921_000, untilMs: null, why: null });
+    expect(callFit(QUOTE, BOX, window(12_100_000, 0), BETA, NOW, false)).toMatchObject({ minutes: 60, mostMsat: 921_000, untilMs: null, why: null });
     expect(callHoldMsat(QUOTE, 20)).toBe(321_000);
     expect(callFit(QUOTE, 20, window(12_100_000, 0), BETA, NOW, false)?.mostMsat).toBe(321_000);
+    // Its parts are on the same basis and add up, routed and on a direct channel (no routing at all).
+    for (const [minutes, direct] of [[10, false], [20, false], [10, true], [20, true]] as const) {
+      const f = callFit(QUOTE, minutes, window(12_100_000, 0), BETA, NOW, direct)!;
+      expect(f.parts.mostMsat).toBe(f.mostMsat);
+      expect(minutes * (f.parts.minuteMsat + f.parts.routingMsat) + f.parts.ringMsat).toBe(f.mostMsat);
+      expect(f.parts.routingMsat).toBe(direct ? 0 : QUOTE.block_max_routing_fee_msat);
+      expect(f.parts.ringMsat).toBeGreaterThan(0);
+    }
     // The contact check sizes the same figure: 320 sats left for this contact is one short.
     const capped = (left: number): NodeGrantSummary => ({ ...window(12_100_000, 0), recipient_left_msat_by_recipient: { [A]: left } });
     expect(ringBudgetShort(capped(320_000), A, QUOTE, 20, NOW, false)).toEqual({ leftMsat: 320_000, holdMsat: 321_000 });
@@ -195,7 +203,7 @@ describe('sizing a call before Ring from what the box takes now', () => {
   it('today\'s defaults (1,000 sats per 10 minutes): the first call fits, the second says when it will', () => {
     expect(callFit(QUOTE, BOX, window(1_000_000, 0), null, NOW, false)?.untilMs).toBeNull();
     const second = callFit(QUOTE, BOX, window(1_000_000, HOLD60), null, NOW, false)!;
-    expect(second).toEqual({ minutes: 60, mostMsat: 921_000, untilMs: NOW + TEN_MINUTES_MS, why: 'ten_minutes' });
+    expect(second).toMatchObject({ minutes: 60, mostMsat: 921_000, untilMs: NOW + TEN_MINUTES_MS, why: 'ten_minutes' });
     expect(callWaitText(second)).toBe(`Your box has set aside as much as it may for 10 minutes. There is room for this call again by ${clock(NOW + TEN_MINUTES_MS)}. Nothing has been paid.`);
     setLanguagePref('da');
     expect(callWaitText(second)).toBe(`Din boks har sat så meget til side, som den må på 10 minutter. Der er plads til opkaldet igen senest kl. ${clock(NOW + TEN_MINUTES_MS)}. Der er ikke betalt noget.`);

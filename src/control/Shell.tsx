@@ -8,7 +8,7 @@ import { createPhoneLayout, createPhoneNavigationGuard, PhoneTabs, type PhoneTab
 import { MediaView } from './CallMedia';
 import { CallVideoStage } from './CallVideoStage';
 import { MicAccessNote } from './MicAccessNote';
-import { callFit, callHoldMsat, callWaitText, currentCallLimit, directChannelTo, knownCallLimit, ringBudgetShort, ringVelocityShort, type ReportedBounds } from './ringBudget';
+import { callFit, callHoldMsat, type CallHoldParts, callWaitText, currentCallLimit, directChannelTo, knownCallLimit, ringBudgetShort, ringVelocityShort, type ReportedBounds } from './ringBudget';
 import { callContinuity, callReadiness, freeReplies, holdRenewal } from './callCapabilities';
 import { createMessageNotifications, NotificationSettings } from './messageNotifications';
 import { isTauri, invoke } from '@tauri-apps/api/core';
@@ -5364,7 +5364,7 @@ function holdLength(q: CallQuote): string {
   return tr('callLimitMinutes', String(minutes));
 }
 
-function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; limitMinutes?: number | null; renews?: boolean; oneLine?: { minutes: number; mostMsat: number } | null; more?: () => JSX.Element }) {
+function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; limitMinutes?: number | null; renews?: boolean; oneLine?: { minutes: number; mostMsat: number; parts: CallHoldParts } | null; more?: () => JSX.Element }) {
   // What a call takes on this box: its call limit's minutes (price and routing) plus the ring.
   // This is what the call's approval is sized to, said as "at most" before Ring.
   // The first hold on this box, one figure with "at most X for N minutes" (`callFit`'s most): the
@@ -5407,7 +5407,12 @@ function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; lim
       <Show when={isMobilePlatform()}><p class="hint" data-call-leave-note="before">{tr('callLeaveEndsHold')}</p></Show>
       <details class="quiet-detail" data-call-cost-detail>
         <summary>{tr('uiDetails')}</summary>
-        <p class="hint" data-call-cost-parts>{tr('callCostParts', fmtAmount(props.quote.block_max_routing_fee_msat ?? 0, 'up'), fmtAmount(one()!.mostMsat - one()!.minutes * ((props.quote.block_msat ?? 0) + (props.quote.block_max_routing_fee_msat ?? 0)), 'up'), String(one()!.minutes))}</p>
+        {/* The parts of the line above, on its own price basis (routed, or a direct channel with no routing). */}
+        <p class="hint" data-call-cost-parts data-call-cost-ring={one()!.parts.ringMsat} data-call-cost-routing={one()!.parts.routingMsat}>
+          {one()!.parts.routingMsat > 0
+            ? tr('callCostParts', fmtAmount(one()!.parts.routingMsat, 'up'), fmtAmount(one()!.parts.ringMsat, 'up'), String(one()!.minutes))
+            : tr('callCostPartsDirect', fmtAmount(one()!.parts.ringMsat, 'up'), String(one()!.minutes))}
+        </p>
         {rules()}
         {props.more?.()}
       </details>

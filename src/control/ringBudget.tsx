@@ -87,6 +87,25 @@ export function callMinHoldMsat(q: CallQuote | null, callLimitMinutes: number | 
 }
 
 /**
+ * The call's most on one route, in its parts, so a card can say them and they add up:
+ * `mostMsat` = minutes × (`minuteMsat` + `routingMsat`) + `ringMsat`, exactly
+ * `callHoldBounds(...).most`. On a known direct channel (`direct` true) every routing
+ * allowance is zero (`callMinHoldMsat`); otherwise the routed hold (`callHoldMsat`).
+ * Null when the limit or a price is unknown.
+ */
+export type CallHoldParts = { minutes: number; minuteMsat: number; routingMsat: number; ringMsat: number; mostMsat: number };
+export function callHoldParts(q: CallQuote | null, callLimitMinutes: number | null, direct: boolean | null): CallHoldParts | null {
+  const minutes = knownCallLimit(callLimitMinutes);
+  if (!q || minutes === null || q.block_msat == null || q.offer_msat == null) return null;
+  const routed = direct !== true;
+  const routingMsat = routed ? q.block_max_routing_fee_msat ?? 0 : 0;
+  const ringMsat = routed
+    ? q.offer_msat + q.offer_max_routing_fee_msat + Math.max(q.signal_msat + q.signal_max_routing_fee_msat, MIN_CLOSING_MSAT)
+    : q.offer_msat + Math.max(q.signal_msat, MIN_CLOSING_MSAT);
+  return { minutes, minuteMsat: q.block_msat, routingMsat, ringMsat, mostMsat: minutes * (q.block_msat + routingMsat) + ringMsat };
+}
+
+/**
  * Whether the callee is a direct channel peer, as the node judges it before an
  * offer: the peer's Lightning key (node-reported on the contact) is the
  * counterparty of an active channel whose outbound side carries the offer and
@@ -209,20 +228,22 @@ export function callFit(
   q: CallQuote | null, boxMinutes: number | null,
   grant: NodeGrantSummary | null, bounds: ReportedBounds, now: number, direct: boolean | null,
   contactUntilMs: number | null = null,
-): { minutes: number; mostMsat: number; untilMs: number | null; why: 'ten_minutes' | 'approval' | 'contact' | null } | null {
+): { minutes: number; mostMsat: number; parts: CallHoldParts; untilMs: number | null; why: 'ten_minutes' | 'approval' | 'contact' | null } | null {
   const minutes = knownCallLimit(boxMinutes);
   const bound = callHoldBounds(q, minutes, direct);
   const hold = bound.checked;
-  const mostMsat = bound.most;
-  if (!q || minutes === null || hold === null || mostMsat === null) return null;
+  // The most and its parts on one price basis: the card's line and its Details always agree.
+  const parts = callHoldParts(q, minutes, direct);
+  if (!q || minutes === null || hold === null || parts === null) return null;
+  const mostMsat = parts.mostMsat;
   const live = grant && grant.expires_at_ms > now ? grant : null;
   const tenMinutes = live?.breakers?.limits.max_msat_per_10_minutes ?? (bounds?.reported ? bounds.max_msat_per_10_minutes : null);
   const setAside = live?.breakers?.reserved_msat_last_10_minutes ?? 0;
-  if (live && hold > live.remaining_msat) return { minutes, mostMsat, untilMs: live.expires_at_ms, why: 'approval' };
-  if (live && contactUntilMs !== null) return { minutes, mostMsat, untilMs: contactUntilMs, why: 'contact' };
+  if (live && hold > live.remaining_msat) return { minutes, mostMsat, parts, untilMs: live.expires_at_ms, why: 'approval' };
+  if (live && contactUntilMs !== null) return { minutes, mostMsat, parts, untilMs: contactUntilMs, why: 'contact' };
   // More than the whole window: waiting never helps, and the engine says so after Ring.
-  if (tenMinutes !== null && hold <= tenMinutes && hold > tenMinutes - setAside) return { minutes, mostMsat, untilMs: now + TEN_MINUTES_MS, why: 'ten_minutes' };
-  return { minutes, mostMsat, untilMs: null, why: null };
+  if (tenMinutes !== null && hold <= tenMinutes && hold > tenMinutes - setAside) return { minutes, mostMsat, parts, untilMs: now + TEN_MINUTES_MS, why: 'ten_minutes' };
+  return { minutes, mostMsat, parts, untilMs: null, why: null };
 }
 
 /** A call that does not fit yet, in words: why, and when it will. Nothing is paid. */

@@ -12,7 +12,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { callHoldMsat, callReservationMsat } from '../src/control/ringBudget';
+import { callHoldBounds, callHoldMsat, callHoldParts, callMinHoldMsat, callReservationMsat } from '../src/control/ringBudget';
 import { BETA_SPEND_BOUNDS, weeklyBudgetTerms } from '../src/control/ownerApproval';
 import { firstBudgetDefault } from '../src/control/state';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -40,6 +40,7 @@ import NODE_STATUS_OVERVIEW from './fixtures/node-status-overview.json';
 
 const OWN = '1'.repeat(64);
 const A = 'a'.repeat(64);
+const LN_A = '02' + 'b'.repeat(64);
 const ID = '0123456789abcdef0123456789abcdef';
 const BLOCK = 10_000;
 const FEE = 5_000;
@@ -3138,7 +3139,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     const price = Number(/"pricing":\s*\{"call_block_msat":\s*([\d_]+)/.exec(src)?.[1]?.replace(/_/g, ''));
     return { minutes, price };
   })();
-  function freshBox(minutes: number): { host: ReturnType<typeof stubHost>; quote: CallQuote; terms: ReturnType<typeof weeklyBudgetTerms>; contact: number; firstMessage: number; hold: number } {
+  function freshBox(minutes: number, direct = false): { host: ReturnType<typeof stubHost>; quote: CallQuote; terms: ReturnType<typeof weeklyBudgetTerms>; contact: number; firstMessage: number; hold: number } {
     vi.stubEnv('VITE_CALL_VIDEO', 'node');
     vi.stubEnv('VITE_BETA_SPEND_LIMITS', '1');
     const quote: CallQuote = { ...QUOTE, block_msat: written.price, reservation_max_msat: 240 * (written.price + FEE) };
@@ -3162,7 +3163,13 @@ describe('the shell: consent, running cost, stop states and summary', () => {
         box_budget: { daily_msat: terms.daily_msat, day_left_msat: terms.daily_msat - firstMessage, weekly_msat: terms.weekly_msat, week_left_msat: terms.weekly_msat - firstMessage },
       }),
       replies: { node_overview: () => ({ node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0,
-        lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(), capabilities: [], max_call_minutes: minutes }) } });
+        lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(), capabilities: [], max_call_minutes: minutes }),
+        // A direct channel to the callee: its Lightning key, an active channel with room for the offer and a minute.
+        ...(direct ? {
+          peers_list: () => [{ node_id: A, ln_pubkey: LN_A, addr: null, label: 'Robin', connected: true, fingerprint: null, meetings: true }],
+          payments_overview: () => ({ balance_msat: 1_000_000, lightning_outbound_msat: 500_000,
+            channels: [{ channel_id: 'c1', peer_pubkey: LN_A, capacity_msat: 1_000_000, local_balance_msat: 500_000, remote_balance_msat: 500_000, active: true }] }),
+        } : {}) } });
     return { host, quote, terms, contact, firstMessage, hold: callHoldMsat(quote, minutes)! };
   }
 
@@ -3187,6 +3194,37 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     await vi.waitFor(() => expect(host.used('call_block')).toHaveLength(1));
     expect(host.used('call_block')[0].args).toEqual({ peer: A, call_id: callId, seq: 0 });
     expect(host.node.reservation!.spent_msat).toBe(written.price + FEE);
+  });
+
+  it.each([
+    ['routed', false, (): number => written.minutes],
+    ['routed', false, (): number => 20],
+    ['a direct channel', true, (): number => written.minutes],
+    ['a direct channel', true, (): number => 20],
+  ] as const)('before Ring (%s, %#): the one line\'s most and its Details are one price basis and add up', async (_route, direct, limit) => {
+    const minutes = limit();
+    const { quote } = freshBox(minutes, direct);
+    const parts = callHoldParts(quote, minutes, direct)!;
+    // The same figure every check uses on this route.
+    expect(parts.mostMsat).toBe(callHoldBounds(quote, minutes, direct).most);
+    expect(parts.mostMsat).toBe(direct ? callMinHoldMsat(quote, minutes) : callHoldMsat(quote, minutes));
+    expect(parts.routingMsat).toBe(direct ? 0 : FEE);
+    expect(parts.ringMsat).toBeGreaterThan(0);
+    expect(minutes * (parts.minuteMsat + parts.routingMsat) + parts.ringMsat).toBe(parts.mostMsat);
+    await openShell();
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($('[data-call-cost-one]')).not.toBeNull());
+    expect($('[data-call-cost-one]')!.getAttribute('data-call-cost-one')).toBe(String(parts.mostMsat));
+    const shown = $('[data-call-cost-parts]')!;
+    expect(shown.getAttribute('data-call-cost-ring')).toBe(String(parts.ringMsat));
+    expect(shown.getAttribute('data-call-cost-routing')).toBe(String(parts.routingMsat));
+    // Whole sats here, so the shown figures add up to the line: minutes × (price + routing) + ring.
+    const sats = (msat: number) => msat / 1000;
+    expect(minutes * (sats(quote.block_msat!) + sats(parts.routingMsat)) + sats(parts.ringMsat)).toBe(sats(parts.mostMsat));
+    expect($('[data-call-cost-one]')!.textContent).toContain(amount(parts.mostMsat, 'up'));
+    expect(shown.textContent).toContain(`${amount(parts.ringMsat, 'up')} to ring and end the call, for ${minutes} minutes`);
+    if (direct) expect(shown.textContent).toContain('No routing');
+    else expect(shown.textContent).toContain(`up to ${amount(FEE, 'up')} routing a minute`);
   });
 
   it('a box made elsewhere with the node\'s 60 minutes: the first call asks one approval for its whole hold, and nothing is placed', async () => {
