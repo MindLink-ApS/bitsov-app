@@ -117,14 +117,14 @@ describe('the card in the last two minutes', () => {
     expect($('[data-call-go-on-press]')).toBeNull();
   });
 
-  it('after the press: the new end and the most in all', () => {
+  it('after the press: the new end and the most the minutes cost in all (the offer, paid before, is not in it)', () => {
     vi.setSystemTime(ANSWERED + 19 * MIN);
     // Renewed at 19:00 by 20 minutes: the node's hold is 40 minutes now.
     const m = minutesAt(19 * MIN, { goOnAnswer: 'gone_on' }, 40);
     card(() => live({ ...m, paidUntilMs: ANSWERED + 20 * MIN, paidUntilBlocks: 20, blocks: 20 }), () => {});
     const end = new Date(ANSWERED + 40 * MIN);
     const hhmm = `${String(end.getHours()).padStart(2, '0')}:${String(end.getMinutes()).padStart(2, '0')}`;
-    expect($('[data-call-gone-on]')!.textContent).toBe(`Du kan tale til ${hhmm}, højst 600 sats i alt.`);
+    expect($('[data-call-gone-on]')!.textContent).toBe(`Du kan tale til ${hhmm}. Minutterne koster højst 600 sats i alt.`);
     expect(endsLine()).toBeNull();
     expect($('[data-call-go-on-press]')).toBeNull();
   });

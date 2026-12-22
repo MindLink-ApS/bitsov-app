@@ -50,11 +50,14 @@ describe('beta flag: Ring when the contact’s budget cannot hold the call', () 
       expect(callHoldBounds(quote, 20, false).checked).toBe(hold);
       expect(callHoldBounds(quote, 20, null).checked).toBe(hold);
     });
-    it('direct channel: fees are pinned to zero, so the least hold is the line', () => {
+    it('direct channel: the minutes carry no fee, so the least hold blocks; the warning is at what Ring authorises (the ring keeps its ceilings)', () => {
+      // 20 minutes at 5 sats, no routing, plus the offer and hangup at their ceilings: the card's one figure.
+      const authorised = 20 * 5_000 + 1_000 + 5_000 + 6_000;
+      expect(callHoldBounds(quote, 20, true).most).toBe(authorised);
       expect(blocked(least, true)).toBe(false);
       expect(blocked(least - 1, true)).toBe(true);
-      expect(warned(least, true)).toBe(false);
-      expect(warned(least - 1, true)).toBe(true);
+      expect(warned(authorised, true)).toBe(false);
+      expect(warned(authorised - 1, true)).toBe(true);
     });
     it('routed: the whole hold with every routing allowance is the line', () => {
       expect(blocked(hold, false)).toBe(false);

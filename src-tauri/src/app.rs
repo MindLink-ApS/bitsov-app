@@ -593,11 +593,16 @@ struct CallConsent {
     /// the owner. Withdrawn once the request is answered (or not sent).
     renewal: Option<AskedRenewal>,
     /// A pressed `renewal` was sent and its answer was lost: the box may have
-    /// applied it. Kept on record until a read shows the old hold (withdrawn)
-    /// or exactly the asked one (applied once); see `settle_press`. The order
+    /// applied it. Kept on record until a read shows exactly the asked hold
+    /// (applied once), or, once `press_unknown_until` passed, the old one
+    /// (withdrawn); see `settle_press`. The order
     /// number of the mark (`next_hold_read`): only a read started after it may
     /// withdraw the ask.
     press_unknown: Option<u64>,
+    /// Until when a lost answer stays uncertain (`now_ms`, the held minutes' end and a
+    /// minute's grace): before it, no read of the old hold withdraws the ask, since the
+    /// box may still show the press applied (a slow apply, a read that raced it).
+    press_unknown_until: Option<u64>,
     /// The box answered yes to a pressed `renewal`, but no read has shown its
     /// hold yet (the read right after still showed the old one, or failed). A
     /// yes is stronger than a lost answer: until this time (`now_ms`, the
@@ -656,9 +661,10 @@ impl CallConsent {
     /// "above the consent". The ask is cleared, so one press raises once, also
     /// with a duplicate or late answer. Spending paused or stopped: the ask is
     /// withdrawn, and a grown hold is then refused as any hold above the
-    /// consent. An answer that was lost, and a read showing the old hold: the
-    /// box did not apply it, the ask is withdrawn and the press may be offered
-    /// again. Any other hold leaves the ask as it is and is checked as before.
+    /// consent. An answer that was lost stays uncertain until its held minutes
+    /// end (`press_unknown_until`): only a read of the old hold after that
+    /// withdraws it, so a box that applies the press late is raised, never
+    /// refused. Any other hold leaves the ask as it is and is checked as before.
     ///
     /// `started`: when the read of `hold` began (`next_hold_read`). Only a read
     /// started after the unknown mark may withdraw the ask: an older read of the
@@ -667,7 +673,7 @@ impl CallConsent {
         let Some(r) = self.renewal.filter(|r| r.pressed) else { return };
         if !allowed {
             self.renewal = None;
-            self.press_unknown = None; self.press_yes_until = None;
+            self.press_unknown = None; self.press_unknown_until = None; self.press_yes_until = None;
             return;
         }
         let exactly_asked = self.phase == ConsentPhase::Admitted && self.confirmed_msat == Some(r.from_msat)
@@ -681,15 +687,17 @@ impl CallConsent {
             self.confirmed_msat = Some(hold.reserved_msat);
             self.renewed_msat = self.renewed_msat.saturating_add(added).min(self.hold_limit());
             self.renewal = None;
-            self.press_unknown = None; self.press_yes_until = None;
+            self.press_unknown = None; self.press_unknown_until = None; self.press_yes_until = None;
         } else if hold.reserved_msat == r.from_msat && hold.max_call_minutes == r.from_minutes
             && match self.press_yes_until {
                 // The box said yes: an old hold is only a read too early, until the held minutes end.
                 Some(until) => now_ms() >= until,
-                None => self.press_unknown.is_some_and(|mark| started > mark),
+                // A lost answer: only once it expired, and by a read begun after the mark.
+                None => self.press_unknown.is_some_and(|mark| started > mark)
+                    && self.press_unknown_until.is_some_and(|until| now_ms() >= until),
             } {
             self.renewal = None;
-            self.press_unknown = None; self.press_yes_until = None;
+            self.press_unknown = None; self.press_unknown_until = None; self.press_yes_until = None;
         }
     }
 }
@@ -768,7 +776,7 @@ impl CallConsents {
         }
         self.entries.push(CallConsent {
             node_id, peer: peer.into(), call_id: call_id.into(), consent,
-            confirmed_msat: None, renewed_msat: 0, pressed_msat: 0, renewal: None, press_unknown: None, press_yes_until: None, phase: ConsentPhase::Offering, offering: false, dispatched: false, node_closed: false, stops,
+            confirmed_msat: None, renewed_msat: 0, pressed_msat: 0, renewal: None, press_unknown: None, press_unknown_until: None, press_yes_until: None, phase: ConsentPhase::Offering, offering: false, dispatched: false, node_closed: false, stops,
         });
         Ok(())
     }
@@ -10509,7 +10517,7 @@ fn confirm_renewed_hold(state: &NodeState, consent: CallConsent, hold: &control:
     // after `open` was read is seen here, and the ask is withdrawn.
     if !open || spend_stops(state) != entry.stops {
         entry.renewal = None;
-        entry.press_unknown = None; entry.press_yes_until = None;
+        entry.press_unknown = None; entry.press_unknown_until = None; entry.press_yes_until = None;
         return entry.clone();
     }
     // A press: settled as every reader of the hold settles it (usually already, in `checked_call_hold`).
@@ -10650,7 +10658,7 @@ async fn renew_call_hold(state: &NodeState, status: &serde_json::Value, target: 
             return not("call_renew_not_live");
         }
         entry.renewal = Some(asked);
-        entry.press_unknown = None; entry.press_yes_until = None;
+        entry.press_unknown = None; entry.press_unknown_until = None; entry.press_yes_until = None;
     }
     // From here every way out withdraws the ask, unless the renewed hold read
     // below applied exactly it (then it is already cleared).
@@ -10684,6 +10692,8 @@ async fn renew_call_hold(state: &NodeState, status: &serde_json::Value, target: 
     if passed.load(Ordering::SeqCst) < 2 {
         return not(if allowed() { "call_renew_not_live" } else { "call_renew_spending_closed" });
     }
+    // The minutes held now, and a minute's grace: how long a yes or a lost answer stays on record.
+    let left = u64::from(hold.max_call_minutes.saturating_sub(u16::try_from(seq).unwrap_or(u16::MAX))) + 1;
     match answer {
         Ok((code, _)) if code.is_success() => {}
         // The node's own refusal: its budget reasons are worded as every spend refusal is.
@@ -10698,15 +10708,15 @@ async fn renew_call_hold(state: &NodeState, status: &serde_json::Value, target: 
         Err(e) if e.ends_with(NOT_PROVEN) => return not("call_renew_not_live"),
         // Sent, and no answer: it may have been applied. Neither renewed nor refused.
         // A press stays on record as unknown, so a later read of exactly its stretch is
-        // raised once and the old hold withdraws it; an agreed renewal is withdrawn.
+        // raised once; the old hold withdraws it only after its held minutes (and a minute)
+        // have passed. An agreed renewal is withdrawn.
         Err(_) => {
-            if pressed { pending.keep_unknown(); }
+            if pressed { pending.keep_unknown(now_ms().saturating_add(left.saturating_mul(60_000))); }
             return not("call_go_on_unknown");
         }
     }
     // The box said yes to a press: until the minutes held now end (and a minute's grace), an old
     // hold read is too early, never a withdrawal (`CallConsent::press_yes_until`).
-    let left = u64::from(hold.max_call_minutes.saturating_sub(u16::try_from(seq).unwrap_or(u16::MAX))) + 1;
     let yes_until = now_ms().saturating_add(left.saturating_mul(60_000));
     let (_, renewed, again) = match checked_call_hold(state, target, call_id).await {
         Ok(read) => read,
@@ -10738,7 +10748,7 @@ impl PendingAsk<'_> {
         let mut kept = self.state.call_consents.lock().unwrap();
         if let Some(entry) = kept.find_mut(&self.consent.node_id, &self.consent.peer, &self.consent.call_id) {
             if entry.renewal == Some(self.asked) {
-                entry.press_unknown = None;
+                entry.press_unknown = None; entry.press_unknown_until = None;
                 entry.press_yes_until = Some(until);
                 self.keep = true;
             }
@@ -10746,13 +10756,14 @@ impl PendingAsk<'_> {
         self.keep
     }
 
-    /// A press whose answer was lost: kept on record as unknown (`CallConsent::press_unknown`),
-    /// if it is still the ask on record.
-    fn keep_unknown(&mut self) {
+    /// A press whose answer was lost: kept on record as unknown (`CallConsent::press_unknown`)
+    /// until `until` (`CallConsent::press_unknown_until`), if it is still the ask on record.
+    fn keep_unknown(&mut self, until: u64) {
         let mut kept = self.state.call_consents.lock().unwrap();
         if let Some(entry) = kept.find_mut(&self.consent.node_id, &self.consent.peer, &self.consent.call_id) {
             if entry.renewal == Some(self.asked) {
                 entry.press_unknown = Some(next_hold_read());
+                entry.press_unknown_until = Some(until);
                 self.keep = true;
             }
         }
@@ -10764,7 +10775,7 @@ impl Drop for PendingAsk<'_> {
         if self.keep { return; }
         let mut kept = self.state.call_consents.lock().unwrap();
         if let Some(entry) = kept.find_mut(&self.consent.node_id, &self.consent.peer, &self.consent.call_id) {
-            if entry.renewal == Some(self.asked) { entry.renewal = None; entry.press_unknown = None; entry.press_yes_until = None; }
+            if entry.renewal == Some(self.asked) { entry.renewal = None; entry.press_unknown = None; entry.press_unknown_until = None; entry.press_yes_until = None; }
         }
     }
 }
@@ -23361,10 +23372,11 @@ mod control_act_tests {
         assert!(!compose_kinds(&node).contains(&403), "never hung up");
     }
 
-    /// The poll reads the old hold after a lost press the box never applied: the ask
-    /// is withdrawn there, as at a minute's read, and the most stays as it was.
+    /// The poll reads the old hold after a lost press the box never applied: the most
+    /// stays as it was, and the ask stays on record as unknown until its held minutes
+    /// end (the box may still apply it); then a read of the old hold withdraws it.
     #[tokio::test]
-    async fn the_pages_status_poll_withdraws_a_lost_press_the_box_did_not_apply() {
+    async fn the_pages_status_poll_keeps_a_lost_press_until_it_expires() {
         let (routes, asked) = RenewingHold { minutes: 4, grant: 9, extra: 0, capability: true, reprice: None }.routes();
         let routes: Routes = Arc::new(move |m, p, b| if p == "/calls/renew" { (0, String::new()) } else { routes(m, p, b) });
         let node = renewing_call_of(routes, PRESS_FIRST, 4).await;
@@ -23377,7 +23389,15 @@ mod control_act_tests {
         let view = call_status_view(&node.state, A, CALL_ID, status);
         assert_eq!((view.host_most_msat, view.host_confirmed_msat), (Some(41_000), Some(41_000)));
         let kept = call_consent(&node.state, A, CALL_ID).unwrap();
-        assert_eq!((kept.renewal, kept.press_unknown.is_some()), (None, false), "withdrawn");
+        assert_eq!((kept.renewal.is_some(), kept.press_unknown.is_some()), (true, true), "kept until it expires");
+        // Expired: the next read of the old hold withdraws it.
+        let node_id = kept.node_id.clone();
+        node.state.call_consents.lock().unwrap().find_mut(&node_id, A, CALL_ID).unwrap().press_unknown_until = Some(now_ms().saturating_sub(1));
+        let status = read_settled_call_status(&node.state, A, CALL_ID).await.unwrap().expect("listed");
+        let view = call_status_view(&node.state, A, CALL_ID, status);
+        assert_eq!((view.host_most_msat, view.host_confirmed_msat), (Some(41_000), Some(41_000)));
+        let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+        assert_eq!((kept.renewal, kept.press_unknown.is_some(), kept.press_unknown_until), (None, false, None), "withdrawn");
     }
 
     /// The press's answer was lost and the box did not apply it. The minutes already
@@ -23396,10 +23416,11 @@ mod control_act_tests {
         assert_eq!(do_call_go_on(&node.state, A, CALL_ID, 4).await.unwrap_err().code, "call_go_on_unknown");
         assert!(asked.lock().unwrap().is_empty(), "the box never applied it");
         assert!(call_consent(&node.state, A, CALL_ID).unwrap().press_unknown.is_some());
-        // Minute 3 reads the old hold: the ask is withdrawn, and the minute is paid from what was confirmed.
+        // Minute 3 reads the old hold: the minute is paid from what was confirmed, and the ask stays
+        // on record as unknown (it may still be applied); nothing is raised.
         do_call_block(&node.state, A, CALL_ID, 2).await.unwrap_or_else(|e| panic!("minute 2: {} {}", e.code, e.message));
         let kept = call_consent(&node.state, A, CALL_ID).unwrap();
-        assert_eq!((kept.renewal, kept.press_unknown.is_some(), kept.confirmed_msat, kept.hold_limit()), (None, false, Some(41_000), 41_000));
+        assert_eq!((kept.renewal.is_some(), kept.press_unknown.is_some(), kept.confirmed_msat, kept.hold_limit()), (true, true, Some(41_000), 41_000));
         // Pressed again: this time the box answers, and the call goes on.
         assert!(do_call_go_on(&node.state, A, CALL_ID, 4).await.unwrap(), "the second press goes on");
         for seq in 3..6 {
@@ -23474,7 +23495,37 @@ mod control_act_tests {
         assert_eq!((kept.renewal, kept.press_unknown, kept.pressed_msat), (None, None, 40_000));
         assert_eq!(minutes_sent(&node), 6);
         assert!(!compose_kinds(&node).contains(&403), "never hung up");
-        // A read begun after the mark, of the old hold, does withdraw: see the lost-and-not-applied test.
+        // A read of the old hold begun after the mark withdraws it only once it expired: see the next test.
+    }
+
+    /// A lost answer, then a read of the old hold begun after the mark, then the box shows the
+    /// press applied after all: the ask was kept as unknown (not yet expired), so the longer hold
+    /// is raised once and the call goes on; it is never refused as a hold above the consent.
+    #[tokio::test]
+    async fn a_lost_press_read_old_and_then_applied_goes_on() {
+        let (node, _, held) = pressed_call(8, 81_000).await;
+        let node_id = call_consent(&node.state, A, CALL_ID).unwrap().node_id;
+        {
+            let mut kept = node.state.call_consents.lock().unwrap();
+            let entry = kept.find_mut(&node_id, A, CALL_ID).unwrap();
+            entry.press_unknown = Some(next_hold_read());
+            entry.press_unknown_until = Some(now_ms().saturating_add(5 * 60_000));
+        }
+        // A read begun after the mark still shows the old hold.
+        let status = do_call_hold(&node.state, A, CALL_ID, None).await.unwrap_or_else(|e| panic!("old read: {} {}", e.code, e.message));
+        assert_eq!(status.reservation.unwrap().reserved_msat, 41_000, "read the old hold");
+        let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+        assert_eq!((kept.renewal, kept.press_unknown.is_some()), (Some(PRESSED_FOUR), true), "kept: not expired yet");
+        // The box shows the press applied now.
+        held.store(8, Ordering::SeqCst);
+        for seq in 2..6 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {} {}", e.code, e.message));
+        }
+        let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+        assert!(!matches!(kept.phase, ConsentPhase::Refused { .. }), "never refused");
+        assert_eq!((kept.renewal, kept.press_unknown, kept.press_unknown_until, kept.pressed_msat), (None, None, None, 40_000));
+        assert_eq!(minutes_sent(&node), 6);
+        assert!(!compose_kinds(&node).contains(&403), "never hung up");
     }
 
     /// Spending paused in the gap between the box's yes and the raise: the press is

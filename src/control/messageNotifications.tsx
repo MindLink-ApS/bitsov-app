@@ -71,6 +71,10 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
   let disposed = false;
   let requesting = false;
   const seen = new Set<string>();
+  /** "Ends soon" banners really sent (per call and held time), and the ones being asked now. */
+  const endsSoonGiven = new Set<string>();
+  const endsSoonAsking = new Set<string>();
+  let endsSoonTries = 0;
   const lastByContact = new Map<string, number>();
   /** Phones: when each alert of the last minute was shown (or is pending). */
   const shownThisMinute: number[] = [];
@@ -322,14 +326,21 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
      * opens the call, where the press to go on is. It never goes on by itself.
      */
     callEndsSoon(id: string, calleeName: string, current: () => boolean, open: () => void) {
-      if (calls) void notify(`ends-soon:${id}`, t('notificationCallEndsSoon', name(calleeName)), current, open);
+      // Given once per held time, and only when it was really sent: a tick while the window is in
+      // front spends nothing, so leaving the window later still gets the banner. One ask at a time.
+      if (!calls || endsSoonGiven.has(id) || endsSoonAsking.has(id)) return;
+      endsSoonAsking.add(id);
+      // About the call in progress: muting messages (or "Ring ikke") never silences it.
+      void notify(`ends-soon:${id}:${++endsSoonTries}`, t('notificationCallEndsSoon', name(calleeName)), current, open, false, 'live-call')
+        .then((given) => { if (given) endsSoonGiven.add(id); })
+        .finally(() => endsSoonAsking.delete(id));
     },
     callStopping(id: string, current?: () => boolean) { if (mobile) void notify(`call-stopping:${id}`, t('notificationCallStopping'), current, undefined, false, 'live-call'); },
     dispose() {
       // The Dock badge outlives this page's shell (a locked box unmounts it): leave it clear.
       if (calls && badgeShown !== 0) void Promise.resolve().then(() => getCurrentWindow().setBadgeCount(undefined)).catch(() => {});
       badgeShown = null;
-      disposed = true; seen.clear(); callActions.clear(); heldByContact.clear(); bounced.clear(); bouncing.clear(); pricing.clear();
+      disposed = true; seen.clear(); endsSoonGiven.clear(); endsSoonAsking.clear(); callActions.clear(); heldByContact.clear(); bounced.clear(); bouncing.clear(); pricing.clear();
       if (bounceTimer !== undefined) { clearInterval(bounceTimer); bounceTimer = undefined; }
       void listener?.then(l => l.unregister()).catch(() => {});
     },
