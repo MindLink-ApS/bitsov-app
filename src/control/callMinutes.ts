@@ -124,6 +124,22 @@ function lastMinuteReached(m: MinutesView): boolean {
   return (Number.isSafeInteger(cap) && cap > 0 && m.blocks >= cap) || !minuteFitsHold(hold, m.reservationMaxMsat, m.receiptsMsat);
 }
 
+/**
+ * Display only: when the minutes held for this call run out (node clock, Unix ms): the end of the
+ * last paid minute plus the hold's minutes not yet paid. Null without a live hold or a paid-until
+ * time. It moves only with the node's figures: a renewal shows once the node reports it, and after
+ * a press whose answer was lost the minutes confirmed before it count (`heldMinutes`).
+ */
+export function callEndsAt(m: MinutesView): number | null {
+  const hold = m.reservation;
+  if (!hold || hold.closed || m.paidUntilMs === null || !Number.isSafeInteger(hold.max_call_minutes)) return null;
+  const minutes = m.heldMinutes != null ? Math.min(m.heldMinutes, hold.max_call_minutes) : hold.max_call_minutes;
+  return m.paidUntilMs + Math.max(0, minutes - m.paidUntilBlocks) * CALL_BLOCK_MS;
+}
+
+/** From this long before the held time ends, the card, the pill and one banner say when, to the second. */
+export const ENDS_SOON_MS = 120_000;
+
 /** An end this close to the end of the paid time (app and node clocks) counts as the paid time running out. */
 export const TIME_UP_SLACK_MS = 15_000;
 
@@ -219,8 +235,18 @@ export type MinutesView = {
   firstMinutes?: number | null;
   /** The press to go on is with the host. */
   goingOn?: boolean;
-  /** How the last press to go on ended: the node renewed the hold, or it did not. */
-  goOnAnswer?: 'gone_on' | 'refused' | null;
+  /**
+   * How the last press to go on ended: the node renewed the hold, it did not (`goOnRefusal` says
+   * why), or the answer was lost (`unknown`: neither renewed nor refused, so the end stays as agreed).
+   */
+  goOnAnswer?: 'gone_on' | 'refused' | 'unknown' | null;
+  /** Why the last press to go on was not renewed: the host's code and words. */
+  goOnRefusal?: { code: string; message: string } | null;
+  /**
+   * After a press whose answer was lost: the hold's minutes as confirmed before it. A hold the
+   * node reports grown later was not confirmed by the owner, so the call still ends here.
+   */
+  heldMinutes?: number | null;
   /** Sum of block receipts (each a ceiling), for a node that keeps no reservation (an owner session). */
   receiptsMsat: number;
   /** A block payment is in flight. */
@@ -542,7 +568,14 @@ export function createCallMinutes(opts: {
     let r: Outcome<boolean>;
     try { r = await deps.goOn(peer, callId, minutes); } catch (error) { r = { ok: false, error: asActionError(error) }; }
     if (disposed) return;
-    emit({ goingOn: false, goOnAnswer: r.ok && r.value ? 'gone_on' : 'refused' });
+    const renewed = r.ok && r.value;
+    const lost = !r.ok && r.error.code === 'call_go_on_unknown';
+    emit({
+      goingOn: false,
+      goOnAnswer: renewed ? 'gone_on' : lost ? 'unknown' : 'refused',
+      goOnRefusal: r.ok ? null : { code: r.error.code, message: r.error.message },
+      ...(lost && view.heldMinutes == null && view.reservation ? { heldMinutes: view.reservation.max_call_minutes } : {}),
+    });
     // The renewed hold is read at once: its next minute is due as before.
     if (r.ok && r.value && running && !inFlight && !reading) { clearTimeout(timer); timer = undefined; void tick(); }
   };

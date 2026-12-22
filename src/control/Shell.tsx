@@ -92,7 +92,7 @@ import { createMeetingEngine, declineCost, inviteCost, joinCost, MAX_PARTICIPANT
 import { nodeRoutedAudio, nodeRoutedVideo, sealedAudio } from './callFlags';
 import { AUDIO_PLAYOUT_DELAY_MS, createCallVideo, trackVideoSource, type VideoStatus } from './callVideo';
 import { createNodeRoutedConnection, sealLabelScope, type SealState } from './nodeRoutedConnection';
-import { lastPaidMinute, renewalMinutes, waitUntilPaid, type MinutesDeps, type MinutesView } from './callMinutes';
+import { callEndsAt, ENDS_SOON_MS, lastPaidMinute, renewalMinutes, waitUntilPaid, type MinutesDeps, type MinutesView } from './callMinutes';
 import { callEndLine, callTotalMsat } from './callEnd';
 import { callLines, isCallControlMessage } from './callHistory';
 import { hostCallSeal, hostMediaBridge, unavailableMediaBridge } from './mediaBridge';
@@ -2418,6 +2418,16 @@ export function ControlCenter(props: Props) {
       const stopping = callStoppingId(view);
       if (stopping) notifications?.callStopping(stopping, () => callStoppingLive(callView(), stopping, Date.now()));
       notifications?.callSettled();
+      // Mac: two minutes before the held time ends, one banner while the window is away (the card and the pill say it too).
+      const ends = view.outgoing && view.phase === 'live' && view.minutes && !view.minutes.renews ? callEndsAt(view.minutes) : null;
+      if (ends !== null && view.callId && view.peer && view.minutes?.reservation && ends - Date.now() <= ENDS_SOON_MS && ends > Date.now()) {
+        const id = view.callId, peer = view.peer;
+        notifications?.callEndsSoon(`${id}:${view.minutes.reservation.max_call_minutes}`, callNameOf(peer), () => callView().callId === id && callView().phase === 'live', () => {
+          setWalletTab(null); setContextOpen(false); setPhoneTab('chats');
+          setTrack({ kind: 'peer', id: peer.toLowerCase() });
+          queueMicrotask(() => callPanel?.focus());
+        });
+      }
       if (view.phase === 'incoming' && !view.silenced && view.callId && view.peer) notifications?.call(`${view.peer}:${view.callId}`, callNotifyName(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!), shownCeilingOf(view.peer, view.callId));
     },
     onMissed: call => {
@@ -3777,7 +3787,8 @@ export function ControlCenter(props: Props) {
         writeInstead={(peer) => { closeCallApproval(); calls.dismiss(); setWalletTab(null); setContextOpen(false); if (phoneShell()) setPhoneTab('chats'); openPeerKeepingDraft(track(), peer, setTrack); setWriteSeq((n) => n + 1); queueMicrotask(() => document.querySelector<HTMLTextAreaElement>('[data-message-draft]:not(:disabled)')?.focus()); }}
         callGate={callGate()}
         confirmMinutes={() => { if (!moneyBlocked()) void calls.confirmMinutes(); }}
-        goOnMinutes={() => { if (!moneyBlocked()) void calls.goOnMinutes(); }}
+        // Only where the box can make a call longer (`call_hold_renew_v1`): elsewhere there is no button that cannot work.
+        goOnMinutes={holdRenewal(overview()?.capabilities) ? () => { if (!moneyBlocked()) void calls.goOnMinutes(); } : undefined}
       />
       <Show when={quitGuard.asking()}>
         {(name) => <QuitConfirm name={name()} onStay={() => quitGuard.stay()} onClose={() => quitGuard.quit()} />}
@@ -5348,38 +5359,89 @@ function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; lim
   );
 }
 
+/** Refusals of a press to go on that pass by themselves: the press is offered again. */
+const GO_ON_AGAIN = new Set(['grant_velocity', 'grant_rate_limited']);
+
+/** Why the box did not make the call longer, as the middle of one sentence, from the host's code. */
+function goOnRefusalWhy(code: string | null, name: string): string {
+  switch (code) {
+    case 'grant_recipient': case 'grant_no_envelope': return tr('callGoOnWhyContact', name);
+    case 'grant_exhausted': case 'grant_per_call': return tr('callGoOnWhyBudget');
+    case 'grant_ended': return tr('callGoOnWhyApproval');
+    case 'grant_velocity': case 'grant_rate_limited': return tr('callGoOnWhyFast');
+    case 'grant_paused': case 'grant_failures_pending': case 'call_renew_spending_closed': return tr('callGoOnWhyPaused');
+    case 'call_total_cap': return tr('callGoOnWhyBoxCap');
+    case 'call_liquidity_insufficient': case 'call_liquidity_unavailable': return tr('callGoOnWhyChannel');
+    case 'call_renew_unsupported': return tr('callGoOnWhyUnsupported');
+    case 'call_renew_past_agreed': return tr('callGoOnWhyAgreed');
+    default: return tr('callGoOnWhyBox');
+  }
+}
+
 /**
  * M6: the running cost of an outgoing node-routed call, and its summary once
  * it ended. Every amount is the node's (its reservation on the call status);
  * a node without a reservation is described by its block receipts, "up to".
  */
-function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?: () => void; goOn?: () => void; inTotal?: boolean }) {
+function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?: () => void; goOn?: () => void; inTotal?: boolean; name?: string }) {
   const m = () => props.minutes;
   const hold = () => m().reservation;
-  // No renewal agreed before Ring (the beta): about two minutes before the agreed time ends, one line
-  // and one press to go on for that time again, with its most. Nothing is paid past it without the press.
+  // No renewal agreed before Ring (the beta): from two minutes before the held time ends, one line that
+  // ticks to the second and, where the box can renew, one press to go on for that time again, with its
+  // most. Nothing is paid past the held time without the press; nothing renews by itself.
+  const endsAt = createMemo(() => (props.ended || m().renews ? null : callEndsAt(m())));
+  const [now, setNow] = createSignal(Date.now());
+  createEffect(() => {
+    if (endsAt() === null) return;
+    setNow(Date.now());
+    const tick = setInterval(() => setNow(Date.now()), 1000);
+    onCleanup(() => clearInterval(tick));
+  });
+  /** Milliseconds left in the held time, in the last two minutes only. */
+  const soon = () => {
+    const at = endsAt();
+    if (at === null) return null;
+    const left = at - now();
+    return left <= ENDS_SOON_MS ? Math.max(0, left) : null;
+  };
+  /** m:ss, rounded up to the second, so the last second shows 0:01, never 0:00 while it runs. */
+  const mss = (left: number) => duration(Math.ceil(left / 1000) * 1000);
   const goOnOffer = () => {
     const h = hold();
-    if (!props.goOn || props.ended || m().renews || !m().confirmed || m().stop || !h || h.closed) return null;
-    if (h.max_call_minutes - m().blocks > 2) return null;
+    // At the end itself (0:00) the node closes the call: no press is offered there.
+    if (!props.goOn || props.ended || m().renews || !m().confirmed || m().stop || !h || h.closed || !soon()) return null;
+    // The box renews only within the last two unpaid minutes; a lost answer leaves the end as agreed, with no second ask.
+    if (h.max_call_minutes - m().blocks > 2 || m().goOnAnswer === 'unknown') return null;
+    // A refusal that passes by itself (the breaker) may be pressed again; any other keeps the agreed end.
+    const refusal = m().goOnAnswer === 'refused' ? m().goOnRefusal?.code ?? null : null;
+    if (m().goOnAnswer === 'refused' && !(refusal && GO_ON_AGAIN.has(refusal))) return null;
     const adds = renewalMinutes(h, m().firstMinutes ?? null, m().reservationMaxMsat);
-    return adds > 0 ? { left: Math.max(1, h.max_call_minutes - m().blocks), adds, msat: adds * (h.per_block_msat + h.per_block_fee_msat) } : null;
+    return adds > 0 ? { adds, msat: adds * (h.per_block_msat + h.per_block_fee_msat) } : null;
   };
+  const refusedWhy = () => goOnRefusalWhy(m().goOnRefusal?.code ?? null, props.name ?? '');
   const goOnLine = () => (
-    <Switch>
-      <Match when={goOnOffer()}>
-        {(o) => (
+    <>
+      <Show when={soon() !== null ? { at: soon()! } : null}>
+        {(s) => { const left = () => s().at; return (
           <div data-call-go-on>
-            <p class="hint" aria-live="polite" data-call-go-on-line={o().msat}>{tr('callGoOnLine', String(o().left), String(o().adds), fmtAmount(o().msat, 'up'))}</p>
-            <button type="button" class="primary money" data-call-go-on-press disabled={m().goingOn === true} onClick={() => props.goOn?.()}>{tr('callGoOn')}</button>
-            <Show when={m().goOnAnswer === 'refused'}><p class="hint" role="status" data-call-go-on-refused>{tr('callGoOnRefused')}</p></Show>
+            <p class="hint" role="timer" aria-live="off" data-call-ends-in={Math.ceil(left() / 1000)}>{tr('callEndsIn', mss(left()))}</p>
+            <Show when={goOnOffer()}>
+              {(o) => <button type="button" class="primary money" data-call-go-on-press data-call-go-on-line={o().msat} disabled={m().goingOn === true} onClick={() => props.goOn?.()}>{tr('callGoOnFor', String(o().adds), fmtAmount(o().msat, 'up'))}</button>}
+            </Show>
+            <Show when={m().goOnAnswer === 'refused' && endsAt()}>
+              {(at) => <p class="hint" role="status" data-call-go-on-refused={m().goOnRefusal?.code ?? ''}>{tr('callGoOnNot', refusedWhy(), clock(at()))}</p>}
+            </Show>
+            <Show when={m().goOnAnswer === 'unknown' && endsAt()}>
+              {(at) => <p class="hint" role="status" data-call-go-on-unknown>{tr('callGoOnLost', clock(at()))}</p>}
+            </Show>
           </div>
-        )}
-      </Match>
-      <Match when={!props.ended && m().goOnAnswer === 'gone_on' && m().firstMinutes}>
-        {(n) => <p class="hint" role="status" data-call-gone-on>{tr('callGoneOn', String(n()))}</p>}
-      </Match>
-    </Switch>
+        ); }}
+      </Show>
+      {/* After the press: the new end and the most the minutes can cost in all, until the next two minutes. */}
+      <Show when={soon() === null && m().goOnAnswer === 'gone_on' && endsAt() !== null && hold() ? { at: endsAt()!, most: hold()!.reserved_msat } : null}>
+        {(g) => <p class="hint" role="status" data-call-gone-on>{tr('callGoneOnUntil', clock(g().at), fmtAmount(g().most, 'up'))}</p>}
+      </Show>
+    </>
   );
   return (
     <>
@@ -5426,7 +5488,7 @@ function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?
               <Show when={m().paying}>{' '}{tr('uiMinutesPaying')}</Show>
             </p>
             {/* The last paid minute is running (the node's call limit, or the hold's end): said before the call ends. */}
-            <Show when={!m().stop && lastPaidMinute(m())}>
+            <Show when={!m().stop && lastPaidMinute(m()) && soon() === null}>
               <p class="hint" role="status" data-call-time-warning>{tr('uiCallTimeLastMinute', String(m().blocks))}</p>
             </Show>
           </>
@@ -5902,7 +5964,7 @@ export function CallPanel(props: {
         {/* M6: the call's paid minutes, from the node's own figures; after the call, what was paid and released.
             Before it is answered the running figures wait under Details, unless the node's hold needs the owner's confirm now. */}
         <Show when={props.routed && v().outgoing && v().minutes && (!preLive() || holdNeedsConfirm()) ? v().minutes : null}>
-          {(m) => <CallMinutesLine minutes={m()} ended={v().phase === 'ended'} confirm={props.confirmMinutes} goOn={props.goOnMinutes} inTotal={totalShown()} />}
+          {(m) => <CallMinutesLine minutes={m()} ended={v().phase === 'ended'} confirm={props.confirmMinutes} goOn={props.goOnMinutes} inTotal={totalShown()} name={v().peer ? props.nameOf(v().peer!) : ''} />}
         </Show>
         {/* Said only once nothing about this call can still be paid: every payment settled, the host closed it, and any minutes hold is settled. */}
         <Show when={nothingMore()}>
@@ -5936,8 +5998,9 @@ export function CallPanel(props: {
               <Show when={v().close?.status === 'refused' && !v().stuck}>
                 <button type="button" class="soft money" data-call-close-retry onClick={() => props.closeAgain()}>{tr('uiTryEndingItAgain')}</button>
               </Show>
-              {/* Every ended call can be called again (same priced confirm), once nothing of it is still open or settling. */}
-              <Show when={v().callId !== null && v().peer !== null && (v().outgoing ? v().close?.status === 'closed' : (v().close === null || v().close!.status === 'closed')) && !v().stuck && v().pendingCount === 0 && v().unknownCount === 0}>
+              {/* Every ended call can be called again (same priced confirm), once nothing of it is still open or settling.
+                  Not a call whose caller's held time ran out: it was their money, and the end line says they can call again. */}
+              <Show when={!(v().calleeTimeUp && !v().outgoing) && v().callId !== null && v().peer !== null && (v().outgoing ? v().close?.status === 'closed' : (v().close === null || v().close!.status === 'closed')) && !v().stuck && v().pendingCount === 0 && v().unknownCount === 0}>
                 <Show when={again()} fallback={<button type="button" class="soft" data-call-again disabled={props.blocked || !!props.callGate} aria-describedby={props.callGate ? againGateId : undefined} onClick={() => { if (!props.callGate) void offerAgain(); }}>{tr('uiCallAgain')}</button>}>
                   {(q) => <>
                     <Show when={props.routed && q().block_msat != null}><MinutesConsent quote={q()} /></Show>
@@ -6003,7 +6066,7 @@ export function CallPanel(props: {
             <Show when={answerCeiling()}>{(m) => <p class="hint" data-call-answer-cost>{tr('caCallAnswerCostNote', fmtAmount(m(), 'up'))}</p>}</Show>
             {/* The minutes stay one tap away until the call is answered. */}
             <Show when={props.routed && v().outgoing && v().minutes && preLive() && !holdNeedsConfirm() ? v().minutes : null}>
-              {(m) => <CallMinutesLine minutes={m()} ended={false} confirm={props.confirmMinutes} goOn={props.goOnMinutes} />}
+              {(m) => <CallMinutesLine minutes={m()} ended={false} confirm={props.confirmMinutes} goOn={props.goOnMinutes} name={v().peer ? props.nameOf(v().peer!) : ''} />}
             </Show>
             {/* Not on the ended card: it promises a recovery that can no longer happen. */}
             <Show when={!props.routed}>

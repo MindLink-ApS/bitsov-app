@@ -9646,8 +9646,12 @@ fn confirm_renewed_hold(state: &NodeState, consent: CallConsent, hold: &control:
 /// confirmed hold's pinned price and routing fee, within the most agreed
 /// before Ring, only within two minutes of the hold's end, while spending is
 /// open and the call admitted. Moves no money; the node checks every limit.
-/// `true` when the node renewed the hold and it was confirmed. Without the
-/// press nothing is renewed, so no minute past the agreed time is paid.
+/// `true` when the node renewed the hold and it was confirmed. Not renewed:
+/// an error naming why (`RenewRefusal`), so the owner is told the reason: the
+/// node's own refusal (a budget, the breaker, the box's call cap), a box that
+/// cannot renew, spending closed, or `call_go_on_unknown` when the ask may
+/// have reached the node and no answer came (neither renewed nor refused).
+/// Without the press nothing is renewed, so no minute past the agreed time is paid.
 async fn do_call_go_on(state: &NodeState, peer: &str, call_id: &str, minutes: u16) -> Result<bool, ActionError> {
     if minutes == 0 || u64::from(minutes) > control::CALL_MAX_BLOCKS {
         return Err(ActionError::invalid("the minutes to go on are out of range"));
@@ -9657,8 +9661,25 @@ async fn do_call_go_on(state: &NodeState, peer: &str, call_id: &str, minutes: u1
     let consent = confirm_renewed_hold(state, consent, &hold);
     consent_payable(state, &consent, hold.reserved_msat)?;
     let caps = require_price_caps(state, false).await?;
-    let renewed = renew_call_hold_if_due(state, &caps.status, &target, call_id, status.next_block_seq, &hold, &consent, Some(minutes)).await?;
-    Ok(renewed.is_some())
+    match renew_call_hold(state, &caps.status, &target, call_id, status.next_block_seq, &hold, &consent, Some(minutes)).await? {
+        Ok(_) => Ok(true),
+        Err(refused) => Err(refused),
+    }
+}
+
+/// Why a renewal was not made, for the owner's press to go on. Every one
+/// leaves the hold as it was, and nothing was paid.
+fn renew_refusal(code: &'static str) -> ActionError {
+    match code {
+        "call_renew_unsupported" => ActionError::new(code, "Your box cannot make a call longer. The call ends at its agreed time. Nothing was paid."),
+        "call_renew_not_due" => ActionError::new(code, "A call can only be made longer in its last two minutes. Nothing was paid."),
+        "call_renew_past_agreed" => ActionError::new(code, "Going on would pass the most agreed before Ring. Nothing was paid."),
+        "call_renew_spending_closed" => ActionError::new(code, "Spending from your box is closed or paused. The call ends at its agreed time. Nothing was paid."),
+        "call_renew_not_live" => ActionError::new(code, "This call can no longer be made longer. Nothing was paid."),
+        "call_total_cap" => ActionError::new(code, "Your box does not allow calls longer than this. The call ends at its agreed time. Nothing was paid."),
+        "call_go_on_unknown" => ActionError::new(code, "It is not known whether your box made the call longer. Until it says so, the call ends at its agreed time. Nothing was paid for it."),
+        _ => ActionError::new("call_renew_not_applied", "Your box did not make the call longer. The call ends at its agreed time. Nothing was paid."),
+    }
 }
 
 /// The hold total a renewal asks for: its minutes added at the confirmed
@@ -9687,32 +9708,39 @@ fn renewed_total(r: AskedRenewal) -> Option<u64> {
 #[allow(clippy::too_many_arguments)]
 async fn renew_call_hold_if_due(state: &NodeState, status: &serde_json::Value, target: &str, call_id: &str, seq: u32,
     hold: &control::CallReservation, consent: &CallConsent, go_on: Option<u16>) -> Result<Option<(control::CallReservation, CallConsent)>, ActionError> {
-    let Some(minutes) = consent.consent.renew_minutes.or(go_on) else { return Ok(None) };
-    if !status_lists(status, CALL_HOLD_RENEW_CAPABILITY)
-        || u32::from(hold.max_call_minutes).saturating_sub(seq) > CALL_RENEW_WITHIN_MINUTES {
-        return Ok(None);
-    }
+    Ok(renew_call_hold(state, status, target, call_id, seq, hold, consent, go_on).await?.ok())
+}
+
+/// [`renew_call_hold_if_due`], with why a renewal was not made (`renew_refusal`).
+#[allow(clippy::too_many_arguments)]
+async fn renew_call_hold(state: &NodeState, status: &serde_json::Value, target: &str, call_id: &str, seq: u32,
+    hold: &control::CallReservation, consent: &CallConsent, go_on: Option<u16>) -> Result<Result<(control::CallReservation, CallConsent), ActionError>, ActionError> {
+    let not = |code: &'static str| Ok(Err(renew_refusal(code)));
+    let Some(minutes) = consent.consent.renew_minutes.or(go_on) else { return not("call_renew_not_applied") };
+    if !status_lists(status, CALL_HOLD_RENEW_CAPABILITY) { return not("call_renew_unsupported"); }
+    if u32::from(hold.max_call_minutes).saturating_sub(seq) > CALL_RENEW_WITHIN_MINUTES { return not("call_renew_not_due"); }
     // At the confirmed hold's pinned price and fee, and never past the most
     // the owner agreed to hold before Ring.
-    let Some(minute) = hold.per_block_msat.checked_add(hold.per_block_fee_msat).filter(|m| *m > 0) else { return Ok(None) };
+    let Some(minute) = hold.per_block_msat.checked_add(hold.per_block_fee_msat).filter(|m| *m > 0) else { return not("call_renew_not_applied") };
     let room = consent.hold_limit().saturating_sub(hold.reserved_msat) / minute;
     let add = minutes.min((control::CALL_MAX_BLOCKS as u16).saturating_sub(hold.max_call_minutes))
         .min(u16::try_from(room).unwrap_or(u16::MAX));
     let stops = consent.stops;
     let allowed = move || spending_open(state) && spend_stops(state) == stops;
-    if add == 0 || !allowed() { return Ok(None); }
+    if add == 0 { return not("call_renew_past_agreed"); }
+    if !allowed() { return not("call_renew_spending_closed"); }
     let asked = AskedRenewal {
         from_minutes: hold.max_call_minutes, from_msat: hold.reserved_msat,
         block_msat: hold.per_block_msat, fee_msat: hold.per_block_fee_msat, add_minutes: add,
     };
-    let Some(limit) = renewed_total(asked).filter(|total| *total <= consent.hold_limit()) else { return Ok(None) };
+    let Some(limit) = renewed_total(asked).filter(|total| *total <= consent.hold_limit()) else { return not("call_renew_past_agreed") };
     {
         // Only what was asked is recorded; nothing grows until the node has
         // applied it and the renewed hold is confirmed.
         let mut kept = state.call_consents.lock().unwrap();
-        let Some(entry) = kept.find_mut(&consent.node_id, &consent.peer, &consent.call_id) else { return Ok(None) };
+        let Some(entry) = kept.find_mut(&consent.node_id, &consent.peer, &consent.call_id) else { return not("call_renew_not_live") };
         if entry.phase != ConsentPhase::Admitted || entry.consent != consent.consent || entry.confirmed_msat != Some(hold.reserved_msat) {
-            return Ok(None);
+            return not("call_renew_not_live");
         }
         entry.renewal = Some(asked);
     }
@@ -9722,7 +9750,7 @@ async fn renew_call_hold_if_due(state: &NodeState, status: &serde_json::Value, t
     let body = serde_json::json!({
         "peer": target, "call_id": call_id, "from_minutes": hold.max_call_minutes, "add_minutes": add, "max_hold_msat": limit,
     });
-    let Some(bound) = NodeBound::now(state, &consent.node_id, None) else { return Ok(None) };
+    let Some(bound) = NodeBound::now(state, &consent.node_id, None) else { return not("call_renew_not_live") };
     // End does not stop spending: it ends this call's consent. So the call
     // itself is asked too: still admitted on the same terms, its confirmed
     // hold the one this renewal grows, and this very renewal still asked.
@@ -9744,12 +9772,27 @@ async fn renew_call_hold_if_due(state: &NodeState, status: &serde_json::Value, t
     // unanswered: the ask is withdrawn and the hold stays as confirmed, so a
     // hold the node grows later is not confirmed without the owner.
     let answer = call_api_gated(state, Some(&bound), reqwest::Method::POST, "/calls/renew", Some(body), Some(&sendable)).await;
-    let accepted = passed.load(Ordering::SeqCst) >= 2 && answer.is_ok_and(|(code, _)| code.is_success());
-    if !accepted { return Ok(None); }
+    // Fewer than two checks passed: never sent (spending closed or the call ended meanwhile).
+    if passed.load(Ordering::SeqCst) < 2 {
+        return not(if allowed() { "call_renew_not_live" } else { "call_renew_spending_closed" });
+    }
+    match answer {
+        Ok((code, _)) if code.is_success() => {}
+        // The node's own refusal: its budget reasons are worded as every spend refusal is.
+        Ok((code, body)) => {
+            let known = state.node_grant.lock().unwrap().clone();
+            if let Some(refused) = grant::refusal(code.as_u16(), &body) { return Ok(Err(refused.error(known.as_ref()))); }
+            let reason = serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|v| v["reason"].as_str().map(str::to_owned));
+            return not(match reason.as_deref() { Some("call_total_cap") => "call_total_cap", Some("call_renew_not_due") => "call_renew_not_due",
+                Some("call_not_live" | "call_duration_cap") => "call_renew_not_live", _ => "call_renew_not_applied" });
+        }
+        // Sent, and no answer: it may have been applied. Neither renewed nor refused.
+        Err(_) => return not("call_go_on_unknown"),
+    }
     let (_, renewed, again) = checked_call_hold(state, target, call_id).await?;
     let again = confirm_renewed_hold(state, again, &renewed);
     drop(pending);
-    Ok(Some((renewed, again)))
+    Ok(Ok((renewed, again)))
 }
 
 /// A renewal asked of the node (`CallConsent::renewal`), withdrawn when
@@ -21328,7 +21371,7 @@ mod control_act_tests {
         let agreed = control::MinutesConsent { renew_minutes: None, ..RENEWING };
         let (routes, asked) = RenewingHold { minutes: 4, grant: 9, extra: 0, capability: true, reprice: None }.routes();
         let node = renewing_call_of(routes, agreed, 4).await;
-        assert!(!do_call_go_on(&node.state, A, CALL_ID, 4).await.unwrap(), "four minutes left: too early");
+        assert_eq!(do_call_go_on(&node.state, A, CALL_ID, 4).await.unwrap_err().code, "call_renew_not_due", "four minutes left: too early");
         assert!(asked.lock().unwrap().is_empty());
         for seq in 0..2 {
             do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {}", e.message));
@@ -21344,6 +21387,35 @@ mod control_act_tests {
         assert_eq!(do_call_block(&node.state, A, CALL_ID, 8).await.unwrap_err().code, "call_minutes_above_hold");
         assert_eq!(minutes_sent(&node), 8, "nothing paid past the renewed hold");
         assert!(do_call_go_on(&node.state, A, CALL_ID, 0).await.is_err(), "zero minutes is refused");
+    }
+
+    /// A press to go on that is not renewed says why: the node's own refusal
+    /// (worded as every spend refusal), a box without renewals, or an ask that
+    /// may have reached the node with no answer (neither renewed nor refused).
+    /// None of them grows the hold or pays anything.
+    #[tokio::test]
+    async fn going_on_not_renewed_says_why() {
+        let agreed = control::MinutesConsent { renew_minutes: None, ..RENEWING };
+        for (case, grant, capability, lost, code) in [
+            ("the node's breaker", 0, true, false, "grant_velocity"),
+            ("a box without renewals", 9, false, false, "call_renew_unsupported"),
+            ("the answer lost", 9, true, true, "call_go_on_unknown"),
+        ] {
+            let (routes, asked) = RenewingHold { minutes: 4, grant, extra: 0, capability, reprice: None }.routes();
+            let routes: Routes = if lost { Arc::new(move |m, p, b| if p == "/calls/renew" { (0, String::new()) } else { routes(m, p, b) }) } else { routes };
+            let node = renewing_call_of(routes, agreed, 4).await;
+            for seq in 0..2 {
+                do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("{case} minute {seq}: {}", e.message));
+            }
+            let error = do_call_go_on(&node.state, A, CALL_ID, 4).await.unwrap_err();
+            assert_eq!(error.code, code, "{case}: {}", error.message);
+            assert_eq!(asked.lock().unwrap().len(), usize::from(capability && !lost), "{case}: asked once where the node takes it");
+            let kept = call_consent(&node.state, A, CALL_ID).unwrap();
+            assert_eq!((kept.renewal, kept.confirmed_msat, kept.renewed_msat), (None, Some(41_000), 0), "{case}: the hold as it was");
+            do_call_block(&node.state, A, CALL_ID, 2).await.unwrap_or_else(|e| panic!("{case} minute 2: {}", e.message));
+            do_call_block(&node.state, A, CALL_ID, 3).await.unwrap_or_else(|e| panic!("{case} minute 3: {}", e.message));
+            assert_eq!(do_call_block(&node.state, A, CALL_ID, 4).await.unwrap_err().code, "call_minutes_above_hold", "{case}: nothing past the agreed time");
+        }
     }
 
     /// A node that grows the hold beyond the renewal asked is refused like any hold

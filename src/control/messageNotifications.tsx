@@ -305,6 +305,14 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
      * again just before sending: a call that ended, or a countdown that ran out, while the phone
      * was answering about permission gets no alert at all.
      */
+    /**
+     * Mac: an outgoing call's held time ends in two minutes and the window is not in front. Said
+     * once per held time (`id` names the call and its minutes), with the system sound; a click
+     * opens the call, where the press to go on is. It never goes on by itself.
+     */
+    callEndsSoon(id: string, calleeName: string, current: () => boolean, open: () => void) {
+      if (calls) void notify(`ends-soon:${id}`, t('notificationCallEndsSoon', name(calleeName)), current, open);
+    },
     callStopping(id: string, current?: () => boolean) { if (mobile) void notify(`call-stopping:${id}`, t('notificationCallStopping'), current); },
     dispose() {
       // The Dock badge outlives this page's shell (a locked box unmounts it): leave it clear.

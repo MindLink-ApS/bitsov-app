@@ -22,7 +22,7 @@ import { createCallEngine, parseSignal, shownPhase, SILENCED_GRACE_MS, type Call
 import * as callEngine from '../src/control/call';
 import {
   BLOCK_GRACE_MS, ENDED_CONFIRM_MS, MAX_ATTEMPTS, PASSING_MAX_ATTEMPTS, RETRY_MS, STATUS_POLL_MS,
-  createCallMinutes, waitUntilPaid, type MinutesDeps, type MinutesStop, type MinutesView,
+  callEndsAt, createCallMinutes, waitUntilPaid, type MinutesDeps, type MinutesStop, type MinutesView,
 } from '../src/control/callMinutes';
 import { createNodeRoutedConnection, LINK_GRACE_MS, nodeRoutedSdp, type MediaSessionEvent } from '../src/control/nodeRoutedConnection';
 import type { CallAudio } from '../src/control/callAudio';
@@ -288,6 +288,81 @@ describe('paying the minutes of one outgoing call', () => {
     for (let i = 0; i < 3; i++) await vi.advanceTimersByTimeAsync(60_000);
     expect(s.deps.pay).toHaveBeenCalledTimes(2);
     expect(s.stops[0]?.code).toBe('hold_refused');
+  });
+
+  /** The node renews by the minutes asked, as `/calls/renew` does; the host says true. */
+  const renewing = (node: ReturnType<typeof fakeNode>, asked: number[]) => vi.fn(async (_peer: string, _call: string, minutes: number) => {
+    asked.push(minutes);
+    node.reservation!.reserved_msat += minutes * (BLOCK + FEE);
+    node.reservation!.remaining_msat += minutes * (BLOCK + FEE);
+    node.reservation!.max_call_minutes += minutes;
+    return ok(true);
+  });
+
+  it('a refusal keeps the box\'s reason, renews nothing and pays nothing past the agreed time', async () => {
+    const node = fakeNode({ now: () => Date.now(), minutes: 2 });
+    const s = session(node);
+    s.deps.goOn = vi.fn(async () => fail('grant_recipient', 'Your budget for this contact is used up.'));
+    await s.confirmed();
+    s.minutes.start();
+    await vi.advanceTimersByTimeAsync(1);
+    await s.minutes.goOn();
+    expect(s.last()).toMatchObject({ goOnAnswer: 'refused', goOnRefusal: { code: 'grant_recipient' } });
+    expect(callEndsAt(s.last())).toBe(node.answeredAt + 2 * 60_000);
+    for (let i = 0; i < 3; i++) await vi.advanceTimersByTimeAsync(60_000);
+    expect(s.deps.pay).toHaveBeenCalledTimes(2);
+    expect(s.stops[0]?.code).toBe('hold_refused');
+  });
+
+  it('a lost answer is neither renewed nor refused: the end stays where the confirmed minutes end', async () => {
+    const node = fakeNode({ now: () => Date.now(), minutes: 2 });
+    const s = session(node);
+    // The node did renew, but its answer never came back to the app.
+    s.deps.goOn = vi.fn(async (_p: string, _c: string, minutes: number) => {
+      node.reservation!.reserved_msat += minutes * (BLOCK + FEE);
+      node.reservation!.remaining_msat += minutes * (BLOCK + FEE);
+      node.reservation!.max_call_minutes += minutes;
+      return fail('call_go_on_unknown');
+    });
+    await s.confirmed();
+    s.minutes.start();
+    await vi.advanceTimersByTimeAsync(1);
+    await s.minutes.goOn();
+    expect(s.last()).toMatchObject({ goOnAnswer: 'unknown', heldMinutes: 2 });
+    await s.minutes.refresh();
+    expect(s.last().reservation!.max_call_minutes).toBe(4);
+    expect(callEndsAt(s.last())).toBe(node.answeredAt + 2 * 60_000);
+  });
+
+  it('a press at the last second goes on; renewed twice, each press once', async () => {
+    const node = fakeNode({ now: () => Date.now(), minutes: 20 });
+    // As the node reports it: after the hold's last minute no block is due (it ends the call at its boundary).
+    const status = node.status;
+    node.status = () => { const st = status(); return st.next_block_seq >= node.reservation!.max_call_minutes ? { ...st, next_block_due_ms: null } : st; };
+    const s = session(node);
+    const asked: number[] = [];
+    s.deps.goOn = renewing(node, asked);
+    await s.confirmed();
+    s.minutes.start();
+    await vi.advanceTimersByTimeAsync(1);
+    // To 19:59: blocks 0..19 paid; the held time ends at 20:00.
+    await vi.advanceTimersByTimeAsync(19 * 60_000 + 59_000 - 1);
+    expect(s.stops).toEqual([]);
+    expect(s.deps.pay).toHaveBeenCalledTimes(20);
+    expect(callEndsAt(s.last())).toBe(node.answeredAt + 20 * 60_000);
+    await s.minutes.goOn();
+    expect(s.last().goOnAnswer).toBe('gone_on');
+    await s.minutes.refresh();
+    expect(callEndsAt(s.last())).toBe(node.answeredAt + 40 * 60_000);
+    // On to 39:59 with no second press: nothing asked.
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    expect(asked).toEqual([20]);
+    expect(s.deps.pay).toHaveBeenCalledTimes(40);
+    await s.minutes.goOn();
+    await s.minutes.refresh();
+    expect(asked).toEqual([20, 20]);
+    expect(callEndsAt(s.last())).toBe(node.answeredAt + 60 * 60_000);
+    expect(s.stops).toEqual([]);
   });
 
   it('a stop past the hold is marked as the hold used up; a hold above the consent is not', async () => {
@@ -4110,7 +4185,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect($('[data-call-paid="settled"]')!.textContent!.startsWith(`This call cost up to ${amount(15_000 + 6_000 + BLOCK + FEE, 'up')} in all, minutes included`)).toBe(true);
   }, 15_000);
 
-  it('one minute of call time left: the live card warns before the end (EN and DA)', async () => {
+  it('one minute of call time left: the live card says when it ends, to the second, in one line (EN and DA)', async () => {
     const host = stubHost({ minutes: 1 });
     await openShell();
     await ringAndAnswer(host);
@@ -4118,10 +4193,12 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     await vi.waitFor(() => expect(host.used('call_media_open')).toHaveLength(1), { timeout: 3_000 });
     host.media({ link: 'open', detail: null });
     await vi.waitFor(() => expect($('[data-call-panel="live"]')).not.toBeNull());
-    await vi.waitFor(() => expect($('[data-call-time-warning]')?.textContent).toBe('About one minute of call time left. The call ends at 1 min.'), { timeout: 7_000 });
+    // The ticking end replaces the older "about one minute" line: one line, never both.
+    await vi.waitFor(() => expect($('[data-call-ends-in]')?.textContent).toMatch(/^The call ends in [01]:\d\d\.$/), { timeout: 7_000 });
+    expect($('[data-call-time-warning]')).toBeNull();
     try {
       setLanguagePref('da');
-      expect($('[data-call-time-warning]')?.textContent).toBe('Cirka ét minut opkaldstid tilbage. Opkaldet slutter ved 1 min.');
+      expect($('[data-call-ends-in]')?.textContent).toMatch(/^Opkaldet slutter om [01]:\d\d\.$/);
     } finally { setLanguagePref('en'); }
   }, 15_000);
 

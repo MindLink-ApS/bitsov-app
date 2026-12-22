@@ -132,6 +132,11 @@ export type Signal = {
   sdp_mid?: string | null;
   sdp_mline_index?: number | null;
   reason?: HangupReason;
+  /**
+   * 403 only: the caller's node ended the call at the end of its held time (`duration_cap`, read
+   * as a hangup). The node tries to send it; when it does not arrive the callee cannot tell.
+   */
+  timeUp?: boolean;
   /** 400 only: this call is one leg of a mesh meeting (see meeting.ts). */
   meeting?: { id: string; roster: string[] };
 };
@@ -157,6 +162,7 @@ export function parseSignal(kind: number, plaintext: string | null): Signal | nu
     case CALL_ICE:
       return typeof s.candidate === 'string' ? s : null;
     default:
+      if ((s.reason as string) === 'duration_cap') return { ...s, reason: 'hangup', timeUp: true };
       return s.reason === undefined || REASONS.includes(s.reason) ? s : null;
   }
 }
@@ -297,6 +303,11 @@ export type CallView = {
    */
   timeUsedUp?: number | null;
   /**
+   * Display only, incoming calls: the caller's node said the call's held time ran out
+   * (`duration_cap`). Without that notice the callee cannot tell it from another end.
+   */
+  calleeTimeUp?: boolean;
+  /**
    * Display only: while our paid-minutes call rings, the most its Cancel can cost: the hangup
    * ceiling sent with the offer (the host saves no higher one for End). Null when not known.
    */
@@ -417,7 +428,7 @@ export const noRoute = (error: ActionError): boolean => /\bno (?:route|path)\b|\
 export const IDLE: CallView = {
   silenced: false,
   phase: 'idle', state: 'idle', peer: null, callId: null, media: 'audio', outgoing: false,
-  liveAt: null, muted: false, camera: false, paidMsat: 0, unknownCount: 0, unknownMsat: 0, pendingCount: 0, pendingMsat: 0, connection: null, audio: null, reason: null, error: null, interruptedUntil: null, errorKey: null, endWords: null, endRaw: null, timeUsedUp: null, offline: false,
+  liveAt: null, muted: false, camera: false, paidMsat: 0, unknownCount: 0, unknownMsat: 0, pendingCount: 0, pendingMsat: 0, connection: null, audio: null, reason: null, error: null, interruptedUntil: null, errorKey: null, endWords: null, endRaw: null, timeUsedUp: null, calleeTimeUp: false, offline: false,
   close: null, stuck: null, dropAt: null, recoveryUsed: false, recoveryUsedBefore: false, recoveryError: null, minutes: null,
   stopped: null, mediaDenied: false, freeDecline: null, budgetEnded: false, hangupUnsent: false, paidFloorMsat: 0, hangupMaxMsat: null,
 };
@@ -2150,6 +2161,7 @@ export function createCallEngine(deps: CallDeps) {
                 return;
               }
             }
+            if (s.timeUp && !view.outgoing) set({ calleeTimeUp: true });
             end(peerEndReason(s.reason ?? 'hangup'), null, peerEnd(s.call_id));
           }
       }
