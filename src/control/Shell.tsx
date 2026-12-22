@@ -1987,7 +1987,9 @@ export function ControlCenter(props: Props) {
    * let in yet is not "for the node's owner, at the node": that is this person, and the step
    * that works is a message to them first. A box at home keeps its words.
    */
-  const ownMacContactFirst = () => props.remote !== true && props.phone !== true && actions.firstContactSelfOffered?.() === true;
+  // Only where that message really is one Touch ID here: this Mac is the box's only owner device.
+  const ownMacContactFirst = () => props.remote !== true && props.phone !== true && actions.firstContactSelfOffered?.() === true
+    && actions.firstContactSelfLikely?.() === true;
   // Matched on the host's own answer, before it is put in the app's language: the host gives
   // this refusal no code of its own (`owner_only` is shared), only its fixed English sentence.
   const ownMacContactWords = (raw: unknown, error: ActionError): ActionError => {
@@ -3013,6 +3015,11 @@ export function ControlCenter(props: Props) {
             return ready;
           }
           if (!ready.value.ready) return waiting;
+        } else if (ownMacContactFirst()) {
+          // This Mac's own box: no request for "the node's owner, at the node"; a message first is the way.
+          const words: Outcome<unknown> = { ok: false, error: { code: 'owner_only', message: tr('ownMacContactMessageFirst') } };
+          update({ note: words.error.message });
+          return words;
         } else {
           const request = await act(() => source.firstContactRequest(t.id, approvedMsat));
           if (!current()) {
@@ -9546,6 +9553,13 @@ function Composer(props: {
           await approvedSend();
           return;
         }
+        // This Mac's own box: a file (no Send press of a message) would wait for "your other
+        // device", which does not exist. Nothing is asked of the box; the step that works is said.
+        if (submittedMode !== 'message' && props.actions.ownMacContactFirst?.() === true) {
+          setNote(tr('ownMacContactMessageFirst'));
+          setBusy(false);
+          return;
+        }
         // Owner approval v1: the owner approves on their other device instead of at the node.
         // Captured before the await: leaving while the request is out keeps the text on its chat.
         requesting = waitingText.message ?? null;
@@ -10693,7 +10707,7 @@ function Composer(props: {
           onReset={() => props.actions.refreshBudget?.()}
         />}
       </Show>
-      <Show when={deviceWait()}>
+      <Show when={deviceWait() && !(props.actions.ownMacContactFirst?.() === true && !deviceWait()!.message) ? deviceWait() : null}>
         {(w) => <OwnerApprovalWait
           view={w().view}
           now={props.now}
@@ -10704,6 +10718,13 @@ function Composer(props: {
           onStop={() => setDeviceWait(null)}
           onApproved={(v) => deviceApproved(w(), v)}
         />}
+      </Show>
+      {/* This Mac's own box, waiting on a file for "your other device": that device does not exist. */}
+      <Show when={deviceWait() && props.actions.ownMacContactFirst?.() === true && !deviceWait()!.message}>
+        <div class="approval" data-contact-approval="own-mac">
+          <p data-own-mac-contact><strong>{tr('ownMacContactMessageFirst')}</strong></p>
+          <button type="button" class="link" data-contact-cancel onClick={() => cancelOwner()}>{tr('uiCancel')}</button>
+        </div>
       </Show>
       <Show when={ownerWait()?.recipient ? ownerWait() : null}>
         {/* Approved on the other device: the node's grant is checked, then the message goes at once. */}
