@@ -14,9 +14,9 @@ import { LocalTrustDisclosure } from './onboarding/LocalTrustDisclosure';
 import { InitializationRepair } from './onboarding/InitializationRepair';
 import { restoreFailureKind } from './onboarding/restoreFailure';
 import { OfflineNode } from './control/OfflineNode';
-import { noteHelpStatus } from './control/helpFacts';
+import { followHelpBox } from './control/helpFacts';
+import { boxOffline, boxPage, boxRefused, boxRepairing } from './control/boxPage';
 import { HelpLink, HelpStatusLine } from './control/HelpPage';
-import { softenError } from './control/userFacing';
 import { SoftError } from './control/SoftError';
 import { DelayedSpinner } from './control/DelayedSpinner';
 import { isMoneyNotReady } from './control/readiness';
@@ -31,7 +31,7 @@ import { ControlCenter } from './control/Shell';
 import { markLocalSetupCompleted } from './control/setupSession';
 import { fundingRefusal, markWordsSaved, type FundingGate } from './control/fundingGate';
 import { CapLines, WordsFirst } from './control/FundingGateNote';
-import { asActionError, INITIAL_PILL_STATUS, pillStatusAfter, transientNodeError, type PillStatus } from './control/state';
+import { asActionError, INITIAL_PILL_STATUS, pillStatusAfter, type PillStatus } from './control/state';
 import { hostSource, inHost, sampleRequest, type SampleStart, type Source } from './control/source';
 import { sampleSource } from './control/sample';
 import type { DeviceView, FundingAddress, FundState } from './control/types';
@@ -108,8 +108,8 @@ function AppScreen() {
   const pairingState = createMemo(() => pairing().state);
   const pairingBootstrap = createMemo(() => pairing().bootstrap);
   const remote = createMemo(() => pairing().remote);
-  const networkRefused = createMemo(() => !!status().network_refusal && status().network_refusal !== 'none');
-  const repairing = createMemo(() => !!status().initialization_repair && status().initialization_repair !== 'none');
+  const networkRefused = createMemo(() => boxRefused(status()));
+  const repairing = createMemo(() => boxRepairing(status()));
   // Whether somebody has a box behind this app, as the host has said it. A read that failed, or
   // one from before the host looked, says nothing; a yes stays for this run.
   const [returning, setReturning] = createSignal<boolean | null>(null);
@@ -261,8 +261,11 @@ function AppScreen() {
   });
   onCleanup(watches.close);
   const [lastSeen, setLastSeen] = createSignal<{ nodeId: string; at: number } | null>(null);
-  const offline = () => !status().locked && (!!status().retry_after_secs ||
-    (!status().ready && !!status().error && !softenError(status().error).money && transientNodeError(status().error)));
+  const offline = () => boxOffline(status());
+  // Help says what these pages say: it reads this one answer, never a copy of the status.
+  const boxNow = createMemo(() => boxPage({ status: status(), lastRead: lastRead(), held: setupHeld(), remote: pairing().remote }));
+  followHelpBox(boxNow);
+  onCleanup(() => followHelpBox(null));
   const offlineScreen = (level: () => 1 | 2 = () => 2) => <Show when={offline()}><OfflineNode remote={pairing().remote} level={level()}
     lastSeen={!status().node_id || status().node_id === lastSeen()?.nodeId ? lastSeen()?.at : null}
     retryAfterSecs={status().retry_after_secs} onRetry={retryPairing} /></Show>;
@@ -300,7 +303,6 @@ function AppScreen() {
         if (next.returning !== null) setReturning(prev => prev === true || next.returning === true);
         setLastRead(next);
         setStatus(next);
-        noteHelpStatus(next);
       });
       notePillStatus(next);
       if (next.ready && !next.retry_after_secs && next.node_id) {
