@@ -94,14 +94,42 @@ export function directChannelTo(
   return channels.some((c) => c.active && c.peer_pubkey.toLowerCase() === key && c.local_balance_msat >= need);
 }
 
-/** The contact's remainder and the call's hold when the hold is higher; otherwise null. */
-export function ringBudgetShort(grant: NodeGrantSummary | null, peer: string, q: CallQuote | null, callLimitMinutes: number | null, now: number): RingBudgetShort | null {
+/**
+ * The call's hold by route, one figure for the call engine, the Ring gate and
+ * the note. `direct`: true on a known direct channel (the node pins every
+ * fee to zero), false when routed, null when the app cannot tell.
+ * - `least` / `hold`: `callMinHoldMsat` / `callHoldMsat`.
+ * - `checked`: what the engine checks the whole grant against before Ring
+ *   (the least hold only on a known direct channel, else the routed hold).
+ * - `floor`: below this the call cannot go on this route; an unknown route
+ *   may still be direct, so only the least hold is a sure refusal.
+ */
+export function callHoldBounds(q: CallQuote | null, callLimitMinutes: number | null, direct: boolean | null) {
+  const least = callMinHoldMsat(q, callLimitMinutes);
+  const hold = callHoldMsat(q, callLimitMinutes);
+  return {
+    least,
+    hold,
+    checked: direct === true ? least : hold,
+    floor: direct === false ? hold : least,
+    /** What may be needed on this route: the routed hold unless the route is known to be direct. */
+    most: direct === true ? least : hold,
+  };
+}
+
+/**
+ * The contact's remainder and the call's hold when the hold for this route is
+ * higher; otherwise null. `blocks`: the remainder is below the hold the call
+ * needs for sure on this route (an unknown route only warns between the least
+ * and the routed hold).
+ */
+export function ringBudgetShort(grant: NodeGrantSummary | null, peer: string, q: CallQuote | null, callLimitMinutes: number | null, now: number, direct: boolean | null = false): (RingBudgetShort & { blocks: boolean }) | null {
   if (!grant || grant.expires_at_ms <= now) return null;
   const left = grant.recipient_left_msat_by_recipient?.[peer.toLowerCase()];
   if (typeof left !== 'number' || !Number.isFinite(left) || left < 0) return null;
-  const hold = callHoldMsat(q, callLimitMinutes);
-  if (hold === null || hold <= left) return null;
-  return { leftMsat: left, holdMsat: hold };
+  const b = callHoldBounds(q, callLimitMinutes, direct);
+  if (b.most === null || b.most <= left) return null;
+  return { leftMsat: left, holdMsat: b.most, blocks: b.floor !== null && left < b.floor };
 }
 
 /**
@@ -109,16 +137,16 @@ export function ringBudgetShort(grant: NodeGrantSummary | null, peer: string, q:
  * left for this contact: the node would refuse it after the press. Without the
  * flag the note only warns, as before. Unknown figures never block.
  */
-export function ringBlockedByContactBudget(grant: NodeGrantSummary | null, peer: string, q: CallQuote | null, callLimitMinutes: number | null, now: number, env?: BetaSpendLimitsEnv): boolean {
-  return betaSpendLimitsEnabled(env) && ringBudgetShort(grant, peer, q, callLimitMinutes, now) !== null;
+export function ringBlockedByContactBudget(grant: NodeGrantSummary | null, peer: string, q: CallQuote | null, callLimitMinutes: number | null, now: number, direct: boolean | null, env?: BetaSpendLimitsEnv): boolean {
+  return betaSpendLimitsEnabled(env) && ringBudgetShort(grant, peer, q, callLimitMinutes, now, direct)?.blocks === true;
 }
 
 export const ringBudgetText = (name: string, s: RingBudgetShort) =>
   tr('uiRingContactBudgetShort', fmtAmount(s.leftMsat, 'down'), name, fmtAmount(s.holdMsat, 'up'));
 
 /** The warning line in the call confirm; renders nothing unless a known hold is above the remainder. */
-export function RingBudgetNote(props: { grant: NodeGrantSummary | null; peer: string; name: string; quote: CallQuote | null; callLimitMinutes: number | null; now?: number }) {
-  const short = () => ringBudgetShort(props.grant, props.peer, props.quote, props.callLimitMinutes, props.now ?? Date.now());
+export function RingBudgetNote(props: { grant: NodeGrantSummary | null; peer: string; name: string; quote: CallQuote | null; callLimitMinutes: number | null; direct?: boolean | null; now?: number }) {
+  const short = () => ringBudgetShort(props.grant, props.peer, props.quote, props.callLimitMinutes, props.now ?? Date.now(), props.direct ?? false);
   return (
     <Show when={short()}>
       {(s) => <p class="hint" role="note" data-call-contact-budget-short>{ringBudgetText(props.name, s())}</p>}

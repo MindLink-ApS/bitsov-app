@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { FIRST_CONTACT_DEFAULT_MSAT, firstContactDefaultMsat } from '../src/control/state';
-import { callHoldMsat, ringBlockedByContactBudget } from '../src/control/ringBudget';
+import { callHoldBounds, callHoldMsat, callMinHoldMsat, ringBlockedByContactBudget, ringBudgetShort } from '../src/control/ringBudget';
 import type { CallQuote, NodeGrantSummary } from '../src/control/types';
 
 const ON = { VITE_BETA_SPEND_LIMITS: '1' };
@@ -26,14 +26,49 @@ describe('beta flag: Ring when the contact’s budget cannot hold the call', () 
   it('flag on: Ring is off when the known hold is above what is left for this contact', () => {
     const hold = callHoldMsat(quote, 20)!;
     expect(hold).toBe(20 * 10_000 + 6_000 + 6_000);
-    expect(ringBlockedByContactBudget(grant(100_000), PEER, quote, 20, NOW, ON)).toBe(true);
-    expect(ringBlockedByContactBudget(grant(hold), PEER, quote, 20, NOW, ON)).toBe(false);
+    expect(ringBlockedByContactBudget(grant(100_000), PEER, quote, 20, NOW, false, ON)).toBe(true);
+    expect(ringBlockedByContactBudget(grant(hold), PEER, quote, 20, NOW, false, ON)).toBe(false);
   });
   it('flag off: Ring stays as it is today (the note only warns)', () => {
-    expect(ringBlockedByContactBudget(grant(100_000), PEER, quote, 20, NOW, OFF)).toBe(false);
+    expect(ringBlockedByContactBudget(grant(100_000), PEER, quote, 20, NOW, false, OFF)).toBe(false);
   });
   it('an unknown limit or remainder never blocks', () => {
-    expect(ringBlockedByContactBudget(grant(100_000), PEER, quote, null, NOW, ON)).toBe(false);
-    expect(ringBlockedByContactBudget({ ...grant(0), recipient_left_msat_by_recipient: {} }, PEER, quote, 20, NOW, ON)).toBe(false);
+    expect(ringBlockedByContactBudget(grant(100_000), PEER, quote, null, NOW, null, ON)).toBe(false);
+    expect(ringBlockedByContactBudget({ ...grant(0), recipient_left_msat_by_recipient: {} }, PEER, quote, 20, NOW, null, ON)).toBe(false);
+  });
+
+  describe('one hold for the engine, the gate and the card, by route', () => {
+    const least = callMinHoldMsat(quote, 20)!;
+    const hold = callHoldMsat(quote, 20)!;
+    const blocked = (left: number, direct: boolean | null) => ringBlockedByContactBudget(grant(left), PEER, quote, 20, NOW, direct, ON);
+    const warned = (left: number, direct: boolean | null) => ringBudgetShort(grant(left), PEER, quote, 20, NOW, direct) !== null;
+    it('the figures', () => {
+      expect(least).toBe(20 * 5_000 + 1_000 + 1_000);
+      expect(hold).toBe(212_000);
+      // The engine checks the least hold only on a known direct channel, else the routed one: as before.
+      expect(callHoldBounds(quote, 20, true).checked).toBe(least);
+      expect(callHoldBounds(quote, 20, false).checked).toBe(hold);
+      expect(callHoldBounds(quote, 20, null).checked).toBe(hold);
+    });
+    it('direct channel: fees are pinned to zero, so the least hold is the line', () => {
+      expect(blocked(least, true)).toBe(false);
+      expect(blocked(least - 1, true)).toBe(true);
+      expect(warned(least, true)).toBe(false);
+      expect(warned(least - 1, true)).toBe(true);
+    });
+    it('routed: the whole hold with every routing allowance is the line', () => {
+      expect(blocked(hold, false)).toBe(false);
+      expect(blocked(hold - 1, false)).toBe(true);
+      expect(warned(hold, false)).toBe(false);
+      expect(warned(hold - 1, false)).toBe(true);
+    });
+    it('unknown route: blocked only below the least hold, a warning between the two', () => {
+      expect(blocked(least - 1, null)).toBe(true);
+      expect(blocked(least, null)).toBe(false);
+      expect(warned(least, null)).toBe(true);
+      expect(blocked(hold - 1, null)).toBe(false);
+      expect(warned(hold - 1, null)).toBe(true);
+      expect(warned(hold, null)).toBe(false);
+    });
   });
 });

@@ -452,6 +452,8 @@ export type Actions = {
   callGrant?: () => NodeGrantSummary | null;
   /** Display only: the call limit (minutes) this box pinned on a reservation earlier this session; null when not seen. */
   callLimitMinutes?: () => number | null;
+  /** The same route reading the call engine uses: true on a known direct channel, false routed, null unknown. */
+  callDirect?: (peer: string, quote: CallQuote) => boolean | null;
   /** Our node keeps an admitted call after its grant ends (`call_continuity_v1`). */
   callContinuity?: () => boolean;
   callView?: () => CallView;
@@ -1986,6 +1988,8 @@ export function ControlCenter(props: Props) {
     if (node && minutes !== null) setSeenCallLimit({ node, minutes });
   });
   const callLimitMinutes = () => currentCallLimit(ownId(), overview(), seenCallLimit());
+  // One route reading for the call engine, the Ring gate and the note: true on a known direct channel, false routed, null unknown.
+  const callDirect = (peer: string, q: CallQuote) => directChannelTo(peerById().get(peer.toLowerCase()), wallet()?.channels ?? null, q);
   const [waitingCalls, setWaitingCalls] = createSignal<CallView[]>([]);
   const waitingPanels = new Map<string, HTMLElement>();
   const isIncoming = (peer: string, id: string) => [callView(), ...waitingCalls()].some(v => v.peer === peer && v.callId === id && v.phase === 'incoming' && !v.silenced);
@@ -2142,7 +2146,7 @@ export function ControlCenter(props: Props) {
     callLimitMinutes,
     // A direct channel peer only when the node reported their Lightning key and the wallet lists an
     // active channel to it; otherwise unknown, and the pre-Ring check uses the routed hold.
-    directChannel: (peer, q) => directChannelTo(peerById().get(peer.toLowerCase()), wallet()?.channels ?? null, q),
+    directChannel: (peer, q) => callDirect(peer, q),
     // Only by the exact names our node and the caller's node advertise; an older node lists neither.
     callContinuity: () => callContinuity(overview()?.capabilities),
     holdRenew: () => holdRenewal(overview()?.capabilities),
@@ -2317,6 +2321,7 @@ export function ControlCenter(props: Props) {
     callView,
     callActive: () => !['idle', 'ended'].includes(callView().phase) || meetingOn(),
     callLimitMinutes,
+    callDirect: (peer, q) => callDirect(peer, q),
     callContinuity: () => callContinuity(overview()?.capabilities),
     callGrant: () => grantUnknown() || (budget() !== null && (!budgetConfirmed() || !!errors.budgetPoll)) ? null : budget()?.node_grant ?? null,
     // Opens the planner; the contact is pre-picked only if their node takes meetings.
@@ -4719,7 +4724,8 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   // The node's 10-minute spending window cannot take even this call's least hold: said before Ring, and Ring waits.
   const velocity = () => priceReady() && ringVelocityShort(props.actions.callGrant?.() ?? null, quote(), props.actions.callLimitMinutes?.() ?? null, Date.now());
   // Beta builds: a call this contact's budget cannot hold is not rung; RingBudgetNote says why in one line.
-  const contactShort = () => priceReady() && nodeRoutedAudio() && ringBlockedByContactBudget(props.actions.callGrant?.() ?? null, props.peer, quote(), props.actions.callLimitMinutes?.() ?? null, Date.now());
+  const routeDirect = () => { const q = quote(); return q ? props.actions.callDirect?.(props.peer, q) ?? null : null; };
+  const contactShort = () => priceReady() && nodeRoutedAudio() && ringBlockedByContactBudget(props.actions.callGrant?.() ?? null, props.peer, quote(), props.actions.callLimitMinutes?.() ?? null, Date.now(), routeDirect());
   const place = (media: CallMedia) => { const q = quote(); if (q && !off() && priceReady()) props.actions.placeCallByRing(props.peer, media, q); };
   // A call pays and rings someone, so one tap only asks: the call/video button
   // opens a small confirm with the price, and Ring places it. A mis-tap on the
@@ -4823,7 +4829,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
             </Show>
             <Show when={priceReady() && nodeRoutedAudio() && quote()?.block_msat != null ? quote() : null}>{(q) => <>
               <MinutesConsent quote={q()} ringMsat={cost()} />
-              <RingBudgetNote grant={props.actions.callGrant?.() ?? null} peer={props.peer} name={props.name} quote={q()} callLimitMinutes={props.actions.callLimitMinutes?.() ?? null} />
+              <RingBudgetNote grant={props.actions.callGrant?.() ?? null} peer={props.peer} name={props.name} quote={q()} callLimitMinutes={props.actions.callLimitMinutes?.() ?? null} direct={routeDirect()} />
             </>}</Show>
             <Show when={velocity()}><p class="hint" role="status" data-call-velocity>{tr('caCallVelocityBeforeRing')}</p></Show>
             {/* The route finder's address is technical: only under Details. */}
