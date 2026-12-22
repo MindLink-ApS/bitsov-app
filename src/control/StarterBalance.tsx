@@ -192,11 +192,24 @@ function StarterAutoStep(props: { nodeId: string; api: StarterApi; channels: () 
   const get = (k: string) => { try { return localStorage.getItem(k); } catch { return null; } };
   // An older app marked its one ask with "1": not a time, so the half hour starts when this one first asks.
   const since = () => { const v = Number(get(marker)); return Number.isSafeInteger(v) && v > 1e12 ? v : null; };
+  // How long the person's own box did not answer reads: that time is not the starter box's, so it
+  // is taken off its half hour. Kept with the first ask's time, so a restart keeps it too.
+  const downKey = `${marker}:own_box_silent_ms`;
+  let downSince: number | null = null;
+  const downMs = () => { const v = Number(get(downKey)); return Number.isSafeInteger(v) && v > 0 ? v : 0; };
+  const ownBoxAnswered = () => {
+    if (downSince === null) return;
+    const gone = Date.now() - downSince;
+    downSince = null;
+    if (since() !== null) { try { localStorage.setItem(downKey, String(downMs() + gone)); } catch { /* the half hour then counts it */ } }
+  };
   const publish = (word: StarterWaitWord | null) => {
     if (!alive) return;
     if (word === null) { if (starterWait()?.nodeId === props.nodeId) noteStarterWait(null); return; }
     const begun = since();
-    noteStarterWait({ nodeId: props.nodeId, word, late: word !== 'klar' && begun !== null && Date.now() - begun >= STARTER_LATE_MS });
+    // The own box not answering is never late: it is not the starter box's wait.
+    const waited = begun === null ? 0 : Date.now() - begun - downMs() - (downSince === null ? 0 : Date.now() - downSince);
+    noteStarterWait({ nodeId: props.nodeId, word, late: word !== 'klar' && word !== 'boks_svarer_ikke' && begun !== null && waited >= STARTER_LATE_MS });
   };
   const stop = (word: StarterWaitWord | null) => {
     stopped = true;
@@ -258,7 +271,14 @@ function StarterAutoStep(props: { nodeId: string; api: StarterApi; channels: () 
     try {
       let s: StarterStatus;
       try { s = await props.api.current(); }
-      catch { if (since() !== null) publish('intet_svar'); return; }
+      catch {
+        // The person's own box did not answer this read: said as that (never the starter box, never the
+        // person who invited them), and kept off the starter box's half hour. The reads go on as before.
+        downSince ??= Date.now();
+        if (since() !== null || starterWait()?.nodeId === props.nodeId) publish('boks_svarer_ikke');
+        return;
+      }
+      ownBoxAnswered();
       if (!alive || stopped) return;
       if (props.channels() === 'funded') { publish(null); return; }
       // No hub to ask: nothing is on its way.

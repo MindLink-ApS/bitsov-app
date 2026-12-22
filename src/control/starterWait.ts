@@ -8,9 +8,12 @@ import { spendNow } from './wallet';
  * (`startpenge`), so it is never the box's or the hub's own text.
  */
 export type StarterWaitWord = 'venter' | 'aabner' | 'klar' | 'not_invited' | 'hub_busy' | 'hub_capacity'
-  | 'ln_peer_not_connected' | 'hub_insufficient_funds' | 'daily_cap_reached' | 'intet_svar' | 'boks_ikke_klar';
+  | 'ln_peer_not_connected' | 'hub_insufficient_funds' | 'daily_cap_reached' | 'intet_svar' | 'boks_ikke_klar'
+  /** The person's own box did not answer a read: not the starter box, and nothing for whoever invited them. */
+  | 'boks_svarer_ikke';
 export const STARTER_WAIT_WORDS: readonly StarterWaitWord[] = ['venter', 'aabner', 'klar', 'not_invited', 'hub_busy',
-  'hub_capacity', 'ln_peer_not_connected', 'hub_insufficient_funds', 'daily_cap_reached', 'intet_svar', 'boks_ikke_klar'];
+  'hub_capacity', 'ln_peer_not_connected', 'hub_insufficient_funds', 'daily_cap_reached', 'intet_svar', 'boks_ikke_klar',
+  'boks_svarer_ikke'];
 
 /** After this long without money from the first automatic request, the app says so plainly. */
 export const STARTER_LATE_MS = 30 * 60 * 1000;
@@ -73,6 +76,8 @@ export const starterAutoRunsFor = (nodeId: string | null | undefined) => {
 export function starterWaitLine(nodeId: string | null | undefined): { line: string; state?: string } | null {
   const w = wait();
   if (!w || !starterAutoRunsFor(nodeId)) return null;
+  // The person's own box did not answer: said as that, at any time; the app keeps asking it.
+  if (w.word === 'boks_svarer_ikke') return { line: t('starterOwnBoxNoAnswer') };
   // The box has not asked anyone yet: nothing is on its way, and nobody else can help with that.
   if (w.word === 'boks_ikke_klar') return { line: t(w.late ? 'starterBoxNotReadyLate' : 'starterBoxNotReady') };
   if (w.late) return { line: t('starterLate') };

@@ -422,6 +422,89 @@ describe('the reason after a failed send, and a box that is not ready', () => {
   });
 });
 
+/** The person's own box not answering a read is not the starter box not answering. */
+describe('a read of the own box that fails is its own case', () => {
+  /** The box from `box()`, whose reads fail while `down` is set; asking is untouched. */
+  const flaky = (first: StarterStatus) => {
+    const b = box(first);
+    const read = b.api.current.getMockImplementation()!;
+    const state = { down: false };
+    b.api.current.mockImplementation(async () => { if (state.down) throw 'connection refused'; return read(); });
+    return { ...b, state };
+  };
+  const OWN_DA = 'Din boks svarede ikke lige nu. Appen bliver ved med at spørge den.';
+  const OWN_EN = 'Your box did not answer just now. The app keeps asking it.';
+
+  /** The app asks from nothing; the box takes the request; the starter box then answers or not. */
+  const asked = async (hubSilent: boolean) => {
+    const b = flaky(NOTHING);
+    mount(b);
+    await flush();
+    expect(b.asks).toHaveLength(1);
+    b.set(requested(b.asks[0].id, hubSilent ? 'hub_unreachable' : null));
+    await minutes(0.2);
+    return b;
+  };
+
+  it('the own box does not answer, then answers again: its own line, the reads go on, then the wait as before', async () => {
+    const b = await asked(false);
+    expect(word()).toBe('venter');
+    b.state.down = true;
+    await minutes(2);
+    expect(word()).toBe('boks_svarer_ikke');
+    expect(starterWaitLine(NODE)).toEqual({ line: OWN_DA });
+    setLanguagePref('en');
+    expect(starterWaitLine(NODE)).toEqual({ line: OWN_EN });
+    setLanguagePref('da');
+    expect(help()).toBe('boks_svarer_ikke');
+    const reads = b.api.current.mock.calls.length;
+    await minutes(40);
+    // Still its own line after half an hour: never late, never "write to the person who invited you".
+    expect(b.api.current.mock.calls.length).toBeGreaterThan(reads);
+    expect(word()).toBe('boks_svarer_ikke');
+    expect(help()).toBe('boks_svarer_ikke');
+    expect(starterWaitLine(NODE)!.line).not.toContain('inviterede');
+    b.state.down = false;
+    await minutes(1);
+    expect(word()).toBe('venter');
+    expect(starterWaitLine(NODE)!.line).not.toBe(OWN_DA);
+  });
+
+  it('the starter box is silent: no answer, and after half an hour the person is told whom to ask', async () => {
+    await asked(true);
+    await minutes(1);
+    expect(word()).toBe('intet_svar');
+    expect(help()).toBe('intet_svar');
+    await minutes(31);
+    expect(help()).toBe('intet_svar efter_30_min');
+    expect(starterWaitLine(NODE)).toEqual({ line: 'Startpengene er ikke kommet. Skriv til den, der inviterede dig.' });
+  });
+
+  it('one after the other: the time the own box did not answer does not count towards the starter box\'s half hour', async () => {
+    const b = await asked(true);
+    await minutes(1);
+    expect(word()).toBe('intet_svar');
+    b.state.down = true;
+    await minutes(25);
+    expect(word()).toBe('boks_svarer_ikke');
+    b.state.down = false;
+    await minutes(1);
+    expect(word()).toBe('intet_svar');
+    // 27 minutes have gone, 25 of them with the own box silent: the starter box has had 2.
+    await minutes(10);
+    expect(help()).toBe('intet_svar');
+    expect(starterWaitLine(NODE)!.line).not.toContain('inviterede');
+    await minutes(20);
+    expect(help()).toBe('intet_svar efter_30_min');
+    expect(starterWaitLine(NODE)!.line).toContain('inviterede');
+    // And the other way: a silent own box after the half hour is still its own line.
+    b.state.down = true;
+    await minutes(2);
+    expect(help()).toBe('boks_svarer_ikke');
+    expect(starterWaitLine(NODE)).toEqual({ line: OWN_DA });
+  });
+});
+
 describe('the channel list: only money to send ends it, and only while it is there', () => {
   const ch = (active: boolean, local: number) => ({ channel_id: 'c'.repeat(64), peer_pubkey: '02' + 'a'.repeat(64), capacity_msat: 100_000_000, local_balance_msat: local, remote_balance_msat: 0, active });
   const wallet = (channels: ReturnType<typeof ch>[], spendable: number | null): WalletOverview => ({
