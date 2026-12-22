@@ -105,7 +105,8 @@ import { EmojiPicker } from './EmojiPicker';
 import { initials, lastLine } from './trackPreview';
 import { cleanPurpose, hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice } from './bolt11';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
-import type { InviteOwnAsk, InviteOwnDone, InviteOwnRequest, PaymentReceipt, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
+import { personCode } from './personCode';
+import type { OpenInvite, InviteOwnAsk, InviteOwnDone, InviteOwnRequest, PaymentReceipt, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
 import {
   doorCard,
   gateWords,
@@ -143,7 +144,7 @@ import { ACCEPT_WAIT_MS, meetState } from './meetState';
 import { PersonCode } from './CodeToCompare';
 import { addressKind, addressNote, addressRefusal, startAddress, usableAddress } from './inviteAddress';
 import { recipientOffline, refusalLine, type Reach } from './offlineWords';
-import { decideKnownFrom, decideKnownLater, invitePending, knownUndecided, markReached, nameInvitedContact, notReachedSinceInvite, rememberAccepted, rememberInvite, takeJoined, type JoinSign } from './inviteJoin';
+import { decideKnownFrom, decideKnownLater, invitePending, knownUndecided, markReached, nameInvitedContact, notReachedSinceInvite, rememberAccepted, rememberInvite, sentInviteName, takeJoined, type JoinSign } from './inviteJoin';
 import { ownNames, selfNameClash, setOwnNames, setSelfNames, shownSelfName } from './selfName';
 import { isPersonMuted } from './mutedPeople';
 import {
@@ -11458,7 +11459,7 @@ function NewTrack(props: {
     });
   }));
   const [hours, setHours] = createSignal(72);
-  const [made, setMade] = createSignal<{ link: string; until: number; id?: string; invitee?: string; name: string; /** The address only works on one shared private network. */ sharedNet: boolean } | null>(null);
+  const [made, setMade] = createSignal<{ link: string; until: number; id?: string; invitee?: string; name: string; /** The address only works on one shared private network. */ sharedNet: boolean; /** Made earlier, and read again from the box. */ again?: boolean } | null>(null);
   // An invite act the box stated and the owner has not yet approved. Any edit
   // or leaving the panel drops it; only the next press signs it.
   const [ownAsk, setOwnAsk] = createSignal<{ which: 'create' | 'redeem'; ask: InviteOwnAsk } | null>(null);
@@ -11569,8 +11570,12 @@ function NewTrack(props: {
         props.onAccepted();
         if (form === askRevision) setToken('');
       } else {
-        setMade(null);
-        setCancelled(true);
+        const again = remaking();
+        batch(() => { setMade(null); setRemaking(false); setCancelled(!again); });
+        setOpenInvites((list) => list.filter((i) => i.invite_id !== done.invite_id));
+        // A new question about the same person, as after a paste; its approval is a press of its own.
+        askedFor = again ? null : pasteRead();
+        if (again) queueMicrotask(askOnce);
       }
     }
   };
@@ -11596,7 +11601,8 @@ function NewTrack(props: {
     });
   };
   /** Cancelling the invite just made: asked and shown like creating it. */
-  const askCancel = () => {
+  const askCancel = (again = false) => {
+    setRemaking(again);
     const m = made();
     if (!m?.id) return;
     const id = m.id;
@@ -11607,12 +11613,44 @@ function NewTrack(props: {
   };
   /** Asks the box to state the invitation. Nothing is made or approved: that is the next press. */
   const askCreate = () => run('create', async () => {
-    const ask = await askOwn({ kind: 'create', invitee: invitee(), addr: addr().trim(), hours: hours() });
+    const [id, form] = [invitee(), askRevision];
+    const ask = await askOwn({ kind: 'create', invitee: id, addr: addr().trim(), hours: hours() }).catch(async (e: unknown) => {
+      // The box takes one open invite for each person. That one can be sent again: never a wall.
+      if (asActionError(e).code !== 'invite_pending') throw e;
+      const open = (await loadOpen())?.find((i) => i.invitee === id.toLowerCase());
+      if (!open) throw e;
+      if (active && form === askRevision) showOpen(open);
+      return null;
+    });
     if (!ask) return;
     // With no name to go by the field stands open; else it is one line.
     setRenaming(!inviteeName());
     setOwnAsk({ which: 'create', ask });
   });
+  /** Invites of this box that nobody has used yet. They are the box's, so they are here after a restart too. */
+  const [openInvites, setOpenInvites] = createSignal<OpenInvite[]>([]);
+  const loadOpen = async (): Promise<OpenInvite[] | null> => {
+    const list = await props.source.invitesOpen().catch(() => null);
+    if (list && active) setOpenInvites(list);
+    return list;
+  };
+  createEffect(on(() => props.ownInvites === true && job() === null, (yes) => { if (yes) void loadOpen(); }));
+  /** Someone the box has a session with has joined: their invite is only waiting to run out. */
+  const waitingInvites = () => openInvites().filter((i) => i.expires_at_ms > props.now && props.contacts()?.get(i.invitee)?.session !== true);
+  const openName = (i: OpenInvite) => petnameOf(i.invitee) ?? sentInviteName(props.ownId, i.invitee) ?? '';
+  const showOpen = (i: OpenInvite) => {
+    batch(() => {
+      setErrs('create', undefined); setCancelled(false); setInviteCopied(null); setOwnAsk(null);
+      setMade({ link: i.invite_link, until: i.expires_at_ms, id: i.invite_id, invitee: i.invitee, name: openName(i), sharedNet: addressKind(i.addr) === 'private', again: true });
+      // Kept as who the next question is about, should they want a new one.
+      if (invitee() !== i.invitee) setRequestText(i.invitee);
+    });
+    if (openName(i)) setInviteeName(openName(i));
+    if (job() !== 'add') go('add');
+  };
+  /** The old one is cancelled, with its own approval; then the app asks about the new one. */
+  const [remaking, setRemaking] = createSignal(false);
+  const remake = () => askCancel(true);
   const askRedeem = () => run('redeem', async () => {
     const ask = await askOwn({ kind: 'accept', invite: invitation().invite });
     if (!ask) return;
@@ -11641,6 +11679,8 @@ function NewTrack(props: {
   // After every other effect of the same paste: an edit's own effect withdraws what was asked before it.
   createEffect(on([pasteRead, canAsk], () => queueMicrotask(askOnce)));
   const who = (name: string) => name.trim() || tr('meetThem');
+  /** "the other person" at the start of a sentence. */
+  const starts = (line: string) => line.charAt(0).toLocaleUpperCase() + line.slice(1);
   /** What to do with their code, what the same code shows, and what it does not. */
   const Compare = (p: { id: string; name: string }) => (
     <>
@@ -11777,6 +11817,7 @@ function NewTrack(props: {
                 ? tr('inviteOwnAcceptLines', a().address, day(a().expiry_unix * 1000))
                 : tr('inviteOwnCancelLines', who(name()))}
           </p>
+          <Show when={cancels() && remaking()}><p class="hint" data-meet-remake-next>{tr('meetRemakeNext')}</p></Show>
           {/* The sheet names the person by this code, for a cancel too. */}
           <Show when={cancels()}><PersonCode id={a().peer} /></Show>
           <Show when={taken()}><p class="err-note" role="note" data-meet-name-taken>{tr('contactNameClash')}</p></Show>
@@ -11788,7 +11829,7 @@ function NewTrack(props: {
             <Show when={!cancels()}>
               <button type="button" class="quiet" data-meet-differs disabled={busy()} onClick={() => differs(p.which)}>{tr('meetCodeDiffers')}</button>
             </Show>
-            <button type="button" class="quiet" data-invite-own-back disabled={busy()} onClick={() => (cancels() ? setOwnAsk(null) : edit(p.which))}>{tr('cancel')}</button>
+            <button type="button" class="quiet" data-invite-own-back disabled={busy()} onClick={() => { if (cancels()) { setRemaking(false); setOwnAsk(null); } else edit(p.which); }}>{tr('cancel')}</button>
           </div>
           <details data-invite-own-full>
             <summary>{tr('uiDetails')}</summary>
@@ -11873,6 +11914,19 @@ function NewTrack(props: {
                 </For>
               </ul>
               <Show when={props.invitesOnTheBoxOnly}><p class="hint" data-invite-on-box>{tr('inviteOnTheBoxComputer')}</p></Show>
+              <Show when={props.ownInvites && waitingInvites().length > 0}>
+                <h3>{tr('meetOpenTitle')}</h3>
+                <ul data-meet-open-list>
+                  <For each={waitingInvites()}>
+                    {(i) => (
+                      <li class="meet-open" data-meet-open={i.invite_id}>
+                        <span>{openName(i) || personCode(i.invitee)}{' · '}{tr('meetOpenUntil', day(i.expires_at_ms))}</span>{' '}
+                        <button type="button" class="soft" data-meet-open-show onClick={() => showOpen(i)}>{tr('meetOpenShow')}</button>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
             </nav>
           }>
             <div class="meet-back">
@@ -12306,7 +12360,7 @@ function NewTrack(props: {
             <Show when={losing('create') ? null : made()}>
               {(m) => (
                 <div class="artifact" data-invite-link>
-                  <p data-meet-ready role="status">{tr('meetReady', who(m().name))}</p>
+                  <p data-meet-ready role="status">{m().again ? (m().name.trim() ? tr('meetAlready', m().name.trim()) : tr('meetAlreadyNoName')) : tr('meetReady', who(m().name))}</p>
                   <Show when={!old()}><OwnName /></Show>
                   <span class="row" style={{ gap: 'var(--s-2)' }}>
                     <button type="button" class="primary" data-invite-copy onClick={() => copyInvite(m().link)}>{tr('meetCopyInvite')}</button>
@@ -12316,7 +12370,7 @@ function NewTrack(props: {
                     {(c) => <p class="hint" role="status" data-invite-copied>{c() === 'ok' ? tr('meetInviteCopied', who(m().name)) : tr(c() === 'share' ? 'meetShareFailed' : 'meetInviteCopyFailed')}</p>}
                   </Show>
                   <Show when={m().sharedNet}><p data-meet-same-net>{tr('meetSameNetwork', who(m().name))}</p></Show>
-                  <p class="hint">{tr('meetReadYours', who(m().name))}</p>
+                  <p class="hint">{starts(tr('meetReadYours', who(m().name)))}</p>
                   <PersonCode id={props.ownId} own />
                   <p data-meet-next-news>{tr('meetNextNews', who(m().name))}</p>
                   <details>
@@ -12324,9 +12378,12 @@ function NewTrack(props: {
                     <p class="hint">{tr('caInviteUntil')}{' '}{day(m().until)}</p>
                     <code class="address">{m().link}</code>
                     <Show when={props.ownInvites && m().id && !ownAsk()}>
-                      <button type="button" class="quiet" data-invite-own-cancel disabled={busy()} onClick={askCancel}>{tr('inviteOwnCancelThis')}</button>
+                      <button type="button" class="quiet" data-invite-own-cancel disabled={busy()} onClick={() => askCancel()}>{tr('inviteOwnCancelThis')}</button>
                     </Show>
                   </details>
+                  <Show when={m().again && props.ownInvites && !ownAsk()}>
+                    <button type="button" class="soft" data-meet-remake disabled={busy()} onClick={remake}>{tr('meetRemake')}</button>
+                  </Show>
                   <Show when={!ownAsk()}>
                     <button type="button" class="link" data-meet-another onClick={() => { setMade(null); setRequestText(''); setInviteeName(''); focusIn('[data-invitee]'); }}>{tr('meetAddAnother')}</button>
                   </Show>

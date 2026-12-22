@@ -31,7 +31,8 @@ const host = (me: { own: string; other: string; name: string; caps: string[] }) 
     op_list: () => ({ operations: [], skipped: 0, has_more: false }), live_link: () => null,
     invite_address_mine: () => ADDR, device_key_status: () => ({ state: 'registered', fingerprint: 'AB' }),
     owner_device_keys: () => ({ device_approvals: 'enabled', owner_device_count: 1, owner_device_root: true, owner_key_cooldown_until: null, local_owner_device: true, device_keys: [{ key_id: 'k1', fingerprint: 'AB', name: null, registered_at: 1 }] }),
-    invite_own_ask: (a) => { const kind = a.kind === 'create' ? 'invite_create' : 'invite_accept'; return { op_id: 'o', approval_message: 'm', kind, asked: { kind, terms: {} }, peer: me.other, address: ADDR, expiry_unix: 1798200000 }; },
+    invites_open: () => (w.__open ? [{ invite_id: 'i', invite_link: 'bitsov://invite/eyJ2IjoyfQ', invitee: me.other, addr: ADDR, expires_at_ms: Date.now() + 86400000 }] : []),
+    invite_own_ask: (a) => { const kind = a.kind === 'create' ? 'invite_create' : a.kind === 'cancel' ? 'invite_cancel' : 'invite_accept'; return { op_id: 'o', approval_message: 'm', kind, asked: { kind, terms: {} }, peer: me.other, address: ADDR, expiry_unix: 1798200000 }; },
     invite_own_approve: (a) => (a.asked as { kind: string }).kind === 'invite_create'
       ? { kind: 'invite_create', invite_id: 'i', invite_link: `bitsov://invite/${'eyJ2Ijoy'.repeat(80)}`, invitee: me.other, expires_at_ms: 1798200000000 }
       : { kind: 'invite_accept', inviter_pubkey: me.other, addr: ADDR },
@@ -151,6 +152,22 @@ test('while the box catches up, the switched-off button says so', async ({ brows
   await expect(page.locator('[data-meet-waits]')).toHaveText('Venter på, at din boks henter det nyeste fra Bitcoin.');
   await inView(page, '[data-meet-waits]');
   if (shots) await page.screenshot({ path: `${shots}/meet-venter.png`, animations: 'disabled' });
+  await page.context().close();
+});
+
+test('an invitation made before a restart is listed, can be copied, and can be replaced', async ({ browser, baseURL }) => {
+  const page = await (await browser.newContext({ baseURL, viewport })).newPage();
+  await page.addInitScript(() => { (window as unknown as { __open: boolean }).__open = true; });
+  await open(page, ANNA, BO);
+  await expect(page.locator('[data-meet-open]')).toHaveCount(1);
+  await inView(page, '[data-meet-open-show]', '[data-meet-job="paste"]');
+  if (shots) await page.screenshot({ path: `${shots}/meet-aabne-1-liste.png`, animations: 'disabled' });
+  await page.locator('[data-meet-open-show]').click();
+  await inView(page, '[data-meet-ready]', '[data-invite-copy]', '[data-meet-remake]');
+  if (shots) await page.screenshot({ path: `${shots}/meet-aabne-2-send-igen.png`, animations: 'disabled' });
+  await page.locator('[data-meet-remake]').click();
+  await inView(page, '[data-meet-remake-next]', '[data-invite-own-approve]');
+  if (shots) await page.screenshot({ path: `${shots}/meet-aabne-3-ny.png`, animations: 'disabled' });
   await page.context().close();
 });
 

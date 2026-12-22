@@ -46,7 +46,7 @@ import type {
   InvoiceAmount,
   InvoiceStatus,
   InvoiceView,
-  InviteView,
+  InviteView, OpenInvite,
   InviteOwnAsk,
   InviteOwnAsked,
   InviteOwnDone,
@@ -287,6 +287,8 @@ export interface Source {
   inviteOwnAsk(request: InviteOwnRequest): Promise<InviteOwnAsk>;
   /** Node #821, second press: Touch ID signs exactly what was shown, and the box carries it out. */
   inviteOwnApprove(opId: string, approvalMessage: string, asked: InviteOwnAsked): Promise<InviteOwnDone>;
+  /** The box's own invites that nobody has used yet, newest first, each with its link. A read. */
+  invitesOpen(): Promise<OpenInvite[]>;
   /** An approved invite act whose answer was lost: what the box lists now settles it (reads only). */
   inviteOwnSettle(asked: InviteOwnAsked, signed: { peer: string; address: string; expiry_unix: number; invite: string }, knownBefore: boolean): Promise<InviteOwnDone>;
   filePrice(): Promise<PaymentQuote>;
@@ -477,6 +479,7 @@ export const hostSource: Source = {
     : request.kind === 'accept' ? { kind: 'accept', invite: request.invite } : { kind: 'cancel', invite_id: request.invite_id }),
   // The page picks only the sheet's fixed wording; its code and date come from the box's signed lines.
   inviteOwnApprove: (opId, approvalMessage, asked) => invoke<InviteOwnDone>('invite_own_approve', { op_id: opId, approval_message: approvalMessage, asked, lang: language() }),
+  invitesOpen: () => invoke<OpenInvite[]>('invites_open'),
   inviteOwnSettle: (asked, signed, knownBefore) => invoke<InviteOwnDone>('invite_own_settle', { asked, signed, known_before: knownBefore }),
   filePrice: () => invoke<PaymentQuote>('file_price'),
   fileSend: (recipient, filename, mimeType, dataB64, maxMsat, firstContactMsat) =>

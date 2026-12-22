@@ -137,6 +137,7 @@ fn main() {
             "invite_own_ask",
             "invite_own_approve",
             "invite_own_settle",
+            "invites_open",
             "weekly_budget_open",
             "owner_device_keys",
             "add_device",

@@ -81,6 +81,7 @@
     "allow-invite-own-ask",
     "allow-invite-own-approve",
     "allow-invite-own-settle",
+    "allow-invites-open",
     "allow-weekly-budget-open",
     "allow-owner-device-keys",
     "allow-add-device",
