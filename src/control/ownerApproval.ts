@@ -218,6 +218,8 @@ export type DeviceKeysView = {
   owner_device_root?: boolean;
   /** Node #696: device approvals pause until then (unix seconds) after an owner device was added or removed; null without a pause. */
   owner_key_cooldown_until?: number | null;
+  /** When this Mac, the box's only owner device, may approve its own payments again after a key change (unix seconds); null without a pause. */
+  self_approval_cooldown_until?: number | null;
   /** Node #820: this start of the box takes owner approvals from the app paired on it. The capability alone says only that the version can. */
   local_owner_device?: boolean;
 };
@@ -229,14 +231,15 @@ export type DeviceKeysView = {
  */
 export type ApproveWhere =
   | { kind: 'devices'; names: string[] }
-  | { kind: 'paused'; untilMs: number }
+  /** `untilMs` on the box's clock; `boxNowMs`: the box's now it was read against (`boxNowMs` in paymentRecords). */
+  | { kind: 'paused'; untilMs: number; boxNowMs?: number }
   | { kind: 'none' };
 
 export function approveWhere(keys: DeviceKeysView | null, ownFingerprint: string | null, nowMs: number): ApproveWhere | null {
   if (!keys) return null;
   if (keys.device_approvals !== 'enabled') return { kind: 'none' };
   const until = keys.owner_key_cooldown_until;
-  if (typeof until === 'number' && until * 1000 > nowMs) return { kind: 'paused', untilMs: until * 1000 };
+  if (typeof until === 'number' && until * 1000 > nowMs) return { kind: 'paused', untilMs: until * 1000, boxNowMs: nowMs };
   if (!keys.device_keys.length || !(keys.owner_device_count >= 1)) return { kind: 'none' };
   const own = ownFingerprint?.toLowerCase() || null;
   // Without this device's own fingerprint, any listed device could be this one: name none (the general line).
@@ -253,6 +256,10 @@ export type WeeklyOffer = {
   self: boolean;
   /** A running key-change pause, unix ms; nothing can be approved until then. */
   pausedUntilMs: number | null;
+  /** The box runs on this Mac: the pause also needs the Mac on and awake. */
+  onThisMac?: boolean;
+  /** The box's now the pause was read against; the hours count from it, never the page's clock. */
+  boxNowMs?: number;
   /** What the card asks for on this box (`weeklyBudgetTerms`); absent: WEEKLY_BUDGET_TERMS. */
   asked?: WeeklyAsked;
   /** The box reported less than the beta's figures (`boxBelowBeta`); absent or null: nothing to say. */
@@ -284,7 +291,7 @@ export function weeklyOffer(
   // An old report (the box did not answer just now) is never the ground for an approval.
   if (bounds?.old === true) return { self, pausedUntilMs, quiet: true };
   const below = boxBelowBeta(bounds, env);
-  return { self, pausedUntilMs, asked: weeklyBudgetTerms(env, bounds), ...(below ? { below } : {}) };
+  return { self, pausedUntilMs, asked: weeklyBudgetTerms(env, bounds), ...(below ? { below } : {}), ...(pausedUntilMs ? { boxNowMs: nowMs } : {}) };
 }
 
 export const APPROVAL_ERROR_CODES = [

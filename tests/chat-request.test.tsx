@@ -2,13 +2,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import App from '../src/App';
 import * as bolt11Module from '../src/control/bolt11';
-import { BECH32_CHARSET, bech32Checksum, cleanPurpose, payeeView, readChatInvoice } from '../src/control/bolt11';
+import { BECH32_CHARSET, bech32Checksum, cleanPurpose, payeeKnown, readChatInvoice } from '../src/control/bolt11';
 import { compress, G, N, pointMul, sha256, toBig } from './secp';
 import type { InvoiceAmount, PaymentRecord, SpendView } from '../src/control/types';
 import { resetContactsForTests, setPetname } from '../src/control/petnames';
 import { assumeWordsSavedForTests, wordsRecorded } from '../src/control/fundingGate';
 import { resetActivityLog } from '../src/control/wallet';
 import { resetPaymentRecords } from '../src/control/paymentRecords';
+import { setLanguagePref } from '../src/i18n';
+import { provenUnpaid } from '../src/control/paymentOutcome';
+import { unsignedOnOneApproval } from '../src/control/payOnce';
+import { readFileSync } from 'node:fs';
 
 // Demo gap 6: Request's invoice travels as an ordinary paid chat message, and
 // a received one renders as a request card whose Pay only opens the review.
@@ -231,9 +235,9 @@ describe('reading a chat invoice', () => {
 
   it('names the payee as the contact only when their Lightning node id is known and matches', () => {
     const robin = pubOf(ROBIN_KEY);
-    expect(payeeView(robin, robin.toUpperCase(), 'Robin')).toEqual({ verified: true, text: 'Robin' });
-    expect(payeeView(robin, null, 'Robin')).toEqual({ verified: false, text: `Lightning node ${robin.slice(0, 8)}…${robin.slice(-4)}, not verified as Robin` });
-    expect(payeeView(pubOf(STRANGER_KEY), robin, 'Robin').verified).toBe(false);
+    expect(payeeKnown(robin, robin.toUpperCase(), 'Robin')).toEqual({ kind: 'theirs', name: 'Robin' });
+    expect(payeeKnown(robin, null, 'Robin')).toEqual({ kind: 'unknown', name: 'Robin' });
+    expect(payeeKnown(pubOf(STRANGER_KEY), robin, 'Robin').kind).toBe('not_theirs');
   });
 
   it.each([null, 'unknown', 'future-network'])('fails closed for unknown home network %s', home => {
@@ -509,15 +513,15 @@ describe('a request in chat', () => {
     await openShell();
     await vi.waitFor(() => expect($('[data-request-card]')).not.toBeNull());
     const short = `${stranger.slice(0, 8)}…${stranger.slice(-4)}`;
-    expect(text('[data-request-card] [data-payee]')).toBe(`Pays Lightning node ${short}, not verified as Robin.`);
-    expect($('[data-request-card] [data-payee]')!.getAttribute('data-payee')).toBe('unverified');
+    expect(text('[data-request-card] [data-payee]')).toBe(`The app can’t tell who this bill is from. It pays ${short}.`);
+    expect($('[data-request-card] [data-payee]')!.getAttribute('data-payee')).toBe('unknown');
     expect($('[data-request-card] [data-payee]')!.getAttribute('title')).toBe(stranger);
 
     $<HTMLButtonElement>('[data-request-pay]')!.click();
     await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
     const review = text('[data-pay-review]');
     expect(text('[data-pay-review] .pay-review-title')).toBe('Pay this Lightning invoice');
-    expect(text('[data-pay-review] [data-payee]')).toBe(`Pays Lightning node ${short}, not verified as Robin.`);
+    expect(text('[data-pay-review] [data-payee]')).toBe(`The app can’t tell who this bill is from. It pays ${short}.`);
     expect(review).not.toContain('Pay Robin');
     expect(review).not.toContain('their invoice');
     expect(host.used('payment_pay')).toHaveLength(0);
@@ -528,7 +532,7 @@ describe('a request in chat', () => {
     host.spend.v = openView();
     await openShell();
     await vi.waitFor(() => expect($('[data-request-card] [data-payee]')).not.toBeNull());
-    expect($('[data-request-card] [data-payee]')!.getAttribute('data-payee')).toBe('unverified');
+    expect($('[data-request-card] [data-payee]')!.getAttribute('data-payee')).toBe('unknown');
   });
 
   // The #83 pasted-invoice review had the same "Pay Robin · their invoice" wording.
@@ -543,7 +547,7 @@ describe('a request in chat', () => {
     $<HTMLButtonElement>('[data-send]')!.click();
     await vi.waitFor(() => expect($('[data-pay-review] [data-payee]')).not.toBeNull());
     expect(text('[data-pay-review] .pay-review-title')).toBe('Pay this Lightning invoice');
-    expect(text('[data-pay-review] [data-payee]')).toBe(`Pays Lightning node ${stranger.slice(0, 8)}…${stranger.slice(-4)}, not verified as Robin.`);
+    expect(text('[data-pay-review] [data-payee]')).toBe(`The app can’t tell who this bill is from. It pays ${stranger.slice(0, 8)}…${stranger.slice(-4)}.`);
     expect(text('[data-pay-review]')).not.toContain('Pay Robin');
     expect(text('[data-pay-review]')).not.toContain('their invoice');
     expect(host.used('payment_pay')).toHaveLength(0);
@@ -588,8 +592,8 @@ describe('a request in chat', () => {
     $<HTMLButtonElement>('[data-send]')!.click();
     await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
     expect(text('[data-pay-review] .pay-review-title')).toBe('Pay a Lightning node directly');
-    expect(text('[data-pay-review] [data-payee]')).toBe(`Pays Lightning node ${stranger.slice(0, 8)}…${stranger.slice(-4)}, not verified as Robin.`);
-    expect($('[data-pay-review] [data-payee]')!.getAttribute('data-payee')).toBe('unverified');
+    expect(text('[data-pay-review] [data-payee]')).toBe(`Pays ${stranger.slice(0, 8)}…${stranger.slice(-4)}. The app can’t tell whose it is.`);
+    expect($('[data-pay-review] [data-payee]')!.getAttribute('data-payee')).toBe('direct');
     expect(text('[data-pay-review]')).not.toContain('Pay Robin');
     expect(host.used('payment_keysend')).toHaveLength(0);
   });
@@ -782,12 +786,12 @@ describe('a request in chat', () => {
     const short = `${hostPayee.slice(0, 8)}…${hostPayee.slice(-4)}`;
     expect($('[data-request-card]')!.getAttribute('data-request-msat')).toBe('22000');
     expect(text('[data-request-purpose]')).toBe('For: host says lunch');
-    expect(text('[data-request-card] [data-payee]')).toBe(`Pays Lightning node ${short}, not verified as Robin.`);
+    expect(text('[data-request-card] [data-payee]')).toBe(`The app can’t tell who this bill is from. It pays ${short}.`);
     expect(text('[data-request-card]')).not.toContain(pubOf(ROBIN_KEY).slice(0, 8));
 
     $<HTMLButtonElement>('[data-request-pay]')!.click();
     await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
-    expect(text('[data-pay-review] [data-payee]')).toBe(`Pays Lightning node ${short}, not verified as Robin.`);
+    expect(text('[data-pay-review] [data-payee]')).toBe(`The app can’t tell who this bill is from. It pays ${short}.`);
     expect(text('[data-review-amount]')).toBe('22 sats');
     $<HTMLButtonElement>('[data-pay-confirm]')!.click();
     await vi.waitFor(() => expect(host.used('payment_pay')).toHaveLength(1));
@@ -838,6 +842,288 @@ describe('a request in chat', () => {
       expect(host.used('payment_pay')).toHaveLength(0);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  // ---- on the box's own Mac (one approval per payment, payOnce.ts) ----
+
+  const PAY_CAP = 'owner_device_approval_pay_invoice_v1';
+  /** A box started on this Mac: its capabilities as given. */
+  const oneMac = (caps: string[], more: Record<string, Reply> = {}) => ({
+    node_status: () => ({ ready: true, node_id: OWN, error: null, local_owner: true }),
+    node_overview: () => ({
+      node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0,
+      lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(),
+      network: 'regtest', capabilities: caps,
+    }),
+    device_key_status: () => ({ available: true, state: 'registered', fingerprint: 'AB', owner_action: null, expires_at_ms: null }),
+    ...more,
+  });
+  const closeShell = () => { dispose?.(); dispose = undefined; mount.remove(); vi.unstubAllGlobals(); };
+  const tried = () => JSON.parse(localStorage.getItem('bitsov.payment-records.v1') ?? '{}')[OWN]?.tried ?? {};
+
+  it.each([
+    ['en', 'Your box can’t pay requests yet. Another wallet can pay it: scan the code or copy the request.'],
+    ['da', 'Din boks kan ikke betale anmodninger endnu. En anden tegnebog kan betale den: scan koden eller kopier anmodningen.'],
+  ] as const)('%s: a box that cannot pay a request: the card offers no Pay, one line, and the code and copy for another wallet', async (locale, line) => {
+    try {
+      const bolt11 = invoice({ purpose: 'tacos' });
+      const host = stubHost(oneMac(['owner_device_approval_v1'], { messages_list: () => [msg('in-1', bolt11)] }));
+      await openShell();
+      setLanguagePref(locale);
+      await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-cannot]')).not.toBeNull());
+      const card = $('[data-message="in-1"] [data-request-card]')!;
+      expect(text('[data-message="in-1"] [data-request-cannot]')).toBe(line);
+      expect(card.querySelector('[data-request-pay]')).toBeNull();
+      expect(card.querySelector('[data-request-qr]')).not.toBeNull();
+      expect(card.querySelector('[data-copy-invoice]')).not.toBeNull();
+      // The request's text is never printed on the card.
+      expect(card.textContent).not.toContain(bolt11);
+      for (const cmd of ['payment_pay', 'payment_pay_once', 'spend_request']) expect(host.used(cmd), cmd).toHaveLength(0);
+    } finally {
+      setLanguagePref('en');
+    }
+  });
+
+  it('with the capability the card’s Pay is one approval for exactly it, marked before it leaves', async () => {
+    const bolt11 = invoice({ purpose: 'tacos' });
+    const hash = hostDecode(bolt11).payment_hash;
+    let seenBefore: unknown = null;
+    const host = stubHost(oneMac(['owner_device_approval_v1', PAY_CAP], {
+      messages_list: () => [msg('in-1', bolt11)],
+      payment_pay_once: (args) => {
+        // Saved before the payment leaves: a restart now never offers it as unpaid.
+        seenBefore = tried()[hash];
+        return { method: 'invoice', amount_msat: args!.amount_msat, max_routing_fee_msat: 5000, fee_paid_msat: 3, status: 'settled', paid_at_ms: Date.now() };
+      },
+    }));
+    await openShell();
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-pay]')).not.toBeNull());
+    expect($('[data-message="in-1"] [data-request-cannot]')).toBeNull();
+    $<HTMLButtonElement>('[data-message="in-1"] [data-request-pay]')!.click();
+    await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-pay-confirm]')!.click();
+    await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
+    expect(host.used('payment_pay_once')[0].args).toEqual({ bolt11, amount_msat: 21_000, max_msat: 26_000, lang: 'en' });
+    expect(host.used('payment_pay')).toHaveLength(0);
+    expect(seenBefore).not.toBeNull();
+    // Settled: the attempt stays until the box's record says "paid".
+    await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(Object.keys(tried()[hash] ?? {})).toHaveLength(1);
+  });
+
+  it('a refusal proven unpaid takes this attempt away: the card offers Pay again', async () => {
+    const bolt11 = invoice({ purpose: 'tacos' });
+    const hash = hostDecode(bolt11).payment_hash;
+    const host = stubHost(oneMac(['owner_device_approval_v1', PAY_CAP], {
+      messages_list: () => [msg('in-1', bolt11)],
+      payment_pay_once: () => { throw { code: 'pay_refused', message: 'This is more than may leave your box in the last 24 hours. Messages and payments count together. Nothing was paid.', reason: 'payment_limit_daily' }; },
+    }));
+    await openShell();
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-pay]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-message="in-1"] [data-request-pay]')!.click();
+    await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-pay-confirm]')!.click();
+    await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
+    await vi.waitFor(() => expect(tried()[hash]).toBeUndefined());
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-card]')!.getAttribute('data-request-status')).toBe('payable'));
+  });
+
+  // Touch ID never said yes, or this device could not sign: nothing was signed or
+  // sent, so this attempt is proven unpaid and Pay comes back, also after a restart.
+  it.each(['device_cancelled', 'device_unavailable', 'device_biometry', 'device_invalid', 'device_key', 'approval_forbidden'])(
+    'one approval ended before signing (%s): the attempt is taken away and the card offers Pay again', async (code) => {
+    const bolt11 = invoice({ purpose: 'tacos' });
+    const hash = hostDecode(bolt11).payment_hash;
+    const host = stubHost(oneMac(['owner_device_approval_v1', PAY_CAP], {
+      messages_list: () => [msg('in-1', bolt11)],
+      payment_pay_once: () => { throw { code, message: 'Biometric approval was cancelled. Nothing was approved.' }; },
+    }));
+    await openShell();
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-pay]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-message="in-1"] [data-request-pay]')!.click();
+    await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-pay-confirm]')!.click();
+    await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
+    await vi.waitFor(() => expect(tried()[hash]).toBeUndefined());
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-card]')!.getAttribute('data-request-status')).toBe('payable'));
+  });
+
+  // The host's boundary (pay_once.rs, NotSent): every failure before the signed approval
+  // is sent ends as one of these codes. Each must free this attempt on this route.
+  const notSentCodes = (() => {
+    const src = readFileSync('src-tauri/src/pay_once.rs', 'utf8');
+    const list = /const NOT_SENT_KEPT: &\[&str\] = &\[([^\]]*)\]/.exec(src)![1];
+    return ['not_dispatched', ...[...list.matchAll(/"([a-z_]+)"/g)].map((m) => m[1])];
+  })();
+
+  it('every code the host gives before the approval is sent proves this attempt unpaid', () => {
+    expect(notSentCodes.length).toBeGreaterThan(5);
+    for (const code of notSentCodes) expect(provenUnpaid(code) || unsignedOnOneApproval(code), code).toBe(true);
+  });
+
+  async function payCard(bolt11: string, fail: { code: string; message: string }) {
+    const host = stubHost(oneMac(['owner_device_approval_v1', PAY_CAP], {
+      messages_list: () => [msg('in-1', bolt11)],
+      payment_pay_once: () => { throw fail; },
+    }));
+    await openShell();
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-pay]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-message="in-1"] [data-request-pay]')!.click();
+    await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-pay-confirm]')!.click();
+    await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
+  }
+  async function restart() {
+    dispose?.();
+    mount.remove();
+    await openShell();
+  }
+
+  // The connection to the box dropped during the ask or the read after it: nothing was
+  // signed or sent. Pay comes back, and stays back after a restart.
+  it('lost before the approval was sent (not_dispatched): Pay again, also after a restart', async () => {
+    const bolt11 = invoice({ purpose: 'tacos' });
+    const hash = hostDecode(bolt11).payment_hash;
+    await payCard(bolt11, { code: 'not_dispatched', message: 'Could not reach your box. Nothing was paid.' });
+    await vi.waitFor(() => expect(tried()[hash]).toBeUndefined());
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-card]')!.getAttribute('data-request-status')).toBe('payable'));
+    await restart();
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-card]')!.getAttribute('data-request-status')).toBe('payable'));
+    expect($('[data-message="in-1"] [data-request-pay]')).not.toBeNull();
+  });
+
+  // From the send onwards a lost answer proves nothing: the card never offers Pay again
+  // on its own, also after a restart.
+  it.each(['spend_unknown', 'node'])('lost once the approval was sent (%s): no Pay, also after a restart', async (code) => {
+    const bolt11 = invoice({ purpose: 'tacos' });
+    const hash = hostDecode(bolt11).payment_hash;
+    await payCard(bolt11, { code, message: 'The payment went to your box, but its result did not come back. Do not pay again: the app checks it with your box.' });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(Object.keys(tried()[hash] ?? {})).toHaveLength(1);
+    expect($('[data-message="in-1"] [data-request-pay]')).toBeNull();
+    await restart();
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-card]')).not.toBeNull());
+    expect($('[data-message="in-1"] [data-request-card]')!.getAttribute('data-request-status')).not.toBe('payable');
+    expect($('[data-message="in-1"] [data-request-pay]')).toBeNull();
+  });
+
+  // The box takes this Mac's own approval of a payment only while it is the box's one
+  // owner device. With another one enrolled, Pay is not offered and the reason is the true one.
+  it.each([
+    ['en', 'Another device of yours also approves for your box, so this Mac can’t pay a request on its own.'],
+    ['da', 'En anden af dine enheder godkender også for din boks, så denne Mac kan ikke betale en anmodning alene.'],
+  ] as const)('%s: another owner device enrolled: no Pay, its own reason, and the box is never asked', async (lang, line) => {
+    const bolt11 = invoice({ purpose: 'tacos' });
+    const host = stubHost(oneMac(['owner_device_approval_v1', 'owner_device_approval_local_self_v1', PAY_CAP], {
+      messages_list: () => [msg('in-1', bolt11)],
+      owner_device_keys: () => ({ device_approvals: 'enabled', local_owner_device: true, owner_device_count: 2, device_keys: [], owner_key_cooldown_until: null, self_approval_cooldown_until: null }),
+      payment_pay_once: () => { throw { code: 'node', message: 'never asked' }; },
+    }));
+    await openShell();
+    setLanguagePref(lang);
+    try {
+      await vi.waitFor(() => expect(text('[data-message="in-1"] [data-request-cannot]')).toContain(line));
+      expect($('[data-message="in-1"] [data-request-pay]')).toBeNull();
+      expect(text('[data-message="in-1"]')).not.toMatch(/weekly budget|ugebudget/);
+      expect(host.used('payment_pay_once')).toHaveLength(0);
+    } finally {
+      setLanguagePref('en');
+    }
+  });
+
+  it('one owner device: Pay is offered as before', async () => {
+    const bolt11 = invoice({ purpose: 'tacos' });
+    stubHost(oneMac(['owner_device_approval_v1', 'owner_device_approval_local_self_v1', PAY_CAP], {
+      messages_list: () => [msg('in-1', bolt11)],
+      owner_device_keys: () => ({ device_approvals: 'enabled', local_owner_device: true, owner_device_count: 1, device_keys: [], owner_key_cooldown_until: null, self_approval_cooldown_until: null }),
+    }));
+    await openShell();
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-pay]')).not.toBeNull());
+    expect($('[data-message="in-1"] [data-request-cannot]')).toBeNull();
+  });
+
+  it('a device code on another route stays as it was: not proof by itself', () => {
+    expect(provenUnpaid('device_cancelled')).toBe(false);
+  });
+
+  it.each([
+    // The pause counts only while the box runs: hours, never a date. The box runs on this Mac here, so it must stay awake.
+    ['en', true, 'Your box’s key was changed recently. For safety your box must run for about another 72 hours before you can pay requests again. Your Mac must be on and awake meanwhile. You can still write and call if your budget is open.'],
+    ['da', true, 'Boksens nøgle er skiftet for nylig. Af sikkerhedsgrunde skal din boks køre i omkring 72 timer endnu, før du kan betale regninger igen. Mac’en skal være tændt og vågen imens. Du kan stadig skrive og ringe, hvis dit budget er åbent.'],
+    ['en', false, 'Your box’s key was changed recently. For safety your box must first run for up to three days before you can pay requests again. Your Mac must be on and awake meanwhile. You can still write and call if your budget is open.'],
+    ['da', false, 'Boksens nøgle er skiftet for nylig. Af sikkerhedsgrunde skal din boks først køre i op til tre døgn, før du kan betale regninger igen. Mac’en skal være tændt og vågen imens. Du kan stadig skrive og ringe, hvis dit budget er åbent.'],
+  ] as const)('a recent key change (%s, end time read: %s): the app’s own words, in hours the box must still run, and no attempt left', async (lang, readable, words) => {
+    const bolt11 = invoice({ purpose: 'tacos' });
+    const hash = hostDecode(bolt11).payment_hash;
+    const until = Math.floor(Date.now() / 1000) + 3 * 86_400;
+    const host = stubHost(oneMac(['owner_device_approval_v1', PAY_CAP], {
+      messages_list: () => [msg('in-1', bolt11)],
+      payment_pay_once: () => { throw { code: 'approval_key_cooldown', message: 'raw box words', reason: 'approval_key_cooldown' }; },
+      owner_device_keys: () => {
+        if (!readable) throw { code: 'node', message: 'connection lost' };
+        return { device_approvals: 'enabled', owner_device_count: 1, device_keys: [], owner_key_cooldown_until: null, self_approval_cooldown_until: until };
+      },
+    }));
+    await openShell();
+    setLanguagePref(lang);
+    try {
+      await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-pay]')).not.toBeNull());
+      $<HTMLButtonElement>('[data-message="in-1"] [data-request-pay]')!.click();
+      await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
+      $<HTMLButtonElement>('[data-pay-confirm]')!.click();
+      await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
+      const expected = words;
+      await vi.waitFor(() => expect(mount.textContent!.replace(/\u202f|\u00a0/g, ' ')).toContain(expected.replace(/\u202f|\u00a0/g, ' ')));
+      expect(mount.textContent).not.toContain('raw box words');
+      // Proven unpaid: no attempt is left, and Pay is offered again later.
+      await vi.waitFor(() => expect(tried()[hash]).toBeUndefined());
+    } finally {
+      setLanguagePref('en');
+    }
+  });
+
+  it('the box’s final “unknown”: the card never offers Pay again, also after a check finds nothing in the wallet', async () => {
+    const bolt11 = invoice({ purpose: 'tacos' });
+    const hash = hostDecode(bolt11).payment_hash;
+    const host = stubHost(oneMac(['owner_device_approval_v1', PAY_CAP], {
+      messages_list: () => [msg('in-1', bolt11)],
+      payment_pay_once: () => { throw { code: 'payment_unknown_final', message: 'Your box can’t tell whether the payment went through. Ask the recipient before you pay again.' }; },
+    }));
+    await openShell();
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-pay]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-message="in-1"] [data-request-pay]')!.click();
+    await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-pay-confirm]')!.click();
+    await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
+    await vi.waitFor(() => expect(text('[data-message="in-1"] [data-request-unknown]')).toBe('Your box can’t tell whether the payment went through. Ask the recipient before you pay again.'));
+    expect($('[data-message="in-1"] [data-request-pay]')).toBeNull();
+    // Kept on this device as unknown, whatever the wallet's record says (here: nothing).
+    expect(JSON.parse(localStorage.getItem('bitsov.payment-records.v1') ?? '{}')[OWN].unknown[hash]).toBeTypeOf('number');
+    setLanguagePref('da');
+    try {
+      await vi.waitFor(() => expect(text('[data-message="in-1"] [data-request-unknown]')).toBe('Boksen kan ikke se, om betalingen gik igennem. Spørg modtageren, før du betaler igen.'));
+    } finally {
+      setLanguagePref('en');
+    }
+  });
+
+  it('a request expires by the box’s clock from the same read, not this computer’s', async () => {
+    const bolt11 = invoice({ purpose: 'tacos', expiry: 3600 });
+    const ahead = (ms: number): Reply => (args) => (args!.bolt11 as string[]).map((b) => ({ ...noRecord(hostDecode(b).payment_hash), box_now_ms: Date.now() + ms }));
+    // The box is two hours ahead: its request has run out there.
+    stubHost({ messages_list: () => [msg('in-1', bolt11)], payment_records: ahead(2 * 3_600_000) });
+    await openShell();
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-card]')!.getAttribute('data-request-status')).toBe('expired'));
+    expect($('[data-message="in-1"] [data-request-pay]')).toBeNull();
+    closeShell();
+    // The same box on time: payable. And a box that names no time: this computer's clock.
+    for (const read of [ahead(0), undefined]) {
+      stubHost({ messages_list: () => [msg('in-1', bolt11)], ...(read ? { payment_records: read } : {}) });
+      await openShell();
+      await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-card]')!.getAttribute('data-request-status')).toBe('payable'));
+      closeShell();
     }
   });
 });

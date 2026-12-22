@@ -117,6 +117,8 @@ mod add_device;
 mod owner_approval;
 #[path = "weekly_budget.rs"]
 mod weekly_budget;
+#[path = "pay_once.rs"]
+mod pay_once;
 #[path = "first_contact_self.rs"]
 mod first_contact_self;
 #[path = "own_invite.rs"]
@@ -3186,6 +3188,28 @@ async fn call_api(
     call_api_on(state, None, method, path, body).await
 }
 
+tokio::task_local! {
+    /// Inside [`with_box_time`]: the box's own clock from the `Date` of the last answer read.
+    static BOX_TIME: std::cell::Cell<Option<u64>>;
+}
+
+/// `HTTP-date` (`Tue, 22 Dec 2026 10:00:00 GMT`) as Unix ms; None for anything else.
+fn http_date_ms(date: &str) -> Option<u64> {
+    let at = chrono::DateTime::parse_from_rfc2822(date.trim()).ok()?;
+    u64::try_from(at.timestamp_millis()).ok().filter(|ms| *ms > 0)
+}
+
+/// Runs `read` and returns, with its result, the box's clock from the same
+/// answers (the `Date` the box's server wrote), when it gave one.
+async fn with_box_time<T>(read: impl std::future::Future<Output = T>) -> (T, Option<u64>) {
+    BOX_TIME
+        .scope(std::cell::Cell::new(None), async move {
+            let out = read.await;
+            (out, BOX_TIME.with(|t| t.get()))
+        })
+        .await
+}
+
 /// `call_api`, for a read that only `bound`'s node may answer. Each step that
 /// could cross to another node is checked: before the token is refreshed, before
 /// each request goes out, when the answer arrives (a refusal of the token
@@ -3252,6 +3276,8 @@ async fn call_api_gated(
             .map_err(|e| format!("{path} request failed: {e}"))?;
         if !still() { return Err(changed()); }
         let status = response.status();
+        let date = response.headers().get(reqwest::header::DATE).and_then(|v| v.to_str().ok()).and_then(http_date_ms);
+        let _ = BOX_TIME.try_with(|t| if date.is_some() { t.set(date) });
 
         // A token is good for 24h and the app may outlive it; refresh once.
         if status == reqwest::StatusCode::UNAUTHORIZED && !refreshed {
@@ -7238,6 +7264,22 @@ async fn do_spend_reconcile(state: &NodeState) -> Result<String, ActionError> {
     if finish_unpaid_release(state, &journal, &pending)? {
         return Ok(UNPAID_RELEASE_FINISHED.into());
     }
+    // A request paid by one approval: only the box's record of that approval
+    // settles it, also one that never reached the wallet. Never the payment
+    // list below: an earlier failed try at the same invoice is there too, and
+    // would read as proof while this approval may still go through.
+    if pending.approval_op.is_some() {
+        // Provably never sent (see pay_once::hold): only its own row and book entry go.
+        if pay_once::clear_never_sent(state, &journal, &pending)? {
+            return Ok(UNPAID_RELEASE_FINISHED.into());
+        }
+        if let Some(done) = pay_once::settle(state, &journal, &mut pending).await? {
+            return Ok(done);
+        }
+        if pending.accounting_msat.is_none() {
+            return Err(spend_journal::unknown("Your box has not said yet how this payment ended. Only its record of this approval can settle it; check again later. Nothing was dispatched again."));
+        }
+    }
     if pending.evidence_reservation_msat.is_some() {
         let id = pending.operation_id.clone().ok_or_else(|| spend_journal::unknown("Payment evidence has no operation identity. Inspect the owner node."))?;
         return reconcile_operation(state, &journal, pending, &id).await;
@@ -9213,7 +9255,9 @@ async fn do_payment_records(state: &NodeState, invoices: &[String]) -> Result<Ve
         return Ok(hashes.iter().map(|hash| act::PaymentRecord::without(hash, "unread")).collect());
     }
     let all = |state: &'static str| Ok(hashes.iter().map(|hash| act::PaymentRecord::without(hash, state)).collect());
-    let (status, body) = call_api(state, reqwest::Method::GET, &format!("/payments?limit={}", act::PAYMENT_PAGE), None).await?;
+    let (read, box_now_ms) = with_box_time(call_api(state, reqwest::Method::GET, &format!("/payments?limit={}", act::PAYMENT_PAGE), None)).await;
+    let (status, body) = read?;
+    let all = |state: &'static str| all(state).map(|mut records: Vec<act::PaymentRecord>| { records.iter_mut().for_each(|r| r.box_now_ms = box_now_ms); records });
     if act::payments_hidden(status.as_u16()) { return all("hidden"); }
     if !status.is_success() { return all("unread"); }
     let Ok(rows) = serde_json::from_str::<Vec<act::PaymentRow>>(&body) else { return all("unread") };
@@ -9221,14 +9265,16 @@ async fn do_payment_records(state: &NodeState, invoices: &[String]) -> Result<Ve
     for hash in &hashes {
         if hash.is_empty() { records.push(act::PaymentRecord::without(hash, "unread")); continue; }
         let row = rows.iter().find(|row| row.payment_hash.eq_ignore_ascii_case(hash));
-        records.push(if let Some(row) = row {
+        let mut record = if let Some(row) = row {
             row.record(hash)
         } else if rows.len() < act::PAYMENT_PAGE {
             act::PaymentRecord::without(hash, "none")
         } else {
             let (status, body) = call_api(state, reqwest::Method::GET, &format!("/payments/{hash}"), None).await?;
             act::payment_record_by_hash(hash, status.as_u16(), &body)
-        });
+        };
+        record.box_now_ms = box_now_ms;
+        records.push(record);
     }
     Ok(records)
 }
@@ -12475,6 +12521,28 @@ async fn payment_pay(
     do_payment_pay(state.inner(), &bolt11, amount_msat, max_msat).await
 }
 
+/// One invoice paid on one Touch ID approval for exactly it (`pay_once`).
+#[tauri::command(rename_all = "snake_case")]
+async fn payment_pay_once(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+    bolt11: String,
+    amount_msat: u64,
+    max_msat: u64,
+    contact: Option<String>,
+    name: Option<String>,
+    lang: Option<String>,
+) -> Result<act::PaymentReceipt, ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    let existing_operation = pending_operation_id(state.inner()).unwrap_or_default();
+    // Whom the person meant, for the Touch ID text only: the host names them
+    // only when the box proved the payee is theirs.
+    let who = pay_once::Who { contact, name, lang: pay_once::Lang::from_tag(lang.as_deref()) };
+    let result = pay_once::pay(state.inner(), &bolt11, amount_msat, max_msat, &who).await;
+    act::with_op(Fallback(existing_operation.as_deref()), result)
+}
+
 /// `POST /payments/keysend`.
 #[tauri::command(rename_all = "snake_case")]
 async fn payment_keysend(
@@ -14728,6 +14796,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             payment_records,
             payment_outcome,
             payment_pay,
+            payment_pay_once,
             payment_keysend,
             invite_create,
             invite_redeem,
@@ -18014,7 +18083,7 @@ mod control_act_tests {
                     let mut out = stream;
                     let _ = write!(
                         out,
-                        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                        "HTTP/1.1 {status} X\r\ndate: Tue, 14 Nov 2023 22:13:20 GMT\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
                         reply.len()
                     );
                 });
@@ -36880,7 +36949,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     fn with_pending_id_names_the_line_only_while_open_and_unique() {
         let reply = MoneyReply { text: String::new(), operation_id: None, charge_id: Some("line".into()) };
         let receipt = |status: &str| act::PaymentReceipt { fee_paid_msat: None, max_routing_fee_msat: 0, method: "keysend",
-            amount_msat: 1, status: status.into(), paid_at_ms: 1, pending_id: None };
+            amount_msat: 1, status: status.into(), paid_at_ms: 1, pending_id: None, unknown_from_ms: None };
         for (status, open) in [("pending", true), ("inflight", true), ("settled", false), ("failed", false)] {
             assert_eq!(with_pending_id(receipt(status), &reply, true).pending_id.as_deref(), open.then_some("line"), "{status}");
             assert_eq!(with_pending_id(receipt(status), &reply, false).pending_id, None, "{status}: no unique request id");
@@ -36937,6 +37006,8 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             assert_eq!(got.len(), 1);
             assert_eq!((got[0].payment_hash.as_str(), got[0].direction, got[0].state), (hash.as_str(), direction, state));
             assert_eq!(got[0].at_ms, timed.then_some(1_700_000_000_000));
+            // The box's clock from the same read: its server's Date.
+            assert_eq!(got[0].box_now_ms, Some(1_700_000_000_000), "{state}");
             assert_eq!(node.targets().iter().filter(|t| t.starts_with("GET /payments")).count(), reads, "{state}");
             let wire = serde_json::to_string(&got).unwrap();
             assert!(!wire.contains("PREIMAGE") && !wire.contains("secret"), "{wire}");
@@ -37982,6 +38053,7 @@ mod assistant_acl_tests {
                 "payment_records",
                 "payment_outcome",
                 "payment_pay",
+                "payment_pay_once",
                 "payment_keysend",
                 "invite_create",
                 "invite_redeem",
@@ -38689,7 +38761,7 @@ mod assistant_acl_tests {
         for action in ["load", "forget"] {
             assert_acl_denied(invoke(&sealed, "ai_read", serde_json::json!({"assistant": "wallet", "thread": {"action": action}})), "ai_read");
         }
-        for cmd in ["ai_send", "ai_cancel", "payment_pay", "payment_keysend", "spend_request", "channel_open", "message_compose"] {
+        for cmd in ["ai_send", "ai_cancel", "payment_pay", "payment_pay_once", "payment_keysend", "spend_request", "channel_open", "message_compose"] {
             assert_acl_denied(invoke(&sealed, cmd, serde_json::json!({"disclosure_id": "invalid"})), cmd);
         }
     }
