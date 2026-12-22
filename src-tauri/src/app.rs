@@ -35195,7 +35195,7 @@ mod assistant_acl_tests {
     fn privacy_settings_open_only_their_two_fixed_panes() {
         assert_eq!(super::privacy_pane_url("microphone"), Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"));
         assert_eq!(super::privacy_pane_url("camera"), Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"));
-        for other in ["", "Microphone", "x-apple.systempreferences:com.apple.preference.security", "https://example.org", "location"] {
+        for other in ["", "Microphone", "x-apple.systempreferences:com.apple.preference.security", "https://settings.example", "location"] {
             assert_eq!(super::privacy_pane_url(other), None, "{other}");
         }
     }
