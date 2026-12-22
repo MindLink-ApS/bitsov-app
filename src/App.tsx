@@ -54,6 +54,9 @@ const DEFAULT_FUNDING_SATS = 50_000;
 // The Wallet panel shows the node balance; this block is deposit-only.
 const short = (id: string) => (id.length > 20 ? `${id.slice(0, 8)}…${id.slice(-8)}` : id);
 
+/** How often the host is asked for its status and pairing. */
+const POLL_MS = 1500;
+
 export default function App() {
   return <PairingActivityProvider><AppScreen /></PairingActivityProvider>;
 }
@@ -94,19 +97,31 @@ function AppScreen() {
   const rooms = new URLSearchParams(window.location.search).get('rooms') === '1';
   const [source, setSource] = createSignal<Source>(sample ? sampleSource({ organism, noPeers, peerCount, rooms }) : hostSource);
   const [status, setStatus] = createSignal<NodeStatus>({ ready: false, node_id: null, error: null });
+  const [pairing, setPairing] = createSignal<PairingView>(INITIAL_PAIRING);
+  // Every poll sets a new status and a new pairing object, changed or not. An effect reads only
+  // facts from here, each of which moves when it changes: one that read the whole object ran
+  // every 1.5 s and undid what a person had just chosen (tests/keepsThroughPolls.ts).
+  const statusReady = createMemo(() => status().ready);
+  const statusNodeId = createMemo(() => status().node_id);
+  const pairingState = createMemo(() => pairing().state);
+  const pairingBootstrap = createMemo(() => pairing().bootstrap);
+  const remote = createMemo(() => pairing().remote);
+  const networkRefused = createMemo(() => !!status().network_refusal && status().network_refusal !== 'none');
+  const repairing = createMemo(() => !!status().initialization_repair && status().initialization_repair !== 'none');
   // Whether somebody has a box behind this app, as the host has said it. A read that failed, or
   // one from before the host looked, says nothing; a yes stays for this run.
   const [returning, setReturning] = createSignal<boolean | null>(null);
   // The last status the host did answer: what is known of the box when a read fails.
   const [lastRead, setLastRead] = createSignal<NodeStatus | null>(null);
+  const linkUnreadable = createMemo(() => lastRead()?.link_unreadable === true);
   // What the rail pill shows: the status poll, with one missed read debounced (display only).
   const [pillStatus, setPillStatus] = createSignal<PillStatus>(INITIAL_PILL_STATUS);
   const notePillStatus = (read: NodeStatus) =>
     setPillStatus(prev => pillStatusAfter(prev, read, pairing().refused === true, Date.now()));
   // Gate G6: the funds UI stays behind an explicit trust disclosure.
   const [sessionTrust, setSessionTrust] = createSignal<string | null>(null);
-  const trustKey = () => status().node_id ? `bitsov.trust.v1.${pairing().remote ? 'remote' : 'local'}.${status().node_id!.toLowerCase()}` : null;
-  const trustAck = () => {
+  const trustKey = createMemo(() => status().node_id ? `bitsov.trust.v1.${pairing().remote ? 'remote' : 'local'}.${status().node_id!.toLowerCase()}` : null);
+  const trustAck = createMemo(() => {
     if (source().mode === 'sample') return sessionTrust() === 'sample' || sample === 'shell';
     if (pairing().state === 'failed' || pairing().bootstrap) return false;
     const key = trustKey();
@@ -115,7 +130,7 @@ function AppScreen() {
     if (sessionTrust()) return !key || sessionTrust() === key;
     if (!status().ready || !['paired', 'fallback'].includes(pairing().state) || !key) return false;
     return pairing().trust_acknowledged_node_id?.toLowerCase() === status().node_id?.toLowerCase();
-  };
+  });
   const acceptTrust = async () => {
     const key = source().mode === 'sample' ? 'sample' : trustKey();
     if (!key) return;
@@ -139,10 +154,8 @@ function AppScreen() {
   // clears ready). Restore retry/error must not be gated on ready: IdentityGate
   // must still show restore errors if ready is false.
   const [restoreError, setRestoreError] = createSignal<string | null>(null);
-  const [pairing, setPairing] = createSignal<PairingView>(INITIAL_PAIRING);
   // A ready node can arrive before its pairing reply. Startup snapshots do not
   // establish the final mode, so wait for authentication before offering trust.
-  const networkRefused = () => !!status().network_refusal && status().network_refusal !== 'none';
   const showIdentityGate = () => !networkRefused() && (
     ((status().ready || pairing().bootstrap === 'bootstrap') && (pairing().state === 'paired' || pairing().state === 'fallback')) ||
     restoring() || restoreError() !== null);
@@ -154,35 +167,38 @@ function AppScreen() {
   createEffect(() => {
     const expected = trustReadInSetup();
     if (!expected) return;
-    if (onPhone || source().mode !== 'node' || pairing().remote || trustAck()) {
+    if (onPhone || source().mode !== 'node' || remote() || trustAck()) {
       setTrustReadInSetup(null);
       return;
     }
-    if (pairing().bootstrap || !status().ready || !status().node_id ||
-        !['paired', 'fallback'].includes(pairing().state) || networkRefused()) return;
+    if (pairingBootstrap() || !statusReady() || !statusNodeId() ||
+        !['paired', 'fallback'].includes(pairingState()) || networkRefused()) return;
     // Clear first so a mismatch never retries and a failed save never loops;
     // IdentityGate remains as fallback.
     setTrustReadInSetup(null);
-    if (status().node_id?.toLowerCase() !== expected) return;
+    if (statusNodeId()?.toLowerCase() !== expected) return;
     void untrack(() => acceptTrust()).catch(() => {});
   });
   let migratingTrust = false;
   let migrationBoundary: string | null = null;
+  const [migrationRound, setMigrationRound] = createSignal(0);
   createEffect(() => {
+    migrationRound();
     const key = trustKey();
-    if (source().mode !== 'node' || sessionTrust() || !status().ready ||
-        !['paired', 'fallback'].includes(pairing().state) || pairing().bootstrap || !key) return;
+    if (source().mode !== 'node' || sessionTrust() || !statusReady() ||
+        !['paired', 'fallback'].includes(pairingState()) || pairingBootstrap() || !key) return;
     // Only the first authenticated boundary may import a legacy flag this run.
     migrationBoundary ??= key;
     if (migrationBoundary !== key || migratingTrust) return;
     try { if (localStorage.getItem(key) !== 'accepted') return; }
     catch { return; }
     migratingTrust = true;
-    void source().trustAcknowledge(status().node_id!, pairing().remote, true).then(accepted => {
+    void source().trustAcknowledge(statusNodeId()!, remote(), true).then(accepted => {
       try { localStorage.removeItem(key); } catch { /* the host also makes migration idempotent */ }
       if (accepted && trustKey() === key) setSessionTrust(key);
     }).catch(() => {
       // Keep the legacy flag for a later retry; failed persistence is not consent.
+      setTimeout(() => { if (alive) setMigrationRound(n => n + 1); }, POLL_MS);
     }).finally(() => { migratingTrust = false; });
   });
   // Readiness describes this connection attempt. Opening the shell records that
@@ -196,8 +212,7 @@ function AppScreen() {
   const [selectedTarget, setSelectedTarget] = createSignal<NodeTarget>(
     onPhone ? 'network' : 'local',
   );
-  const remote = createMemo(() => pairing().remote);
-  createEffect(() => setSelectedTarget(remote() || onPhone || lastRead()?.link_unreadable ? 'network' : 'local'));
+  createEffect(() => setSelectedTarget(remote() || onPhone || linkUnreadable() ? 'network' : 'local'));
   // Decide from the first persisted pairing snapshot, never from the temporary
   // empty startup state. Keep this choice through connect and owner approval.
   const [phoneSetup, setPhoneSetup] = createSignal<boolean | null>(null);
@@ -216,8 +231,7 @@ function AppScreen() {
   const [rememberSaved, setRememberSaved] = createSignal(false);
   const showRemember = () => rememberOffer() || rememberChoosing() || rememberSaved();
   // Once pairing has an outcome, the start spinner no longer describes the state.
-  usePairingActivity(() => showRemember() || restoring() ||
-    (!!status().initialization_repair && status().initialization_repair !== 'none'));
+  usePairingActivity(() => showRemember() || restoring() || repairing());
   const starting = () => pairing().state === 'starting' || pairing().state === 'pending';
 
   let readWatchSamples: (() => WatchSamples) | null = null;
@@ -367,7 +381,7 @@ function AppScreen() {
 
   onMount(() => {
     void poll();
-    timer = window.setInterval(() => void poll(), 1500);
+    timer = window.setInterval(() => void poll(), POLL_MS);
   });
   onCleanup(() => {
     alive = false;
@@ -380,8 +394,8 @@ function AppScreen() {
   // (for example across the box's restart after setup) keeps its state and
   // its polling, and continues when the box is back. A repair prompt is never hidden.
   const [changeNode, setChangeNode] = createSignal(false);
-  createEffect(() => { if (!offline() && status().ready) setChangeNode(false); });
-  const repairing = () => !!status().initialization_repair && status().initialization_repair !== 'none';
+  const answering = createMemo(() => !offline() && status().ready);
+  createEffect(() => { if (answering()) setChangeNode(false); });
   // Somebody who has a box meets its start, never the setup. The setup returns only for what
   // it alone can do: a step that was not finished (terms, identity) or a repair to agree to.
   // Until the host has looked (a moment after launch) neither page is shown.
@@ -418,7 +432,7 @@ function AppScreen() {
         <button type="button" class="quiet offline-change" data-offline-change onClick={() => setChangeNode(true)}>{t('obUseDifferentNode')}</button>
       </Show>
       <Show when={returningStart()}>
-        <BoxStarting remote={pairing().remote || lastRead()?.link_unreadable === true} linkUnreadable={lastRead()?.link_unreadable === true && !pairing().remote}
+        <BoxStarting remote={pairing().remote || linkUnreadable()} linkUnreadable={linkUnreadable() && !pairing().remote}
           slow={!!lastRead()?.box_slow} stopped={!!lastRead()?.box_stopped}
           signInFailed={pairing().state === 'failed'} error={pairing().state === 'failed' ? pairing().reason : lastRead()?.error ?? null}
           onRetrySignIn={retryPairing} onQuit={() => source().appQuit()} onChangeBox={() => setChangeNode(true)} />
