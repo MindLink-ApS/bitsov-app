@@ -327,7 +327,11 @@ function AppScreen() {
   // onComplete then never runs. The mark itself still waits for a ready,
   // finished (non-bootstrap) local status in markCompletedLocalNode.
   const localSetupFinishing = () => { pendingLocalSetupMark = true; };
-  const localSetupFailed = () => { pendingLocalSetupMark = false; };
+  // A setup whose box did not answer in time but holds the confirmed identity is handed to
+  // the ordinary start (the host says `returning`): its words were confirmed, so the mark waits.
+  const localSetupFailed = () => {
+    void readStatus().then(() => { if (alive && returning() !== true) pendingLocalSetupMark = false; });
+  };
   const completeLocalSetup = () => {
     setSetupIntent(null);
     void poll().then(() => {
@@ -524,6 +528,7 @@ function AppScreen() {
                     onComplete={completeLocalSetup}
                     onFinishing={localSetupFinishing}
                     onFinishFailed={localSetupFailed}
+                    boxCommitted={status().setup_box_starting === true}
                   />
                 </Show>
               }>

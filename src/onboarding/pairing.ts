@@ -67,6 +67,8 @@ export type NodeStatus = {
   link_unreadable?: boolean;
   /** The box on this computer is starting and has taken longer than a minute. */
   box_slow?: boolean;
+  /** A setup's identity is committed on this Mac and its box is starting for the first time. */
+  setup_box_starting?: boolean;
   /** The box this app started has ended by itself and is not running yet again. */
   box_stopped?: boolean;
   /** What becomes of a box that ended: being started again, or why it is not. */

@@ -16,7 +16,7 @@ import { START_STUCK_MS } from '../src/onboarding/BoxStarting';
 
 // A box that ended: said only as far as it is known, one thing to press at most, and a press
 // is one call to the host, which makes the one start.
-const START: BoxEnd[] = ['tries', 'closed', 'not_started', 'busy', 'disk'];
+const START: BoxEnd[] = ['tries', 'closed', 'not_started', 'busy', 'disk', 'port', 'other_box'];
 const QUIT: BoxEnd[] = ['newer', 'updated', 'password', 'data', 'config'];
 
 let dispose: (() => void) | undefined;
@@ -97,8 +97,15 @@ describe('while the app is open', () => {
   it('every end has words of its own', () => {
     for (const lang of ['da', 'en'] as const) {
       setLanguagePref(lang);
-      expect(new Set([...START, ...QUIT, 'again' as const].map(boxEndLine)).size).toBe(11);
+      expect(new Set([...START, ...QUIT, 'again' as const].map(boxEndLine)).size).toBe(13);
     }
+  });
+
+  it('a taken port is named once, and another BitSov only when it answers at the box\'s address', () => {
+    expect(appDa.boxEndOtherBox.startsWith('En anden BitSov kører allerede på denne Mac.')).toBe(true);
+    expect(appDa.boxEndPort).not.toContain('BitSov');
+    setLanguagePref('en');
+    expect(boxEndLine('port')).not.toContain('BitSov');
   });
 
   it('a crash is a box that is starting, then one that is started again, and a stopped one only when it stays so', () => {

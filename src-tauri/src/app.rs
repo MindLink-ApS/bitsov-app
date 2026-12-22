@@ -409,6 +409,8 @@ struct NodeState {
     link_unreadable: AtomicBool,
     /// The box this app started is alive but has not answered for a health budget.
     box_slow: AtomicBool,
+    /// A setup's identity is committed on disk and the first start of its box is waited for.
+    setup_box_starting: AtomicBool,
     /// This app is stopping its own box to start it again: its exit is no surprise.
     #[cfg(all(desktop, not(feature = "mobile")))]
     box_stop_expected: AtomicBool,
@@ -1014,6 +1016,7 @@ impl NodeState {
             returning: *self.returning.lock().unwrap(),
             link_unreadable: self.link_unreadable.load(Ordering::SeqCst),
             box_slow: self.box_slow.load(Ordering::SeqCst),
+            setup_box_starting: self.setup_box_starting.load(Ordering::SeqCst),
             box_stopped,
             #[cfg(all(desktop, not(feature = "mobile")))]
             box_end: self.box_keeper.shown(),
@@ -1071,6 +1074,7 @@ impl NodeState {
             returning: Mutex::new(Some(false)),
             link_unreadable: AtomicBool::new(false),
             box_slow: AtomicBool::new(false),
+            setup_box_starting: AtomicBool::new(false),
             #[cfg(all(desktop, not(feature = "mobile")))]
             box_stop_expected: AtomicBool::new(false),
             #[cfg(all(desktop, not(feature = "mobile")))]
@@ -1181,6 +1185,8 @@ struct Status {
     link_unreadable: bool,
     /// The box on this computer is starting and has taken longer than a health budget.
     box_slow: bool,
+    /// A setup's identity is committed on this computer and its box is starting for the first time.
+    setup_box_starting: bool,
     /// The box this app started has ended by itself and is not started again yet.
     box_stopped: bool,
     /// What becomes of a box that ended: being started again, or why it is not (`box_restart`).
@@ -1592,13 +1598,18 @@ fn spawn_node(app: &AppHandle<impl tauri::Runtime>, config: &Path) -> Result<(),
         for reader in readers {
             let _ = reader.join();
         }
+        // A port it could not take: whose it is, asked once, before the end is visible.
+        let end = match box_restart::end_of(&status, &words.lock().unwrap()) {
+            box_restart::End::Port => box_restart::port_end(&handle.state::<NodeState>().api_base),
+            end => end,
+        };
         // A previous child's waiter may finish after a restart. Publish only
         // for the child still registered, under the same lock as spawn/reset.
         handle.state::<NodeState>().record_node_exit(
             &waiter,
             status.as_ref().is_ok_and(|status| !status.success()) && refused.load(Ordering::SeqCst),
             status.as_ref().is_ok_and(|status| !status.success()) && price_refused.load(Ordering::SeqCst),
-            box_restart::end_of(&status, &words.lock().unwrap()),
+            end,
         );
         #[cfg(all(test, unix))]
         if let Some(done) = handle.try_state::<post_rc7_tests::SupervisorExit>() {
@@ -1653,7 +1664,12 @@ async fn health_ok(state: &NodeState) -> bool {
 
 #[cfg(all(desktop, not(feature = "mobile")))]
 async fn wait_for_health(state: &NodeState) -> Result<(), String> {
-    for _ in 0..60 {
+    wait_for_health_for(state, 60).await
+}
+
+#[cfg(all(desktop, not(feature = "mobile")))]
+async fn wait_for_health_for(state: &NodeState, polls: u32) -> Result<(), String> {
+    for _ in 0..polls {
         if state.sidecar_terminated.load(Ordering::SeqCst) {
             // Offer consent only as this startup attempt returns failure. It
             // must not resume into authentication alongside the repair retry.
@@ -1671,7 +1687,35 @@ async fn wait_for_health(state: &NodeState) -> Result<(), String> {
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    Err("node did not become healthy within 60s".into())
+    Err(format!("node did not become healthy within {polls}s"))
+}
+
+/// How long a setup waits for the first start of a box it has just committed. The box opens
+/// its API only once the whole node is built, and that includes up to a minute of finding a
+/// chain source: a minute is not enough.
+#[cfg(all(desktop, not(feature = "mobile")))]
+pub(crate) const SETUP_WAIT: Duration = Duration::from_secs(180);
+/// The box is still running when `SETUP_WAIT` is over. Nothing went wrong that is known.
+#[cfg(all(desktop, not(feature = "mobile")))]
+pub(crate) const SETUP_STILL_STARTING: &str = "Your box is set up and is still starting. BitSov goes on waiting for it.";
+
+/// The wait of a setup (`local_owner`): while the box's process lives, up to `SETUP_WAIT`.
+/// A process that ends is told at once; its reason is the keeper's (`box_restart`).
+/// `committed`: its identity is on disk, which the page may say.
+#[cfg(all(desktop, not(feature = "mobile")))]
+pub(crate) async fn wait_for_setup_box(state: &NodeState, committed: bool) -> Result<(), String> {
+    state.setup_box_starting.store(committed, Ordering::SeqCst);
+    let since = tokio::time::Instant::now();
+    let result = loop {
+        match wait_for_health_for(state, 1).await {
+            Err(_) if state.child_running() && !state.quitting.load(Ordering::SeqCst) => {
+                if since.elapsed() >= SETUP_WAIT { break Err(SETUP_STILL_STARTING.to_string()); }
+            }
+            done => break done,
+        }
+    };
+    state.setup_box_starting.store(false, Ordering::SeqCst);
+    result
 }
 
 /// The same wait for an ordinary launch, without giving up on a box that is still running:
@@ -3646,14 +3690,18 @@ async fn local_owner_cancel(window: WebviewWindow<impl tauri::Runtime>, state: S
 async fn local_owner_finalize(window: WebviewWindow<impl tauri::Runtime>, app: AppHandle<impl tauri::Runtime>, state: State<'_, NodeState>, backup_words: [zeroize::Zeroizing<String>; 3]) -> Result<(), String> {
     reject_sealed_window(&window)?;
     drop(window);
-    local_owner::finalize(&app, state.inner(), backup_words).await
+    let result = local_owner::finalize(&app, state.inner(), backup_words).await;
+    if result.is_err() { local_owner::hand_over(&app, state.inner()); }
+    result
 }
 #[tauri::command]
 #[cfg(all(desktop, not(feature = "mobile")))]
 async fn local_owner_reconcile(window: WebviewWindow<impl tauri::Runtime>, app: AppHandle<impl tauri::Runtime>, state: State<'_, NodeState>) -> Result<(), String> {
     reject_sealed_window(&window)?;
     drop(window);
-    local_owner::reconcile(&app, state.inner()).await
+    let result = local_owner::reconcile(&app, state.inner()).await;
+    if result.is_err() { local_owner::hand_over(&app, state.inner()); }
+    result
 }
 
 #[cfg(any(mobile, feature = "mobile"))]
@@ -4490,7 +4538,9 @@ async fn identity_restore(
     {
         let phrase = zeroize::Zeroizing::new(phrase.to_string());
         drop(mnemonic);
-        let node_id = local_owner::restore(&app, state.inner(), &phrase).await?;
+        let restored = local_owner::restore(&app, state.inner(), &phrase).await;
+        if restored.is_err() { local_owner::hand_over(&app, state.inner()); }
+        let node_id = restored?;
         let outcome = RestoreOutcome { node_id, restart_required: true, restarted: true };
         return Ok(outcome);
     }

@@ -38,6 +38,10 @@ fn every_refusal_of_the_box_is_named_and_never_a_crash() {
         (End::Data, &["Error: refusing state startup: this may be a restored copy.", "", "Caused by:", "    host_binding_mismatch: machine or filesystem changed"]),
         (End::Config, &["Error: failed to prepare startup from /x/konsensus.toml", "", "Caused by:", "    TOML parse error at line 3, column 1"]),
         (End::Config, &["Error: mainnet_not_approved: approve it first"]),
+        (End::Port, &["Error: failed to build node", "", "Caused by:",
+            "    0: listening_address could not be resolved or bound: Address already in use (os error 48)"]),
+        (End::Port, &["Error: failed to start transport listener", "", "Caused by:", "    Address already in use (os error 48)"]),
+        (End::Busy, &["Error: state_generation_busy: Address already in use (os error 48)"]),
         (End::Closed, &["Error: something this app has not heard before"]),
     ];
     for (end, lines) in refusals {

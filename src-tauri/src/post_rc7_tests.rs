@@ -983,3 +983,44 @@ async fn a_box_that_ends_by_itself_is_not_ready_and_a_stop_of_ours_is_no_surpris
     assert!(state.stop_for_restart(Duration::from_secs(1)));
     assert!(!state.status_snapshot().box_stopped);
 }
+
+/// A setup's first start of its box: its API opens only once the whole node is built, which
+/// can take more than a minute. Waited for while its process lives, up to three minutes.
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_setup_waits_for_its_running_box_past_a_minute_and_then_says_still_starting() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = Arc::new(NodeState::for_api("http://127.0.0.1:1/api/v1"));
+    let child = state.spawn_child(&mut box_script(dir.path(), "exec sleep 600")).unwrap();
+    let began = tokio::time::Instant::now();
+    let waiting = tokio::spawn({ let state = state.clone(); async move { wait_for_setup_box(&state, true).await } });
+    tokio::time::sleep(Duration::from_secs(70)).await;
+    assert!(!waiting.is_finished(), "a minute is not enough for a box that is building itself");
+    assert!(state.status_snapshot().setup_box_starting, "the page may say the box is set up");
+    tokio::time::sleep(Duration::from_secs(100)).await;
+    assert!(!waiting.is_finished());
+    assert_eq!(waiting.await.unwrap().unwrap_err(), SETUP_STILL_STARTING);
+    assert!(began.elapsed() >= SETUP_WAIT && began.elapsed() < SETUP_WAIT + Duration::from_secs(10));
+    assert!(!state.status_snapshot().setup_box_starting);
+    assert!(Arc::ptr_eq(state.child.lock().unwrap().as_ref().unwrap(), &child), "nothing was started twice");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_setup_is_told_at_once_when_its_box_ends_and_its_reason_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = Arc::new(NodeState::for_api("http://127.0.0.1:1/api/v1"));
+    let child = state.spawn_child(&mut box_script(dir.path(), "exec sleep 600")).unwrap();
+    let waiting = tokio::spawn({ let state = state.clone(); async move { wait_for_setup_box(&state, false).await } });
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(!state.status_snapshot().setup_box_starting, "not committed: never said to be set up");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    state.record_node_exit(&child, false, false, box_restart::End::Port);
+    let ended = tokio::time::Instant::now();
+    assert!(waiting.await.unwrap().is_err());
+    assert!(ended.elapsed() <= Duration::from_secs(2), "not after the whole wait");
+    assert_eq!(state.box_keeper.last_end(), Some(box_restart::End::Port));
+}

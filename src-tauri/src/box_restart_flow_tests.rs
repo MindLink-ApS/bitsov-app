@@ -3,7 +3,8 @@
 use box_restart::{press, Shown};
 
 /// `plan`, one word per start: `kill` ends at once; `up` runs until told `die`, then is killed;
-/// `words` says the file `words` and exits 1; `term` ends as if asked to; `port` exits in order.
+/// `words` says the file `words` and exits 1; `term` ends as if asked to; `port` exits in order;
+/// `bind` says it could not take its port (and makes the address answer if `other` exists).
 const STAND_IN: &str = r#"#!/bin/sh
 cd "$(dirname "$0")" || exit 9
 n=$(( $(cat runs 2>/dev/null || echo 0) + 1 )); echo $n > runs
@@ -12,6 +13,8 @@ case "$(sed -n "${n}p" plan)" in
   words) cat words >&2; exit 1 ;;
   term) kill -TERM $$ ;;
   port) exit 0 ;;
+  bind) sleep 0.3; [ -f other ] && touch up
+    printf 'Error: failed to build node\n\nCaused by:\n    0: listening_address could not be resolved or bound: Address already in use (os error 48)\n' >&2; exit 1 ;;
   *) touch up; while [ ! -f die ]; do sleep 0.02; done; rm -f up die; kill -KILL $$ ;;
 esac
 "#;
@@ -306,4 +309,52 @@ async fn ten_minutes_of_running_make_the_next_crash_a_first_one() {
     tokio::time::sleep(Duration::from_millis(6_100)).await;
     b.die();
     b.ready(5).await;
+}
+
+#[tokio::test]
+async fn a_taken_port_is_named_and_another_bitsov_only_when_one_answers_at_the_address() {
+    for (other, shown) in [(false, Shown::Port), (true, Shown::OtherBox)] {
+        let b = boxed("bind up", happy()).await;
+        if other { std::fs::write(b.dir.join("other"), "").unwrap(); }
+        b.ended(shown).await;
+        b.nothing_more().await;
+        assert_eq!(b.runs(), 1, "never started again by itself: {shown:?}");
+        // Once the other one is gone, a press starts it.
+        let _ = std::fs::remove_file(b.dir.join("up"));
+        assert!(press(&b.state()).is_ok(), "{shown:?}");
+        b.ready(2).await;
+    }
+}
+
+/// A setup is starting the box (it holds `changing`) when the box ends: nothing is said then.
+/// Once the setup hands it over, the end is decided again, as for any box of this app's.
+#[tokio::test]
+async fn a_setup_hands_over_an_ended_box_with_its_reason() {
+    let b = boxed("bind up", happy()).await;
+    let state = b.state();
+    *state.returning.lock().unwrap() = Some(false);
+    {
+        let _setup = state.box_keeper.changing();
+        b.until("ended", |s| s.box_stopped()).await;
+        assert_eq!(b.end(), None, "a setup's box, not the keeper's");
+        state.owner.hand_over.store(true, Ordering::SeqCst);
+    }
+    assert!(local_owner::hand_over(b.app.handle(), &state));
+    assert_eq!(b.end(), Some(Shown::Port));
+    assert_eq!(state.status_snapshot().returning, Some(true), "the ordinary start page, never new words");
+    assert!(!local_owner::hand_over(b.app.handle(), &state), "once");
+}
+
+/// Still starting when the setup's wait is over: the ordinary start goes on and signs in.
+#[tokio::test]
+async fn a_setup_hands_over_a_box_still_starting_and_it_is_signed_in_when_it_answers() {
+    let b = boxed("slow", happy()).await;
+    let state = b.state();
+    *state.ready.lock().unwrap() = false;
+    *state.returning.lock().unwrap() = Some(false);
+    state.owner.hand_over.store(true, Ordering::SeqCst);
+    assert!(local_owner::hand_over(b.app.handle(), &state));
+    assert_eq!(state.status_snapshot().returning, Some(true));
+    b.ready(1).await;
+    assert_eq!(state.status_snapshot().node_id.as_deref(), Some(OWN));
 }

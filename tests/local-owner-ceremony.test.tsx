@@ -239,3 +239,51 @@ it('a finalize that fails still ends on "not confirmed" with the check button', 
   expect(document.body.textContent).toContain(enCopy.obLocalSetupUncertain);
   expect(daCopy.obLocalSetupFinishing).toBe('Din boks bliver sat op. Det kan tage op til to minutter. Hold BitSov åben.');
 });
+
+it('a long wait for the box: a spinner, words that change at 20 s and 70 s, and no counter', async () => {
+  vi.useFakeTimers();
+  try {
+    const { createSignal } = await import('solid-js');
+    const [committed, setCommitted] = createSignal(false);
+    const api: OwnerApi = { create: vi.fn(async () => pending()), cancel: vi.fn(async () => {}), finalize: vi.fn(() => new Promise<void>(() => {})), reconcile: vi.fn(async () => {}), restore: vi.fn(async () => {}) };
+    dispose = render(() => <LocalOwnerCeremony api={api} onComplete={() => {}} boxCommitted={committed()} />, document.body);
+    const step = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); };
+    const press = async (text: string) => { [...document.querySelectorAll('button')].find(b => b.textContent === text)!.click(); await step(0); };
+    await press('Create identity'); await press('I wrote it down'); await press('Confirm with Touch ID');
+    const line = () => document.querySelector('[data-owner-finishing]')?.textContent;
+    expect(line()).toBe(enCopy.obLocalSetupFinishing);
+    await step(1_000);
+    expect(document.querySelector('[data-owner-waiting] [data-delayed-spinner], [data-owner-waiting] .spinner')).not.toBeNull();
+    await step(18_500);
+    expect(line()).toBe(enCopy.obLocalSetupFinishing);
+    await step(1_000);
+    expect(line()).toBe(enCopy.obLocalSetupLonger);
+    await step(55_000);
+    // Not known to be set up: never said so.
+    expect(line()).toBe(enCopy.obLocalSetupLonger);
+    setCommitted(true); await step(0);
+    expect(line()).toBe(enCopy.obLocalSetupNoChain);
+    expect(document.querySelector('[data-owner-waiting]')?.textContent).not.toMatch(/\d/);
+    expect(document.body.textContent).not.toContain(enCopy.obLocalSetupUncertain);
+  } finally { vi.useRealTimers(); }
+});
+it('the setup limit running out while the box is being set up does not say to make new words', async () => {
+  let finish!: (e: unknown) => void;
+  mount({ create: vi.fn(async () => ({ ...pending(), expires_at: Date.now() / 1000 + 0.05 })), finalize: vi.fn(() => new Promise<void>((_, no) => { finish = no; })) });
+  await click('Create identity'); await click('I wrote it down');
+  await click('Confirm with Touch ID');
+  await new Promise(r => setTimeout(r, 80));
+  expect(document.body.textContent).not.toContain('Setup time expired');
+  expect(document.querySelector('[data-owner-finishing]')?.textContent).toBe(enCopy.obLocalSetupFinishing);
+  finish('Outcome unknown'); await tick();
+  expect(document.body.textContent).not.toContain('Setup time expired');
+});
+it('"not confirmed" never tells anybody to make a new phrase; only the expired setup does', () => {
+  for (const copy of [enCopy, daCopy]) {
+    expect(copy.obLocalSetupUncertain).not.toMatch(/new phrase|ny sætning|new recovery|ny gendannelses/i);
+  }
+  expect(enCopy.obLocalSetupUncertain).toBe('Setup is not confirmed yet. Press “Check your box and continue”. Cancel only if that keeps failing.');
+  expect(daCopy.obLocalSetupUncertain).toBe('Opsætningen er ikke bekræftet endnu. Tryk på »Tjek din boks, og fortsæt«. Annuller først, hvis det bliver ved.');
+  expect(daCopy.obLocalSetupLonger).toBe('Det tager lidt længere end normalt. Det er ikke gået galt; BitSov venter stadig.');
+  expect(daCopy.obLocalSetupNoChain).toBe('Din boks er sat op, men får ikke fat i Bitcoin-nettet endnu. Tjek, at din Mac er på nettet. Du behøver ikke gøre noget; den prøver igen af sig selv.');
+});

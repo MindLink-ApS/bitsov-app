@@ -396,6 +396,9 @@ pub struct OwnerState {
     pub test_older_first_run: AtomicBool,
     /// This launch's node runs the setup without enrolling this Mac.
     pub no_touch_id: AtomicBool,
+    /// A setup committed its identity, but its box did not answer within the setup's wait
+    /// (still starting, or ended). Its next start belongs to the ordinary launch (`hand_over`).
+    pub(crate) hand_over: AtomicBool,
     #[cfg(test)]
     pub test_touch_id: Mutex<Option<bool>>,
 }
@@ -896,7 +899,13 @@ pub(crate) async fn restart_and_verify_with(
             .ok_or("The sidecar config is unavailable.")?;
         state.stop_for_restart(NODE_SHUTDOWN_BUDGET);
         spawn_node(app, &config)?;
-        wait_for_health(state).await?;
+        // The identity is committed when the config names its encrypted file: what is on disk,
+        // not what the node said. Only then does this box exist whatever happens next.
+        let committed = !awaiting_identity(&config).unwrap_or(true);
+        if let Err(error) = wait_for_setup_box(state, committed).await {
+            state.owner.hand_over.store(committed, Ordering::SeqCst);
+            return Err(error);
+        }
     }
     reauthenticate(state).await?;
     if bootstrap(state).await.is_ok_and(|b| b.state == "bootstrap") {
@@ -930,6 +939,30 @@ pub(crate) async fn restart_and_verify_with(
     let warning = if substitute_dependencies { None } else { home_unlock::migrate_local_password(state, expected).await.err() };
     *state.owner.warning.lock().unwrap() = warning;
     mark_live(state, expected).await
+}
+/// After a setup step returned (its locks are free): a committed box that did not answer in
+/// time becomes the ordinary launch's box, as if BitSov were opened again. The page shows the
+/// box starting (`returning`), and the box's end, if it ended, with its reason. Nothing new is
+/// made: the receipt on disk (`local-owner-attempt.json`) stays for `reconcile`.
+pub fn hand_over(app: &AppHandle<impl tauri::Runtime>, state: &NodeState) -> bool {
+    if !state.owner.hand_over.swap(false, Ordering::SeqCst) { return false; }
+    *state.owner.pending.lock().unwrap() = None;
+    *state.returning.lock().unwrap() = Some(true);
+    if state.child_running() {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let state = app.state::<NodeState>();
+            let Some(config) = state.config.lock().unwrap().clone() else { return };
+            // If it ends meanwhile, its end is the keeper's now (`box_restart::ended`).
+            if wait_while_starting(&state).await.is_ok() {
+                finish_auth(&state, config.parent().unwrap_or(&config)).await;
+            }
+        });
+    } else if let Some(end) = state.box_keeper.last_end() {
+        // Decided again now that nobody else is starting it: started again, or said why not.
+        box_restart::ended(state, end);
+    }
+    true
 }
 async fn mark_live(state: &NodeState, expected: &str) -> Result<(), String> {
     let check = if state.signet_only {

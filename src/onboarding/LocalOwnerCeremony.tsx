@@ -1,5 +1,6 @@
 import { t } from '../i18n';
 import { hostText } from '../control/hostCopy';
+import { DelayedSpinner } from '../control/DelayedSpinner';
 import { createSignal, For, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { usePairingActivity } from '../pairingActivity';
 import { invoke } from '@tauri-apps/api/core';
@@ -28,6 +29,10 @@ export const ownerApi: OwnerApi = {
 
 /** The longest a pending phrase may wait before it is discarded. */
 const SETUP_LIMIT_MS = 30 * 60 * 1000;
+/** While the box is waited for: from here the page says it is taking longer. A UI cue, not a result. */
+export const SETUP_LONGER_MS = 20_000;
+/** From here a box whose identity is committed is said to be set up and still finding the network. */
+export const SETUP_NO_CHAIN_MS = 70_000;
 
 /** The only renderer surface allowed to receive a newly generated phrase.
  * No persistence, logging or clipboard. JS/IPC copies cannot be physically zeroized. */
@@ -55,6 +60,8 @@ export function LocalOwnerCeremony(props: {
   onFinishing?: () => void;
   /** Called when that call rejects, mounted or not. */
   onFinishFailed?: () => void;
+  /** The host says the identity is committed on this Mac and its box is starting (`setup_box_starting`). */
+  boxCommitted?: boolean;
 }) {
   usePairingActivity(() => true);
   const api = props.api ?? ownerApi;
@@ -71,6 +78,16 @@ export function LocalOwnerCeremony(props: {
   // The confirm is out: the box is being written and restarted. Say so, not "not confirmed".
   const [finishing, setFinishing] = createSignal(false);
   const [error, setError] = createSignal('');
+  // How long the box has been waited for: words that change, never a count.
+  const [waited, setWaited] = createSignal<0 | 1 | 2>(0);
+  let waitTimers: ReturnType<typeof setTimeout>[] = [];
+  const stopWaiting = () => { waitTimers.forEach(clearTimeout); waitTimers = []; setWaited(0); };
+  const startWaiting = () => {
+    stopWaiting();
+    waitTimers = [setTimeout(() => setWaited(1), SETUP_LONGER_MS), setTimeout(() => setWaited(2), SETUP_NO_CHAIN_MS)];
+  };
+  const waitingLine = () => waited() === 2 && props.boxCommitted ? 'obLocalSetupNoChain' as const
+    : waited() >= 1 ? 'obLocalSetupLonger' as const : 'obLocalSetupFinishing' as const;
   let words = ['', '', ''];
   let ceremonyId: string | undefined;
   let pendingNodeId: string | undefined;
@@ -97,7 +114,7 @@ export function LocalOwnerCeremony(props: {
     clearSecrets();
     pendingNodeId = undefined;
   };
-  onCleanup(() => { alive = false; disarmExpiry(); clear(); });
+  onCleanup(() => { alive = false; disarmExpiry(); stopWaiting(); clear(); });
   const run = async (action: () => Promise<void>) => {
     if (busy()) return;
     setBusy(true); setError('');
@@ -119,7 +136,10 @@ export function LocalOwnerCeremony(props: {
       setNowMs(at); setDeadline(at + left);
       tick = setInterval(() => setNowMs(Date.now()), 15_000);
       expiryTimer = setTimeout(() => {
-        expired = true; disarmExpiry(); clear(); setStep('uncertain'); setError(t('obLocalSetupExpired'));
+        expired = true; disarmExpiry();
+        // The words are out and the box may hold them: its answer says what became of them.
+        if (finishing()) return;
+        clear(); setStep('uncertain'); setError(t('obLocalSetupExpired'));
       }, left);
     }
     reply.mnemonic = '';
@@ -145,7 +165,7 @@ export function LocalOwnerCeremony(props: {
     const nodeId = pendingNodeId;
     const trustNodeId = disclosureShown && !expired ? nodeId : undefined;
     const submitted = words.map(w => w.trim().toLowerCase());
-    clear(); setStep('uncertain'); setFinishing(true);
+    clear(); setStep('uncertain'); setFinishing(true); startWaiting();
     try {
       if (trustNodeId) props.onTrustPending?.(trustNodeId);
       props.onFinishing?.();
@@ -165,7 +185,7 @@ export function LocalOwnerCeremony(props: {
       // outlive a finalize that failed.
       if (trustNodeId) props.onTrustPendingCancelled?.();
       throw e;
-    } finally { submitted.fill(''); if (alive) setFinishing(false); }
+    } finally { submitted.fill(''); if (alive) { setFinishing(false); stopWaiting(); } }
   });
   // The phrase is read once, cleared from the field at once, and handed to the
   // host, which passes it to the node only. Nothing keeps or logs it.
@@ -244,13 +264,18 @@ export function LocalOwnerCeremony(props: {
       </Show>
     </Show>
     <Show when={step() === 'uncertain' && finishing()}>
-      <p role="status" data-owner-finishing>{t('obLocalSetupFinishing')}</p>
+      <div class="state" data-owner-waiting>
+        <DelayedSpinner decorative />
+        <p role="status" data-owner-finishing>{t(waitingLine())}</p>
+      </div>
     </Show>
     <Show when={step() === 'uncertain' && !finishing()}>
       <p>{t('obLocalSetupUncertain')}</p>
       <button disabled={busy()} onClick={() => run(async () => {
         props.onFinishing?.();
+        setFinishing(true); startWaiting();
         try { await api.reconcile(); } catch (e) { props.onFinishFailed?.(); throw e; }
+        finally { if (alive) { setFinishing(false); stopWaiting(); } }
         if (alive) { disarmExpiry(); setStep('done'); props.onComplete(); }
       })}>{t('obCheckNodeContinue')}</button>
     </Show>

@@ -27,6 +27,10 @@ pub(super) enum End {
     Data,
     Password,
     Disk,
+    /// It could not take its port: something else on this computer holds it.
+    Port,
+    /// It could not take its port, and another box answers at this box's address.
+    OtherBox,
     Busy,
     /// Its data was written by a newer box than this one.
     Newer,
@@ -41,14 +45,14 @@ pub(super) enum End {
 impl End {
     /// A press can help: what stood in the way is outside the box and may be gone now.
     fn may_press(self) -> bool {
-        matches!(self, End::Closed | End::Disk | End::Busy | End::Crashed | End::NotStarted)
+        matches!(self, End::Closed | End::Disk | End::Port | End::OtherBox | End::Busy | End::Crashed | End::NotStarted)
     }
 }
 
 /// What the page shows of it (`Status::box_end`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Shown { Starting, Again, Tries, Closed, NotStarted, Busy, Disk, Newer, Updated, Password, Data, Config }
+pub(super) enum Shown { Starting, Again, Tries, Closed, NotStarted, Busy, Disk, Port, OtherBox, Newer, Updated, Password, Data, Config }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Phase {
@@ -68,6 +72,8 @@ struct Book {
     tries: usize,
     started: Option<Awake>,
     first_end: Option<Awake>,
+    /// How the last box ended, also while somebody else was starting it (a setup).
+    last: Option<End>,
     program: Option<(PathBuf, [Option<Print>; 2])>,
 }
 
@@ -115,6 +121,8 @@ impl Keeper {
             Phase::Ended(End::NotStarted) => Shown::NotStarted,
             Phase::Ended(End::Busy) => Shown::Busy,
             Phase::Ended(End::Disk) => Shown::Disk,
+            Phase::Ended(End::Port) => Shown::Port,
+            Phase::Ended(End::OtherBox) => Shown::OtherBox,
             Phase::Ended(End::Newer) => Shown::Newer,
             Phase::Ended(End::Updated) => Shown::Updated,
             Phase::Ended(End::Password) => Shown::Password,
@@ -122,6 +130,9 @@ impl Keeper {
             Phase::Ended(End::Config) => Shown::Config,
         })
     }
+
+    /// How the box last ended, whoever was starting it.
+    pub(super) fn last_end(&self) -> Option<End> { self.book.lock().unwrap().last }
 
     pub(super) fn restarting(&self) -> bool { matches!(self.book.lock().unwrap().phase, Phase::Restarting { .. }) }
 
@@ -153,10 +164,11 @@ impl LastWords {
 }
 
 fn reason(line: &str) -> Option<End> {
-    const SAID: [(End, &[&str]); 6] = [
+    const SAID: [(End, &[&str]); 7] = [
         (End::Newer, &["state_generation_newer", "newer than this binary", "missing in the resolved migrations"]),
         (End::Busy, &["state_generation_busy", "database is locked"]),
         (End::Disk, &["(os error 28)", "database or disk is full"]),
+        (End::Port, &["Address already in use", "could not be resolved or bound", "failed to start transport listener"]),
         (End::Password, &["wrong password or corrupted file", "mnemonic-file encryption password", "password descriptor", "password must be"]),
         (End::Data, &["state_generation_invalid", "refusing state startup", "host_binding_", "INSTANCE invalid",
             "(state_without_identity)", "(initialized_missing_identity)", "(initialized_store_corrupt)",
@@ -180,6 +192,30 @@ pub(super) fn end_of(status: &std::io::Result<std::process::ExitStatus>, words: 
     if status.code() == Some(101) { End::Crashed } else { End::Closed }
 }
 
+/// A box that could not take its port: is it another box that answers at this box's address?
+/// Asked once, as the end is decided, of this app's own loopback address only. This box is
+/// gone by then, so an answer there is not this box.
+pub(super) fn port_end(api_base: &str) -> End {
+    if other_box_answers(api_base) { End::OtherBox } else { End::Port }
+}
+
+fn other_box_answers(api_base: &str) -> bool {
+    use std::io::{Read, Write};
+    let Some(port) = loopback_api_port(api_base) else { return false };
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = std::net::TcpStream::connect_timeout(&address, Duration::from_millis(500)) else { return false };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(1_000)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    if stream.write_all(b"GET /api/v1/health HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").is_err() { return false; }
+    let mut head = [0u8; 16];
+    let mut read = 0;
+    while read < head.len() {
+        match stream.read(&mut head[read..]) { Ok(0) | Err(_) => break, Ok(n) => read += n }
+    }
+    let line = String::from_utf8_lossy(&head[..read]);
+    line.starts_with("HTTP/1.") && line.get(9..12) == Some("200")
+}
+
 /// The box is this app's to start again: a finished box of its own on this computer, with
 /// no quit, stop, setup, repair or restore under way.
 fn ours_to_start(state: &NodeState) -> bool {
@@ -200,6 +236,7 @@ fn ours_to_start(state: &NodeState) -> bool {
 pub(super) fn ended(state: &NodeState, end: End) {
     let ours = ours_to_start(state);
     let mut book = state.box_keeper.book.lock().unwrap();
+    book.last = Some(end);
     book.phase = if !ours {
         Phase::Idle
     } else if end != End::Crashed {
