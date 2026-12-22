@@ -13,7 +13,7 @@ import { PAY_REFUSAL_REASONS } from './payOnce';
 // fresh the node's figures are.
 
 import { ago, estimatedSats, exactAmount, sats, satUnit, shortId } from './format';
-import { contactRevision, petnameOf } from './petnames';
+import { contactRevision, petnameOf, petnameShownOf } from './petnames';
 import type {
   ActionError,
   AdmissionPrice,
@@ -53,7 +53,7 @@ export const peerName = (peer: Peer | undefined, id: string): string => peerKnow
 /** As {@link peerName}, but null for a contact with no name at all, so a list can count them instead. */
 export const peerKnownName = (peer: Peer | undefined, id: string): string | null => {
   contactRevision();
-  const own = petnameOf(id);
+  const own = petnameShownOf(id);
   if (own) return own;
   const self = shownSelfName(id, peer ? peer.label : undefined);
   return self ? t('contactSelfNamed', self) : null;
@@ -66,7 +66,7 @@ export const peerKnownName = (peer: Peer | undefined, id: string): string | null
  */
 export const peerPlainName = (id: string): string => {
   contactRevision();
-  return petnameOf(id) || t('contactNew');
+  return petnameShownOf(id) || t('contactNew');
 };
 
 /**
@@ -85,7 +85,7 @@ export const peerAvatarName = (peer: Peer | undefined, id: string): string => {
  */
 export const strangerName = (id: string): string => {
   contactRevision();
-  return petnameOf(id) ?? t('strangerSomeoneNew');
+  return petnameShownOf(id) ?? t('strangerSomeoneNew');
 };
 
 /** Remote-supplied name (peer label / profile card), cleaned. Suggestion only, never truth. */
