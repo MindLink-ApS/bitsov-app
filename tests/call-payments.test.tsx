@@ -3795,6 +3795,49 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect(host.used('call_block')).toHaveLength(0);
   }, 20_000);
 
+  it.each(['audio', 'video'] as const)('cancel, Ring again, the first answer comes late: the second keeps its card and its Cancel, which works on it (%s)', async (media) => {
+    vi.stubEnv('VITE_CALL_VIDEO', 'node');
+    const answers: (() => void)[] = [];
+    let holding = false;
+    const host = stubHost({ minutes: 60, pairing: () => (holding ? new Promise((resolve) => { answers.push(() => resolve(paired)); }) : paired) });
+    const stream = () => {
+      const tracks = [{ kind: 'audio', enabled: true, stop: vi.fn() }, ...(media === 'video' ? [{ kind: 'video', enabled: true, stop: vi.fn() }] : [])];
+      return Object.assign(new MediaStream(), { getTracks: () => tracks, getAudioTracks: () => tracks.slice(0, 1), getVideoTracks: () => tracks.slice(1), addTrack: () => {}, removeTrack: () => {} });
+    };
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async () => stream() } });
+    await openShell();
+    const ring = async () => {
+      await vi.waitFor(() => expect($<HTMLButtonElement>(`[data-call="${media}"]`)?.disabled).toBe(false));
+      $<HTMLButtonElement>(`[data-call="${media}"]`)!.click();
+      await vi.waitFor(() => expect($<HTMLButtonElement>(`[data-call-confirm="${media}"]`)?.disabled).toBe(false));
+      $<HTMLButtonElement>(`[data-call-confirm="${media}"]`)!.click();
+    };
+    holding = true;
+    await ring();
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    $<HTMLButtonElement>('[data-call-placing-cancel]')!.click();
+    await ring();
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    await vi.waitFor(() => expect($('[data-call-placing]')).not.toBeNull());
+    // The first attempt's answer comes late: the second's card and its Cancel stay.
+    answers[0]();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect($('[data-call-placing]')).not.toBeNull();
+    expect($('[data-call-placing-cancel]')).not.toBeNull();
+    expect(host.used('call_signal')).toHaveLength(0);
+    // Its Cancel works on the second: once the box answers it too, nothing is sent.
+    $<HTMLButtonElement>('[data-call-placing-cancel]')!.click();
+    expect($('[data-call-placing]')).toBeNull();
+    answers[1]();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(host.used('call_signal')).toHaveLength(0);
+    expect($('[data-call-approval]')).toBeNull();
+    // And the next Ring goes.
+    holding = false;
+    await ring();
+    await vi.waitFor(() => expect(host.used('call_signal').some((c) => (c.args as { kind: number }).kind === 400)).toBe(true));
+  }, 20_000);
+
   it('leaving the contact while its Ring waits for the box ends that attempt the same way: back again, Ring rings at once', async () => {
     const other = 'b'.repeat(64);
     let release: (() => void) | null = null;

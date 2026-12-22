@@ -5281,21 +5281,23 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   };
   // From the Ring press until the call's own card is up (the box may take a moment to answer):
   // the call stays in view with Cancel. Nothing is said about payment before it is known.
-  const [placing, setPlacing] = createSignal(false);
+  // Tied to its own Ring press: an attempt that ends (or was cancelled) clears only itself, never the next one.
+  const [placing, setPlacing] = createSignal<{ media: CallMedia } | null>(null);
   const placingShown = () => placing() && ['idle', 'ended'].includes(props.actions.callView?.().phase ?? 'idle');
   // Once the call's own card is up, it is the one in view (and stays so until the call ends).
-  createEffect(() => { const phase = props.actions.callView?.().phase; if (placing() && phase && !['idle', 'ended'].includes(phase)) setPlacing(false); });
+  createEffect(() => { const phase = props.actions.callView?.().phase; if (placing() && phase && !['idle', 'ended'].includes(phase)) setPlacing(null); });
   createEffect(on([() => props.peer, () => props.offline], () => setOfflineSaid(false), { defer: true }));
   const place = (media: CallMedia) => { const q = quote(); if (q && !off() && priceReady()) return props.actions.placeCallByRing(props.peer, media, q); };
   // Leaving this contact while its Ring still waits (before the call's own card) ends that attempt,
   // by the same one way as Cancel: nothing of it comes late on another contact's page.
-  const leavePlacing = () => { if (placingShown()) { props.actions.cancelPlacing?.(); setPlacing(false); } };
+  const leavePlacing = () => { if (placingShown()) { props.actions.cancelPlacing?.(); setPlacing(null); } };
   createEffect(on(() => props.peer, leavePlacing, { defer: true }));
   onCleanup(leavePlacing);
   /** Ring pressed: in view at once, until the call's card (or an approval, or a refusal) takes over. */
   const placeInView = (media: CallMedia) => {
-    setPlacing(true);
-    void Promise.resolve(place(media)).finally(() => setPlacing(false));
+    const attempt = { media };
+    setPlacing(attempt);
+    void Promise.resolve(place(media)).finally(() => { if (placing() === attempt) setPlacing(null); });
   };
   // A call pays and rings someone, so one tap only asks: the call/video button
   // opens a small confirm with the price, and Ring places it. A mis-tap on the
@@ -5475,7 +5477,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
       <div class="call-confirm" role="status" aria-live="polite" data-call-placing>
         <p class="call-confirm-text"><strong>{tr('callPlacing', props.name)}</strong></p>
         <div class="call-confirm-actions">
-          <button type="button" class="soft" data-call-placing-cancel onClick={() => { props.actions.cancelPlacing?.(); setPlacing(false); }}>{tr('uiCancel')}</button>
+          <button type="button" class="soft" data-call-placing-cancel onClick={() => { props.actions.cancelPlacing?.(); setPlacing(null); }}>{tr('uiCancel')}</button>
         </div>
       </div>
     </Show>

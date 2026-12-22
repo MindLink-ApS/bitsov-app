@@ -89,6 +89,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['Your node expects another minute of this call. Nothing was paid for this one.', 'Din boks venter et andet minut af dette opkald. Intet blev betalt for dette.'],
   ['Your box cannot make a call longer. The call ends at its agreed time. Nothing was paid.', 'Din boks kan ikke forlænge et opkald. Opkaldet slutter til den aftalte tid. Intet blev betalt.'],
   ['A call can only be made longer in its last two minutes. Nothing was paid.', 'Et opkald kan kun forlænges i de sidste to minutter. Intet blev betalt.'],
+  ['the minutes to go on are out of range', 'Antallet af minutter at fortsætte med er uden for det tilladte.'],
   ['Going on would pass the most agreed before Ring. Nothing was paid.', 'At fortsætte ville gå over det højeste, du sagde ja til. Intet blev betalt.'],
   ['Spending from this device is closed or paused. The call ends at its agreed time. Nothing was paid.', 'Betalinger fra dette apparat er lukket eller sat på pause. Opkaldet slutter til den aftalte tid. Intet blev betalt.'],
   ['This call can no longer be made longer. Nothing was paid.', 'Dette opkald kan ikke længere forlænges. Intet blev betalt.'],
