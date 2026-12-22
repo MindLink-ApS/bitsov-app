@@ -33,6 +33,11 @@ function sourceForSend() {
   source.send = vi.fn(async () => { throw new Error('not sent in these tests'); });
   return source;
 }
+/** The box's contacts list agrees with the refusal: nobody is connected. */
+const everyoneAway = (source: Source) => {
+  const read = source.peers;
+  source.peers = async () => (await read()).map((p) => ({ ...p, connected: false }));
+};
 async function open(source: Source, draft = 'Hi there') {
   mount = document.createElement('div'); document.body.appendChild(mount);
   dispose = render(() => <ControlCenter source={source} active={true} ready={true} error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mount);
@@ -103,6 +108,7 @@ it.each([
   const source = sourceForSend();
   const read = vi.fn(async () => ({ ...quote, send_unavailable: `Quote unavailable: ${OFFLINE}` }));
   source.priceQuote = read;
+  everyoneAway(source);
   await open(source);
   await vi.waitFor(() => expect(status()?.dataset.headStatus).toBe('offline'));
   expect(status()?.textContent).toContain(word);
@@ -121,6 +127,44 @@ it.each([
   expect(refresh()?.hasAttribute('data-price-retry')).toBe(true);
   refresh()!.click();
   await vi.waitFor(() => expect(read.mock.calls.length).toBe(calls + 1));
+});
+
+describe('an offline refusal and the contacts list: the newest one is told, in the header and behind it alike', () => {
+  const refuse = (source: Source) => { source.priceQuote = async () => ({ ...quote, send_unavailable: `Quote unavailable: ${OFFLINE}` }); };
+  const problem = () => head().querySelector('[data-head-problem]')?.textContent;
+
+  it.each([
+    ['en-US', 'online', 'Robin is connected now. Try again.'],
+    ['da-DK', 'online', 'Robin er på nu. Prøv igen.'],
+  ])('a list read after the refusal has them connected: online, and the price can be asked again (%s)', async (locale, word, sentence) => {
+    vi.spyOn(navigator, 'language', 'get').mockReturnValue(locale);
+    const source = sourceForSend();
+    refuse(source);
+    await open(source);
+    await vi.waitFor(() => expect(problem()).toBe(sentence));
+    expect(status()?.dataset.headStatus).toBe('online');
+    expect(status()?.textContent).toContain(word);
+    expect(status()?.textContent).not.toMatch(/offline/);
+    // No price is known, so none is shown and Send stays off.
+    expect(chip()).toBe('–');
+    expect($<HTMLButtonElement>('[data-send]').disabled).toBe(true);
+    expect(refresh()?.hasAttribute('data-price-retry')).toBe(true);
+  });
+
+  it('the refusal is newer than the list: offline, although the list still has them connected', async () => {
+    const source = sourceForSend();
+    const peers = source.peers;
+    let refused = false;
+    // Nothing answers the contacts read that follows the refusal.
+    source.peers = () => (refused ? new Promise(() => {}) : peers());
+    await open(source);
+    await vi.waitFor(() => expect(status()?.dataset.headStatus).toBe('online'));
+    await vi.waitFor(() => expect(chip()).toBe('3 sats'));
+    source.priceQuote = async () => { refused = true; return { ...quote, send_unavailable: `Quote unavailable: ${OFFLINE}` }; };
+    refresh()!.click();
+    await vi.waitFor(() => expect(problem()).toBe('Robin is offline. Try again when they are online.'));
+    expect(status()?.dataset.headStatus).toBe('offline');
+  });
 });
 
 it('keeps the host detail behind the header ⓘ for any other refusal', async () => {
@@ -264,7 +308,7 @@ describe('the header, state by state', () => {
   const rows: Row[] = [
     { name: 'a price known, online', chip: '3 sats', status: 'online', problem: false, spinning: false, under: '' },
     { name: 'the price still being read', setup: (s) => { s.priceQuote = () => new Promise(() => {}); }, chip: '–', status: 'online', problem: false, spinning: true, under: '' },
-    { name: 'their node refused as offline', setup: (s) => { s.priceQuote = async () => ({ ...quote, send_unavailable: `Quote unavailable: ${OFFLINE}` }); }, chip: '–', status: 'offline', problem: true, spinning: false, under: '' },
+    { name: 'their node refused as offline', setup: (s) => { everyoneAway(s); s.priceQuote = async () => ({ ...quote, send_unavailable: `Quote unavailable: ${OFFLINE}` }); }, chip: '–', status: 'offline', problem: true, spinning: false, under: '' },
     { name: 'any other price refusal', setup: (s) => { s.priceQuote = async () => ({ ...quote, send_unavailable: 'Quote unavailable: bad gateway' }); }, chip: '–', status: 'online', problem: true, spinning: false, under: '' },
     {
       name: 'a first contact',
@@ -274,7 +318,7 @@ describe('the header, state by state', () => {
         s.firstContactQuote = async () => ({ recipient: A, admission_msat: 1000, message_msat: 1000, max_routing_fee_msat: 5000, total_msat: 7000, expires_at: Math.floor(Date.now() / 1000) + 600 });
       },
       // The first contact's own budget line stays under the input: it asks something of the owner.
-      chip: '1 sat', status: 'online', problem: false, spinning: false, under: /Up to 100 sats a day to Robin/,
+      chip: '1 sat', status: 'online', problem: false, spinning: false, under: /After that: up to 100 sats a day to Robin/,
     },
   ];
   it.each(rows.map((r) => [r.name, r] as const))('%s', async (_name, row) => {

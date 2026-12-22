@@ -27,6 +27,8 @@ const protocol: Record<string, Record<string, string[]>> = {
   'control/callReport.ts': {
     callReportLines: ['BitSov call report', 'app record; compare with the node journal', 'clock: this device', 'block_receipts: count and sum only; seq, amount and time of each are in the node journal'],
   },
+  // The copied help details are a fixed record for whoever helps (the button and confirmation are translated).
+  'control/helpFacts.ts': { helpReport: ['BitSov hjaelp-oplysninger'] },
   // The host's own front-door sentences, compared to decide what is kept (shown only through hostText), and one node refusal code.
   'control/dialFailure.ts': {
     DIAL_HOST_SENTENCES: ['This front door has expired. Ask for a fresh one.', 'This front door points to a local network address ({}). Allow it on the card first. Nothing was sent.',

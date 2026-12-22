@@ -1,3 +1,4 @@
+import { TestMoneyMark } from './testMoney';
 import { t as tr, displayDeviceWord } from '../i18n';
 import { WATCHES, type WatchNotice, type WatchRule, type WatchUpdate } from './watches';
 import { ASSISTANTS, modelProposalText, type ModelProposal, type LocalTurn, type AssistantId, type AssistantThread } from './assistants';
@@ -926,6 +927,7 @@ function CardView(props: { card: Card; nameOf: (id: string) => string; now: numb
               <Show when={card().balance}>
                 {(b) => (
                   <>
+                    <TestMoneyMark />
                     <span class="sats big" data-ai-balance>
                       {value(b().wallet_balance) === null ? fig(b().wallet_balance, 'down') : amount(value(b().wallet_balance)!, 'down', true)}
                     </span>
@@ -980,6 +982,7 @@ function CardView(props: { card: Card; nameOf: (id: string) => string; now: numb
                 <span class="kind">{tr('caPaidMessages')}{' '}{card().window}</span>
                 <CopyButton text={text} />
               </div>
+              <TestMoneyMark />
               <div class="row ai-totals">
                 <span>
                   <span class="label">{tr('caSpent')}</span> <span class="sats">{value(r().sent_total) === null ? fig(r().sent_total, 'up') : amount(value(r().sent_total)!, 'up', true)}</span>
@@ -1036,6 +1039,7 @@ function ProposalCard(props: { p: Proposal; onPrefill: (p: Proposal) => void }) 
         <span class="sats big">
           {amount((props.p as { sats: number }).sats * 1000, 'up', true)}
         </span>
+        <TestMoneyMark />
       </Show>
       <span class="hint">
         {props.p.kind === 'request'

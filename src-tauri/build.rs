@@ -1,4 +1,5 @@
 include!("src/build_network.rs");
+include!("src/box_version.rs");
 
 fn main() {
     // Same parent-process rule as vite.config.ts (`n4Flag`): the starter balance
@@ -8,6 +9,10 @@ fn main() {
     // Beta spend limits (budget::beta_spend_limits): read with option_env!.
     println!("cargo:rerun-if-env-changed=VITE_BETA_SPEND_LIMITS");
     println!("cargo:rerun-if-env-changed=BITSOV_BUILD_NETWORK");
+    // The box version this checkout bundles (box_version.rs): what its config may hold.
+    println!("cargo:rerun-if-changed=../scripts/fetch-node-sidecar.sh");
+    let fetch = std::fs::read_to_string("../scripts/fetch-node-sidecar.sh").unwrap_or_default();
+    println!("cargo:rustc-env=BITSOV_PINNED_NODE_TAG={}", pinned_node_tag(&fetch).unwrap_or(""));
     let network = std::env::var("BITSOV_BUILD_NETWORK").ok();
     let starter = std::env::var("VITE_STARTER_BALANCE").ok();
     let starter_on = match starter_balance_build(network.as_deref(), starter.as_deref()) {
@@ -98,6 +103,12 @@ fn main() {
             "price_quote",
             "first_contact_quote",
             "introduction_mine",
+            "invite_address_mine",
+            "account_first_name",
+            "tailscale_state",
+            "contact_reach",
+            "tailscale_open_app",
+            "tailscale_open_download",
             "introduction_read",
             "introduction_open",
             "front_door_mine",
@@ -132,6 +143,10 @@ fn main() {
             "weekly_budget_self_approve",
             "first_contact_self_approve",
             "first_contact_self_withdraw",
+            "invite_own_ask",
+            "invite_own_approve",
+            "invite_own_settle",
+            "invites_open",
             "weekly_budget_open",
             "owner_device_keys",
             "add_device",

@@ -112,6 +112,66 @@ pub fn parse(body: &str) -> Result<Option<NodeGrant>, ActionError> {
     serde_json::from_value(grant.clone()).map_err(|_| unreadable())
 }
 
+/// The box reports its spend bounds next to the grant (`spend_bounds_v1`).
+pub const SPEND_BOUNDS_CAPABILITY: &str = "spend_bounds_v1";
+
+/// `GET /pair/grant` → `spend_bounds` (box `[spend]`): the most an owner device
+/// may approve in a weekly budget or spend grant on this box, and the breaker
+/// it gets. msat. `max_msat_per_10_minutes` is the bound, not the room left.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpendBounds {
+    pub per_payment_max_msat: u64,
+    pub daily_max_msat: u64,
+    pub weekly_max_msat: u64,
+    pub max_msat_per_10_minutes: u64,
+}
+
+impl SpendBounds {
+    /// A box without `[spend]`, or one that does not report it: today's numbers.
+    pub const DEFAULT: Self = Self {
+        per_payment_max_msat: 2_500_000,
+        daily_max_msat: 2_500_000,
+        weekly_max_msat: 17_500_000,
+        max_msat_per_10_minutes: 1_000_000,
+    };
+    /// A signet box with the beta section (local_owner.rs `spend_section`).
+    pub const BETA: Self = Self {
+        per_payment_max_msat: 6_010_000,
+        daily_max_msat: 12_500_000,
+        weekly_max_msat: 25_000_000,
+        max_msat_per_10_minutes: 12_100_000,
+    };
+    /// The most a box ever reports (its hard maximums).
+    pub const HARD_MAX: Self = Self {
+        per_payment_max_msat: 6_010_000,
+        daily_max_msat: 25_000_000,
+        weekly_max_msat: 25_000_000,
+        max_msat_per_10_minutes: 12_100_000,
+    };
+
+    /// Every value above zero, within the hard maximums, and per payment ≤
+    /// daily ≤ weekly, as the box itself refuses to load otherwise.
+    fn sane(&self) -> bool {
+        let h = Self::HARD_MAX;
+        [self.per_payment_max_msat, self.daily_max_msat, self.weekly_max_msat, self.max_msat_per_10_minutes].iter().all(|v| *v > 0)
+            && self.per_payment_max_msat <= h.per_payment_max_msat
+            && self.daily_max_msat <= h.daily_max_msat
+            && self.weekly_max_msat <= h.weekly_max_msat
+            && self.max_msat_per_10_minutes <= h.max_msat_per_10_minutes
+            && self.per_payment_max_msat <= self.daily_max_msat
+            && self.daily_max_msat <= self.weekly_max_msat
+    }
+}
+
+/// The bounds in a `GET /pair/grant` reply from a box that advertises
+/// `spend_bounds_v1`. None when absent or not as the box would ever report
+/// them: the caller then keeps [`SpendBounds::DEFAULT`].
+pub fn parse_spend_bounds(body: &str) -> Option<SpendBounds> {
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    let bounds: SpendBounds = serde_json::from_value(v.as_object()?.get("spend_bounds")?.clone()).ok()?;
+    bounds.sane().then_some(bounds)
+}
+
 /// `GET /pair/grant` → `allowance` (node #696): a standing allowance the node
 /// opens windows from by itself. Terms only, never a receipt or authority.
 #[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -173,6 +233,60 @@ pub fn proposal_within(amount_msat: u64, minimum: Option<u64>, hold: Option<u64>
         "ttl_secs": ttl,
         "per_call_max_msat": allowance.per_call_max_msat.min(budget),
     }))
+}
+
+/// Why a live weekly budget opens no window for this when the box's own count
+/// is the reason: its rolling day, or its week, has no room for `minimum` (or
+/// for anything). The ordinary owner path would be a dead end then: the box
+/// counts every window it opens against the same day and week.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WeeklyShort {
+    Day,
+    Week,
+}
+
+/// [`WeeklyShort`] when [`proposal_within`] opens nothing because the day or
+/// the week is used. None when it opens one, when it is not a live weekly
+/// budget, when `hold` is more than its per-payment limit, when it ends too
+/// soon, or when `minimum` is more than a whole day or week could ever hold:
+/// those take the owner path, as before.
+pub fn weekly_short(amount_msat: u64, minimum: Option<u64>, hold: Option<u64>, allowance: &Allowance, now_s: i64) -> Option<WeeklyShort> {
+    if proposal_within(amount_msat, minimum, hold, allowance, now_s).is_some()
+        || !allowance.weekly_live(now_s)
+        || hold.is_some_and(|h| h > allowance.per_call_max_msat)
+        || allowance.until.saturating_sub(now_s) < MIN_TTL_SECS as i64
+    {
+        return None;
+    }
+    let need = minimum.unwrap_or(0).max(1);
+    if need > allowance.daily_msat || need > allowance.weekly_msat? {
+        return None;
+    }
+    if allowance.weekly_remaining_msat? < need {
+        return Some(WeeklyShort::Week);
+    }
+    (allowance.remaining_msat.min(allowance.daily_msat) < need).then_some(WeeklyShort::Day)
+}
+
+/// The refusal for [`WeeklyShort`]: what the box allows, and that it opens
+/// again as the rolling day or week moves on. The box names no time.
+pub fn weekly_short_error(short: WeeklyShort, allowance: &Allowance) -> ActionError {
+    match short {
+        WeeklyShort::Day => ActionError::new(
+            "box_day_used",
+            format!(
+                "Today’s amount is used: your box pays at most {} in any 24 hours. It opens again as the last 24 hours roll on. Nothing was sent or paid.",
+                amount(allowance.daily_msat)
+            ),
+        ),
+        WeeklyShort::Week => ActionError::new(
+            "box_week_used",
+            format!(
+                "This week’s amount is used: your box pays at most {} in any 7 days. It opens again as the days roll on. Nothing was sent or paid.",
+                amount(allowance.weekly_msat.unwrap_or(0))
+            ),
+        ),
+    }
 }
 
 pub fn unreadable() -> ActionError {
@@ -538,6 +652,34 @@ fn recipient_left(remaining_msat: u64) -> ActionError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn spend_bounds_are_read_as_the_box_reports_them_or_not_at_all() {
+        let body = |b: serde_json::Value| serde_json::json!({"grant": null, "allowance": null, "spend_bounds": b}).to_string();
+        let beta = serde_json::json!({"per_payment_max_msat": 6_010_000u64, "daily_max_msat": 25_000_000u64,
+            "weekly_max_msat": 25_000_000u64, "max_msat_per_10_minutes": 12_100_000u64});
+        assert_eq!(parse_spend_bounds(&body(beta.clone())), Some(SpendBounds::HARD_MAX));
+        let default = serde_json::to_value(SpendBounds::DEFAULT).unwrap();
+        assert_eq!(parse_spend_bounds(&body(default)), Some(SpendBounds::DEFAULT));
+        // Absent, null, a field missing, zero, above the hard maximum, or out of order: not read.
+        assert_eq!(parse_spend_bounds(r#"{"grant": null}"#), None);
+        assert_eq!(parse_spend_bounds(&body(serde_json::Value::Null)), None);
+        for (key, value) in [("per_payment_max_msat", serde_json::json!(null)), ("daily_max_msat", serde_json::json!(0)),
+            ("weekly_max_msat", serde_json::json!(25_000_001u64)), ("per_payment_max_msat", serde_json::json!(6_010_001u64)),
+            ("max_msat_per_10_minutes", serde_json::json!(12_100_001u64)), ("daily_max_msat", serde_json::json!(5_000_000u64)),
+            ("weekly_max_msat", serde_json::json!(-1))] {
+            let mut b = beta.clone();
+            // A daily cap of 5,000 sats sits below the per-payment 6,010: out of order.
+            b[key] = value;
+            assert_eq!(parse_spend_bounds(&body(b.clone())), None, "{b}");
+        }
+        // A field the box adds later does not hide the four it reports.
+        let mut more = beta;
+        more["next"] = serde_json::json!(1);
+        assert_eq!(parse_spend_bounds(&body(more)), Some(SpendBounds::HARD_MAX));
+        // The beta section's own report: a day below the week.
+        assert_eq!(parse_spend_bounds(&body(serde_json::to_value(SpendBounds::BETA).unwrap())), Some(SpendBounds::BETA));
+    }
+
     use super::*;
 
     const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

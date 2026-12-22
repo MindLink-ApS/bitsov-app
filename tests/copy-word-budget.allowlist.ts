@@ -47,7 +47,7 @@ export const OVER_BUDGET: Record<string, number> = {
   uiPaymentOutcomeUnknownCheckPendingResultBeforePaying169: 9,
   uiRecoveryCouldNotStartStillWaitingForThe: 16,
   weeklyAskOtherHint: 14,
-  weeklyAskSelfHint: 20,
+  weeklyAskSelfHint: 15,
 };
 
 /** Danish lines more than 30 % longer than English, at their current Danish counts. */

@@ -900,6 +900,12 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
     firstContactQuote: (peer) =>
       ok({ recipient: peer, admission_msat: 2000, message_msat: 2000, max_routing_fee_msat: 10000, total_msat: 14000, expires_at: Math.floor(Date.now() / 1000) + 60 }),
     // K1: sample cards are not signed; the host verifies real ones.
+    inviteAddressMine: () => ok(null),
+    accountFirstName: () => ok(null),
+    tailscaleState: () => ok(null),
+    contactReach: () => ok(null),
+    tailscaleOpenApp: () => ok(undefined),
+    tailscaleOpenDownload: () => ok(undefined),
     introductionMine: () => ok(sampleIntroduction(SAMPLE_OWN_ID, 'node.example.org:9735', 'public', 10_000)),
     introductionRead: (text) =>
       text.trim() === SAMPLE_INTRO_LINK
@@ -1301,6 +1307,27 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
       await gate();
       return { inviter_pubkey: hex('b'), addr: '35.204.77.3:9735' };
     },
+    // Node #821 on a Mac's own box. The sample states the act the way a box does.
+    inviteOwnAsk: async (request) => {
+      const expiry = Math.floor(Date.now() / 1000) + (request.kind === 'create' ? request.hours * 3600 : 72 * 3600);
+      const asked = request.kind === 'create'
+        ? { kind: 'invite_create' as const, terms: { invitee_pubkey: request.invitee.toLowerCase(), addr: request.addr, expiry_unix: expiry } }
+        : request.kind === 'accept'
+          ? { kind: 'invite_accept' as const, terms: { token: request.invite.replace('bitsov://invite/', '') } }
+          : { kind: 'invite_cancel' as const, terms: { invite_id: request.invite_id } };
+      const peer = request.kind === 'create' ? request.invitee.toLowerCase() : hex('b');
+      const address = request.kind === 'create' ? request.addr : '35.204.77.3:9735';
+      return { op_id: nextId('op'), approval_message: `kind:${asked.kind}\nrecipient:${peer}\ninvite_address:${address}\ninvite_expiry_unix:${expiry}`, asked, kind: asked.kind, peer, address, expiry_unix: expiry };
+    },
+    inviteOwnApprove: async (_op, _message, asked) => {
+      if (asked.kind === 'invite_create') {
+        return { kind: 'invite_create', invite_id: nextId('invite'), invite_link: 'bitsov://invite/sample-not-a-real-invite', invitee: asked.terms.invitee_pubkey, expires_at_ms: asked.terms.expiry_unix * 1000 };
+      }
+      if (asked.kind === 'invite_accept') return { kind: 'invite_accept', inviter_pubkey: hex('b'), addr: '35.204.77.3:9735' };
+      return { kind: 'invite_cancel', invite_id: asked.terms.invite_id };
+    },
+    invitesOpen: () => ok([]),
+    inviteOwnSettle: () => refuse('invite_unknown', tr('inviteUnknownCreate')),
     filePrice: () => ok({ principal_msat: FILE_PRICE_MSAT, max_routing_fee_msat: 5000, total_msat: FILE_PRICE_MSAT + 5000 }),
     fileSend: async (recipient, filename, mime, dataB64, maxMsat, firstContactMsat) => {
       if (allIn(FILE_PRICE_MSAT) > maxMsat) return refuse('price_changed', tr('caPriceAboveConfirmedCeiling'));

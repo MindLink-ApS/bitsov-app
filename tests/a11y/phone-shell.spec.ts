@@ -191,7 +191,7 @@ for (const lang of ['en', 'da']) {
         }
       }
 
-      // R5: emoji picker over the bar, the last emoji in reach, Escape returns focus.
+      // R5: emoji picker over the bar, the last emoji in reach, Escape returns to the draft.
       await tap('[data-emoji]');
       await expect(page.locator('[data-emoji-picker]')).toBeVisible();
       const withPicker = await composer();
@@ -215,7 +215,7 @@ for (const lang of ['en', 'da']) {
       expect(whole(await probe('[data-emoji]')), 'the emoji button is still reachable').toBe(true);
       await page.keyboard.press('Escape');
       await expect(page.locator('[data-emoji-picker]')).toHaveCount(0);
-      await expect(page.locator('[data-emoji]')).toBeFocused();
+      await expect(page.locator('[data-composer] textarea')).toBeFocused();
 
       // R4: the iPhone keyboard takes the bottom of the visual viewport (the src/ios/keyboard.ts
       // contract); the bar and the menu stay inside what is left.
@@ -285,8 +285,8 @@ for (const lang of ['en', 'da']) {
       await page.goto(`${preview}?scene=list&lang=${lang}`);
       await page.locator('[data-phone-tabs]').waitFor();
       if (size === 'ax5') await page.evaluate(() => document.documentElement.style.fontSize = '53px');
-      // The Explore row is not shown on the phone; its click opens the same panel.
-      await page.locator('[data-track="discover"]').first().evaluate((el: HTMLElement) => el.click());
+      await page.locator('[data-track="add"]').first().evaluate((el: HTMLElement) => el.click());
+      await page.locator('[data-open-cards]').evaluate((el: HTMLElement) => el.click());
       const panel = page.locator('[data-panel="discover"]');
       await panel.waitFor();
       await expect.poll(() => panel.evaluate((el) => getComputedStyle(el.parentElement!).transform)).toBe('none');

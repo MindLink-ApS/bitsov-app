@@ -919,3 +919,88 @@ describe('a request in chat under the funding guards', () => {
     expect($('[data-fund-cap-lowered]')).toBeNull();
   });
 });
+
+describe('test money in the app, from the box\'s own network', () => {
+  let dispose: (() => void) | undefined;
+  let mount: HTMLElement;
+  afterEach(() => { dispose?.(); dispose = undefined; mount?.remove(); vi.unstubAllGlobals(); });
+  const $ = <T extends Element = HTMLElement>(sel: string) => mount.querySelector<T>(sel);
+  async function openShell() {
+    mount = document.createElement('div');
+    document.body.appendChild(mount);
+    dispose = render(() => <App />, mount);
+    await vi.waitFor(() => expect([...mount.querySelectorAll('button')].some((b) => b.textContent?.includes('I understand'))).toBe(true));
+    [...mount.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('I understand'))!.click();
+    await vi.waitFor(() => expect($(`[data-track="peer:${A}"]`)?.getAttribute('aria-current')).toBe('true'));
+  }
+
+  const openWallet = async () => {
+    $<HTMLButtonElement>('[data-profile]')!.click();
+    $<HTMLButtonElement>('[data-open-wallet]')!.click();
+    await vi.waitFor(() => expect($('[data-wallet-page] [data-wallet-balance]')).not.toBeNull());
+  };
+
+  it.each([['signet', 'lntbs210n'], ['testnet', 'lntb210n'], ['regtest', 'lnbcrt210n']])('%s: the request card, the pay panel and the wallet say "Test money"; a message price does not', async (network, hrp) => {
+    const bolt11 = invoice({ hrp, purpose: 'tacos' });
+    const host = stubHost({ messages_list: () => [msg('in-1', bolt11), msg('in-2', 'hello')] }, network);
+    host.spend.v = openView();
+    await openShell();
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-card] [data-test-money]')).not.toBeNull());
+    expect($('[data-message="in-1"] [data-request-card] [data-test-money]')!.textContent).toBe('Test money');
+    // A message and its price stamp carry no mark.
+    expect($('[data-message="in-2"]')!.querySelector('[data-test-money]')).toBeNull();
+    // A pasted invoice: its amount carries the mark while it is read, before any review.
+    $<HTMLButtonElement>('[data-composer-mode="pay"]')!.click();
+    const paste = $<HTMLTextAreaElement>('[data-pay-invoice]')!;
+    paste.value = bolt11;
+    paste.dispatchEvent(new Event('input', { bubbles: true }));
+    await vi.waitFor(() => expect($('[data-pay-invoice-amount="21000"]')).not.toBeNull());
+    expect($('[data-pay-invoice-amount]')!.parentElement!.querySelector('[data-test-money]')?.textContent).toBe('Test money');
+    $<HTMLButtonElement>('[data-composer-close]')!.click();
+    $<HTMLButtonElement>('[data-request-pay]')!.click();
+    await vi.waitFor(() => expect($('[data-composer] [data-test-money]')).not.toBeNull());
+    await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-pay-confirm]')!.click();
+    await vi.waitFor(() => expect($('[data-artifact="payment"] [data-test-money]')).not.toBeNull());
+    await openWallet();
+    expect($('[data-wallet-page] [data-wallet-balance] [data-test-money]')!.textContent).toBe('Test money');
+    expect($('[data-wallet-page] [data-test-money-first]')!.textContent).toBe('This is test money. It is worth nothing and cannot be cashed out.');
+    $<HTMLButtonElement>('[data-wallet-tab="receive"]')!.click();
+    await vi.waitFor(() => expect($('[data-wallet-receive] > [data-test-money]')).not.toBeNull());
+    expect(mount.textContent).not.toMatch(/(?<!\p{L})kr\.?(?!\p{L})|DKK|EUR|€/u);
+  });
+
+  it('mainnet: no test mark anywhere, on the card, the pay panel, the wallet or Receive', async () => {
+    const bolt11 = invoice({ hrp: 'lnbc210n', purpose: 'tacos' });
+    const host = stubHost({ messages_list: () => [msg('in-1', bolt11)] }, 'mainnet');
+    host.spend.v = openView();
+    await openShell();
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-card]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-request-pay]')!.click();
+    await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-pay-confirm]')!.click();
+    await vi.waitFor(() => expect($('[data-artifact="payment"]')).not.toBeNull());
+    await openWallet();
+    $<HTMLButtonElement>('[data-wallet-tab="receive"]')!.click();
+    await vi.waitFor(() => expect($('[data-wallet-receive]')).not.toBeNull());
+    expect(mount.querySelector('[data-test-money], [data-test-money-first]')).toBeNull();
+    expect(mount.textContent).not.toMatch(/Test money|Testpenge/);
+  });
+
+  it('unknown network, or a reading from another box: neither claim', async () => {
+    for (const overview of [undefined, { node_id: 'f'.repeat(64), network: 'signet' }]) {
+      const host = stubHost(overview ? {
+        node_overview: () => ({ node_id: overview.node_id, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0,
+          lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(), network: overview.network }),
+      } : {}, null);
+      host.spend.v = openView();
+      await openShell();
+      await openWallet();
+      $<HTMLButtonElement>('[data-wallet-tab="receive"]')!.click();
+      await vi.waitFor(() => expect($('[data-wallet-receive]')).not.toBeNull());
+      expect(mount.querySelector('[data-test-money], [data-test-money-first]')).toBeNull();
+      dispose?.(); dispose = undefined; mount.remove(); vi.unstubAllGlobals();
+    }
+  });
+});
+

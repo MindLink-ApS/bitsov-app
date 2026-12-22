@@ -264,7 +264,7 @@ describe('acting from the track', () => {
     await waitFor(() => expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('gm Robin'));
   });
 
-  it.each([['another chat', `room:${ROOM}`], ['Discover (the composer unmounts)', 'discover']])('Approve & send: leaving to %s before the grant ends it unsent; a later grant sends nothing', async (_where, key) => {
+  it.each([['another chat', `room:${ROOM}`], ['+ Add someone (the composer unmounts)', 'add']])('Approve & send: leaving to %s before the grant ends it unsent; a later grant sends nothing', async (_where, key) => {
     const host = stubHost();
     await openShell();
     await pressWaiting(host);
@@ -378,7 +378,7 @@ describe('acting from the track', () => {
     submit();
     await waitFor(() => expect(host.used('spend_request')).toHaveLength(1));
     await waitFor(() => expect(mount.querySelectorAll('[data-sending=""]').length).toBe(2));
-    $<HTMLButtonElement>('[data-track="discover"]')!.click();
+    $<HTMLButtonElement>('[data-track="add"]')!.click(); $<HTMLButtonElement>('[data-open-cards]')!.click();
     release();
     await vi.advanceTimersByTimeAsync(500);
     expect(sent).toEqual(['one']);
@@ -1389,6 +1389,9 @@ describe('acting from the track', () => {
     expect(ready).not.toBeNull();
     expect(ready.querySelector('.basis summary')?.textContent).toMatch(/about 1 sat/);
     expect(ready.textContent).not.toMatch(/about 2/);
+    // Said before it is sent, with the time the request itself carries: the same as on its card.
+    expect(ready.querySelector('[data-request-final]')?.textContent).toMatch(/^The request cannot be withdrawn\. It expires /);
+    expect(ready.querySelector('[data-request-final]')?.textContent).toBe(card.querySelector('[data-own-request-open]')?.textContent);
   });
 
   it.each(['invoice', 'keysend'])('explains a refused app %s and keeps its draft', async (method) => {
@@ -1726,12 +1729,12 @@ describe('acting from the track', () => {
     await openShell();
     $<HTMLButtonElement>('[data-track="new"]')!.click();
     await waitFor(() => expect($('[data-invite-create]')).not.toBeNull());
-    expect(text('[data-invite-create] button')).toBe('Approve first');
+    expect(text('[data-invite-create-submit]')).toBe('Approve first');
     host.spend.v = openView();
-    await waitFor(() => expect(text('[data-invite-create] button')).toBe('Create invite'), { timeout: 5000 });
+    await waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Create invite'), { timeout: 5000 });
     type('[data-invitee]', A);
     type('[data-addr]', '203.0.113.5:9735');
-    $<HTMLButtonElement>('[data-invite-create] button')!.click();
+    $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
     await waitFor(() => expect(text('[data-invite-link]')).toContain('bitsov://invite/tok'));
     expect(host.used('invite_create')[0].args).toEqual({ invitee: A, addr: '203.0.113.5:9735', hours: 72 });
   }, 10_000);
