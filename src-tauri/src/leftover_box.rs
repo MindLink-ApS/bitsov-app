@@ -1,10 +1,15 @@
 //! A box left running by a BitSov that crashed or was forced to quit.
 //!
 //! An ordinary quit stops the box; a crash does not, and the box then keeps its data folder, so
-//! the next start is refused. Each start is written down (process, start time, program, data
-//! folder, and the app that made it). At launch a box that matches all of it, and whose app is
-//! gone, is asked to end as an ordinary quit would and waited for. Nothing else is ever
-//! signalled, nothing is ever killed, and no box is started beside one that stays.
+//! the next start is refused. Each start is written down (process, start time, data folder, and
+//! the app that made it). At launch a box that matches all of it, and whose app is gone, is asked
+//! to end as an ordinary quit would and waited for. Nothing else is ever signalled, nothing is
+//! ever killed, and no box is started beside one that stays.
+//!
+//! What protects a stranger: the pid and the kernel's start time together (`process::Process`).
+//! A pid is given out again only once its process has ended, so whoever has it next started
+//! later. The program's place on disk is not asked about: after a crash and an update, or with
+//! the old app in the Trash, the box that was left still runs, from a file moved or gone.
 use super::*;
 use bitsov_ffi::process::{ask_to_end, running, Process};
 
@@ -12,14 +17,14 @@ use bitsov_ffi::process::{ask_to_end, running, Process};
 const MAY_TAKE: Duration = Duration::from_secs(NODE_SHUTDOWN_BUDGET.as_secs() + 5);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Seen { pid: u32, started: u64, program: PathBuf }
+struct Seen { pid: u32, started: u64 }
 
 impl From<Process> for Seen {
-    fn from(p: Process) -> Self { Self { pid: p.pid, started: p.started, program: p.program } }
+    fn from(p: Process) -> Self { Self { pid: p.pid, started: p.started } }
 }
 impl Seen {
-    fn process(&self) -> Process { Process { pid: self.pid, started: self.started, program: self.program.clone() } }
-    /// Still that very process.
+    fn process(&self) -> Process { Process { pid: self.pid, started: self.started } }
+    /// Still that very process, wherever its program's file is by now.
     fn runs(&self) -> bool { running(self.pid) == Some(self.process()) }
 }
 
@@ -27,9 +32,9 @@ impl Seen {
 struct Start { data: PathBuf, node: Seen, app: Seen }
 
 impl Start {
-    /// Its app is gone. Told by pid and start time alone: a running app whose files were moved
-    /// or replaced is still running, and its box is no leftover.
-    fn app_gone(&self) -> bool { running(self.app.pid).is_none_or(|p| p.started != self.app.started) }
+    /// Its app is gone. One whose files were moved or replaced is still running, and its box is
+    /// no leftover.
+    fn app_gone(&self) -> bool { !self.app.runs() }
 }
 
 /// In the app's own folder, which the box and its freshness checks leave alone.
@@ -91,11 +96,11 @@ pub(super) mod test {
     use super::*;
 
     /// As if an earlier app had started `pid` on this config's data and then crashed.
-    pub(in super::super) fn note_from_a_crashed_app(config: &Path, pid: u32, change: impl Fn(&mut u64, &mut PathBuf, &mut PathBuf)) {
+    pub(in super::super) fn note_from_a_crashed_app(config: &Path, pid: u32, change: impl Fn(&mut u64, &mut PathBuf)) {
         note(config, pid);
         let (path, mut start) = read(config).into_iter().find(|(_, s)| s.node.pid == pid).expect("noted");
         start.app.started = 1;
-        change(&mut start.node.started, &mut start.node.program, &mut start.data);
+        change(&mut start.node.started, &mut start.data);
         std::fs::remove_file(path).unwrap();
         write(config, &start).unwrap();
     }

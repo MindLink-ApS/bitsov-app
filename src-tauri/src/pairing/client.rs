@@ -155,8 +155,7 @@ impl PairingClient {
         step: &'static str,
         request: BoxRequest,
     ) -> Result<(u16, String), PairError> {
-        // Every step here says who this app is or takes a token: look who listens each time.
-        let response = request.afresh().send().await.map_err(|e| match e {
+        let response = request.send().await.map_err(|e| match e {
             SendError::NotProven => PairError::Local(NOT_PROVEN.into()),
             SendError::Http(e) => PairError::Transport { step, detail: e.to_string() },
         })?;

@@ -87,8 +87,8 @@ struct Book {
     tries: usize,
     started: Option<Awake>,
     first_end: Option<Awake>,
-    /// How the last box ended, also while somebody else was starting it (a setup).
-    last: Option<End>,
+    /// An end that fell while the box was somebody else's to start: decided once it no longer is.
+    undecided: Option<End>,
     program: Option<(PathBuf, [Option<Print>; 2])>,
 }
 
@@ -102,22 +102,37 @@ pub(super) struct Keeper {
     pub(super) pretend_sleep: AtomicBool,
 }
 
-/// While held, the box is somebody else's to start.
-pub(super) struct Changing<'a>(&'a Keeper);
+/// A setup, a repair or a restore starts the box itself. While held, the box is theirs; however
+/// they get out, well or not, it is this app's again and an end that fell meanwhile is decided.
+pub(super) struct Changing<'a>(&'a NodeState);
+pub(super) fn changing(state: &NodeState) -> Changing<'_> {
+    state.box_keeper.changing.fetch_add(1, Ordering::SeqCst);
+    Changing(state)
+}
 impl Drop for Changing<'_> {
-    fn drop(&mut self) { self.0.changing.fetch_sub(1, Ordering::SeqCst); }
+    fn drop(&mut self) {
+        self.0.box_keeper.changing.fetch_sub(1, Ordering::SeqCst);
+        decide(self.0);
+    }
+}
+
+/// Nobody else may be starting the box any more: decide on an end that fell meanwhile, as for any
+/// box of this app's. Nothing if there is none, or if somebody still is.
+pub(super) fn decide(state: &NodeState) {
+    // The slot's lock is held from the look at an end until that end is visible
+    // (`record_node_exit`), so none falls between the two.
+    let slot = state.child.lock().unwrap();
+    let Some(child) = slot.as_ref().filter(|_| state.sidecar_terminated.load(Ordering::SeqCst)) else { return };
+    let end = state.box_keeper.book.lock().unwrap().undecided;
+    if let Some(end) = end { ended(state, child, end); }
 }
 
 impl Keeper {
-    pub(super) fn changing(&self) -> Changing<'_> {
-        self.changing.fetch_add(1, Ordering::SeqCst);
-        Changing(self)
-    }
-
     /// A box was started, by whomever. Under the slot's lock, so nobody sees it without this.
     pub(super) fn started(&self) {
         let mut book = self.book.lock().unwrap();
         book.started = Some(Awake::now());
+        book.undecided = None;
         if !book.starting { (book.phase, book.first_end, book.tries) = (Phase::Idle, None, 0); }
     }
 
@@ -167,8 +182,8 @@ impl Keeper {
         })
     }
 
-    /// How the box last ended, whoever was starting it.
-    pub(super) fn last_end(&self) -> Option<End> { self.book.lock().unwrap().last }
+    #[cfg(test)]
+    pub(super) fn undecided(&self) -> Option<End> { self.book.lock().unwrap().undecided }
 
     pub(super) fn restarting(&self) -> bool { matches!(self.book.lock().unwrap().phase, Phase::Restarting { .. }) }
 
@@ -294,7 +309,7 @@ fn ours_to_start(state: &NodeState) -> bool {
 pub(super) fn ended(state: &NodeState, child: &Arc<SharedChild>, end: End) {
     let ours = ours_to_start(state);
     let mut book = state.box_keeper.book.lock().unwrap();
-    book.last = Some(end);
+    book.undecided = (!ours).then_some(end);
     book.phase = if !ours {
         Phase::Idle
     } else if end != End::Crashed {

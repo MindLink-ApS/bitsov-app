@@ -1,25 +1,26 @@
 //! Who a running process is, by facts the kernel keeps: never its arguments.
-use std::path::PathBuf;
 
-/// One process of this user. A pid alone is used again; with its start time and program it is not.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One process of this user, for as long as it runs. A pid is given out again, but only after
+/// its process has ended, so the next one with it has another start time: the two together never
+/// mean a stranger. The program's file is no part of it: it may be moved, replaced or deleted
+/// under a running process, which stays the same process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Process {
     pub pid: u32,
-    /// The kernel's own start time (macOS: microseconds since 1970; Linux: ticks since boot).
+    /// The kernel's own start time (macOS: microseconds since 1970; Linux: ticks since boot,
+    /// with part of that boot's own id above them).
     pub started: u64,
-    pub program: PathBuf,
 }
 
 /// The running process `pid`, if it is this user's. `None` for one that has ended (also when
 /// nobody has collected it yet), another user's, or one the system says too little about.
 pub fn running(pid: u32) -> Option<Process> {
     let id = libc::pid_t::try_from(pid).ok().filter(|id| *id > 0)?;
-    facts(id).map(|(started, program)| Process { pid, started, program })
+    started(id).map(|started| Process { pid, started })
 }
 
 #[cfg(target_os = "macos")]
-fn facts(pid: libc::pid_t) -> Option<(u64, PathBuf)> {
-    use std::os::unix::ffi::OsStringExt;
+fn started(pid: libc::pid_t) -> Option<u64> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     // SAFETY: `info` is writable and `size` bytes long; the call keeps nothing.
@@ -28,34 +29,32 @@ fn facts(pid: libc::pid_t) -> Option<(u64, PathBuf)> {
     // SAFETY: the kernel filled all of it (`got`), and zeroed bytes were valid before that.
     let info = unsafe { info.assume_init() };
     if info.pbi_uid != crate::effective_uid() { return None; }
-    let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    // SAFETY: `path` is writable and as long as said; the call keeps nothing.
-    let len = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
-    let len = usize::try_from(len).ok().filter(|len| *len > 0)?;
-    path.truncate(len);
-    Some((info.pbi_start_tvsec.checked_mul(1_000_000)?.checked_add(info.pbi_start_tvusec)?, std::ffi::OsString::from_vec(path).into()))
+    info.pbi_start_tvsec.checked_mul(1_000_000)?.checked_add(info.pbi_start_tvusec)
 }
 
 #[cfg(target_os = "linux")]
-fn facts(pid: libc::pid_t) -> Option<(u64, PathBuf)> {
+fn started(pid: libc::pid_t) -> Option<u64> {
     use std::os::unix::fs::MetadataExt;
-    let dir = PathBuf::from(format!("/proc/{pid}"));
+    let dir = std::path::PathBuf::from(format!("/proc/{pid}"));
     if std::fs::metadata(&dir).ok()?.uid() != crate::effective_uid() { return None; }
     // Fields after the parenthesised name: state is the 1st, the start time the 20th.
     let stat = std::fs::read_to_string(dir.join("stat")).ok()?;
     let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
     if matches!(*fields.first()?, "Z" | "X") { return None; }
-    Some((fields.get(19)?.parse().ok()?, std::fs::read_link(dir.join("exe")).ok()?))
+    let ticks: u64 = fields.get(19)?.parse().ok()?;
+    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    Some(u64::from_str_radix(boot.get(..6)?, 16).ok()? << 40 | ticks & ((1 << 40) - 1))
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn facts(_: libc::pid_t) -> Option<(u64, PathBuf)> { None }
+fn started(_: libc::pid_t) -> Option<u64> { None }
 
 /// Ask exactly this process to end (SIGTERM, as an ordinary quit does). Looked up again right
-/// before: if it is no longer the same process, nothing is sent and the answer is false.
+/// before: if it is no longer the same process, nothing is sent and the answer is false. What
+/// keeps a stranger safe is the start time, which a process that took over the pid cannot have.
 /// There is no harder variant on purpose.
 pub fn ask_to_end(process: &Process) -> bool {
-    if running(process.pid).as_ref() != Some(process) { return false; }
+    if running(process.pid) != Some(*process) { return false; }
     // SAFETY: kill takes two integers. The pid is positive (`running`), so never a group.
     unsafe { libc::kill(process.pid as libc::pid_t, libc::SIGTERM) == 0 }
 }
@@ -67,19 +66,45 @@ mod tests {
     #[test]
     fn a_process_is_known_while_it_runs_and_only_as_itself() {
         let own = running(std::process::id()).unwrap();
-        assert_eq!(running(std::process::id()), Some(own.clone()));
-        assert_eq!(own.program, std::env::current_exe().unwrap().canonicalize().unwrap());
+        assert_eq!(running(std::process::id()), Some(own));
         assert_eq!(running(0), None);
         assert_eq!(running(u32::MAX), None);
 
         let mut child = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
         let known = running(child.id()).unwrap();
-        assert!(!ask_to_end(&Process { started: known.started + 1, ..known.clone() }), "another process with its pid");
-        assert!(!ask_to_end(&Process { program: "/bin/other".into(), ..known.clone() }));
+        assert!(!ask_to_end(&Process { started: known.started + 1, ..known }), "another process with its pid");
         assert!(child.try_wait().unwrap().is_none(), "nothing was sent");
         assert!(ask_to_end(&known));
         assert!(!child.wait().unwrap().success());
         assert_eq!(running(known.pid), None);
         assert!(!ask_to_end(&known));
+    }
+
+    /// Run by the test below, from a copy of this program.
+    #[test]
+    #[ignore = "waits to be asked to end"]
+    fn waits() { std::thread::sleep(std::time::Duration::from_secs(60)); }
+
+    /// The app was put in the Trash, or a new version in its place, while its box ran on.
+    #[test]
+    fn a_process_stays_itself_when_its_program_is_moved_or_deleted() {
+        for deleted in [false, true] {
+            let dir = std::env::temp_dir().join(format!("bitsov-process-{}-{deleted}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let program = dir.join("box");
+            std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+            let mut child = std::process::Command::new(&program).args(["--exact", "process::tests::waits", "--ignored"])
+                .stdout(std::process::Stdio::null()).spawn().unwrap();
+            let known = running(child.id()).unwrap();
+            if deleted { std::fs::remove_file(&program).unwrap() } else {
+                std::fs::rename(&program, dir.join("old-box")).unwrap();
+                std::fs::write(&program, "the new one").unwrap();
+            }
+            assert_eq!(running(child.id()), Some(known), "deleted: {deleted}");
+            assert!(ask_to_end(&known), "deleted: {deleted}");
+            assert!(!child.wait().unwrap().success());
+            assert_eq!(running(known.pid), None);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 }

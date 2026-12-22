@@ -1022,5 +1022,5 @@ async fn a_setup_is_told_at_once_when_its_box_ends_and_its_reason_is_kept() {
     let ended = tokio::time::Instant::now();
     assert!(waiting.await.unwrap().is_err());
     assert!(ended.elapsed() <= Duration::from_secs(2), "not after the whole wait");
-    assert_eq!(state.box_keeper.last_end(), Some(box_restart::End::Port));
+    assert_eq!(state.box_keeper.undecided(), Some(box_restart::End::Port));
 }

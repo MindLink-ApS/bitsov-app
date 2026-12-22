@@ -177,7 +177,7 @@ async fn never_while_quitting_repairing_setting_up_or_with_a_box_elsewhere() {
         ("our own stop", |s| s.box_stop_expected.store(true, Ordering::SeqCst)),
         ("setup", |s| s.local_setup_running.store(true, Ordering::SeqCst)),
         ("repair", |s| *s.initialization_repair.lock().unwrap() = InitializationRepair::Repairing),
-        ("restore", |s| std::mem::forget(s.box_keeper.changing())),
+        ("restore", |s| std::mem::forget(box_restart::changing(s))),
         ("a box elsewhere", |s| s.remote_mode.store(true, Ordering::SeqCst)),
         ("no identity yet", |s| *s.config.lock().unwrap() = Some("/nowhere/konsensus.toml".into())),
     ];
@@ -313,7 +313,7 @@ async fn the_minutes_of_a_call_end_with_the_box_and_stay_ended_when_it_is_back()
 /// As a restore does: the box is stopped, and another is started in its place.
 fn replaced_by_a_restore(b: &Boxed) {
     let state = b.state();
-    let _changing = state.box_keeper.changing();
+    let _changing = box_restart::changing(&state);
     state.stop_for_restart(Duration::from_millis(200));
     spawn_node(b.app.handle(), &b.dir.join("konsensus.toml")).unwrap();
 }
@@ -369,7 +369,7 @@ async fn a_change_that_starts_nothing_leaves_a_stopped_box_and_a_button() {
     let b = boxed("kill kill up", happy()).await;
     b.until("second try waits", |s| b.runs() == 2 && s.box_stopped()).await;
     let state = b.state();
-    let changing = state.box_keeper.changing();
+    let changing = box_restart::changing(&state);
     b.ended(Shown::Closed).await;
     assert!(press(&state).is_err(), "not while it is being changed");
     drop(changing);
@@ -420,6 +420,47 @@ async fn a_taken_port_is_named_and_another_bitsov_only_when_one_answers_at_the_a
     }
 }
 
+/// The box a restore has just started crashes before the restore is over. Nothing is started
+/// beside the restore; once it is out, however it went, the box is started again.
+#[tokio::test]
+async fn a_box_that_crashes_while_a_restore_brings_it_up_is_started_again_after_it() {
+    let b = boxed("up kill up", happy()).await;
+    b.up().await;
+    let state = b.state();
+    {
+        let _restore = box_restart::changing(&state);
+        {
+            // The restart inside a restore holds its own.
+            let _restart = box_restart::changing(&state);
+            state.stop_for_restart(Duration::from_millis(200));
+            std::fs::remove_file(b.dir.join("up")).unwrap();
+            spawn_node(b.app.handle(), &b.dir.join("konsensus.toml")).unwrap();
+            b.until("the new one ended", |s| s.box_stopped()).await;
+        }
+        b.nothing_more().await;
+        assert_eq!((b.runs(), b.end()), (2, None), "the restore's box while it lasts");
+    }
+    b.ready(3).await;
+    b.nothing_more().await;
+    assert_eq!(b.runs(), 3);
+}
+
+/// The same for a repair, through the repair's own start; and a box that said why it ended says so.
+#[tokio::test]
+async fn a_box_that_ends_while_a_repair_brings_it_up_is_not_left_down_in_silence() {
+    for (plan, shown) in [("kill up", None), ("bind up", Some(Shown::Port))] {
+        let b = before_start(plan, happy());
+        let failed = start_after_repair(b.app.handle(), &b.state(), &b.dir.join("konsensus.toml")).await;
+        assert!(failed.is_err(), "{plan}: the repair says it failed");
+        if let Some(end) = shown {
+            b.ended(end).await;
+            press(&b.state()).unwrap();
+        }
+        b.ready(2).await;
+        assert_eq!(b.state().status_snapshot().error, None, "{plan}");
+    }
+}
+
 /// A setup is starting the box (it holds `changing`) when the box ends: nothing is said then.
 /// Once the setup hands it over, the end is decided again, as for any box of this app's.
 #[tokio::test]
@@ -428,11 +469,12 @@ async fn a_setup_hands_over_an_ended_box_with_its_reason() {
     let state = b.state();
     *state.returning.lock().unwrap() = Some(false);
     {
-        let _setup = state.box_keeper.changing();
+        let _setup = box_restart::changing(&state);
         b.until("ended", |s| s.box_stopped()).await;
         assert_eq!(b.end(), None, "a setup's box, not the keeper's");
         state.owner.hand_over.store(true, Ordering::SeqCst);
     }
+    assert_eq!(b.end(), Some(Shown::Port), "decided as the setup lets go");
     assert!(local_owner::hand_over(b.app.handle(), &state));
     assert_eq!(b.end(), Some(Shown::Port));
     assert_eq!(state.status_snapshot().returning, Some(true), "the ordinary start page, never new words");
@@ -525,7 +567,7 @@ impl Drop for Leftover {
 async fn a_leftover_of_ours_ends_when_asked_and_the_box_starts_after_it() {
     for kind in ["polite", "paying"] {
         let old = Leftover::new(kind).await;
-        leftover_box::test::note_from_a_crashed_app(&old.config(), old.pid, |_, _, _| {});
+        leftover_box::test::note_from_a_crashed_app(&old.config(), old.pid, |_, _| {});
         old.launch().await;
         assert!(old.has("asked") && !old.has("two"), "{kind}: never two boxes");
         assert_eq!(old.has("settled"), kind == "paying", "{kind}: what it had in hand was finished");
@@ -538,7 +580,7 @@ async fn a_leftover_of_ours_ends_when_asked_and_the_box_starts_after_it() {
 #[tokio::test]
 async fn one_that_does_not_end_is_never_killed_and_no_box_is_started_beside_it() {
     let old = Leftover::new("stubborn").await;
-    leftover_box::test::note_from_a_crashed_app(&old.config(), old.pid, |_, _, _| {});
+    leftover_box::test::note_from_a_crashed_app(&old.config(), old.pid, |_, _| {});
     let began = Instant::now();
     old.launch().await;
     assert!(began.elapsed() >= Duration::from_millis(350), "as long as an ordinary quit may take");
@@ -552,11 +594,10 @@ async fn one_that_does_not_end_is_never_killed_and_no_box_is_started_beside_it()
 
 #[tokio::test]
 async fn a_process_not_proven_to_be_ours_is_never_touched() {
-    type Change = fn(&mut u64, &mut PathBuf, &mut PathBuf);
-    let cases: [(&str, Change); 3] = [
-        ("the pid is somebody else's now", |started, _, _| *started -= 1),
-        ("another program", |_, program, _| *program = "/usr/bin/true".into()),
-        ("another data folder", |_, _, data| *data = "/elsewhere".into()),
+    type Change = fn(&mut u64, &mut PathBuf);
+    let cases: [(&str, Change); 2] = [
+        ("the pid is somebody else's now", |started, _| *started -= 1),
+        ("another data folder", |_, data| *data = "/elsewhere".into()),
     ];
     for (what, change) in cases {
         let old = Leftover::new("polite").await;
@@ -575,6 +616,28 @@ async fn a_process_not_proven_to_be_ours_is_never_touched() {
         }
         old.launch().await;
         assert!(!old.has("asked") && old.has("old-runs"));
+    }
+}
+
+/// The app crashed and the new one was put in its place, or the old one in the Trash, before it
+/// was opened again. The box that was left is still known, ends when asked, and nobody is told to
+/// restart the computer. Its note is not taken for one of a box that has ended.
+#[tokio::test]
+async fn a_leftover_whose_program_was_moved_or_deleted_is_still_known() {
+    for deleted in [false, true] {
+        let old = Leftover::new("polite").await;
+        leftover_box::test::note_from_a_crashed_app(&old.config(), old.pid, |_, _| {});
+        let program = old.b.dir.join("old-box");
+        if deleted { std::fs::remove_file(&program).unwrap() } else {
+            std::fs::rename(&program, old.b.dir.join("in-the-trash")).unwrap();
+            std::fs::write(&program, "the new one").unwrap();
+        }
+        // Another start notes itself meanwhile, and clears away what has ended.
+        leftover_box::note(&old.config(), std::process::id());
+        assert!(leftover_box::test::noted(&old.config()).contains(&old.pid), "deleted: {deleted}");
+        old.launch().await;
+        assert!(old.has("asked") && !old.has("old-runs") && !old.has("two"), "deleted: {deleted}");
+        assert_eq!((old.b.runs(), old.b.end()), (1, None), "deleted: {deleted}");
     }
 }
 
@@ -601,7 +664,7 @@ async fn a_press_ends_a_leftover_that_became_one_after_launch() {
     old.launch().await;
     old.b.ended(Shown::Port).await;
     assert!(!old.has("asked"));
-    leftover_box::test::note_from_a_crashed_app(&old.config(), old.pid, |_, _, _| {});
+    leftover_box::test::note_from_a_crashed_app(&old.config(), old.pid, |_, _| {});
     press(&old.b.state()).unwrap();
     old.b.ready(2).await;
     assert!(old.has("asked") && !old.has("old-runs"));
@@ -614,11 +677,11 @@ async fn a_leftover_ends_while_a_setup_waits_and_the_setups_box_is_left_alone() 
     let old = Leftover::new("paying").await;
     let state = old.b.state();
     std::fs::write(old.b.dir.join("plan"), "mute\n").unwrap();
-    let _setup = state.box_keeper.changing();
+    let _setup = box_restart::changing(&state);
     spawn_node(old.b.app.handle(), &old.config()).unwrap();
     old.b.until("the setup's box", |s| old.b.runs() == 1 && s.child_running()).await;
     let own = state.child.lock().unwrap().clone().unwrap();
-    leftover_box::test::note_from_a_crashed_app(&old.config(), old.pid, |_, _, _| {});
+    leftover_box::test::note_from_a_crashed_app(&old.config(), old.pid, |_, _| {});
     let waiting = wait_for_setup_box(&state, true);
     let config = old.config();
     let ending = leftover_box::clear(&state, &config);
@@ -643,7 +706,7 @@ async fn a_leftover_that_answers_is_not_trusted_and_is_still_found() {
     finish_auth(&state, &old.b.dir).await;
     assert_eq!(state.status_snapshot().error.as_deref(), Some(NOT_OWN_BOX));
     assert!(old.b.seen.lock().unwrap().iter().all(|(_, t, ..)| t.ends_with("/health")));
-    leftover_box::test::note_from_a_crashed_app(&old.config(), old.pid, |_, _, _| {});
+    leftover_box::test::note_from_a_crashed_app(&old.config(), old.pid, |_, _| {});
     assert!(leftover_box::clear(&state, &old.config()).await);
     assert!(old.has("asked") && !old.has("old-runs"));
 }

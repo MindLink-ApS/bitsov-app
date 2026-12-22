@@ -486,8 +486,7 @@ async fn request(
         .http
         .request(method, format!("{}{path}", state.api_base))
         .bearer_auth(token)
-        .timeout(Duration::from_secs(30))
-        .afresh();
+        .timeout(Duration::from_secs(30));
     if let Some(body) = body {
         request = request
             .header(reqwest::header::CONTENT_TYPE, reqwest::header::HeaderValue::from_static("application/json"))
@@ -929,7 +928,7 @@ pub(crate) async fn restart_and_verify_with(
     expected: &str,
     approvals: Approvals,
 ) -> Result<(), String> {
-    let _changing = state.box_keeper.changing();
+    let _changing = box_restart::changing(state);
     // Own only our child; do not use restore's legacy listener-adoption/kill path.
     *state.ready.lock().unwrap() = false;
     *state.token.lock().unwrap() = None;
@@ -1005,10 +1004,9 @@ pub fn hand_over(app: &AppHandle<impl tauri::Runtime>, state: &NodeState) -> boo
                 finish_auth(&state, config.parent().unwrap_or(&config)).await;
             }
         });
-    } else if let Some(end) = state.box_keeper.last_end() {
-        // Decided again now that nobody else is starting it: started again, or said why not.
-        let slot = state.child.lock().unwrap();
-        if let Some(child) = slot.as_ref() { box_restart::ended(state, child, end); }
+    } else {
+        // The setup's own locks are free only now: started again, or said why not.
+        box_restart::decide(state);
     }
     true
 }

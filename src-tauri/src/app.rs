@@ -2145,7 +2145,7 @@ async fn restart_node(
 ) -> Result<bool, String> {
     let state = app.state::<NodeState>();
     refuse_external(&state)?;
-    let _changing = state.box_keeper.changing();
+    let _changing = box_restart::changing(&state);
     *state.ready.lock().unwrap() = false;
     *state.node_id.lock().unwrap() = None;
     *state.all_in_caps_node.lock().unwrap() = None;
@@ -3286,7 +3286,6 @@ async fn mint_token(state: &NodeState) -> Result<(), String> {
         .http
         .post(format!("{}/auth/local", state.api_base))
         .timeout(Duration::from_secs(5))
-        .afresh()
         .send()
         .await
         .map_err(|e| format!("auth/local request failed: {e}"))?
@@ -3973,6 +3972,7 @@ async fn node_setup_local_at(
         // cannot interleave with re-offering this Mac.
         let _change = state.remote_change.lock().await;
         state.local_setup_running.store(false, Ordering::SeqCst);
+        box_restart::decide(state);
         match error {
             Some(error) => {
                 // Setup failed before a node config existed on disk (the owner
@@ -4025,7 +4025,7 @@ async fn node_repair_price_floor(
 async fn start_after_repair(
     app: &AppHandle<impl tauri::Runtime>, state: &NodeState, config: &Path,
 ) -> Result<(), String> {
-    let _changing = state.box_keeper.changing();
+    let _changing = box_restart::changing(state);
     *state.error.lock().unwrap() = None;
     let result = async {
         spawn_node(app, config)?;
@@ -4670,7 +4670,7 @@ async fn identity_restore(
         let outcome = RestoreOutcome { node_id, restart_required: true, restarted: true };
         return Ok(outcome);
     }
-    let _changing = state.box_keeper.changing();
+    let _changing = box_restart::changing(state.inner());
     // The phrase goes to this app's own box only.
     require_own_answer(state.inner())?;
     let restored = request_identity_restore(state.inner(), phrase).await?;

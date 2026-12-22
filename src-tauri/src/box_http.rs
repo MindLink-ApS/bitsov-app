@@ -5,6 +5,7 @@
 //! is found by a loopback port, and a port can be anybody's the moment the box has ended. So a
 //! request can only be made here, and [`BoxRequest::send`] asks right before it goes out whether
 //! this app's own box still stands behind the port ([`BoxProof`]). If not, nothing is sent.
+//! How closely it asks depends on what the request is ([`looks_again`]), never on the caller.
 //!
 //! What does not go through here is listed, with its reason, in the source test below.
 
@@ -21,6 +22,20 @@ pub trait BoxProof: Send + Sync {
 pub struct Elsewhere;
 impl BoxProof for Elsewhere {
     fn stands(&self, _: bool) -> bool { true }
+}
+
+/// Whether to look again who listens, right before this request, instead of trusting that the
+/// process last seen to listen still lives. That look takes about 0.15 s, so a read or a minute of a
+/// call goes without it. Everything else gets it, also a request nobody has thought of here:
+/// recovery words, proofs of who this app is, new tokens and device keys above all.
+fn looks_again(method: &reqwest::Method, path: &str) -> bool {
+    /// Also when they only ask. (`/pair/grant` and the like are ordinary reads.)
+    const WHO_WE_ARE: [&str; 4] = ["/identity/", "/auth/", "/bootstrap", "/pair/challenge"];
+    /// Sent once a minute during a call, and per message.
+    const MANY: [&str; 2] = ["/messages/", "/calls/"];
+    let route = path.split_once("/api/v1").map_or(path, |(_, route)| route);
+    WHO_WE_ARE.iter().any(|kind| route.starts_with(kind))
+        || (method != reqwest::Method::GET && !MANY.iter().any(|kind| route.starts_with(kind)))
 }
 
 /// Said when nothing was sent.
@@ -64,7 +79,7 @@ impl BoxHttp {
     pub fn proof(&self) -> Arc<dyn BoxProof> { self.proof.clone() }
 
     pub fn request(&self, method: reqwest::Method, url: impl reqwest::IntoUrl) -> BoxRequest {
-        BoxRequest { request: self.client.request(method, url), proof: self.proof.clone(), afresh: false }
+        BoxRequest { request: self.client.request(method, url), proof: self.proof.clone() }
     }
     pub fn get(&self, url: impl reqwest::IntoUrl) -> BoxRequest { self.request(reqwest::Method::GET, url) }
     pub fn post(&self, url: impl reqwest::IntoUrl) -> BoxRequest { self.request(reqwest::Method::POST, url) }
@@ -99,7 +114,6 @@ impl From<reqwest::Client> for BoxHttp {
 pub struct BoxRequest {
     request: reqwest::RequestBuilder,
     proof: Arc<dyn BoxProof>,
-    afresh: bool,
 }
 
 impl BoxRequest {
@@ -115,13 +129,12 @@ impl BoxRequest {
         self.with(|r| r.header(name, value))
     }
 
-    /// For a proof of who this app is, recovery words and the like: look again who listens.
-    pub fn afresh(self) -> Self { Self { afresh: true, ..self } }
-
     /// Asks for the box, then sends, with nothing awaited in between.
     pub async fn send(self) -> Result<reqwest::Response, SendError> {
-        if !self.proof.stands(self.afresh) { return Err(SendError::NotProven); }
-        self.request.send().await.map_err(SendError::Http)
+        let (client, request) = self.request.build_split();
+        let request = request.map_err(SendError::Http)?;
+        if !self.proof.stands(looks_again(request.method(), request.url().path())) { return Err(SendError::NotProven); }
+        client.execute(request).await.map_err(SendError::Http)
     }
 }
 
@@ -142,11 +155,66 @@ pub(crate) mod tests {
         let base = format!("http://127.0.0.1:{}/api/v1", listener.local_addr().unwrap().port());
         let client = crate::remote_access::http_client_builder().build().unwrap();
         let http = BoxHttp::new(client.clone(), client, Arc::new(Never));
-        for request in [http.get(format!("{base}/status")).bearer_auth("t"), http.post(format!("{base}/x")).afresh()] {
+        for request in [http.get(format!("{base}/status")).bearer_auth("t"), http.post(format!("{base}/x"))] {
             assert!(matches!(request.send().await, Err(SendError::NotProven)));
         }
         assert_eq!(http.socket(|| panic!("no address is made")), Ok(None));
         assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "not even a connection");
+    }
+
+    /// Nobody stands there; remembers how it was asked.
+    #[derive(Default)]
+    struct Asked(std::sync::Mutex<Vec<bool>>);
+    impl BoxProof for Asked {
+        fn stands(&self, afresh: bool) -> bool { self.0.lock().unwrap().push(afresh); false }
+    }
+
+    #[tokio::test]
+    async fn what_a_request_is_decides_how_closely_it_looks_who_listens() {
+        let asked = Arc::new(Asked::default());
+        let client = crate::remote_access::http_client_builder().build().unwrap();
+        let http = BoxHttp::new(client.clone(), client, asked.clone());
+        let (get, post, delete) = (reqwest::Method::GET, reqwest::Method::POST, reqwest::Method::DELETE);
+        for (method, path, again) in [
+            (&post, "/identity/restore", true), (&post, "/identity/init", true), (&post, "/identity/finalize", true),
+            (&get, "/identity/pending/current", true), (&get, "/bootstrap/state", true), (&post, "/auth/local", true),
+            (&get, "/pair/challenge?client_id=x", true), (&post, "/pair/token", true), (&post, "/pair/device-key", true), (&get, "/pair/grant", false),
+            (&post, "/payments/pay", true), (&delete, "/peers/x", true), (&post, "/something/new", true),
+            (&get, "/status", false), (&get, "/identity", false), (&get, "/payments/balance", false),
+            (&post, "/messages/compose", false), (&post, "/calls/renew", false),
+        ] {
+            let sent = http.request(method.clone(), format!("http://127.0.0.1:9/api/v1{path}")).bearer_auth("t").send().await;
+            assert!(matches!(sent, Err(SendError::NotProven)));
+            assert_eq!(asked.0.lock().unwrap().pop(), Some(again), "{method} {path}");
+        }
+    }
+
+    /// Setup, restore and pairing send words, backup answers, device keys and proofs. Every route
+    /// they name looks again whatever the method, and so does each such route named elsewhere
+    /// whenever something is sent to it.
+    #[test]
+    fn every_route_that_carries_words_a_key_or_a_proof_looks_again() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        sources(&root, &mut files);
+        let mut routes = std::collections::BTreeSet::new();
+        for file in files {
+            let name = file.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+            let all = name == "local_owner.rs" || name.starts_with("pairing/");
+            for text in shipped(&std::fs::read_to_string(&file).unwrap()).split('"') {
+                let named = ["/identity/", "/pair/", "/auth/", "/bootstrap/"].iter().find_map(|kind| text.find(kind))
+                    .or((all && text.starts_with('/') && text.len() > 1).then_some(0));
+                if let Some(at) = named { routes.insert((text[at..].to_string(), all)); }
+            }
+        }
+        for known in ["/identity/restore", "/identity/create-pending", "/identity/finalize", "/pair/token", "/pair/device-key", "/auth/local"] {
+            assert!(routes.iter().any(|(route, _)| route == known), "{known}: {routes:?}");
+        }
+        for (route, all) in &routes {
+            let path = format!("/api/v1{route}");
+            assert!(looks_again(&reqwest::Method::POST, &path), "{route}");
+            assert!(!all || looks_again(&reqwest::Method::GET, &path), "{route}");
+        }
     }
 
     /// The source with the inside of strings, characters and comments blanked, line by line.
