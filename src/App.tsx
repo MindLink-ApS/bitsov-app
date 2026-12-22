@@ -578,7 +578,7 @@ function AppScreen() {
       <div class="first-run phone-first-run" data-secure-setup-held>
         <div class="state error">
           <h1>{t('obSecureSetupHeldTitle')}</h1>
-          <p role="alert">{t('obSecureSetupHeld', deviceWord() === 'iPad' ? 'iPad' : t('obPhone'))}<HelpLink /></p>
+          <p role="alert">{t('obSecureSetupHeld', deviceWord() === 'iPad' ? 'iPad' : t('obPhone'))}</p>
           <HelpStatusLine />
           <button type="button" class="primary" data-secure-setup-retry disabled={setupRetrying()} onClick={async () => {
             if (setupRetrying()) return;
@@ -587,6 +587,7 @@ function AppScreen() {
             try { await invoke<void>('secure_setup_retry'); } catch { /* shown by the status read below */ }
             finally { await poll(); setSetupRetrying(false); }
           }}>{t('obTryAgain')}</button>
+          <p class="hint" data-secure-setup-help><HelpLink /></p>
         </div>
       </div>
     </Show>
@@ -594,8 +595,12 @@ function AppScreen() {
       <div class="panel" role="alert" data-network-refusal>
         <p>{t(status().network_refusal === 'local_unavailable' ? 'obBetaLocalUnavailable'
           : status().network_refusal === 'mainnet' ? (pairing().remote ? 'obBetaMainnet' : 'obBetaLocalConfig')
-          : 'obBetaUnknown')}<HelpLink /></p>
+          : 'obBetaUnknown')}</p>
+      </div>
+      {/* Beside the refusal, not in it: the alert stays words only, with no action. */}
+      <div data-network-refusal-help>
         <HelpStatusLine />
+        <p class="hint"><HelpLink /></p>
       </div>
     </Show>
     <div class="pairing-link-layer" classList={{ reviewing: pairingRequest() !== null }}>

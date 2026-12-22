@@ -139,8 +139,10 @@ it.each(['data-first-spend-scrim', 'data-owner-approval-sheet', 'data-starter-ba
 it('shows offline Retry on the phone landing list', async () => {
   const { reconnect } = await mount({ offline: true, live: false });
   expect(visible('[data-phone-list]')).toHaveLength(1);
-  expect(visible('[data-node-offline] button')).toHaveLength(1);
-  await click('[data-node-offline] button');
+  // One action: Retry, first. Help sits after it and only explains.
+  expect(visible('[data-node-offline] [data-offline-retry]')).toHaveLength(1);
+  expect(visible('[data-node-offline] button').map(b => b.hasAttribute('data-offline-retry') ? 'retry' : b.hasAttribute('data-help-open') ? 'help' : 'other')).toEqual(['retry', 'help']);
+  await click('[data-node-offline] [data-offline-retry]');
   expect(reconnect).toHaveBeenCalledOnce();
 });
 it('shows unresolved call repair rows on the phone landing list', async () => {

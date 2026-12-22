@@ -26,7 +26,7 @@ export function OfflineNode(props: {
   return <section class="node-offline" data-node-offline aria-label={tr('caNodeOffline')}>
     <BoxIllustration offline />
     <Dynamic component={props.level === 1 ? 'h1' : 'h2'} data-offline-title>{tr('caYourNodeIsOffline')}</Dynamic>
-    <p>{tr('caWeCanTReachItRightNowBitSovKeeps')}<HelpLink /></p>
+    <p>{tr('caWeCanTReachItRightNowBitSovKeeps')}</p>
     <HelpStatusLine />
     <p class="hint">{tr('caLastSeen')}{' '}<Show when={props.lastSeen != null} fallback={tr('caUnknownLower')}>
       <time dateTime={new Date(props.lastSeen!).toISOString()}>{new Date(props.lastSeen!).toLocaleString()}</time>
@@ -40,6 +40,8 @@ export function OfflineNode(props: {
       <p class="hint" data-remote-retry>{tr('caRemoteConnectionUnavailableWaiting')}{' '}{props.retryAfterSecs}{' '}{tr('caSBeforeRetrying')}</p>
     </Show>
     <Show when={failed()}><p role="status">{tr('caStillUnavailableCheckTheConnectionAndTryAgain')}</p></Show>
-    <button type="button" class="primary" disabled={busy()} onClick={() => void retry()}>{busy() ? tr('caRetrying') : tr('caRetryNow')}</button>
+    <button type="button" class="primary" data-offline-retry disabled={busy()} onClick={() => void retry()}>{busy() ? tr('caRetrying') : tr('caRetryNow')}</button>
+    {/* Retry stays the one action and comes first; Help only explains. */}
+    <p class="hint" data-offline-help><HelpLink /></p>
   </section>;
 }
