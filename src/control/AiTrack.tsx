@@ -1,3 +1,4 @@
+import { composingKey } from '../composingKey';
 import { TestMoneyMark } from './testMoney';
 import { t as tr, displayDeviceWord } from '../i18n';
 import { hostPart, type HostLine } from '../textMark';
@@ -704,7 +705,7 @@ export function AiTrack(props: {
               e.currentTarget.style.height = `${Math.min(e.currentTarget.scrollHeight, 120)}px`;
             }}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
+              if (e.key === 'Enter' && !e.shiftKey && !composingKey(e)) {
                 e.preventDefault();
                 void ask(draft());
               }

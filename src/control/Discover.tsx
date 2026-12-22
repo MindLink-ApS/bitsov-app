@@ -1,3 +1,4 @@
+import { initials } from './trackPreview';
 import { setOwnNames } from './selfName';
 import { knockInSendEnabled } from './knockInSend';
 import { HelpLink } from './HelpPage';
@@ -260,7 +261,7 @@ export function FrontDoorCardView(props: { card: FrontDoor; now: number; shareQr
           when={avatarSrc()}
           fallback={
             <span class="avatar-mark" aria-hidden="true">
-              {c().profile.display_name.slice(0, 2).toUpperCase()}
+              {initials(c().profile.display_name)}
             </span>
           }
         >
