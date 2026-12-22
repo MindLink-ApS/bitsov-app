@@ -34,7 +34,7 @@ it('uses the exact build flag when no enabled override is supplied', async () =>
   dispose = render(() => <StarterBalance network="signet" nodeId="node-a" capabilities={['starter_channel_request_v1']} api={{ current, request: async () => pending }} />, host);
   await flush();
   if (import.meta.env.VITE_STARTER_BALANCE === '1') {
-    expect(host.textContent).toContain('Get your starter balance'); expect(current).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain('Get your test money'); expect(current).toHaveBeenCalledTimes(1);
   } else {
     expect(host.textContent).toBe(''); expect(current).not.toHaveBeenCalled();
   }
@@ -42,7 +42,7 @@ it('uses the exact build flag when no enabled override is supplied', async () =>
 it('hides an unconfigured hub', async () => { mount({ ...empty, hub_configured: false }); await flush(); expect(host.textContent).toBe(''); });
 it('uses not_requested discovery, free hub-funded copy and plain alias text', async () => {
   mount({ ...empty, hub_alias: '<a href="https://evil.example">hub</a>' }); await flush();
-  expect(host.textContent).toContain('Get your starter balance'); expect(host.textContent).toContain('Free. The hub funds your starter balance.');
+  expect(host.textContent).toContain('Get your test money'); expect(host.textContent).toContain('Free. The hub gives you test money to start with.');
   expect(host.querySelector('a')).toBeNull(); expect(host.textContent).toContain('<a href='); expect(host.querySelectorAll('button')).toHaveLength(1);
 });
 it.each([
@@ -120,7 +120,7 @@ it('polls to confirmed ready and retains the UUID until terminal', async () => {
 });
 it('renders Danish states and free funding copy through the copy table', async () => {
   setLanguagePref('da'); mount(empty); await flush();
-  expect(host.textContent).toContain('Få din startsaldo'); expect(host.textContent).toContain('Gratis. Hubben finansierer din startsaldo.');
+  expect(host.textContent).toContain('Få testpenge'); expect(host.textContent).toContain('Gratis. Hubben giver dig testpenge at starte med.');
   dispose!(); mount({ ...pending, state: 'opening' }); await flush(); expect(host.textContent).toContain('Kanalen åbnes');
   dispose!(); mount({ ...pending, state: 'ready', verified: true, push_sats: 10000 }); await flush(); expect(host.textContent).toContain('Klar'); expect(host.textContent).toContain('10\u202f000 sats');
 });
@@ -274,11 +274,11 @@ it.each(['ready', 'refused'] as const)('adopts an already-terminal %s response a
 });
 
 it.each([
-  ['trust_no_reserve_required', 'isn’t set up to receive a starter balance'],
-  ['hub_not_configured', 'isn’t set up to receive a starter balance'],
+  ['trust_no_reserve_required', 'isn’t set up to receive test money'],
+  ['hub_not_configured', 'isn’t set up to receive test money'],
   ['starter_disabled', 'turned off on this box'],
   ['network_not_allowed', 'only for test boxes'],
-  ['hub_unsupported', 'can’t give starter balances'],
+  ['hub_unsupported', 'can’t give test money'],
 ])('a setup refusal (%s) says why, offers no retry and forgets the unsent ID', async (code, words) => {
   localStorage.clear();
   const request = vi.fn(async (_id: string): Promise<StarterStatus> => { throw `starter_not_ready:${code}`; });
@@ -305,10 +305,10 @@ it('an unknown not-ready code stays the fixed request error, never raw text', as
 });
 
 it.each([
-  ['already_served', 'already had its starter balance'],
+  ['already_served', 'already had its test money'],
   ['network_mismatch', 'different test networks'],
-  ['daily_cap_reached', 'all of today’s starter balances'],
-  ['hub_insufficient_funds', 'no starter balance left'],
+  ['daily_cap_reached', 'all of today’s test money'],
+  ['hub_insufficient_funds', 'no test money left'],
 ])('a final refusal names the hub’s reason (%s)', async (reason, words) => {
   mount({ ...pending, state: 'refused', retry_allowed: false, reason } as StarterStatus); await flush();
   expect(host.textContent).toContain('Request refused.');
@@ -372,5 +372,5 @@ it('says the setup refusal in Danish', async () => {
   setLanguagePref('da');
   const request = vi.fn(async (_id: string): Promise<StarterStatus> => { throw 'starter_not_ready:trust_no_reserve_required'; });
   mount(empty, {}, request); await flush(); host.querySelector('button')!.click(); await flush();
-  expect(host.textContent).toContain('Din boks er ikke sat op til at modtage en startsaldo.');
+  expect(host.textContent).toContain('Din boks er ikke sat op til at modtage testpenge.');
 });

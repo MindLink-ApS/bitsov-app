@@ -5717,14 +5717,14 @@ async fn payments_overview(
 async fn read_starter_current(state: &NodeState, node_id: &str) -> Result<bitsov_app::starter::Status, String> {
     require_starter_build()?;
     read_starter_current_enabled(state, node_id).await
-        .map_err(|_| "Could not read starter balance status.".into())
+        .map_err(|_| "Could not read the test money status.".into())
 }
 
 // Private enabled paths let boundary tests exercise both modes without mutating
 // process environment. IPC always enters through the build-gated wrappers.
 fn require_starter_build() -> Result<(), String> {
     if option_env!("VITE_STARTER_BALANCE") == Some("1") { Ok(()) }
-    else { Err("Starter balance is disabled in this build.".into()) }
+    else { Err("Test money is turned off in this version.".into()) }
 }
 
 async fn read_starter_current_enabled(state: &NodeState, node_id: &str) -> Result<bitsov_app::starter::Status, String> {
@@ -5737,7 +5737,7 @@ async fn read_starter_on_connection(state: &NodeState, node_id: &str) -> Result<
     let overview = read_node_overview(state).await?;
     if overview.node_id != node_id || overview.network.as_deref() != Some("signet")
         || !overview.capabilities.iter().any(|c| c == "starter_channel_request_v1") {
-        return Err("Starter balance is unavailable for this node.".into());
+        return Err("Test money is not available for this box.".into());
     }
     get_json(state, bitsov_app::starter::PATH).await
 }
@@ -5749,7 +5749,7 @@ async fn do_starter_request(
     require_starter_build()?;
     do_starter_request_enabled(state, node_id, request_id).await
         .map_err(|e| if e.starts_with(bitsov_app::starter::NOT_READY_PREFIX) { e }
-            else { "Could not confirm the starter balance request.".into() })
+            else { "Could not confirm the test money request.".into() })
 }
 
 async fn do_starter_request_enabled(

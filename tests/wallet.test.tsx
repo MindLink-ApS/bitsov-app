@@ -58,8 +58,11 @@ describe('wallet: balance and channels in plain words', () => {
       anchor_reserve_sats: 25_000, onchain_pending_sats: reported,
     })).toMatchObject({ pending, onchainTotal: 130_000_000, onchain: 90_000_000, reserved: 25_000_000 });
   });
-  it('an open channel says what can be sent and received; an offline one says funds stay yours', () => {
-    expect(channelWords(channel())).toMatchObject({ state: 'open', line: 'You can send up to 300\u202f000 sats and receive up to 190\u202f000 sats through it.' });
+  it('a channel in use says so and leaves the rest to its figures; an offline one says funds stay yours', () => {
+    expect(channelWords(channel())).toEqual({ state: 'open', title: 'In use', line: null });
+    setLanguagePref('da');
+    expect(channelWords(channel()).title).toBe('I brug');
+    setLanguagePref('en');
     expect(channelWords(channel({ active: false })).line).toMatch(/offline, or the channel is still opening or closing\. What you hold in it stays yours/);
   });
 });
@@ -717,7 +720,10 @@ describe('the Wallet page', () => {
     expect(text('[data-channels-summary]')).toMatch(/1 of 2 open.*You can send 300\u202f000 sats.*receive 190\u202f000 sats/);
     expect($('[data-channel="c1"]')!.getAttribute('data-channel-state')).toBe('open');
     expect($('[data-channel="c1"] [data-channel-capacity]')!.getAttribute('data-channel-capacity')).toBe('500000000');
-    expect(text('[data-channel="c1"] [data-channel-words]')).toMatch(/send up to 300\u202f000 sats and receive up to 190\u202f000 sats/);
+    expect(text('[data-channel="c1"] [data-channel-pill]')).toBe('In use');
+    expect(text('[data-channel="c1"] [data-channel-out]')).toBe('300\u202f000 sats');
+    expect(text('[data-channel="c1"] [data-channel-in]')).toBe('190\u202f000 sats');
+    expect($('[data-channel="c1"] [data-channel-words]')).toBeNull();
     expect(text('[data-channel="c2"] [data-channel-pill]')).toBe('Not usable now');
     expect(text('[data-channel="c2"] [data-channel-words]')).toMatch(/stays yours/);
   });
@@ -745,7 +751,7 @@ describe('the Wallet page', () => {
     await openWallet('receive');
     await vi.waitFor(() => expect($('[data-receive-create]')).not.toBeNull());
     expect($<HTMLButtonElement>('[data-receive-create]')!.disabled).toBe(true);
-    expect(text('[data-receive-hint]')).toContain(locale === 'da' ? 'beløb til en Lightning-faktura' : 'needs an amount for a Lightning invoice');
+    expect(text('[data-receive-hint]')).toContain(locale === 'da' ? 'Skriv et beløb. Gratis at modtage.' : 'Type an amount. Receiving is free.');
     type('[data-receive-amount]', '1.250');
     expect($<HTMLButtonElement>('[data-receive-create]')!.disabled).toBe(locale === 'da');
     if (locale === 'da') expect(text('[data-wallet-receive]')).toContain('Brug mellemrum: 1 000');
@@ -1195,7 +1201,7 @@ describe('the Wallet page', () => {
     expect(text('[data-activity-list] .wallet-row')).toMatch(/Message received.*Robin.*\+2 sats/);
     click('[data-activity-filter="payments"]');
     await vi.waitFor(() => expect($('[data-activity-empty]')).not.toBeNull());
-    expect(text('[data-activity-scope]')).toMatch(/made in this app on this Mac/);
+    expect(text('[data-activity-scope]')).toBe('Payments from other devices and deposits to an address are not shown here.');
   });
 
   // What the person can spend now (UX-RT 78, red-team spec): from lightning_spendable_sats only,

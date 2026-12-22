@@ -278,7 +278,7 @@ it('lets StarterStep mounted after an automatic request show requested state and
   dispose = () => { unmountStep(); host.remove(); };
   await flush();
   expect(host.textContent).toContain('Requested');
-  expect(host.textContent).not.toContain('Get starter balance');
+  expect(host.textContent).not.toContain('Get test money');
   expect(host.querySelector('button')).toBeNull();
   expect(localStorage.getItem('bitsov.starter-request.node-a')).toBe(autoId);
 });
@@ -724,8 +724,8 @@ it('stops reading for good when a declined key appears between undecided reads',
 });
 
 it.each([
-  ['en', 'Not now', 'You can still ask for your starter balance here later.', 'Get starter balance'],
-  ['da', 'Ikke nu', 'Du kan stadig anmode om din startsaldo her senere.', 'Hent startsaldo'],
+  ['en', 'Not now', 'You can still get your test money here later.', 'Get test money'],
+  ['da', 'Ikke nu', 'Du kan stadig hente dine testpenge her senere.', 'Hent testpenge'],
 ] as const)('shows quiet Not now in wallet step when auto flag is on (%s), records decline, and keeps manual request', async (locale, notNowLabel, hintText, getLabel) => {
   setLanguagePref(locale);
   vi.stubEnv('VITE_STARTER_AUTO', '1');
@@ -815,7 +815,7 @@ it('does not show Not now or write declined state in wallet step when auto flag 
   await flush();
 
   expect(host.querySelectorAll('button')).toHaveLength(1);
-  expect(host.querySelector('button')?.textContent).toBe('Get starter balance');
+  expect(host.querySelector('button')?.textContent).toBe('Get test money');
   expect(host.querySelector('[data-starter-decline]')).toBeNull();
   expect(host.querySelector('[data-starter-declined]')).toBeNull();
 });
@@ -864,7 +864,7 @@ it('shows Retry request (not Get and not Not now) in wallet step after a network
   const buttons = [...host.querySelectorAll('button')];
   expect(buttons).toHaveLength(1);
   expect(buttons[0].textContent).toBe('Retry request');
-  expect(host.textContent).not.toContain('Get starter balance');
+  expect(host.textContent).not.toContain('Get test money');
   expect(host.querySelector('[data-starter-decline]')).toBeNull();
   buttons[0].click();
   await flush();

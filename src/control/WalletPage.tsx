@@ -511,7 +511,7 @@ function ActivityView(props: {
         </ul>
       </Show>
       <p class="hint" data-activity-scope>
-        {t('extraMessagesAndCallsAreTheLatestYourNode')} {deviceWord() === 'computer' ? t('uiMac') : deviceWord() === 'phone' ? t('phone') : deviceWord()}{t('extraYourNodeDoesNotListTheOthersYet')}
+        {t('walletActivityScope')}
       </p>
     </section>
   );
@@ -553,7 +553,7 @@ function ChannelsView(props: { wallet: WalletOverview | null; nameOf: (id: strin
                     <dt>{tr('caYouCanReceive')}</dt><dd data-channel-in={c.remote_balance_msat}>{fmtAmount(c.remote_balance_msat, 'down')}</dd>
                     <dt>{tr('caSize')}</dt><dd data-channel-capacity={c.capacity_msat}>{fmtAmount(c.capacity_msat, 'down')}</dd>
                   </dl>
-                  <p class="hint" data-channel-words>{words().line}</p>
+                  <Show when={words().line}>{(line) => <p class="hint" data-channel-words>{line()}</p>}</Show>
                 </li>
               );
             }}
