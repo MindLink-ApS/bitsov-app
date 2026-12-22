@@ -64,9 +64,9 @@ const open = async (page: Page, own: string, other: string) => {
 };
 const viewport = { width: 1280, height: 800 };
 
-test('two people meet, one job on the screen at a time, with the code in view at 1280x800', async ({ browser }) => {
+test('two people meet, one job on the screen at a time, with the code in view at 1280x800', async ({ browser, baseURL }) => {
   test.setTimeout(120_000);
-  const context = () => browser.newContext({ baseURL: 'http://127.0.0.1:1423', viewport });
+  const context = () => browser.newContext({ baseURL, viewport });
   const bo = await (await context()).newPage(), anna = await (await context()).newPage();
   let step = 0;
   const shot = async (page: Page, name: string) => { step++; if (shots) await page.screenshot({ path: `${shots}/meet-${step}-${name}.png`, animations: 'disabled' }); };
@@ -128,8 +128,8 @@ test('two people meet, one job on the screen at a time, with the code in view at
   await bo.context().close(); await anna.context().close();
 });
 
-test('the choice works from the keyboard and is named for a screen reader', async ({ browser }) => {
-  const page = await (await browser.newContext({ baseURL: 'http://127.0.0.1:1423', viewport })).newPage();
+test('the choice works from the keyboard and is named for a screen reader', async ({ browser, baseURL }) => {
+  const page = await (await browser.newContext({ baseURL, viewport })).newPage();
   await open(page, BO, ANNA);
   const choice = page.getByRole('navigation', { name: 'Hvad vil du?' });
   await expect(choice.getByRole('listitem')).toHaveCount(3);
@@ -143,8 +143,8 @@ test('the choice works from the keyboard and is named for a screen reader', asyn
   await page.context().close();
 });
 
-test('the choice and a job fit a phone-wide window without sideways scrolling', async ({ browser }) => {
-  const page = await (await browser.newContext({ baseURL: 'http://127.0.0.1:1423', viewport: { width: 393, height: 852 } })).newPage();
+test('the choice and a job fit a phone-wide window without sideways scrolling', async ({ browser, baseURL }) => {
+  const page = await (await browser.newContext({ baseURL, viewport: { width: 393, height: 852 } })).newPage();
   await open(page, BO, ANNA);
   for (const job of ['added', 'add', 'accept']) {
     await page.locator(`[data-meet-job="${job}"]`).click();
