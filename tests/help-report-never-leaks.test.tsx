@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { render } from 'solid-js/web';
 import { HelpPage, HELP_CARD_KEYS } from '../src/control/HelpPage';
-import { followHelpBox, helpReport, helpStatusLine, HELP_REPORT_SHAPES, noteHelpOverview, shownVersion } from '../src/control/helpFacts';
+import { currentHelpReport, followHelpBox, helpOverview, helpReport, helpStatusLine, HELP_REPORT_SHAPES, noteHelpOverview, shownVersion } from '../src/control/helpFacts';
+import { createRoot, createSignal } from 'solid-js';
 import { boxPage, type BoxPageInput } from '../src/control/boxPage';
 import { OfflineNode } from '../src/control/OfflineNode';
 import type { NodeOverview } from '../src/control/types';
@@ -26,7 +27,7 @@ const loud = CANARIES.join(' ');
 const overview = (over: Partial<NodeOverview> = {}): NodeOverview => ({
   node_id: NODE, status: loud, version: 'Anna Kanarie', connected_peers: 98765, e2ee_sessions: 7, pending_deliveries: 3,
   lightning_available: true, block_height: 123456, uptime_secs: 99999, lightning_backend: loud, chain_backend: loud,
-  network: loud, stun_url: `stun:${IP}:3478`, read_at: 1, ...over,
+  network: loud, node_version: loud, stun_url: `stun:${IP}:3478`, read_at: 1, ...over,
 });
 const status = (over: Partial<NodeStatus> = {}): NodeStatus => ({ ready: false, node_id: NODE, error: loud, ...over });
 
@@ -48,7 +49,7 @@ describe('the text for whoever helps', () => {
   it('is the fixed lines only, each in its own shape, and unknown for anything else', () => {
     const odd = ['', ' ', '9.9', '1.2.3.4', 'Anna', 'x'.repeat(40), '-1', '1e3', 'NaN', 'mainnet2', '<script>', '0.1.4 ', 'v', '1000'];
     for (const value of odd) {
-      const text = helpReport({ box: 'koerer', ownBox: true, bundled: value, overview: overview({ version: value, network: value, connected_peers: Number(value) }), commit: value, lang: value, released: true, version: value });
+      const text = helpReport({ box: 'koerer', ownBox: true, bundled: value, overview: overview({ version: value, node_version: value, network: value, connected_peers: Number(value) }), commit: value, lang: value, released: true, version: value });
       const lines = text.split('\n');
       expect(lines[0]).toBe('BitSov hjaelp-oplysninger');
       expect(lines.slice(1).map((l) => l.split(': ')[0])).toEqual(HELP_REPORT_SHAPES.map(([k]) => k));
@@ -75,6 +76,63 @@ describe('the text for whoever helps', () => {
     expect(lines({})).toContain('box_version: ukendt');
     expect(lines({ ownBox: true, released: false })).toContain('box_version: ukendt');
     expect(lines({ ownBox: true })).not.toContain('api');
+  });
+
+  it('says the running box\'s own release when its status gives one, before any bundled pin', () => {
+    // The host's overview for a real node's owner /status at rc25: `version` is the protocol
+    // number (the host writes "api v2"), `node_version` the release (control.rs node_release).
+    const host: NodeOverview = JSON.parse(`{"node_id":"${NODE}","status":"ok","version":"api v2","node_version":"0.3.0-rc25","connected_peers":2,
+      "e2ee_sessions":1,"pending_deliveries":0,"lightning_available":true,"block_height":230000,"uptime_secs":61,"lightning_backend":"ldk",
+      "chain_backend":"esplora","capabilities":["energy_v1"],"network":"signet","read_at":1}`);
+    const lines = (over: Partial<Parameters<typeof helpReport>[0]>) => helpReport({ box: 'koerer', overview: host, released: true, version: '0.1.4', bundled: 'v0.3.0-rc27', ...over });
+    // The box's own word wins over the pin, for its own box, a box elsewhere and a development build alike.
+    expect(lines({ ownBox: true })).toContain('box_version: 0.3.0-rc25\nbox_net: signet');
+    expect(lines({ ownBox: false })).toContain('box_version: 0.3.0-rc25\n');
+    expect(lines({ released: false })).toContain('box_version: 0.3.0-rc25\n');
+    // Out of shape is not a release: the pin for its own box, else unknown.
+    for (const bad of ['api v2', 'v0.3.0', '0.3.0-RC25', '0.3.0 ', '0.3', `0.3.0-${'a'.repeat(17)}`, loud]) {
+      const o = { ...host, node_version: bad };
+      expect(lines({ overview: o, ownBox: true }), bad).toContain('box_version: v0.3.0-rc27 medfoelgende\n');
+      expect(lines({ overview: o, ownBox: false }), bad).toContain('box_version: ukendt\n');
+    }
+    expect(lines({ overview: { ...host, node_version: null }, ownBox: false })).toContain('box_version: ukendt\n');
+  });
+
+  it('after one box is replaced by another, says nothing of the old one until the new one\'s own overview lands', () => {
+    const A = 'aa'.repeat(32);
+    const B = 'bb'.repeat(32);
+    const a = overview({ node_id: A, network: 'mainnet', node_version: '0.3.0-rc25', connected_peers: 7 });
+    const b = overview({ node_id: B.toUpperCase(), network: 'signet', node_version: '0.3.0-rc27', connected_peers: 2 });
+    const [connected, setConnected] = createSignal<string | null>(A);
+    createRoot((done) => {
+      followHelpBox(() => 'koerer', () => false, connected);
+      noteHelpOverview(a);
+      expect(helpOverview()).toBe(a);
+      expect(currentHelpReport()).toContain('box_version: 0.3.0-rc25\nbox_net: mainnet\nbox_tilstand: koerer\nkontakter_forbundet: 7');
+      // B is connected and ready, its overview not read yet: A's network, count and version are not B's.
+      setConnected(B);
+      expect(helpOverview()).toBeNull();
+      expect(currentHelpReport()).toContain('box_version: ukendt\nbox_net: ukendt\nbox_tilstand: koerer\nkontakter_forbundet: ukendt');
+      // A late answer from A never lands as B's.
+      noteHelpOverview(a);
+      expect(helpOverview()).toBeNull();
+      // B's own overview (an id in another case is the same id).
+      noteHelpOverview(b);
+      expect(currentHelpReport()).toContain('box_version: 0.3.0-rc27\nbox_net: signet\nbox_tilstand: koerer\nkontakter_forbundet: 2');
+      // ...and A's late answer after it does not overwrite it.
+      noteHelpOverview(a);
+      expect(helpOverview()).toBe(b);
+      // Nothing connected: no overview is anyone's.
+      setConnected(null);
+      expect(helpOverview()).toBeNull();
+      // An overview with no id names no box.
+      setConnected(A);
+      noteHelpOverview({ ...a, node_id: '' });
+      expect(helpOverview()).toBeNull();
+      followHelpBox(null);
+      noteHelpOverview(null);
+      done();
+    });
   });
 
   it('the bundled version is the pin the fetch script verifies', () => {

@@ -13,11 +13,14 @@ import { STARTER_WAIT_WORDS, starterWait, type StarterWait } from './starterWait
 const [boxSource, setBoxSource] = createSignal<() => BoxState>(() => 'ukendt');
 // True only on the host's positive fact that the box connected now is the one this app started.
 const [ownSource, setOwnSource] = createSignal<() => boolean>(() => false);
+// The id of the box the app is connected to now, as the host's status says it.
+const [nodeSource, setNodeSource] = createSignal<() => string | null>(() => null);
 const [overview, setOverview] = createSignal<NodeOverview | null>(null);
-/** The app's own page answer and its own-box fact; `null` when the app goes away. */
-export const followHelpBox = (read: (() => BoxState) | null, ownBox: (() => boolean) | null = null) => {
+/** The app's own page answer, its own-box fact and the connected box's id; `null` when the app goes away. */
+export const followHelpBox = (read: (() => BoxState) | null, ownBox: (() => boolean) | null = null, nodeId: (() => string | null) | null = null) => {
   setBoxSource(() => read ?? (() => 'ukendt' as const));
   setOwnSource(() => ownBox ?? (() => false));
+  setNodeSource(() => nodeId ?? (() => null));
 };
 export const helpBox = (): BoxState => boxSource()();
 /** Whether the connected box is, by the host's word, the one this app started itself. */
@@ -25,7 +28,22 @@ export const helpOwnBox = (): boolean => ownSource()();
 
 /** The box version this build bundles: the pin scripts/fetch-node-sidecar.sh fetches and verifies. */
 export const BOX_BUNDLED: string = typeof __BOX_BUNDLED__ === 'string' ? __BOX_BUNDLED__ : 'unknown';
-export const noteHelpOverview = (next: NodeOverview | null) => setOverview(next);
+const sameBox = (o: NodeOverview, id: string | null) => !!id && typeof o.node_id === 'string' && o.node_id.toLowerCase() === id.toLowerCase();
+/** Keeps an overview only from the box connected now: a late answer from a box that was replaced never overwrites. */
+export const noteHelpOverview = (next: NodeOverview | null) => {
+  const id = nodeSource()();
+  if (next && id && !sameBox(next, id)) return;
+  setOverview(next);
+};
+/**
+ * The overview, only while it is the connected box's own: its node id is the one the host's status
+ * names now. After box A is replaced by box B, A's overview (and any answer from A that lands late)
+ * names A, so it is dropped until B's own overview has landed: no network or count of A's is told as B's.
+ */
+export const helpOverview = (): NodeOverview | null => {
+  const o = overview();
+  return o && sameBox(o, nodeSource()()) ? o : null;
+};
 
 /** A drop built with `scripts/package-mac.sh --release` names its version; every other build is a development one. */
 export const APP_RELEASED: boolean = typeof __APP_RELEASED__ === 'boolean' && __APP_RELEASED__;
@@ -73,15 +91,18 @@ export type HelpReportInput = {
 };
 
 /**
- * The box's version, from a true source only. The host has no running box's release to give
- * (`overview.version` is its API label, "api v2", never a release). A release build's own box
- * on this computer is the build it bundles: said as that, "medfoelgende", and only when the host
- * said that box is the one connected (`ownBox`). Anything else is unknown.
+ * The box's version, from a true source only. First the running box's own answer: its release
+ * from owner `/status` (`node_version`, never `version`, which is the API label "api v2"). Else a
+ * release build's own box on this computer is the build it bundles: said as that, "medfoelgende",
+ * and only when the host said that box is the one connected (`ownBox`). Anything else is unknown.
  */
 function boxVersion(input: HelpReportInput): string {
+  const own = input.overview?.node_version;
+  if (typeof own === 'string' && RELEASE.test(own)) return own;
   const released = input.released ?? APP_RELEASED;
   return released && input.ownBox === true ? `${input.bundled ?? BOX_BUNDLED} medfoelgende` : UNKNOWN;
 }
+const RELEASE = /^\d{1,4}\.\d{1,4}\.\d{1,6}(-[a-z0-9.]{1,16})?$/;
 
 /**
  * The text for whoever helps: fixed keys, each value checked against its own shape. No id,
@@ -109,4 +130,4 @@ export function helpReport(input: HelpReportInput): string {
   return ['BitSov hjaelp-oplysninger', ...lines].join('\n');
 }
 
-export const currentHelpReport = () => helpReport({ box: helpBox(), overview: overview(), ownBox: helpOwnBox(), starter: starterWait() });
+export const currentHelpReport = () => helpReport({ box: helpBox(), overview: helpOverview(), ownBox: helpOwnBox(), starter: starterWait() });
