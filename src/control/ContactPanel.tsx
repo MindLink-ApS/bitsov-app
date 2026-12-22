@@ -1,3 +1,4 @@
+import { PersonCode } from './CodeToCompare';
 import { t as tr } from '../i18n';
 /**
  * Contact sheet: local petname + fingerprint Verify (ACCOUNT-LAYER §6).
@@ -45,7 +46,6 @@ export function ContactPanel(props: {
 }): JSX.Element {
   const contactKey = createMemo(() => props.peer.node_id.trim().toLowerCase());
   const [draft, setDraft] = createSignal('');
-  const [confirming, setConfirming] = createSignal(false);
   const [prevKeyDraft, setPrevKeyDraft] = createSignal('');
   const [linkError, setLinkError] = createSignal<string | null>(null);
 
@@ -57,7 +57,6 @@ export function ContactPanel(props: {
       ([open, key]) => {
         if (!open) return;
         setDraft(untrack(() => petnameOf(key)) ?? '');
-        setConfirming(false);
         setPrevKeyDraft('');
         setLinkError(null);
         reconcileKeyChange(key);
@@ -196,64 +195,36 @@ export function ContactPanel(props: {
           </Show>
         </div>
 
+        {/* The code to compare later, for someone added without it. Quiet: nothing about it stands in the list or the header. */}
         <div class="panel" data-contact-verify>
           <h3>{tr('caVerify')}</h3>
-          <p class="hint">
-            {tr('caCompareThisFingerprintInPersonOrOnACall')}</p>
-          <p class="contact-fp-short mono" data-contact-fp-short title={fpText()}>
-            {shortFp()}
-          </p>
-          <p class="contact-fp mono" data-contact-fp>
-            {fpText()}
-          </p>
-          <Show
-            when={qr()}
-            fallback={<p class="hint">{tr('caQRUnavailableForThisKey')}</p>}
-          >
-            {(q) => (
-              <svg
-                class="qr contact-qr"
-                data-contact-qr
-                viewBox={`0 0 ${q().extent} ${q().extent}`}
-                shape-rendering="crispEdges"
-                role="img"
-                aria-label={tr('caNodeKeyAsAQRCode')}
-              >
-                <rect width={q().extent} height={q().extent} fill="#ffffff" />
-                <path d={q().path} fill="#000000" />
-              </svg>
-            )}
+          <Show when={state() !== 'verified'}>
+            <p class="hint" data-contact-not-confirmed>{tr('contactNameNotConfirmed')}</p>
+            <p>{tr('meetCompareAsk', petnameOf(contactKey()) ?? tr('meetThem'))}</p>
           </Show>
-          <p class="hint mono" data-contact-qr-text>
-            {fingerprintQrPayload(contactKey())}
-          </p>
+          <PersonCode id={contactKey()} />
+          <p class="hint">{tr('meetCompareProves')}{' '}{tr('meetCompareNotWho')}</p>
           <div class="row" style={{ 'justify-content': 'flex-end', gap: 'var(--s-2)' }}>
-            <Show when={state() === 'verified'}>
-              <button type="button" class="quiet" data-contact-unverify onClick={() => clearVerified(contactKey())}>
-                {tr('caClearVerified')}</button>
-            </Show>
-            <Show
-              when={confirming()}
-              fallback={
-                <button type="button" class="primary" data-contact-verify-start onClick={() => setConfirming(true)}>
-                  {state() === 'verified' ? tr('caVerifyAgain') : tr('caMarkVerified')}
-                </button>
-              }
-            >
-              <button type="button" class="quiet" data-contact-verify-cancel onClick={() => setConfirming(false)}>
-                {tr('cancel')}</button>
-              <button
-                type="button"
-                class="primary"
-                data-contact-verify-confirm
-                onClick={() => {
-                  markVerified(contactKey());
-                  setConfirming(false);
-                }}
-              >
-                {tr('caWeMatched')}</button>
+            <Show when={state() === 'verified'} fallback={
+              <button type="button" class="primary" data-contact-verify-confirm onClick={() => markVerified(contactKey())}>{tr('caWeMatched')}</button>
+            }>
+              <button type="button" class="quiet" data-contact-unverify onClick={() => clearVerified(contactKey())}>{tr('caClearVerified')}</button>
             </Show>
           </div>
+          <details data-contact-fingerprint>
+            <summary>{tr('uiDetails')}</summary>
+            <p class="contact-fp-short mono" data-contact-fp-short title={fpText()}>{shortFp()}</p>
+            <p class="contact-fp mono" data-contact-fp>{fpText()}</p>
+            <Show when={qr()} fallback={<p class="hint">{tr('caQRUnavailableForThisKey')}</p>}>
+              {(q) => (
+                <svg class="qr contact-qr" data-contact-qr viewBox={`0 0 ${q().extent} ${q().extent}`} shape-rendering="crispEdges" role="img" aria-label={tr('caNodeKeyAsAQRCode')}>
+                  <rect width={q().extent} height={q().extent} fill="#ffffff" />
+                  <path d={q().path} fill="#000000" />
+                </svg>
+              )}
+            </Show>
+            <p class="hint mono" data-contact-qr-text>{fingerprintQrPayload(contactKey())}</p>
+          </details>
         </div>
 
         <div class="panel" data-contact-replace>
