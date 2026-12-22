@@ -118,7 +118,7 @@ export function heldSats(wallet: WalletOverview | null | undefined): number | nu
  * | deposit start, no answer | the box shows a target this app never learned (`bitsov.funding-targets`), for its amount | adopted: it takes that address and is from then on judged as answered (`box-state`) |
  * | deposit start, answered or not | a later start answered | `later-start`: a start sent after this one was answered or failed, and answered: the box wrote the later one after it. One with no answer may still be written after that: its amount is kept (`bitsov.funding-let-go`), and the page never shows an address this app never learned for that amount, nor a learned one whose hold ended (`addressShown`); it offers "Try again" instead, so nothing can be paid to it through this app |
  * | deposit start, no answer | the person presses "Try again" (`unansweredStart` shows the line) | `never-shown`: its amount is kept as for `later-start`, so the page never shows the address the box may still give it (`addressShown`). The new start takes its own room |
- * | box change, restart | never by themselves | a restart keeps every hold; one whose request was out is kept as sent (`orphan`) |
+ * | box change, restart | never by themselves | a restart keeps every hold whose request was sent (`orphan`; a deposit start becomes one with no answer); one never sent is let go first (`not-sent`), before any is kept as lasting |
  *
  * A deposit has no expiry: the box waits for its target until it is funded or replaced.
  */
@@ -262,8 +262,9 @@ function readHolds(): Hold[] {
         .map((h: Hold) => (h.settledSeq === undefined ? h : { ...h, settledSeq: 0 }))
         // Reads are counted again in this run: every read from now on is sent after every answer applied before.
         .map((h: Hold) => (h.answeredRead === undefined ? h : { ...h, answeredRead: 0 }))
-        // A deposit start that was out when the app stopped: the box may wait for it, as for one never answered.
-        .map((h: Hold) => (h.kind === 'sending' && h.id.startsWith(FUND_START_PENDING) && h.nodeId ? { ...h, kind: 'deposit' as const, expiresAtMs: NEVER, orphan: true } : h))
+        // A deposit start that was sent when the app stopped: the box may wait for it, as for one never answered. One
+        // not yet sent (no `sentAtMs`: only queued) stays as it is, and `dropUnsent` lets it go as this run starts.
+        .map((h: Hold) => (h.kind === 'sending' && h.id.startsWith(FUND_START_PENDING) && h.nodeId && h.sentAtMs !== undefined ? { ...h, kind: 'deposit' as const, expiresAtMs: NEVER, orphan: true } : h))
         .map((h: Hold) => (h.kind !== 'sending' || h.orphan || !h.lifeMs ? h
           : { ...h, orphan: true, expiresAtMs: Math.min(h.endMs ?? Infinity, Math.max(h.expiresAtMs, Date.now() + h.lifeMs)) }))
       : [];

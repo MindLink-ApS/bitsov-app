@@ -56,7 +56,7 @@ function rng(seed: number) {
 }
 
 type Payable = { kind: 'invoice' | 'gift' | 'deposit'; id: string; msat: number; expiresAtMs: number; paid: boolean; learned: boolean };
-type Box = { id: string; sats: number; items: Payable[]; source: Source };
+type Box = { id: string; sats: number; items: Payable[]; source: Source; startsSent: number };
 /** A request the box received. `act` is the box working on it; its answer is delivered separately. */
 type Request = { box: Box; run: number; wallet: boolean; start?: boolean; act: (ok: (v: unknown) => void, fail: (e: unknown) => void) => void;
   ok: (v: unknown) => void; fail: (e: unknown) => void; done: boolean };
@@ -96,7 +96,7 @@ function world(seed: number, kinds?: string[]) {
   const foreign: string[] = [];
 
   const boxes: Box[] = BOXES.map((id) => {
-    const box = { id, sats: 30_000 + 1_000 * (BOXES.indexOf(id) * 3), items: [] } as unknown as Box;
+    const box = { id, sats: 30_000 + 1_000 * (BOXES.indexOf(id) * 3), items: [], startsSent: 0 } as unknown as Box;
     const outcome = () => pick(4); // 0, 1: answered; 2: timed out (made anyway); 3: refused (nothing made)
     box.source = {
       // The balance when asked; the answer comes when the test lets it.
@@ -127,7 +127,7 @@ function world(seed: number, kinds?: string[]) {
         ok({ payment_hash: id, amount_msat: msat, expires_at: Math.floor(expiresAtMs / 1000) });
       }),
       // A deposit target: a new one replaces the box's earlier one; otherwise it waits until it is paid.
-      fundStart: (sats: number) => later(box, (ok, fail) => {
+      fundStart: (sats: number) => { box.startsSent += 1; return later(box, (ok, fail) => {
         const o = outcome();
         if (o === 3) return fail('/onboarding/start failed (409): onboarding already started');
         for (const i of box.items) if (i.kind === 'deposit' && !i.paid) i.expiresAtMs = Math.min(i.expiresAtMs, Date.now());
@@ -135,7 +135,7 @@ function world(seed: number, kinds?: string[]) {
         box.items.push(item);
         if (o === 2) return fail('/onboarding/start request failed: operation timed out');
         ok(fundOf(box));
-      }, false, true),
+      }, false, true); },
       // Answers about payments come late too, from the box that was asked.
       sponsorRequestStatus: (hash: string) => later(box, (ok) => ok(statusOf(box, hash))),
       fundState: () => later(box, (ok) => ok(fundOf(box))),
@@ -166,6 +166,12 @@ function world(seed: number, kinds?: string[]) {
     for (const box of boxes) {
       const end = box.sats * 1000 + payable(box);
       if (end > CAP * 1000) throw new Error(`seed ${seed}: box ${box.id[0]} can end with ${end / 1000} sats > ${CAP} after ${step}\n${log.join('\n')}`);
+    }
+    // Room is kept as a deposit only for a start the box was sent: one only queued when the app quit can make nothing.
+    const kept = JSON.parse(localStorage.getItem('bitsov.funding-holds') ?? '[]') as { kind: string; nodeId?: string; settledSeq?: number }[];
+    for (const box of boxes) {
+      const deposits = kept.filter((h) => h.kind === 'deposit' && h.nodeId === box.id && h.settledSeq === undefined).length;
+      if (deposits > box.startsSent) throw new Error(`seed ${seed}: box ${box.id[0]} keeps ${deposits} deposit holds for ${box.startsSent} starts sent after ${step}\n${log.join('\n')}`);
     }
     if (foreign.length) throw new Error(`seed ${seed}: ${foreign[0]} after ${step}\n${log.join('\n')}`);
   };
@@ -577,6 +583,29 @@ describe('the ceiling under any order of events', () => {
     await guarded.fundState();
     expect(addressShown(BOXES[0], 'bc1qgone', 7_000)).toBe(false);
     expect(addressShown(BOXES[0], 'bc1q5000', 5_000)).toBe(true);
+  });
+
+  it('a start only queued behind another when the app quits was never sent: the next run keeps no room for it', async () => {
+    let answer: (() => void) | null = null;
+    let sent = 0;
+    const source = {
+      wallet: async () => walletOf(10_000),
+      fundStart: (sats: number) => { sent += 1; return new Promise((_ok, fail) => { answer = () => fail({ code: 'node', message: '/onboarding/start request failed: operation timed out' }); void sats; }); },
+      fundState: async () => null,
+      sponsorRequestStatus: async () => null,
+    } as unknown as Source;
+    const guarded = fundingSource(() => source, () => ({ nodeId: BOXES[0], exempt: true }), () => CAP);
+    void guarded.fundStart(5_000).catch(() => null);
+    await vi.waitFor(() => expect(sent).toBe(1));
+    // The second takes its room, then waits for the first one's turn: never sent.
+    void guarded.fundStart(7_000).catch(() => null);
+    await vi.waitFor(() => expect(openInvoiceMsat(Date.now(), undefined, BOXES[0])).toBe(12_000_000));
+    expect(sent).toBe(1);
+    void answer;
+    restartForTests();
+    // The first was sent: the box may still write it. The second can make nothing.
+    expect(openInvoiceMsat(Date.now(), undefined, BOXES[0])).toBe(5_000_000);
+    expect(unansweredStart(BOXES[0])).toBe(5_000);
   });
 
   it('a restart between a settlement and the next reading: that reading still releases the hold', async () => {
