@@ -4,6 +4,8 @@ import { ControlCenter } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID, SAMPLE_PRESETS } from '../src/control/sample';
 import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_FIRST_CONTACT_SELF, OWNER_DEVICE_LOCAL_SELF } from '../src/control/ownerApproval';
 import type { BudgetView } from '../src/control/types';
+import { readAddRequest } from '../src/control/addRequest';
+import { setPetname } from '../src/control/petnames';
 
 // A Mac that runs its own box (paired over the local API, not remote), on a box
 // that takes its only owner device's approval locally (node #820): one press of
@@ -174,7 +176,8 @@ it('an answer the box would refuse whatever is approved (a session exists, their
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t: string) => { copied.push(t); } } });
   element<HTMLButtonElement>('[data-reply-ask-invite]').click();
   await vi.waitFor(() => expect(copied.length).toBe(1));
-  expect(copied[0]).toContain(SAMPLE_OWN_ID);
+  // The other person pastes it whole: it reads as this person's request to be added.
+  expect(readAddRequest(copied[0], A)).toMatchObject({ ok: true, id: SAMPLE_OWN_ID.toLowerCase() });
   // Another press asks nothing either: it is refused the same way, unpaid.
   await vi.waitFor(() => expect(element<HTMLButtonElement>('[data-send]').disabled).toBe(false));
   element<HTMLButtonElement>('[data-send]').click();
@@ -207,7 +210,29 @@ it('writing first to someone not invited: before the press it says they can answ
   expect(element('[data-card-answer-needs-invite]').textContent).toContain('can answer only once you have sent them an invitation.');
   element<HTMLButtonElement>('[data-card-make-invite]').click();
   // New opens with them filled in as the invitee; nothing is made until its own presses.
-  await vi.waitFor(() => expect(mount.querySelector<HTMLInputElement>('[data-invitee]')?.value).toBe(A));
+  await vi.waitFor(() => expect(mount.querySelector('[data-invite-create]')).not.toBeNull());
+  // This box takes no signed invites: the older way, whole, with the reader at their name.
+  expect(mount.querySelector('[data-meet-page]')!.getAttribute('data-meet-page')).toBe('old');
+  expect(element<HTMLInputElement>('[data-invitee-name]').value).toBe('Robin');
+  expect(mount.querySelector('[data-invitee]')).toBeNull();
+  await vi.waitFor(() => expect(document.activeElement).toBe(element('[data-invitee-name]')));
+  expect(mount.querySelector('[data-invite-redeem]')).not.toBeNull();
+});
+
+it('someone known only by the name they give themselves: it is filled in and shown as claimed', async () => {
+  setPetname(A, '');
+  setup(LOCAL);
+  setPetname(A, '');
+  await vi.waitFor(() => expect(mount.querySelector(`[data-track="peer:${A}"]`)).not.toBeNull());
+  element<HTMLButtonElement>(`[data-track="peer:${A}"]`).click();
+  await vi.waitFor(() => expect(mount.querySelector('[data-composer] textarea')).not.toBeNull());
+  type('first words');
+  await vi.waitFor(() => expect(mount.querySelector('[data-card-make-invite]')).not.toBeNull());
+  element<HTMLButtonElement>('[data-card-make-invite]').click();
+  await vi.waitFor(() => expect(mount.querySelector('[data-meet-claim]')).not.toBeNull());
+  const claimed = element<HTMLInputElement>('[data-invitee-name]').value;
+  expect(claimed).not.toBe('');
+  expect(element('[data-meet-claim]').textContent).toBe(`They call themselves “${claimed}”. That is not confirmed.`);
 });
 
 // Every combination ends in a working approval or in plain words: never a branch the box refuses.
