@@ -7409,8 +7409,16 @@ function Composer(props: {
   const [raisedFrom, setRaisedFrom] = createSignal<number | null>(null);
   createEffect(on(draft, (text) => { if (text.trim()) setPaidLine(null); }));
   const [busy, setBusy] = createSignal(false);
-  /** A picture or file was pasted into the message box, where it cannot go yet. */
-  const [pasteNote, setPasteNote] = createSignal(false);
+  /**
+   * A picture or file was pasted into the message box, where it cannot go yet: kept with the
+   * chat it was pasted in (`trackKey`). This composer is reused from chat to chat, so a change
+   * of chat clears it, and it shows only in that chat, in a message, where + can send a file.
+   */
+  const [pasteNoteIn, setPasteNoteIn] = createSignal<string | null>(null);
+  const setPasteNote = (on: boolean) => setPasteNoteIn(on ? trackKey(props.track) : null);
+  const pasteNote = () => pasteNoteIn() !== null && pasteNoteIn() === trackKey(props.track)
+    && mode() === 'message' && modes().includes('file');
+  createEffect(on(() => trackKey(props.track), () => setPasteNoteIn(null), { defer: true }));
   // A refusal is kept as it came, so its words follow what is known when they are shown.
   const [noteSaid, setNote] = createSignal<string | ActionError | null>(null);
   const note = (): string | null => {
@@ -10366,7 +10374,7 @@ function Composer(props: {
       <Show when={blocked()}>
         <p class="err-note" data-room-blocked>{blocked()}</p>
       </Show>
-      <Show when={pasteNote() && mode() === 'message'}>
+      <Show when={pasteNote()}>
         <p class="hint" data-paste-not-yet role="status">{tr('composerPasteNotYet')}</p>
       </Show>
       <Show when={payingHere()}>

@@ -375,6 +375,55 @@ describe('who moves the view, in the real thread', () => {
   });
 });
 
+describe('the paste line belongs to the chat it was pasted in', () => {
+  // The sample's listed room.
+  const ROOM = '7d2c9e10-4b6a-4f3e-9c21-5e8f0a1b2c3d';
+  // A room this conversation (and its composer) is reused for: the node's own room list.
+  beforeEach(async () => { (await import('../src/control/Shell')).setShowLegacyRoomsUi(true); });
+  afterEach(async () => { (await import('../src/control/Shell')).setShowLegacyRoomsUi(false); });
+  const other = 'b'.repeat(64);
+  const picture = () => [new File(['x'], 'photo.jpg', { type: 'image/jpeg' })];
+  const open = async (root: HTMLElement, key: string) => {
+    await vi.waitFor(() => expect(root.querySelector(`[data-track="${key}"]`)).not.toBeNull());
+    root.querySelector<HTMLButtonElement>(`[data-track="${key}"]`)!.click();
+    await vi.waitFor(() => expect(root.querySelector(`[data-track="${key}"]`)!.getAttribute('aria-current')).toBe('true'));
+    await settled();
+  };
+  const box = (root: HTMLElement) => root.querySelector<HTMLTextAreaElement>('[data-message-draft]')!;
+  const line = (root: HTMLElement) => root.querySelector('[data-paste-not-yet]');
+
+  it('person to room: the line goes, and a room (where + sends no file) never shows it', async () => {
+    const { root } = await thread();
+    paste(box(root), picture()); await flush();
+    expect(line(root)).not.toBeNull();
+    await open(root, `room:${ROOM}`);
+    expect(line(root)).toBeNull();
+    paste(box(root), picture()); await flush();
+    expect(line(root)).toBeNull();
+  });
+
+  it('room to person: nothing follows from the room, and the person\'s own paste says it there', async () => {
+    const { root } = await thread();
+    await open(root, `room:${ROOM}`);
+    paste(box(root), picture()); await flush();
+    expect(line(root)).toBeNull();
+    await open(root, `peer:${robin}`);
+    expect(line(root)).toBeNull();
+    paste(box(root), picture()); await flush();
+    expect(line(root)).not.toBeNull();
+  });
+
+  it('person to person: the line stays with the first, and is gone on coming back', async () => {
+    const { root } = await thread();
+    paste(box(root), picture()); await flush();
+    expect(line(root)).not.toBeNull();
+    await open(root, `peer:${other}`);
+    expect(line(root)).toBeNull();
+    await open(root, `peer:${robin}`);
+    expect(line(root)).toBeNull();
+  });
+});
+
 it('a picture pasted where WebKit lists it only under items still says how to send it', async () => {
   const { root } = await thread();
   const box = root.querySelector<HTMLTextAreaElement>('[data-message-draft]')!;
