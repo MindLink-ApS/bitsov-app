@@ -3,7 +3,7 @@ import { judgeArrivals, seenOf, type ThreadRow, type ThreadSeen } from './thread
 import { CallCues, IncomingCallAlerts, OutgoingRingback } from './IncomingCallAlerts';
 import { copyPlainText } from '../assistant/copy';
 import { HelpLink, HelpPage } from './HelpPage';
-import { approvalWord, friendsWord, noteHelpBoxFacts, noteHelpOverview, paymentWord } from './helpFacts';
+import { helpBoxFacts, noteHelpBoxFacts, noteHelpOverview } from './helpFacts';
 import brandMark from '../assets/bitsov-mark.png';
 import { createMissedCalls } from './missedCalls';
 import { createDoNotRing, createRepeatRings, foldMissed, WAITING_CARDS_SHOWN } from './doNotRing';
@@ -644,6 +644,8 @@ export function ControlCenter(props: Props) {
   });
   onCleanup(() => setNodeStun(null));
   const [peers, setPeers] = createSignal<Peer[]>([]);
+  /** The box whose answer the contact list is (its id when the read was asked). */
+  const [peersFrom, setPeersFrom] = createSignal('');
   // Self-chosen names are read from the peer list, wherever a name is shown (selfName.ts).
   createEffect(() => setSelfNames(peers()));
   const [peersLoaded, setPeersLoaded] = createSignal(false);
@@ -795,6 +797,8 @@ export function ControlCenter(props: Props) {
   const [deviceApprovalRefused, setDeviceApprovalRefused] = createSignal(false);
   const [spendCancels, setSpendCancels] = createSignal(0);
   const [budget, setBudgetValue] = createSignal<BudgetView | null>(null);
+  /** The box whose answer the budget view is (its id when the read or action was asked): Help says it only for that box. */
+  const [budgetFrom, setBudgetFrom] = createSignal('');
   let budgetRevision = 0;
   // Budget reads in start order; the stamp of the newest one applied (Touch ID approve & send freshness).
   let budgetReadSeq = 0;
@@ -808,11 +812,12 @@ export function ControlCenter(props: Props) {
    * approve, resume, pause, a row edit) clears the freshness stamp, so no
    * approve & send can be confirmed from it; loadBudget restamps right after.
    */
-  const setBudget = (value: BudgetView) => {
+  const setBudget = (value: BudgetView, from: string) => {
     budgetRevision += 1;
     budgetResetAt = budgetReadSeq;
     batch(() => {
       setBudgetValue(value);
+      setBudgetFrom(from.toLowerCase());
       setBudgetReadApplied(0);
     });
   };
@@ -1198,11 +1203,12 @@ export function ControlCenter(props: Props) {
     refusalReadAt = Date.now();
     void loadPeers();
   };
-  const loadPeers = (): Promise<void> => { const asked = askNow(); return attempt('peers', () => source.peers(), (value) => {
+  const loadPeers = (): Promise<void> => { const asked = askNow(); const from = untrack(ownId); return attempt('peers', () => source.peers(), (value) => {
     // An older read that answers late does not replace a newer list.
     if (asked < listAsked) return;
     listAsked = asked;
     setPeers(value);
+    setPeersFrom(from.toLowerCase());
     decideKnownFrom(ownId(), value, asked);
     setRefusedSince((all) => (Object.keys(all).length === 0 ? all : Object.fromEntries(Object.entries(all).filter(([, at]) => at > asked))));
     setPeersLoaded(true);
@@ -1269,6 +1275,8 @@ export function ControlCenter(props: Props) {
   // Owner approval (owner_device_approval_v1): this pairing may approve other
   // apps' requests when the node says so; never its own (the node excludes them).
   const [deviceKeys, setDeviceKeys] = createSignal<DeviceKeysView | null>(null);
+  /** The box whose answer the device keys are. */
+  const [deviceKeysFrom, setDeviceKeysFrom] = createSignal('');
   const [approvals, setApprovals] = createSignal<ApprovalView[]>([]);
   const approvalsCapable = () => props.remote === true && overview()?.capabilities?.includes(OWNER_DEVICE_APPROVAL) === true;
   const canApprove = () => approvalsCapable() && deviceKeys()?.device_approvals === 'enabled';
@@ -1289,10 +1297,12 @@ export function ControlCenter(props: Props) {
   const listError = (e: ActionError) => (e.code === 'node' ? tr('ownerApprovalReadError') : refusalText(e.code, e));
   const loadApprovals = async () => {
     if (!keysReadable()) { setDeviceKeys(null); setApprovals([]); setApprovalsError(null); return; }
+    const from = untrack(ownId);
     const keys = await act(() => source.deviceKeys());
     // A failed discovery keeps what was known, but no entry may be acted on from it.
     if (!keys.ok) { setApprovalsError(listError(keys.error)); setApprovals([]); return; }
     setDeviceKeys(keys.value);
+    setDeviceKeysFrom(from.toLowerCase());
     if (!canApprove()) { setApprovals([]); setApprovalsError(null); return; }
     const pending = await act(() => source.approvalsPending());
     if (pending.ok) { setApprovals(pending.value.filter(listed)); setApprovalsError(null); }
@@ -1324,18 +1334,18 @@ export function ControlCenter(props: Props) {
   const loadBudget = () => {
     const revision = ++budgetRevision;
     const stamp = ++budgetReadSeq;
-    const done = readBudget(revision, stamp);
+    const done = readBudget(revision, stamp, untrack(ownId));
     budgetInFlight = { stamp, done };
     void done.finally(() => { if (budgetInFlight?.done === done) budgetInFlight = null; });
     return done;
   };
-  const readBudget = async (revision: number, stamp: number) => {
+  const readBudget = async (revision: number, stamp: number, from: string) => {
     try {
       const b = await source.budgetStatus();
       if (revision !== budgetRevision) return;
       if (budget()?.autopay.state !== 'open' && b.autopay.state === 'open') setErrors('budget', undefined);
       batch(() => {
-        setBudget(b);
+        setBudget(b, from);
         setBudgetReadApplied(stamp);
         const peer = noEnvelopeFor()?.toLowerCase();
         const grant = b.node_grant;
@@ -2721,9 +2731,10 @@ export function ControlCenter(props: Props) {
     approveBudget: async (ceilingMsat, preset) => {
       clearContactApprovalError();
       setErrors('budget', undefined);
+      const from = untrack(ownId);
       const { result: r } = await requestSpendApproval(() => source.budgetApprove(ceilingMsat, preset));
       if (r.ok) {
-        setBudget(r.value);
+        setBudget(r.value, from);
         setErrors('budget', undefined);
       } else setErrors('budget', r.error.message);
       // A paired node asks its owner: the pending request shows from the spend view.
@@ -2735,9 +2746,10 @@ export function ControlCenter(props: Props) {
     },
     setBudget: async (target, room, limitMsat) => {
       clearContactApprovalError();
+      const from = untrack(ownId);
       const r = await act(() => source.budgetSet(target, room, limitMsat));
       if (r.ok) {
-        setBudget(r.value);
+        setBudget(r.value, from);
         // The response is not a fresh read: start one at once (a queued approve & send waits for it).
         void loadBudget();
       }
@@ -2746,17 +2758,19 @@ export function ControlCenter(props: Props) {
     pauseAll: async () => {
       clearContactApprovalError();
       setErrors('budget', undefined);
+      const from = untrack(ownId);
       const r = await act(() => source.budgetPause());
-      if (r.ok) setBudget(r.value);
+      if (r.ok) setBudget(r.value, from);
       else setErrors('budget', r.error.message);
       void loadSpend();
     },
     resume: async () => {
       clearContactApprovalError();
       setErrors('budget', undefined);
+      const from = untrack(ownId);
       const { result: r } = await requestSpendApproval(() => source.budgetResume());
       if (r.ok) {
-        setBudget(r.value);
+        setBudget(r.value, from);
         setErrors('budget', undefined);
       } else setErrors('budget', r.error.message);
       void loadSpend();
@@ -3232,16 +3246,13 @@ export function ControlCenter(props: Props) {
 
   // The Help text's lines for this box, in fixed words only (`helpFacts`): the week's approval, a payment
   // whose outcome is open, and how many contacts are connected now. Tied to this box's id.
-  createEffect(() => {
-    const id = ownId();
-    const stale = grantUnknown() || (budget() !== null && (!budgetConfirmed() || !!errors.budgetPoll));
-    noteHelpBoxFacts(id ? {
-      nodeId: id,
-      approval: approvalWord({ budget: budget(), stale, deviceApprovals: deviceKeys()?.device_approvals, deviceRefused: deviceApprovalRefused(), nowMs: now() }),
-      payment: paymentWord(budget(), stale),
-      friends: friendsWord(peersKnown() ? peers() : null),
-    } : null);
-  });
+  // Each fact carries the id of the box that gave its read (`helpBoxFacts`): Help says it only for the box connected now.
+  createEffect(() => noteHelpBoxFacts(helpBoxFacts({
+    budget: budget(), budgetFrom: budgetFrom(),
+    stale: grantUnknown() || (budget() !== null && (!budgetConfirmed() || !!errors.budgetPoll)),
+    deviceApprovals: deviceKeys()?.device_approvals, keysFrom: deviceKeysFrom(), deviceRefused: deviceApprovalRefused(),
+    contacts: peersKnown() ? peers() : null, contactsFrom: peersFrom(), nowMs: now(),
+  })));
   onCleanup(() => noteHelpBoxFacts(null));
 
   return (

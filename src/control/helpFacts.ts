@@ -147,8 +147,29 @@ export async function refreshHelpMic(): Promise<void> {
   } catch { setMicSystem(null); }
 }
 
-/** The connected box's own facts for Help, from the app's pages; null when the app goes away. */
-export type HelpBoxFacts = { nodeId: string; approval: ApprovalWord; payment: PaymentWord; friends: string };
+/** One fact for Help and the id of the box whose read gave it: said only while that box is the one connected. */
+export type HelpFact<W extends string> = { from: string; word: W };
+/** The box's own facts for Help, from the app's pages; null when the app goes away. */
+export type HelpBoxFacts = { approval: HelpFact<ApprovalWord>; payment: HelpFact<PaymentWord>; friends: HelpFact<string> };
+/**
+ * The box's facts from what the app holds, each stamped with the box whose read gave it (`*From`, the
+ * connected box's id when that read was asked; '' when nothing was read). The approval rests on the
+ * budget and, once read, the device keys: from two different boxes it belongs to neither ('').
+ */
+export function helpBoxFacts(i: {
+  budget: BudgetView | null; budgetFrom: string; stale: boolean;
+  deviceApprovals: string | null | undefined; keysFrom: string; deviceRefused: boolean;
+  contacts: readonly { connected: boolean }[] | null; contactsFrom: string; nowMs: number;
+}): HelpBoxFacts {
+  const budgetFrom = i.budget ? i.budgetFrom.toLowerCase() : '';
+  const keysFrom = typeof i.deviceApprovals === 'string' ? i.keysFrom.toLowerCase() : '';
+  const approvalFrom = budgetFrom && keysFrom && budgetFrom !== keysFrom ? '' : budgetFrom || keysFrom;
+  return {
+    approval: { from: approvalFrom, word: approvalWord({ budget: i.budget, stale: i.stale, deviceApprovals: i.deviceApprovals, deviceRefused: i.deviceRefused, nowMs: i.nowMs }) },
+    payment: { from: budgetFrom, word: paymentWord(i.budget, i.stale) },
+    friends: { from: i.contacts ? i.contactsFrom.toLowerCase() : '', word: friendsWord(i.contacts) },
+  };
+}
 const [boxFacts, setBoxFacts] = createSignal<HelpBoxFacts | null>(null);
 export const noteHelpBoxFacts = (next: HelpBoxFacts | null) => setBoxFacts(next);
 const isConnected = (id: string | null | undefined) => {
@@ -206,12 +227,12 @@ export function helpReport(input: HelpReportInput): string {
 /** The box's own lines, the starter word included, only for the box connected now: never an earlier box's. */
 export const currentHelpReport = () => {
   const facts = boxFacts();
-  const own = facts && isConnected(facts.nodeId) ? facts : null;
+  const own = <W extends string>(f: HelpFact<W> | undefined): W | undefined => (f && isConnected(f.from) ? f.word : undefined);
   const starter = starterWait();
   return helpReport({
     box: helpBox(), overview: helpOverview(), ownBox: helpOwnBox(),
     starter: starter && isConnected(starter.nodeId) ? starter : null,
-    approval: own?.approval, payment: own?.payment, friends: own?.friends,
+    approval: own(facts?.approval), payment: own(facts?.payment), friends: own(facts?.friends),
     mic: micWord(micSeen(), micSystem()),
   });
 };

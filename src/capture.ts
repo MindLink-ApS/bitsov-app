@@ -36,7 +36,8 @@ export async function openCapture(constraints: MediaStreamConstraints): Promise<
   try {
     stream = await navigator.mediaDevices.getUserMedia(constraints);
   } catch (error) {
-    if (constraints.audio && refused(error)) setMic('naegtet');
+    // Refused with the camera asked for too, it may be the camera alone: the system's permission read says the rest.
+    if (constraints.audio && !constraints.video && refused(error)) setMic('naegtet');
     throw error;
   }
   if (constraints.audio) setMic('ok');

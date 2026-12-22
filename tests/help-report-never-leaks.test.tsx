@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { render } from 'solid-js/web';
 import { HelpPage, HELP_CARD_KEYS } from '../src/control/HelpPage';
-import { approvalWord, currentHelpReport, followHelpBox, friendsWord, helpOverview, helpReport, helpStatusLine, HELP_REPORT_SHAPES, micWord, noteHelpBoxFacts, noteHelpOverview, paymentWord, refreshHelpMic, shownVersion } from '../src/control/helpFacts';
+import { approvalWord, currentHelpReport, followHelpBox, friendsWord, helpBoxFacts, helpOverview, helpReport, helpStatusLine, HELP_REPORT_SHAPES, micWord, noteHelpBoxFacts, noteHelpOverview, paymentWord, refreshHelpMic, shownVersion } from '../src/control/helpFacts';
 import { noteStarterWait } from '../src/control/starterWait';
 import { micSeen, openCapture } from '../src/capture';
 import type { BudgetView } from '../src/control/types';
@@ -248,6 +248,47 @@ describe('the lines that tell the likely failures apart', () => {
     vi.unstubAllGlobals();
   });
 
+  it('each fact carries the box whose read gave it, never the box connected now', () => {
+    const A = 'aa'.repeat(32);
+    const B = 'BB'.repeat(32);
+    const base = { budget: view({ node_grant: grant(5) as never }), budgetFrom: A, stale: false, deviceApprovals: 'enabled', keysFrom: A,
+      deviceRefused: false, contacts: [{ connected: true }], contactsFrom: A, nowMs: NOW };
+    expect(helpBoxFacts(base)).toEqual({ approval: { from: A, word: 'ok' }, payment: { from: A, word: 'ingen_aaben' }, friends: { from: A, word: '1_af_1' } });
+    // After a switch to B, a contact list B gave and a budget still from A: each keeps its own box.
+    const mixed = helpBoxFacts({ ...base, contactsFrom: B });
+    expect(mixed.friends.from).toBe(B.toLowerCase());
+    expect(mixed.payment.from).toBe(A);
+    // Budget from one box, device keys from another: the approval is neither box's.
+    expect(helpBoxFacts({ ...base, keysFrom: B }).approval.from).toBe('');
+    // Keys not read: the budget's box alone; no budget read: the keys' box alone.
+    expect(helpBoxFacts({ ...base, deviceApprovals: undefined, keysFrom: B }).approval.from).toBe(A);
+    expect(helpBoxFacts({ ...base, budget: null, deviceApprovals: 'disabled', keysFrom: B }).approval).toEqual({ from: B.toLowerCase(), word: 'slaaet_fra' });
+    // Nothing read: no box at all.
+    const none = helpBoxFacts({ ...base, budget: null, deviceApprovals: undefined, contacts: null });
+    expect([none.approval.from, none.payment.from, none.friends.from]).toEqual(['', '', '']);
+  });
+
+  it('a refusal for microphone and camera together is not the microphone\'s answer; the system\'s permission is', async () => {
+    const deny = Object.assign(new Error('no'), { name: 'NotAllowedError' });
+    const [connected] = createSignal<string | null>(null);
+    vi.stubGlobal('navigator', { ...navigator, mediaDevices: { getUserMedia: async () => ({ getTracks: () => [] }) } });
+    await openCapture({ audio: true });
+    expect(micSeen()).toBe('ok');
+    vi.stubGlobal('navigator', { ...navigator, mediaDevices: { getUserMedia: async () => { throw deny; } } });
+    await expect(openCapture({ audio: true, video: true })).rejects.toBe(deny);
+    // Perhaps only the camera was refused: the microphone's own answer stands.
+    expect(micSeen()).toBe('ok');
+    // The microphone alone refused: that is its answer.
+    await expect(openCapture({ audio: true })).rejects.toBe(deny);
+    expect(micSeen()).toBe('naegtet');
+    vi.unstubAllGlobals();
+    // With no answer of its own in this run, the system's permission decides.
+    createRoot((done) => { followHelpBox(() => 'koerer', () => false, connected); done(); });
+    expect(micWord(null, 'denied')).toBe('naegtet');
+    expect(micWord(null, 'granted')).toBe('ok');
+    followHelpBox(null);
+  });
+
   it('every new line takes only its closed words; anything else is ukendt', () => {
     const line = (k: string, over: Partial<Parameters<typeof helpReport>[0]>) => new RegExp(`${k}: (\\S+)`).exec(helpReport({ box: 'koerer', overview: null, ...over }))![1];
     for (const w of ['ok', 'mangler', 'brugt_op', 'slaaet_fra']) expect(line('godkendelse', { approval: w as never })).toBe(w);
@@ -268,7 +309,7 @@ describe('the lines that tell the likely failures apart', () => {
     const [connected, setConnected] = createSignal<string | null>(A);
     createRoot((done) => {
       followHelpBox(() => 'koerer', () => false, connected);
-      noteHelpBoxFacts({ nodeId: A.toUpperCase(), approval: 'brugt_op', payment: 'en_venter', friends: '0_af_4' });
+      noteHelpBoxFacts({ approval: { from: A.toUpperCase(), word: 'brugt_op' }, payment: { from: A, word: 'en_venter' }, friends: { from: A, word: '0_af_4' } });
       noteStarterWait({ nodeId: A, word: 'venter', late: true });
       expect(currentHelpReport()).toContain('venner: 0_af_4\ngodkendelse: brugt_op\nbetaling: en_venter\nmikrofon: ');
       expect(currentHelpReport()).toContain('startpenge: venter efter_30_min\n');
@@ -276,6 +317,12 @@ describe('the lines that tell the likely failures apart', () => {
       setConnected(B);
       expect(currentHelpReport()).toContain('venner: ukendt\ngodkendelse: ukendt\nbetaling: ukendt\nmikrofon: ');
       expect(currentHelpReport()).toContain('startpenge: ukendt\n');
+      // Each fact is said for its own box only: B's fresh contact list, A's budget still held.
+      noteHelpBoxFacts({ approval: { from: A, word: 'ok' }, payment: { from: A, word: 'ingen_aaben' }, friends: { from: B, word: '2_af_3' } });
+      expect(currentHelpReport()).toContain('venner: 2_af_3\ngodkendelse: ukendt\nbetaling: ukendt\n');
+      // A fact no box gave says nothing.
+      noteHelpBoxFacts({ approval: { from: '', word: 'ok' }, payment: { from: '', word: 'ingen_aaben' }, friends: { from: '', word: '1_af_1' } });
+      expect(currentHelpReport()).toContain('venner: ukendt\ngodkendelse: ukendt\nbetaling: ukendt\n');
       setConnected(null);
       expect(currentHelpReport()).toContain('startpenge: ukendt\n');
       noteHelpBoxFacts(null);
