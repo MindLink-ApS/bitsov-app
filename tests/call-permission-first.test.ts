@@ -27,7 +27,7 @@ const stream = () => {
 };
 const denied = () => Promise.reject(Object.assign(new Error('denied'), { name: 'NotAllowedError' }));
 
-function routed(getUserMedia: CallDeps['getUserMedia']) {
+function routed(getUserMedia: CallDeps['getUserMedia'], extra: Partial<CallDeps> = {}) {
   const log: string[] = [];
   const missed: string[] = [];
   const views: CallView[] = [];
@@ -62,6 +62,7 @@ function routed(getUserMedia: CallDeps['getUserMedia']) {
     onStreams: () => {},
     newCallId: () => ID,
     endCall: async () => { log.push('op_end_call'); return ok({ op_id: 'end', kind: 'call_hangup', peer: A, call_id: ID, state: 'settled', cap_msat: 0, paid_msat: 0, message_id: null } as never); },
+    ...extra,
   };
   return { engine: createCallEngine(deps), log, minutes, missed, last: () => views[views.length - 1] };
 }
@@ -173,5 +174,88 @@ describe('an incoming call is missed when its answer never went out, whatever ph
     await vi.advanceTimersByTimeAsync(120_000);
     expect(e.last().phase).toBe('ended');
     expect(e.missed).toEqual(isMissed ? [ID] : []);
+  });
+});
+
+describe('a missed call is told apart per person and per call', () => {
+  beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(1_790_000_000_000); });
+  afterEach(() => { vi.useRealTimers(); });
+  const B = 'b'.repeat(64);
+  const from = (who: string) => ({ ...offer, id: `off-${who}`, sender: who });
+  const hangupFrom = (who: string) => ({ id: `end-${who}`, kind: 403, sender: who, recipient: OWN, timestamp: 0, plaintext: JSON.stringify({ v: 1, call_id: ID, reason: 'hangup' }), payment_amount_msat: 1 });
+
+  it('another caller with the same call id still gets their missed call, after one answered or ended by the owner', async () => {
+    for (const first of ['answered', 'owner ended', 'refused on the card'] as const) {
+      const e = routed(first === 'refused on the card' ? denied : async () => stream());
+      await e.engine.receive(from(A), OWN);
+      if (first === 'answered') { await e.engine.accept(QUOTE); await e.engine.receive(hangupFrom(A), OWN); }
+      if (first === 'owner ended') { await e.engine.accept(QUOTE); await e.engine.hangup(); }
+      if (first === 'refused on the card') { await e.engine.accept(QUOTE); await vi.advanceTimersByTimeAsync(61_000); }
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(e.last().phase, first).toBe('ended');
+      e.missed.length = 0;
+      // Someone else, by chance the same id: left ringing, it is missed.
+      await e.engine.receive(from(B), OWN);
+      expect(e.last(), first).toMatchObject({ phase: 'incoming', peer: B });
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(e.missed, first).toEqual([ID]);
+    }
+  });
+});
+
+describe('while Answer waits for the microphone there is one free way out', () => {
+  beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(1_790_000_000_000); });
+  afterEach(() => { vi.useRealTimers(); });
+  const paidSignals = (log: string[]) => log.filter((x) => x.startsWith('call_signal'));
+
+  for (const way of ['hangup', 'refuse', 'decline'] as const) {
+    it(`${way}: nothing is answered, nothing is paid, and a later grant answers nothing`, async () => {
+      let give: (s: MediaStream) => void = () => {};
+      const e = routed(() => new Promise<MediaStream>((resolve) => { give = resolve; }));
+      await e.engine.receive(offer, OWN);
+      void e.engine.accept(QUOTE);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(e.last()).toMatchObject({ phase: 'connecting', micWait: true });
+      if (way === 'decline') await e.engine.decline(QUOTE); else await e.engine[way]();
+      expect(e.last().phase).toBe('ended');
+      give(stream());
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(paidSignals(e.log)).toEqual([]);
+      expect(e.log.filter((x) => x === 'call_block')).toEqual([]);
+      // The owner ended it: not a missed call.
+      expect(e.missed).toEqual([]);
+    });
+  }
+
+  it('where both nodes take free replies: one free declined hangup, nothing paid', async () => {
+    const free: string[] = [];
+    const e = routed(() => new Promise<MediaStream>(() => {}), {
+      freeReply: () => true,
+      sendFree: async (_peer, kind, plaintext) => {
+        free.push(`${kind} ${JSON.parse(plaintext).reason ?? ''}`);
+        return ok({ operation_id: 'f', message_id: 'm', kind, amount_msat: 0, total_msat: 0, max_routing_fee_msat: 0, delivered: true, accepted: true, sent_at_ms: 0 } as CallReceipt);
+      },
+    });
+    await e.engine.receive(offer, OWN);
+    void e.engine.accept(null);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await e.engine.hangup();
+    expect(free).toEqual(['403 declined']);
+    expect(paidSignals(e.log)).toEqual([]);
+  });
+
+  it('a microphone given after their ring ran out answers nothing: a missed call, nothing paid', async () => {
+    let give: (s: MediaStream) => void = () => {};
+    const e = routed(() => new Promise<MediaStream>((resolve) => { give = resolve; }));
+    await e.engine.receive(offer, OWN);
+    await vi.advanceTimersByTimeAsync(50_000);
+    void e.engine.accept(QUOTE);
+    // The ring ends at 60 s; the wait for the dialog runs on to 65 s. Given at 62 s.
+    await vi.advanceTimersByTimeAsync(12_000);
+    give(stream());
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(paidSignals(e.log)).toEqual([]);
+    expect(e.last().phase).toBe('ended');
+    expect(e.missed).toEqual([ID]);
   });
 });

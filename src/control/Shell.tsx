@@ -3,7 +3,7 @@ import { copyPlainText } from '../assistant/copy';
 import { HelpLink, HelpPage } from './HelpPage';
 import brandMark from '../assets/bitsov-mark.png';
 import { createMissedCalls } from './missedCalls';
-import { createMicOffer, MicOfferPanel } from './MicOffer';
+import { askedMicrophone, createMicOffer, MicOfferPanel } from './MicOffer';
 import { createPhoneLayout, createPhoneNavigationGuard, PhoneTabs, type PhoneTab } from './PhoneShell';
 import { MediaView } from './CallMedia';
 import { CallVideoStage } from './CallVideoStage';
@@ -2230,9 +2230,10 @@ export function ControlCenter(props: Props) {
       void loadWallet();
       return r;
     },
-    getUserMedia: (c) => navigator.mediaDevices?.getUserMedia
+    // Marked as asked, with the system's answer, so the microphone offer does not come again after a call.
+    getUserMedia: (c) => askedMicrophone((c) => navigator.mediaDevices?.getUserMedia
       ? navigator.mediaDevices.getUserMedia(c)
-      : Promise.reject(Object.assign(new Error(tr('caNoMediaDevicesInThisWebview')), { name: NO_MEDIA_DEVICES })),
+      : Promise.reject(Object.assign(new Error(tr('caNoMediaDevicesInThisWebview')), { name: NO_MEDIA_DEVICES })), c),
     peerConnection: routedCalls
       ? () => createNodeRoutedConnection({
           callId: () => callView().callId,
@@ -2342,9 +2343,10 @@ export function ControlCenter(props: Props) {
       void loadWallet();
       return r;
     },
-    getUserMedia: (c) => navigator.mediaDevices?.getUserMedia
+    // Marked as asked, with the system's answer, so the microphone offer does not come again after a call.
+    getUserMedia: (c) => askedMicrophone((c) => navigator.mediaDevices?.getUserMedia
       ? navigator.mediaDevices.getUserMedia(c)
-      : Promise.reject(Object.assign(new Error(tr('caNoMediaDevicesInThisWebview')), { name: NO_MEDIA_DEVICES })),
+      : Promise.reject(Object.assign(new Error(tr('caNoMediaDevicesInThisWebview')), { name: NO_MEDIA_DEVICES })), c),
     peerConnection: (config) => new RTCPeerConnection(config),
     ownId: () => ownId(),
     canMeet: (peer) => nodeMeets() && peerById().get(peer.toLowerCase())?.meetings === true,

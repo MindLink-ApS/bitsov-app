@@ -7,11 +7,41 @@ import { MicAccessNote } from './MicAccessNote';
 export const MIC_OFFERED_KEY = 'bitsov.mic.offered';
 
 /** Set when the app has once asked macOS for the microphone (a call did, or this offer). */
-const MIC_ASKED_KEY = 'bitsov.micAsked';
+export const MIC_ASKED_KEY = 'bitsov.micAsked';
 const readOffered = () => { try { return localStorage.getItem(MIC_OFFERED_KEY) === '1' || localStorage.getItem(MIC_ASKED_KEY) === '1'; } catch { return false; } };
 const markOffered = () => { try { localStorage.setItem(MIC_OFFERED_KEY, '1'); } catch { /* Offered again next start. */ } };
 
 type MicState = 'unknown' | 'prompt' | 'granted' | 'denied';
+
+/**
+ * One state for the whole app: whether the microphone was already asked for (by this offer or
+ * by a call), and what the system answered. A call that asked updates it at once, so the offer
+ * does not come again after a call, whichever of them asked first.
+ */
+const [micOffered, setMicOffered] = createSignal(readOffered());
+const [micState, setMicState] = createSignal<MicState>('unknown');
+
+/**
+ * Every ask for the microphone goes through here (the offer and the call path): it is marked
+ * asked before the system dialog can show, and the answer is kept when the system gives one.
+ */
+export async function askedMicrophone(getUserMedia: (c: MediaStreamConstraints) => Promise<MediaStream>, c: MediaStreamConstraints): Promise<MediaStream> {
+  if (c.audio) {
+    try { localStorage.setItem(MIC_ASKED_KEY, '1'); } catch { /* Only the call's own first-time line shows again. */ }
+    setMicOffered(true);
+  }
+  try {
+    const stream = await getUserMedia(c);
+    if (c.audio) setMicState('granted');
+    return stream;
+  } catch (error) {
+    if (c.audio && mediaDenied(error)) setMicState('denied');
+    throw error;
+  }
+}
+
+/** Tests only: read the stored keys again, as a fresh start does. */
+export function resetMicOfferForTests() { setMicOffered(readOffered()); setMicState('unknown'); }
 
 /**
  * The Mac asks for the microphone the first time it is used. Without this, that is when a
@@ -25,8 +55,9 @@ export function createMicOffer(deps: {
   getUserMedia: (c: MediaStreamConstraints) => Promise<MediaStream>;
   query?: () => Promise<PermissionState | null>;
 }) {
-  const [offered, setOffered] = createSignal(readOffered());
-  const [state, setState] = createSignal<MicState>('unknown');
+  const offered = micOffered;
+  const setOffered = setMicOffered;
+  const state = micState;
   if (deps.enabled && !offered()) {
     // Where the system can say it, an allowed or refused microphone needs no offer.
     const query = deps.query ?? (async () => {
@@ -34,21 +65,20 @@ export function createMicOffer(deps: {
       if (!p?.query) return null;
       return (await p.query({ name: 'microphone' as PermissionName })).state;
     });
-    void query().then((s) => { if (s === 'granted' || s === 'denied' || s === 'prompt') setState(s); }, () => {});
+    // An answer the app already has (a call asked meanwhile) is not overwritten by a late read.
+    void query().then((s) => { if ((s === 'granted' || s === 'denied' || s === 'prompt') && micState() === 'unknown') setMicState(s); }, () => {});
   }
   return {
     /** Whether the offer may show now; `calm` is the shell's own say (no call, no other sheet or offer). */
     due: (contacts: number, calm: boolean) => deps.enabled && !offered() && contacts > 0 && calm && state() !== 'granted' && state() !== 'denied',
     /** The system's own dialog comes from here, after the line was read: never by itself. */
     ask: async (): Promise<'granted' | 'denied' | 'failed'> => {
-      try { localStorage.setItem(MIC_ASKED_KEY, '1'); } catch { /* Only the call's own first-time line shows again. */ }
       try {
-        const stream = await deps.getUserMedia({ audio: true });
+        const stream = await askedMicrophone(deps.getUserMedia, { audio: true });
         stream.getTracks().forEach((t) => t.stop());
-        setState('granted');
         return 'granted';
       } catch (error) {
-        if (mediaDenied(error)) { setState('denied'); return 'denied'; }
+        if (mediaDenied(error)) return 'denied';
         return 'failed';
       } finally {
         markOffered();
