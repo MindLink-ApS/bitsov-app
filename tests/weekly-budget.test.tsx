@@ -68,7 +68,7 @@ describe('weekly budget contract (renderer side)', () => {
     expect(weeklyOffer(SELF, keys(2), true, now)).toEqual({ self: false, pausedUntilMs: null, asked: WEEKLY_BUDGET_TERMS });
     expect(weeklyOffer(SELF, keys(1), false, now)).toEqual({ self: false, pausedUntilMs: null, asked: WEEKLY_BUDGET_TERMS });
     // A key-change pause, until a future time only.
-    expect(weeklyOffer(SELF, keys(1, now / 1000 + 3600), true, now)).toEqual({ self: true, pausedUntilMs: now + 3_600_000, asked: WEEKLY_BUDGET_TERMS });
+    expect(weeklyOffer(SELF, keys(1, now / 1000 + 3600), true, now)).toEqual({ self: true, pausedUntilMs: now + 3_600_000, asked: WEEKLY_BUDGET_TERMS, boxNowMs: now });
     expect(weeklyOffer(SELF, keys(1, now / 1000 - 1), true, now)?.pausedUntilMs).toBeNull();
   });
 
@@ -612,6 +612,15 @@ describe('weekly budget in the app', () => {
     expect(host.used('message_send')).toHaveLength(0);
     release();
     await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
+  });
+
+  it('the card counts the pause from the box’s now, not the page’s clock', () => {
+    const boxNow = Date.now() + 5 * 3_600_000;
+    mount = document.createElement('div');
+    document.body.appendChild(mount);
+    dispose = render(() => <WeeklyBudgetCard offer={{ self: true, pausedUntilMs: boxNow + 10 * 3_600_000, boxNowMs: boxNow }}
+      actions={{} as WeeklyActions} now={Date.now()} other={<p />} />, mount);
+    expect($('[data-weekly-paused]')!.textContent).toContain('for about another 10 hours before they work again');
   });
 
   it('during a key-change pause the card says until when, in one line, and asks nothing', async () => {

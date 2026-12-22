@@ -198,7 +198,7 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
         </Show>
       </>}>
         {(until) => <p class="spend-line" data-weekly-paused>
-          <span class="dot warn" /> <span class="line-text">{t('weeklyPaused', pauseHoursText(until(), props.now))}{macAwakeText(props.offer.onThisMac)}</span>
+          <span class="dot warn" /> <span class="line-text">{t('weeklyPaused', pauseHoursText(until(), props.offer.boxNowMs ?? props.now))}{macAwakeText(props.offer.onThisMac)}</span>
         </p>}
       </Show>
       <Show when={error()}>

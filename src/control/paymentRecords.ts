@@ -198,6 +198,12 @@ export function heldWhen(fromBoxMs: number | null | undefined, expiresAtMs: numb
 /** The box's clock minus this computer's, from its last read that gave one. */
 export const boxOffsetOf = (box: string): number | null => boxOffsets.get(box.toLowerCase()) ?? null;
 /**
+ * The box's now: this computer's clock moved by the box's, when known. Every
+ * time the box counts on its own clock (a key-change pause) is compared with
+ * this, never with the page's clock alone.
+ */
+export const boxNowMs = (box: string | null | undefined, localNowMs = Date.now()): number => localNowMs + (box ? boxOffsetOf(box) ?? 0 : 0);
+/**
  * The one payment made here that may hold back the others: an attempt without
  * an answer that is not the box's final "unknown", with what it was. Null when
  * there is none, or more than one and the app cannot tell which.

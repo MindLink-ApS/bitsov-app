@@ -225,14 +225,15 @@ export type DeviceKeysView = {
  */
 export type ApproveWhere =
   | { kind: 'devices'; names: string[] }
-  | { kind: 'paused'; untilMs: number }
+  /** `untilMs` on the box's clock; `boxNowMs`: the box's now it was read against (`boxNowMs` in paymentRecords). */
+  | { kind: 'paused'; untilMs: number; boxNowMs?: number }
   | { kind: 'none' };
 
 export function approveWhere(keys: DeviceKeysView | null, ownFingerprint: string | null, nowMs: number): ApproveWhere | null {
   if (!keys) return null;
   if (keys.device_approvals !== 'enabled') return { kind: 'none' };
   const until = keys.owner_key_cooldown_until;
-  if (typeof until === 'number' && until * 1000 > nowMs) return { kind: 'paused', untilMs: until * 1000 };
+  if (typeof until === 'number' && until * 1000 > nowMs) return { kind: 'paused', untilMs: until * 1000, boxNowMs: nowMs };
   if (!keys.device_keys.length || !(keys.owner_device_count >= 1)) return { kind: 'none' };
   const own = ownFingerprint?.toLowerCase() || null;
   // Without this device's own fingerprint, any listed device could be this one: name none (the general line).
@@ -251,6 +252,8 @@ export type WeeklyOffer = {
   pausedUntilMs: number | null;
   /** The box runs on this Mac: the pause also needs the Mac on and awake. */
   onThisMac?: boolean;
+  /** The box's now the pause was read against; the hours count from it, never the page's clock. */
+  boxNowMs?: number;
   /** What the card asks for on this box (`weeklyBudgetTerms`); absent: WEEKLY_BUDGET_TERMS. */
   asked?: WeeklyAsked;
   /** The box reported less than the beta's figures (`boxBelowBeta`); absent or null: nothing to say. */
@@ -278,7 +281,7 @@ export function weeklyOffer(
   const until = keys.owner_key_cooldown_until;
   const pausedUntilMs = typeof until === 'number' && until * 1000 > nowMs ? until * 1000 : null;
   const below = boxBelowBeta(bounds, env);
-  return { self, pausedUntilMs, asked: weeklyBudgetTerms(env, bounds), ...(below ? { below } : {}) };
+  return { self, pausedUntilMs, asked: weeklyBudgetTerms(env, bounds), ...(below ? { below } : {}), ...(pausedUntilMs ? { boxNowMs: nowMs } : {}) };
 }
 
 export const APPROVAL_ERROR_CODES = [

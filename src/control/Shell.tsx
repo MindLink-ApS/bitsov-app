@@ -107,7 +107,7 @@ import { initials, lastLine } from './trackPreview';
 import { hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeKnown, readChatInvoice, requestIn, shortPayee } from './bolt11';
 import { provenKeyOf, setProvenKeys } from './provenKeys';
 import { CopyInvoice, OwnRequestCard, OwnText, RequestCard } from './RequestCards';
-import { boxOffsetOf, type ChatRequest, createPaymentRecords, endAttempt, heldPayment, heldText, heldWhen, markTriedUnknown, noteAttemptFrom, startAttempt, type PaymentRecords } from './paymentRecords';
+import { boxNowMs, boxOffsetOf, type ChatRequest, createPaymentRecords, endAttempt, heldPayment, heldText, heldWhen, markTriedUnknown, noteAttemptFrom, startAttempt, type PaymentRecords } from './paymentRecords';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
 import type { PaymentReceipt, PaymentRecord, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
 import {
@@ -1216,7 +1216,7 @@ export function ControlCenter(props: Props) {
   /** Node #696: device approvals pause until then (unix ms) after an owner device change; null without a pause. */
   const approvalsPausedUntil = () => {
     const until = deviceKeys()?.owner_key_cooldown_until;
-    return typeof until === 'number' && until * 1000 > now() ? until * 1000 : null;
+    return typeof until === 'number' && until * 1000 > boxNowMs(ownId(), now()) ? until * 1000 : null;
   };
   const approvalsWaiting = () => (canApprove() ? approvals().filter((v) => v.expires_at * 1000 > now()).length : 0);
   const loadBudget = () => {
@@ -2615,13 +2615,13 @@ export function ControlCenter(props: Props) {
     approvalRequest: (request) => act(() => source.approvalRequest(request)),
     approvalStatus: (opId) => act(() => source.approvalStatus(opId)),
     weeklyOffer: () => {
-      const offer = weeklyOffer(overview()?.capabilities, approvalsCapable() ? deviceKeys() : null, device()?.state === 'registered', now(), budget()?.spend_bounds);
+      const offer = weeklyOffer(overview()?.capabilities, approvalsCapable() ? deviceKeys() : null, device()?.state === 'registered', boxNowMs(ownId(), now()), budget()?.spend_bounds);
       // The box runs on this Mac: its pause also needs the Mac on and awake.
       return offer && props.localOwner === true && props.remote !== true ? { ...offer, onThisMac: true } : offer;
     },
     payPath: () => payPath(overview()?.capabilities, props.localOwner === true && props.remote !== true),
     oneMac: () => props.localOwner === true && props.remote !== true,
-    approveWhere: () => approveWhere(approvalsCapable() ? deviceKeys() : null, device()?.fingerprint ?? null, now()),
+    approveWhere: () => approveWhere(approvalsCapable() ? deviceKeys() : null, device()?.fingerprint ?? null, boxNowMs(ownId(), now())),
     weeklyAsk: () => act(() => source.approvalRequest({ kind: 'weekly_budget', terms: { ...weeklyBudgetTerms(undefined, budget()?.spend_bounds) } })),
     weeklySelfApprove: (opId, message) => act(() => source.weeklySelfApprove(opId, message)),
     firstContactSelfOffered: () => {
@@ -2867,7 +2867,7 @@ export function ControlCenter(props: Props) {
       const who = payWho(t, payee ?? null);
       let r = await act(() => path === 'one_approval' && payOnce ? payOnce(bolt11, msat, maxMsat ?? allIn(msat), who) : source.pay(bolt11, msat, maxMsat ?? allIn(msat)));
       // The box's key was replaced recently: the app's own words, with when paying opens again if the box says.
-      if (!r.ok && r.error.code === 'approval_key_cooldown') r = { ok: false, error: { ...r.error, message: await keyChangedText(() => source.deviceKeys(), Date.now() + (box ? boxOffsetOf(box) ?? 0 : 0), actions.oneMac?.() === true) } };
+      if (!r.ok && r.error.code === 'approval_key_cooldown') r = { ok: false, error: { ...r.error, message: await keyChangedText(() => source.deviceKeys(), boxNowMs(box), actions.oneMac?.() === true) } };
       // An earlier payment with no final result holds this one back: what it was, and until when.
       if (!r.ok && r.error.code === 'pay_refused' && r.error.reason === 'payment_unresolved' && box) r = { ok: false, error: { ...r.error, message: heldRefusalText(box, hash, r.error) } };
       // Not final yet: the box's own word on from when it can end as unknown.
@@ -3476,7 +3476,7 @@ export function ControlCenter(props: Props) {
               stun={stunSource()} lastCall={lastCall() && { connected: lastCall()!.connected, route: lastCall()!.route }} onCheck={props.onCheckNode} checking={props.checkingNode} />} deviceApprovals={<>
               {/* Node #696: after an owner device was added or removed, approvals pause; said once, plainly. */}
               <Show when={approvalsCapable() && approvalsPausedUntil()}>
-                {(until) => <p class="spend-line" data-approvals-paused><span class="dot warn" /> <span class="line-text">{tr('weeklyPaused', pauseHoursText(until(), now() + (boxOffsetOf(ownId()) ?? 0)))}{macAwakeText(props.localOwner === true && props.remote !== true)}</span></p>}
+                {(until) => <p class="spend-line" data-approvals-paused><span class="dot warn" /> <span class="line-text">{tr('weeklyPaused', pauseHoursText(until(), boxNowMs(ownId(), now())))}{macAwakeText(props.localOwner === true && props.remote !== true)}</span></p>}
               </Show>
               {/* A discovery error shows on its own, even when the very first read failed. */}
               <Show when={canApprove() || (approvalsCapable() && approvalsError() !== null)}>

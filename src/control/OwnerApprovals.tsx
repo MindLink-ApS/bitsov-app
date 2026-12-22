@@ -184,7 +184,7 @@ export async function approveOwnerRequest(props: OwnerApprovalsProps, memory: Ap
  */
 /** Where to approve, in words: the owner device by name, or the pause; otherwise the general line. */
 function whereLine(where: ApproveWhere | null | undefined) {
-  if (where?.kind === 'paused') return tr('weeklyPaused', pauseHoursText(where.untilMs));
+  if (where?.kind === 'paused') return tr('weeklyPaused', pauseHoursText(where.untilMs, where.boxNowMs));
   if (where?.kind === 'devices' && where.names.length) return tr('uiApproveOnNamed', where.names.join(tr('uiOrJoin')));
   return tr('caOpenBitSovThereAndApproveItThisDeviceCannot');
 }

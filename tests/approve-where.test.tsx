@@ -32,7 +32,7 @@ describe('approveWhere', () => {
     expect(approveWhere(keys({ owner_device_count: 0, device_keys: [] }), null, now)).toEqual({ kind: 'none' });
   });
   it('a key-change pause comes first, until it ends', () => {
-    expect(approveWhere(keys({ owner_key_cooldown_until: now / 1000 + 60 }), null, now)).toEqual({ kind: 'paused', untilMs: now + 60_000 });
+    expect(approveWhere(keys({ owner_key_cooldown_until: now / 1000 + 60 }), null, now)).toEqual({ kind: 'paused', untilMs: now + 60_000, boxNowMs: now });
     expect(approveWhere(keys({ owner_key_cooldown_until: now / 1000 - 1 }), 'bbbb2222', now)).toEqual({ kind: 'devices', names: ['Kitchen Mac'] });
   });
   it('unknown keys say nothing new', () => expect(approveWhere(null, null, now)).toBeNull());
@@ -40,7 +40,7 @@ describe('approveWhere', () => {
     for (const own of [null, '']) expect(approveWhere(keys(), own, now)).toEqual({ kind: 'devices', names: [] });
     // What is known without it still holds: no devices at all, or a pause.
     expect(approveWhere(keys({ owner_device_count: 0, device_keys: [] }), null, now)).toEqual({ kind: 'none' });
-    expect(approveWhere(keys({ owner_key_cooldown_until: now / 1000 + 60 }), null, now)).toEqual({ kind: 'paused', untilMs: now + 60_000 });
+    expect(approveWhere(keys({ owner_key_cooldown_until: now / 1000 + 60 }), null, now)).toEqual({ kind: 'paused', untilMs: now + 60_000, boxNowMs: now });
   });
 });
 
@@ -71,6 +71,17 @@ describe('the waiting panel says where to approve', () => {
   it('several devices are joined with "or"', () => {
     expect(waitPanel({ kind: 'devices', names: ['Kitchen Mac', 'My phone'] }).textContent).toContain('Open BitSov on Kitchen Mac or My phone,');
   });
+  // The box counts the pause on its own clock: hours are its end time minus the box's now, never this computer's.
+  it('a key-change pause is said in hours from the box’s now, whatever this computer’s clock says', () => {
+    const boxNow = NOW + 5 * 3_600_000;
+    const where = approveWhere({ device_approvals: 'enabled', owner_device_count: 1, device_keys: [], owner_key_cooldown_until: (boxNow + 10 * 3_600_000) / 1000 }, null, boxNow);
+    expect(where).toEqual({ kind: 'paused', untilMs: boxNow + 10 * 3_600_000, boxNowMs: boxNow });
+    vi.setSystemTime(NOW);
+    try {
+      expect(waitPanel(where).textContent).toContain('for about another 10 hours before they work again');
+    } finally { vi.useRealTimers(); }
+  });
+
   it('a key-change pause is said instead', () => {
     const text = waitPanel({ kind: 'paused', untilMs: NOW + 3_600_000 }).textContent!;
     expect(text).toMatch(/Your box must run for about another \d+ hours? before they work again\./);
