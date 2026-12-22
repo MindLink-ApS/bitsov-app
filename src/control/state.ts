@@ -533,6 +533,21 @@ export const firstContactDefaultMsat = (env?: BetaSpendLimitsEnv): number =>
  * again keeps the budget they already have. The host clamps it to its own
  * all-in limit again, and every per-payment cap still applies.
  */
+/**
+ * Whether this stand keeps Send off. With Touch ID ahead (`touch`) only a first message its
+ * budget cannot hold stays off: approving the contact never makes the day's limit hold it.
+ * Every reader of a stand that stops Send asks here, never a list of its own.
+ */
+export function sendStopsAt(stand: BudgetStand, touch: boolean): boolean {
+  if (stand.kind === 'first_short') return true;
+  return !touch && ['waiting', 'contact_used', 'total_used', 'grant_limited', 'unknown'].includes(stand.kind);
+}
+
+/** A room member the budget would refuse before paying is skipped, never charged: why, or null to pay. */
+export function roomSkipFor(stand: BudgetStand): 'first' | 'first_short' | 'contact_used' | null {
+  return stand.kind === 'first' || stand.kind === 'first_short' || stand.kind === 'contact_used' ? stand.kind : null;
+}
+
 export function firstBudgetDefault(st: Extract<BudgetStand, { kind: 'first' }>, view: Pick<BudgetView, 'node_grant'> | null, costMsat: number | null): number {
   if (st.again) return st.suggest;
   return Math.min(Math.max(firstContactDefaultMsat(), costMsat ?? 0), st.ceiling, view?.node_grant?.budget_msat ?? Infinity);

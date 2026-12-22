@@ -3053,3 +3053,31 @@ describe('sample source budgets', () => {
 
 
 });
+
+describe('a first message its budget cannot hold stops Send on every path, rooms included', () => {
+  it('the stand stops Send with or without Touch ID; a room skips the member as for no budget at all', async () => {
+    const { sendStopsAt, roomSkipFor } = await import('../src/control/state');
+    const T = Date.now();
+    const DAY = 86_400_000;
+    const view = (over: Partial<BudgetView> = {}): BudgetView => ({
+      paused: false, waiting_for_owner: false, ceiling_msat: 500_000, max_daily_msat: 2_000_000, spent_msat: 0, unsettled_msat: 0,
+      preset: 'careful', presets: [...SAMPLE_PRESETS], rows: [],
+      autopay: { state: 'open', open_until_ms: T + DAY, ceiling_msat: 500_000, basis: 'node_grant' }, window_ms: 600_000, ...over,
+    } as BudgetView);
+    const short = budgetStand(view(), 'ab'.repeat(33), false, 700_000);
+    expect(short.kind).toBe('first_short');
+    // Touch ID approves a contact; it never makes the day's limit hold this message.
+    expect(sendStopsAt(short, true)).toBe(true);
+    expect(sendStopsAt(short, false)).toBe(true);
+    const first = budgetStand(view(), 'ab'.repeat(33), false, 2000);
+    expect(first.kind).toBe('first');
+    expect(sendStopsAt(first, true)).toBe(false);
+    expect(sendStopsAt({ kind: 'contact_used' } as never, false)).toBe(true);
+    expect(sendStopsAt({ kind: 'contact_used' } as never, true)).toBe(false);
+    // A room member: skipped (never charged) for no budget yet, too small a budget, or a used one.
+    expect(roomSkipFor(first)).toBe('first');
+    expect(roomSkipFor(short)).toBe('first_short');
+    expect(roomSkipFor({ kind: 'contact_used' } as never)).toBe('contact_used');
+    expect(roomSkipFor({ kind: 'ok' } as never)).toBeNull();
+  });
+});

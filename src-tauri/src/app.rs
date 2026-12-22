@@ -5642,17 +5642,13 @@ fn do_first_contact_cancel(state: &NodeState, id: &str) {
     if pending.as_ref().is_some_and(|p| p.view.id == id) { *pending = None; }
 }
 
-/// The person cancelled this approval: it goes, and with it this device's "message only" mark
-/// for the same contact, so files to them are not refused until a mark that no longer has an
-/// approval behind it runs out. The internal cleanup after a send attempt
-/// (`do_first_contact_cancel`) keeps the mark.
+/// The person cancelled this approval in the app. The box's one-use grant is not revoked by
+/// that and may still live (its own 120 s), and a status read can bring the approval back, so
+/// this device's "message only" mark stays: it goes when a message uses the grant
+/// (`confirm_first_contact`), when the grant's own end has passed (`first_contact_self::mark`), or
+/// on a reset. Until then a file to that contact is refused rather than spending it.
 fn do_first_contact_cancel_by_person(state: &NodeState, id: &str) {
-    let recipient = state.owner_contact.lock().unwrap().as_ref().filter(|p| p.view.id == id).map(|p| p.view.request.recipient.clone());
     do_first_contact_cancel(state, id);
-    let Some(recipient) = recipient else { return };
-    if first_contact_self::mark(state).is_some_and(|a| a.recipient.eq_ignore_ascii_case(&recipient)) {
-        first_contact_self::set_mark(state, None);
-    }
 }
 
 /// Our node already holds an active E2EE session with `recipient`: the node,
@@ -33368,11 +33364,13 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert!(!node.posts().iter().any(|(p, _)| p == "/messages/compose"));
     }
 
-    /// A first-contact approval the person cancels takes this device's "message only" mark with
-    /// it: files to that contact are no longer refused. The internal cleanup after a send attempt
-    /// (the device guard) keeps the mark, so a failed message never frees the box's authority for a file.
+    /// Cancelling a first-contact approval in the app does not end the box's one-use grant: it
+    /// may still live (120 s) and a status read can bring the approval back. So this device's
+    /// "message only" mark stays through a cancel (the person's, or the cleanup after a send
+    /// attempt) and goes only when a message uses the grant or the grant's own end has passed;
+    /// until then a file to that contact is refused, and after it a file is allowed again.
     #[tokio::test]
-    async fn a_cancelled_first_contact_takes_its_message_only_mark_with_it() {
+    async fn a_cancelled_first_contact_keeps_its_message_only_mark_until_the_grant_ends() {
         let (node, _dir, g1) = g1_node(&["read", "receive"]);
         let mut grant = g1_grant(3600, 400_000, 400_000);
         grant["per_call_max_msat"] = 700_000.into();
@@ -33381,21 +33379,23 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         *g1.first_contact.lock().unwrap() =
             Some((200, serde_json::json!({"recipient": C, "max_total_msat": 10_000, "expires_at": now_unix() + 120})));
         g1_approved(&node, 500_000).await;
-        let armed = || owner_contact::Armed { grant_op_id: "g".into(), recipient: C.into(), max_total_msat: 10_000, expires_at_ms: now_ms() + 120_000 };
-        // The internal cleanup keeps it.
+        let armed = |ends: u64| owner_contact::Armed { grant_op_id: "g".into(), recipient: C.into(), max_total_msat: 10_000, expires_at_ms: ends };
+        // The cleanup after a send attempt keeps it.
         let ok = do_first_contact_request(&node.state, C, 10_000, Some(10_000)).await.unwrap().unwrap();
-        first_contact_self::set_mark(&node.state, Some(armed()));
+        first_contact_self::set_mark(&node.state, Some(armed(now_ms() + 120_000)));
         do_first_contact_cancel(&node.state, &ok.id);
         assert_eq!(first_contact_self::refuse_file(&node.state, C).unwrap_err().code, "owner_only");
-        // The person's cancel takes it.
+        // The person's cancel (the first_contact_cancel command) keeps it too: the grant may still live.
         let ok = do_first_contact_request(&node.state, C, 10_000, Some(10_000)).await.unwrap().unwrap();
         do_first_contact_cancel_by_person(&node.state, &ok.id);
         assert!(node.state.owner_contact.lock().unwrap().is_none());
-        assert!(first_contact_self::refuse_file(&node.state, C).is_ok());
-        // A cancel of another id, or for another contact, leaves a mark alone.
-        first_contact_self::set_mark(&node.state, Some(armed()));
-        do_first_contact_cancel_by_person(&node.state, "someone-else");
         assert_eq!(first_contact_self::refuse_file(&node.state, C).unwrap_err().code, "owner_only");
+        // A cancel and the grant's own end: a file is allowed again (also after a restart, from disk).
+        first_contact_self::set_mark(&node.state, Some(armed(now_ms().saturating_sub(1))));
+        let ok = do_first_contact_request(&node.state, C, 10_000, Some(10_000)).await.unwrap().unwrap();
+        do_first_contact_cancel_by_person(&node.state, &ok.id);
+        assert!(first_contact_self::refuse_file(&node.state, C).is_ok());
+        assert!(first_contact_self::mark(&node.state).is_none());
     }
 
     /// An approved 12-sat first contact whose admission was paid before the

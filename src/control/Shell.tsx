@@ -157,6 +157,8 @@ import {
   undeliveredCopy,
   appRoomLeft,
   budgetStand,
+  roomSkipFor,
+  sendStopsAt,
   firstBudgetDefault,
   costToSend,
   deliveryFromReceipt,
@@ -2064,10 +2066,13 @@ export function ControlCenter(props: Props) {
   const roomBudgetSkip = (peer: string, msat: number): string | null => {
     const b = budget();
     if (!b || spendLine(spend(), now()).open) return null;
-    const stand = budgetStand(b, peer, false, msat);
-    if (stand.kind === 'first') return tr('caNoBudgetForThemYetMessageThemOnceIn');
-    if (stand.kind === 'contact_used') return tr('caTheirBudgetIsUsedUpForTodayNotCharged');
-    return null;
+    switch (roomSkipFor(budgetStand(b, peer, false, msat))) {
+      case 'first': return tr('caNoBudgetForThemYetMessageThemOnceIn');
+      // Their first message costs more than the most a budget for them may be: skipped, not charged.
+      case 'first_short': return tr('firstShortButton');
+      case 'contact_used': return tr('caTheirBudgetIsUsedUpForTodayNotCharged');
+      default: return null;
+    }
   };
   const createRoom = async (picks: string[]) => {
     const room = rememberRoom(await newRoom(ownId(), picks));
@@ -8849,6 +8854,8 @@ function Composer(props: {
       setFirstSpendOpen(true);
       return;
     }
+    // Touch ID is never asked for a message the day's limit cannot hold: its line says so by the field.
+    if (viaBudget() && sendStopsAt(stand(), true)) return;
     if (needsTouch()) {
       if (pressed) { setNote(TOUCH_AGAIN()); return; }
       // Where the host names each contact's envelope, the message waits in its
@@ -9406,8 +9413,10 @@ function Composer(props: {
     (mode() === 'file' && cardExpired()) ||
     // A payment result is not known yet: a file never goes until it is checked.
     ((mode() === 'file' || mode() === 'pay') && queue.blocked() !== null) ||
+    // A first message its budget cannot hold stays off with Touch ID ahead too (`sendStopsAt`).
+    (viaBudget() && sendStopsAt(stand(), true)) ||
     (needsTouch() ? false : viaBudget()
-      ? ['waiting', 'contact_used', 'total_used', 'first_short', 'grant_limited', 'unknown'].includes(stand().kind) || ((stand().kind === 'first' || stand().kind === 'ok' || stand().kind === 'off') && !ready())
+      ? sendStopsAt(stand(), false) || ((stand().kind === 'first' || stand().kind === 'ok' || stand().kind === 'off') && !ready())
       : spends() && !line().open
       ? props.spend?.state === 'pending' || props.spend?.state === 'unavailable' || props.spend === null
       : !ready());
