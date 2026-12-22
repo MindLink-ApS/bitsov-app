@@ -1236,10 +1236,11 @@ export function ControlCenter(props: Props) {
   const loadWallet = () => {
     const revision = ++walletRevision;
     const current = () => revision === walletRevision;
+    const box = ownId();
     return attempt('wallet', () => source.wallet().catch((e: unknown) => {
       if (current() && asActionError(e).code === 'not_ready') setWallet(null);
       throw e;
-    }), value => { watchWalletAt = Date.now(); rememberUsable(value); setWallet(value); setWalletKnown(true); },
+    }), value => { watchWalletAt = Date.now(); if (box === ownId()) rememberUsable(value, box); setWallet(value); setWalletKnown(true); },
       () => setWalletKnown(false), current);
   };
   // A weekly budget open replaces the waiting request: a spending read that overlaps it can show the
@@ -2329,7 +2330,7 @@ export function ControlCenter(props: Props) {
     // Called only once a call ends, after the shell has mounted and nameOf exists.
     nameOf: (id) => nameOf(id),
     onBudgetNeeded: showCallBudgetRequest,
-    moneyConnecting: () => spendNow(wallet(), moneyBlocked() || !!errors.wallet) === 'connecting',
+    moneyConnecting: () => spendNow(wallet(), moneyBlocked() || !!errors.wallet, ownId()) === 'connecting',
     routed: routedCalls,
     routedVideo,
     minutes: callMinutes,
@@ -3301,7 +3302,7 @@ export function ControlCenter(props: Props) {
           setContextOpen(true);
         }}
         onWallet={() => openWallet()}
-        spendableSats={menuSpendNow(wallet() ?? null, moneyBlocked() || !!errors.wallet, !!queue.blocked())}
+        spendableSats={menuSpendNow(wallet() ?? null, moneyBlocked() || !!errors.wallet, !!queue.blocked(), ownId())}
         approvalsWaiting={approvalsWaiting()}
         onApprovals={() => { setTab('node'); setContextOpen(true); }}
         behind={walletTab() !== null || contextOpen()}
@@ -3564,7 +3565,7 @@ export function ControlCenter(props: Props) {
                     artifacts={[...(artifacts[trackKey(t())] ?? []), ...foldMissed(missedCalls.records().filter(r => t().kind === 'peer' && `peer:${r.peer}` === trackKey(t())))]}
                     paidWaiting={paidWaitingOf(artifacts, hostPending())}
                     noChannel={wallet()?.channels.length === 0}
-                    spendableSats={spendNow(wallet(), moneyBlocked() || !!errors.wallet)}
+                    spendableSats={spendNow(wallet(), moneyBlocked() || !!errors.wallet, ownId())}
                     fresh={threads.fresh}
                     unreadFrom={(() => { const u = unreadFrom(); return u && u.key === trackKey(t()) ? u : null; })()}
                     seenEntrances={seenEntrances}
@@ -3750,7 +3751,7 @@ export function ControlCenter(props: Props) {
           </Match>
           <Match when={tab() === 'wallet'}>
             <button type="button" class="primary soft" data-open-wallet-page onClick={() => openWallet()}>{tr('caOpenWallet')}</button>
-            <WalletPanel moneyBlocked={moneyBlocked()} wallet={wallet()} error={errors.wallet} waiting={waiting.wallet} onReconnect={async () => { await reconnect(); await loadWallet(); }} fund={props.fund?.(source, moneyBlocked, fundGate)} />
+            <WalletPanel ownId={ownId()} moneyBlocked={moneyBlocked()} wallet={wallet()} error={errors.wallet} waiting={waiting.wallet} onReconnect={async () => { await reconnect(); await loadWallet(); }} fund={props.fund?.(source, moneyBlocked, fundGate)} />
           </Match>
           <Match when={tab() === 'budget'}>
             <BudgetPanel
@@ -13057,7 +13058,7 @@ function NodePanel(props: { stuck?: 'remote' | 'local' | 'stopped' | null; onQui
   );
 }
 
-function WalletPanel(props: { moneyBlocked: boolean; wallet: WalletOverview | null; error?: string; waiting?: boolean; onReconnect: () => Promise<void>; fund?: JSX.Element }) {
+function WalletPanel(props: { ownId: string; moneyBlocked: boolean; wallet: WalletOverview | null; error?: string; waiting?: boolean; onReconnect: () => Promise<void>; fund?: JSX.Element }) {
   const active = () => props.wallet?.channels.filter((c) => c.active).length ?? 0;
   return (
     <>
@@ -13077,7 +13078,7 @@ function WalletPanel(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
               </div>
               <dl class="facts">
                 <dt>{props.moneyBlocked ? tr('caLightningOutboundCapacityMoneyNotReady') : tr('caLightningOutboundCapacity')}</dt>
-                <dd class="sats">{spendNow(w(), props.moneyBlocked) === 'connecting' ? tr('walletConnectingShort') : fmtAmount(w().lightning_spendable_sats == null ? w().lightning_outbound_msat : w().lightning_spendable_sats! * 1000, 'down', true)}</dd>
+                <dd class="sats">{spendNow(w(), props.moneyBlocked, props.ownId) === 'connecting' ? tr('walletConnectingShort') : fmtAmount(w().lightning_spendable_sats == null ? w().lightning_outbound_msat : w().lightning_spendable_sats! * 1000, 'down', true)}</dd>
                 <dt>{tr('caOpenChannels')}</dt>
                 <dd class="sats">
                   {active()}{' '}{tr('uiOf')}{' '}{w().channels.length}{' '}{tr('caActive')}</dd>

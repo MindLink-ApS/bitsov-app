@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createSignal } from 'solid-js';
 import { render } from 'solid-js/web';
 import { ControlCenter } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
@@ -17,6 +18,7 @@ const wallet = (channels: Channel[], spendable: number | null | undefined): Wall
   ...(spendable === undefined ? {} : { lightning_spendable_sats: spendable }), channels,
 });
 const up = () => wallet([channel()], 9_000), away = () => wallet([channel({ active: false })], 0);
+const BOX = 'b0'.repeat(32), OTHER = 'c7'.repeat(32);
 const EN = 'Your money is there. Your box is getting its connection, so you can’t send yet.';
 const DA = 'Dine penge er der. Din boks er ved at få forbindelse, så du kan ikke sende endnu.';
 
@@ -39,18 +41,87 @@ describe('one rule for what can be spent', () => {
     ['the box does not say', [up()], wallet([channel({ active: false })], undefined), null],
     ['back again', [up(), away()], up(), 9_000],
   ])('%s', (_name, before, now, want) => {
-    before.forEach(rememberUsable);
-    rememberUsable(now);
-    expect(spendNow(now, false)).toBe(want);
+    before.forEach((w) => rememberUsable(w, BOX));
+    rememberUsable(now, BOX);
+    expect(spendNow(now, false, BOX)).toBe(want);
     // A box that is not ready says nothing at all.
-    expect(spendNow(now, true)).toBeNull();
-    expect(menuSpendNow(now, false, true)).toBeNull();
+    expect(spendNow(now, true, BOX)).toBeNull();
+    expect(menuSpendNow(now, false, true, BOX)).toBeNull();
   });
 
   it('is remembered over a restart of the app', () => {
-    rememberUsable(up());
+    rememberUsable(up(), BOX);
     resetUsableChannelsForTests({ keepStored: true });
-    expect(spendNow(away(), false)).toBe('connecting');
+    expect(spendNow(away(), false, BOX)).toBe('connecting');
+    // The same box, however its id is written.
+    expect(spendNow(away(), false, ` ${BOX.toUpperCase()} `)).toBe('connecting');
+  });
+
+  it('two boxes with the same channel id: what one could use says nothing about the other', () => {
+    rememberUsable(up(), BOX);
+    rememberUsable(away(), OTHER);
+    expect(spendNow(away(), false, OTHER)).toBe(0);
+    expect(spendNow(away(), false, BOX)).toBe('connecting');
+    // Neither pushes the other out.
+    rememberUsable(up(), OTHER);
+    resetUsableChannelsForTests({ keepStored: true });
+    expect([BOX, OTHER].map((b) => spendNow(away(), false, b))).toEqual(['connecting', 'connecting']);
+  });
+
+  it('a channel that closed is forgotten: a new one with its id is opening for the first time', () => {
+    rememberUsable(up(), BOX);
+    rememberUsable(wallet([channel({ channel_id: 'c2' })], 9_000), BOX);
+    resetUsableChannelsForTests({ keepStored: true });
+    expect(spendNow(away(), false, BOX)).toBe(0);
+    expect(localStorage.getItem('bitsov.channels.usable.v1')).not.toContain('c1');
+    // Also when nothing is left.
+    rememberUsable(up(), BOX);
+    rememberUsable(wallet([], 0), BOX);
+    expect(spendNow(away(), false, BOX)).toBe(0);
+  });
+
+  it('a box set up again is another box; the same one restored starts with the channels it lists', () => {
+    rememberUsable(up(), BOX);
+    expect(spendNow(away(), false, OTHER)).toBe(0);
+    rememberUsable(wallet([], 0), BOX);
+    rememberUsable(away(), BOX);
+    expect(spendNow(away(), false, BOX)).toBe(0);
+  });
+
+  it('while the box is not known nothing is remembered, and nothing is said about the money', () => {
+    for (const nobody of ['', '  ', null, undefined]) {
+      rememberUsable(up(), nobody);
+      expect(localStorage.getItem('bitsov.channels.usable.v1')).toBeNull();
+      expect(spendNow(away(), false, nobody)).toBeNull();
+      // A figure that needs no memory stands.
+      expect(spendNow(up(), false, nobody)).toBe(9_000);
+      expect(spendNow(wallet([], 0), false, nobody)).toBe(0);
+    }
+  });
+
+  it.each(['["c1"]', 'null', '7', '"c1"', '{broken', `{"${'b0'.repeat(32)}":"c1"}`, `{"${'b0'.repeat(32)}":{"c1":true}}`, `{"${'b0'.repeat(32)}":[7,null,["c1"]]}`])('a stored shape that is old or wrong is empty: %s', (stored) => {
+    localStorage.setItem('bitsov.channels.usable.v1', stored);
+    resetUsableChannelsForTests({ keepStored: true });
+    expect(spendNow(away(), false, BOX)).toBe(0);
+    rememberUsable(up(), BOX);
+    expect(spendNow(away(), false, BOX)).toBe('connecting');
+  });
+
+  it('stays small: many boxes and many channels, the newest kept', () => {
+    for (let b = 0; b < 40; b++) rememberUsable(up(), b.toString(16).padStart(64, '0'));
+    const many = Array.from({ length: 400 }, (_, i) => channel({ channel_id: `x${i}` }));
+    rememberUsable(wallet(many, 9_000), BOX);
+    const kept = JSON.parse(localStorage.getItem('bitsov.channels.usable.v1')!) as Record<string, string[]>;
+    expect(Object.keys(kept).length).toBeLessThanOrEqual(10);
+    expect(kept[BOX].length).toBeLessThanOrEqual(100);
+    expect(spendNow(away(), false, (39).toString(16).padStart(64, '0'))).toBe('connecting');
+    expect(spendNow(away(), false, (0).toString(16).padStart(64, '0'))).toBe(0);
+  });
+
+  it('works for this session when storage is off', () => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('off'); });
+    rememberUsable(up(), BOX);
+    expect(spendNow(away(), false, BOX)).toBe('connecting');
   });
 
   it.each([['en', EN], ['da', DA]] as const)('the check before a payment names the connection, never too little (%s)', (lang, line) => {
@@ -113,8 +184,23 @@ describe('on the pages', () => {
     await vi.waitFor(() => expect(text('[data-wallet-spend-now]')).toBe('You can spend 0 sats now from your channels.'));
   });
 
+  it('a read asked of one box is never kept for the next one', async () => {
+    let answer: (w: WalletOverview) => void = () => {};
+    const source = sampleSource({ firstLiveMs: 1e9 });
+    source.wallet = () => new Promise((done) => { answer = done; });
+    const [box, setBox] = createSignal(BOX);
+    mount = document.createElement('div'); document.body.appendChild(mount);
+    dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={box()} firstRun={<span />} />, mount);
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-profile]')?.disabled).toBe(false));
+    const old = answer;
+    setBox(OTHER);
+    old(up());
+    await new Promise((done) => setTimeout(done, 50));
+    expect(localStorage.getItem('bitsov.channels.usable.v1') ?? '').not.toContain('c1');
+  });
+
   it.each([['en', 'Connecting'], ['da', 'Får forbindelse']] as const)('the menu says it is connecting, with no figure (%s)', async (lang, word) => {
-    rememberUsable(up());
+    rememberUsable(up(), SAMPLE_OWN_ID);
     now = away();
     await open(lang);
     avatar();

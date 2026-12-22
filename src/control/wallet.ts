@@ -46,28 +46,44 @@ export function splitBalance(w: WalletOverview): BalanceSplit {
 }
 
 /**
- * Channels this box could use at some point, by id, kept on this device. A channel in the list says only
- * whether it can be used this moment; that it could before tells one that lost its connection from one that is
- * still opening for the first time.
+ * Channels each box could use at some point and still lists, kept on this device under the box's own id: a
+ * channel id means nothing outside its box. A channel in the list says only whether it can be used this
+ * moment; that it could before tells one that lost its connection from one that is opening for the first time.
  */
 const USABLE_KEY = 'bitsov.channels.usable.v1';
 const MAX_USABLE = 100;
-let usable: string[] | null = null;
-const usableBefore = (): string[] => {
+const MAX_BOXES = 10;
+const boxId = (box: string | null | undefined) => (box ?? '').trim().toLowerCase();
+let usable: Map<string, string[]> | null = null;
+const usableByBox = (): Map<string, string[]> => {
   if (usable) return usable;
+  usable = new Map();
   try {
-    const kept = JSON.parse(localStorage.getItem(USABLE_KEY) ?? '[]') as unknown;
-    usable = Array.isArray(kept) ? kept.filter((id): id is string => typeof id === 'string') : [];
-  } catch { usable = []; }
+    const kept = JSON.parse(localStorage.getItem(USABLE_KEY) ?? 'null') as unknown;
+    if (kept && typeof kept === 'object' && !Array.isArray(kept)) {
+      for (const [box, ids] of Object.entries(kept)) {
+        if (Array.isArray(ids)) usable.set(box, ids.filter((id): id is string => typeof id === 'string'));
+      }
+    }
+  } catch { /* damaged or no storage: nothing is known */ }
   return usable;
 };
-/** Called with every wallet read, before it is shown. */
-export function rememberUsable(w: WalletOverview): void {
-  const known = usableBefore();
-  const fresh = w.channels.filter((c) => c.active && !known.includes(c.channel_id)).map((c) => c.channel_id);
-  if (fresh.length === 0) return;
-  usable = [...known, ...fresh].slice(-MAX_USABLE);
-  try { localStorage.setItem(USABLE_KEY, JSON.stringify(usable)); } catch { /* known until the app closes */ }
+/**
+ * Called with every wallet read, before it is shown. `box` is the box that was asked. A channel it no longer
+ * lists is forgotten, so a later one with the same id starts anew. A box not known yet keeps nothing.
+ */
+export function rememberUsable(w: WalletOverview, box: string | null | undefined): void {
+  const id = boxId(box);
+  if (!id) return;
+  const all = usableByBox();
+  const before = all.get(id) ?? [];
+  const next = w.channels.filter((c) => c.active || before.includes(c.channel_id)).map((c) => c.channel_id).slice(0, MAX_USABLE);
+  if (next.length === before.length && next.every((c) => before.includes(c))) return;
+  // The box read last stands last; the oldest is let go.
+  all.delete(id);
+  if (next.length > 0) all.set(id, next);
+  for (const oldest of [...all.keys()].slice(0, Math.max(0, all.size - MAX_BOXES))) all.delete(oldest);
+  try { localStorage.setItem(USABLE_KEY, JSON.stringify(Object.fromEntries(all))); } catch { /* known until the app closes */ }
 }
 export function resetUsableChannelsForTests(o: { keepStored?: boolean } = {}): void {
   usable = null;
@@ -83,15 +99,20 @@ export type SpendNow = number | 'connecting' | null;
  * ready for money (offline or not caught up).
  *
  * The box counts only channels it can use this moment. When it counts 0 because none of them is connected,
- * and one that worked before still holds money of ours, that is no figure: the money is there.
+ * and one that worked before still holds money of ours, that is no figure: the money is there. While the box
+ * itself is not known, which of the two it is cannot be said either: not known.
  */
-export function spendNow(w: WalletOverview | null, moneyBlocked: boolean): SpendNow {
+export function spendNow(w: WalletOverview | null, moneyBlocked: boolean, box: string | null | undefined): SpendNow {
   if (!w || moneyBlocked) return null;
   const n = w.lightning_spendable_sats;
   if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0) return null;
-  if (n === 0 && !w.channels.some((c) => c.active)
-    && w.channels.some((c) => c.local_balance_msat > 0 && usableBefore().includes(c.channel_id))) return 'connecting';
-  return n;
+  if (n > 0 || w.channels.some((c) => c.active)) return n;
+  const away = w.channels.filter((c) => c.local_balance_msat > 0);
+  if (away.length === 0) return n;
+  const id = boxId(box);
+  if (!id) return null;
+  const known = usableByBox().get(id) ?? [];
+  return away.some((c) => known.includes(c.channel_id)) ? 'connecting' : n;
 }
 
 /**
@@ -99,8 +120,8 @@ export function spendNow(w: WalletOverview | null, moneyBlocked: boolean): Spend
  * and none while this app holds its sends (the headline shows no figure then either). Never the
  * legacy `balance_msat`, which the host documents as not a spendable balance.
  */
-export function menuSpendNow(w: WalletOverview | null, notReady: boolean, held: boolean): SpendNow {
-  return held ? null : spendNow(w, notReady);
+export function menuSpendNow(w: WalletOverview | null, notReady: boolean, held: boolean, box: string | null | undefined): SpendNow {
+  return held ? null : spendNow(w, notReady, box);
 }
 
 /** Coins on the chain that a channel could use: shown only when the host reports more than 0. */
