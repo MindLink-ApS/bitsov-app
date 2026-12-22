@@ -446,8 +446,8 @@ export type Actions = {
   invoice: (t: TrackRef, msat: number, note: string) => Promise<Outcome<unknown>>;
   /** The host's read-only decode of an invoice: the only payee and amount shown. */
   readInvoice: (bolt11: string) => Promise<Outcome<InvoiceAmount>>;
-  /** The latest check of a pending result, a new object each time; `since`: when it began. */
-  lastCheck: () => { fenceCleared: boolean; since: number } | null;
+  /** A new object each time a pending result was checked. */
+  lastCheck: () => object | null;
   /** Read only: the box's own payment record for each of these invoices. */
   paymentRecords: (bolt11: string[]) => Promise<PaymentRecord[]>;
   /** `maxMsat`: the cap a review already showed, sent as is; without one, the all-in cap. */
@@ -759,7 +759,7 @@ export function ControlCenter(props: Props) {
   // A check or dismissal, from any card, that settled what a payment is. `pendingId`:
   // the record the host still holds for it, which only stopping retries or End releases.
   const [lastReconciliation, setLastReconciliation] = createSignal<Reconciliation | null>(null);
-  const [lastCheck, setLastCheck] = createSignal<{ fenceCleared: boolean; since: number } | null>(null);
+  const [lastCheck, setLastCheck] = createSignal<object | null>(null);
   // The host's one current paid-undelivered record, as its own last answer named it. Only a card for
   // this record holds new sends in the app; anything else lets Send reach the host, which decides.
   const [hostPending, setHostPending] = createSignal<string | null>(null);
@@ -2469,7 +2469,6 @@ export function ControlCenter(props: Props) {
     reconcile: async () => {
       const generation = paymentGeneration;
       const revision = pendingRevision();
-      const since = Date.now();
       const r = await act(() => source.spendReconcile());
       // Whatever the check answered, the book may now know a payment logged here.
       void checkPaymentOutcomes();
@@ -2479,7 +2478,7 @@ export function ControlCenter(props: Props) {
         return { ok: false, error: { code: 'spend_unknown', message: tr('caANewerPaymentStartedCheckPendingResultAgain') } };
       }
       const facts = checkFacts(r);
-      setLastCheck({ fenceCleared: facts.fenceCleared, since });
+      setLastCheck({});
       if (facts.paymentKnown) {
         if (facts.fenceCleared) setReconciled((v) => v + 1);
         setLastReconciliation({ ...facts, text: r.ok ? r.value : r.error.message, pendingId: r.ok ? null : r.error.pending_id ?? null });
