@@ -16,7 +16,7 @@
  * model box waits for it beyond any day, and each target has its own address.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fundingGate, fundingSource, openInvoiceMsat, readWallet, reconcileFundingHolds, resetSponsorAsks, restartForTests } from '../src/control/fundingGate';
+import { fundingGate, fundingSource, openInvoiceMsat, readWallet, START_WORK_MS, reconcileFundingHolds, resetSponsorAsks, restartForTests } from '../src/control/fundingGate';
 import type { Source } from '../src/control/source';
 import type { WalletOverview } from '../src/control/types';
 import { logActivity, resetActivityLog } from '../src/control/wallet';
@@ -197,7 +197,8 @@ function world(seed: number, kinds?: string[]) {
       if (!waiting.length) return;
       const req = waiting[pick(waiting.length)];
       const at = received.indexOf(req);
-      if (at >= 0) { received.splice(at, 1); if (pick(2)) req.act(() => {}, () => {}); }
+      // The box may be slow: it still works on it later (within the request limit), at once, or never.
+      if (at >= 0 && pick(3)) { received.splice(at, 1); if (pick(2)) req.act(() => {}, () => {}); }
       req.done = true;
       req.fail({ code: 'node', message: '/x request failed: operation timed out' });
     },
@@ -223,13 +224,28 @@ function world(seed: number, kinds?: string[]) {
     // The app stops and starts again, possibly in the middle of a request or between a settlement and the
     // next reading. The box still acts on what it received, as the app stopped; the old run hears nothing.
     restart: () => {
-      // The box works on each request it has not yet, just as the app stops, or never.
-      for (const req of received.splice(0)) if (pick(2)) req.act(() => {}, () => {});
+      // The box works on each request it has not yet just as the app stops, later (it is slow to record it,
+      // within the request limit), or never. The new run may read the box before it does.
+      for (const req of [...received]) {
+        const o = pick(3);
+        if (o === 2) continue;
+        received.splice(received.indexOf(req), 1);
+        if (o === 1) req.act(() => {}, () => {});
+      }
       run += 1;
       restartForTests();
       guarded = guard();
     },
-    time: () => { vi.setSystemTime(Date.now() + pick(40) * 60_000); },
+    // Time passes. Past the request limit, the box has worked on every request it received, or never will.
+    time: () => {
+      const ms = pick(40) * 60_000;
+      if (ms > 0) for (const req of received.splice(0)) {
+        if (pick(2)) req.act(() => {}, () => {});
+        // The app gave up on it at the limit too.
+        if (!req.done && req.run === run) { req.done = true; req.fail({ code: 'node', message: '/x request failed: operation timed out' }); }
+      }
+      vi.setSystemTime(Date.now() + ms);
+    },
   };
   // Each sequence uses its own share of the kinds of event (the box always works and answers), so rare
   // orders among a few kinds come up as often as the common ones among all.
@@ -361,6 +377,47 @@ describe('the ceiling under any order of events', () => {
     expect(openInvoiceMsat(Date.now(), undefined, BOXES[0])).toBe(10_000_000);
     // The box has no deposit record at all: the start was never made.
     state = null;
+    await reconcileFundingHolds(source, BOXES[0]);
+    await guarded.wallet();
+    expect(openInvoiceMsat(Date.now(), undefined, BOXES[0])).toBe(0);
+  });
+
+  it('a box slow to record a start: an empty answer right after it proves nothing; only one asked after the start could still be working does', async () => {
+    let state: Record<string, unknown> | null = null;
+    const source = {
+      wallet: async () => walletOf(30_000),
+      // The app gives up; the box has not recorded the start yet.
+      fundStart: async () => { throw { code: 'node', message: '/onboarding/start request failed: operation timed out' }; },
+      fundState: async () => state,
+      sponsorRequestStatus: async () => null,
+    } as unknown as Source;
+    const guarded = fundingSource(() => source, () => ({ nodeId: BOXES[0], exempt: true }), () => CAP);
+    await expect(guarded.fundStart(10_000)).rejects.toBeTruthy();
+    // The app starts again at once and reads the box: no record yet. The hold stays.
+    restartForTests();
+    vi.setSystemTime(Date.now() + START_WORK_MS - 1_000);
+    await reconcileFundingHolds(source, BOXES[0]);
+    await guarded.wallet();
+    expect(openInvoiceMsat(Date.now(), undefined, BOXES[0])).toBe(10_000_000);
+    // The box records it now: a target this app never heard of, for this amount. Still held.
+    state = { current_step: 'funding', tier: 'full', funding_address: 'bc1qlate', funding_amount_sats_required: 10_000, funding_amount_sats_received: 0, funding_evidence: null, funded: false };
+    vi.setSystemTime(Date.now() + 60_000);
+    await reconcileFundingHolds(source, BOXES[0]);
+    await guarded.wallet();
+    expect(openInvoiceMsat(Date.now(), undefined, BOXES[0])).toBe(10_000_000);
+  });
+
+  it('an empty answer asked once the start can no longer be working at the box lets the hold go', async () => {
+    const source = {
+      wallet: async () => walletOf(30_000),
+      fundStart: async () => { throw { code: 'node', message: '/onboarding/start request failed: operation timed out' }; },
+      fundState: async () => null,
+      sponsorRequestStatus: async () => null,
+    } as unknown as Source;
+    const guarded = fundingSource(() => source, () => ({ nodeId: BOXES[0], exempt: true }), () => CAP);
+    await expect(guarded.fundStart(10_000)).rejects.toBeTruthy();
+    restartForTests();
+    vi.setSystemTime(Date.now() + START_WORK_MS);
     await reconcileFundingHolds(source, BOXES[0]);
     await guarded.wallet();
     expect(openInvoiceMsat(Date.now(), undefined, BOXES[0])).toBe(0);

@@ -112,9 +112,10 @@ type HoldKind = 'invoice' | 'gift' | 'deposit' | 'sending' | 'retired';
  * `lifeMs`, `endMs`: for a hold whose request is out, its full lifetime and the latest it may end (a gift's offer end).
  * `orphan`: its request was out when an earlier run of the app stopped; its lifetime was restarted once.
  */
-/** `started`: a deposit start the box answered; `address`: the target's address in that answer, if it gave one. */
+/** `started`: a deposit start the box answered; `address`: the target's address in that answer, if it gave one.
+ *  `sentAtMs`: when a deposit start was sent to the box. */
 type Hold = { id: string; kind: HoldKind; msat: number; expiresAtMs: number; hash?: string; nodeId?: string; gen?: string; settledSeq?: number;
-  lifeMs?: number; endMs?: number; orphan?: boolean; started?: true; address?: string };
+  lifeMs?: number; endMs?: number; orphan?: boolean; started?: true; address?: string; sentAtMs?: number };
 let holdCounter = 0;
 const newGen = () => `${Date.now().toString(36)}.${(holdCounter += 1).toString(36)}.${Math.random().toString(36).slice(2, 8)}`;
 const HOLDS_KEY = 'bitsov.funding-holds';
@@ -131,6 +132,15 @@ const waitsWithBox = (h: Hold) => h.kind === 'deposit' && h.expiresAtMs === NEVE
 /** Its start was answered: the box worked on it before any start sent after that answer. */
 const answered = (h: Hold) => h.kind === 'deposit' && (h.started === true || h.expiresAtMs !== NEVER);
 const FUND_START_PENDING = 'sending:fundStart:';
+/**
+ * How long after it was sent a deposit start may still be worked on at the box: the host gives up on a request
+ * after 15 s (src-tauri `http_client_builder`), plus a margin for a box slow to record it. Until then the box may
+ * answer "no deposit record" and make the target a moment later, so an empty answer proves nothing.
+ */
+export const START_WORK_MS = 30_000;
+/** When a start was sent. One saved before it was stamped was never sent (stamped just before it is), so its
+ *  hold's own time, which is earlier, is safe to count from. */
+const sentAt = (h: Hold) => h.sentAtMs ?? (Number(h.id.slice(FUND_START_PENDING.length).split(':')[0]) || 0);
 const [holds, setHolds] = createSignal<Hold[]>(readHolds());
 /**
  * The saved holds, as a run of the app starts.
@@ -304,6 +314,8 @@ export async function reconcileFundingHolds(
   if (deposits.length && source.fundState) {
     try {
       if (!still()) return;
+      // When the read is sent: a start it can judge is one the box can no longer be working on by then.
+      const askedAtMs = Date.now();
       const st = await source.fundState();
       if (!still()) return;
       const target = typeof st?.funding_address === 'string' && st.funding_address ? st.funding_address : null;
@@ -316,7 +328,10 @@ export async function reconcileFundingHolds(
         // knows the answer to (made after this one, if this one was made at all), or its target waits for another
         // amount (the box records the amount it was asked for). A target this app never heard of, for this
         // amount, may be this one: it stays.
+        // Only once the start can no longer be working at the box (`START_WORK_MS`, counted from when it was
+        // sent, before this read was): until then the box may record it after answering this read.
         else if (waitsWithBox(h) && !h.started) {
+          if (askedAtMs < sentAt(h) + START_WORK_MS) continue;
           const required = st?.funding_amount_sats_required;
           const otherAmount = target !== null && typeof required === 'number' && required * 1000 !== h.msat;
           if (st === null || knownTarget || otherAmount) markSettled(same(h));
@@ -562,6 +577,8 @@ export function fundingSource(
             // The box changed while this call waited its turn: nothing is sent, and its room goes back.
             if (!sameBox()) { if (amount > 0) dropProvenNothing(pending); throw changed(); }
             earlier = new Set(holds().filter((h) => answered(h) && h.nodeId === box).map((h) => h.gen));
+            // Stamped just before it is sent: an empty answer from the box proves nothing until START_WORK_MS after this.
+            if (key === 'fundStart' && amount > 0) { const sentAtMs = Date.now(); saveHolds(holds().map((h) => (h.id === pending ? { ...h, sentAtMs } : h))); }
             result = await ask(call);
             // Answered after the box changed: which box made it is unknown. Its hold stays, for no box in particular,
             // its full time from now, and the answer is not used.
