@@ -67,6 +67,7 @@ fn main() {
             "local_owner_cancel",
             "local_owner_finalize",
             "local_owner_reconcile",
+            "app_quit",
             "node_setup_local",
             "node_repair_initialized",
             "node_repair_price_floor",

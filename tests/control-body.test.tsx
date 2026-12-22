@@ -178,13 +178,14 @@ describe('Body panel', () => {
     return { source, emit: (e: LiveEvent) => emit(e) };
   }
 
-  it('opens on the Body tab with five organs, each tagged as sample data', async () => {
+  it('opens on the Body tab with four organs, each tagged as sample data', async () => {
     start();
     await vi.waitFor(() => expect($('[data-panel="body"]')).not.toBeNull());
     expect($('[data-tab="body"]')?.getAttribute('aria-selected')).toBe('true');
     const organs = [...mount.querySelectorAll('[data-organ]')].map((o) => o.getAttribute('data-organ'));
-    expect(organs).toEqual(['metabolism', 'membrane', 'setpoints', 'immune', 'nucleus']);
-    expect(mount.querySelectorAll('[data-organ] [data-sample-tag]')).toHaveLength(5);
+    // No card for evidence keeping: it does not exist yet, and nothing leads to it.
+    expect(organs).toEqual(['metabolism', 'membrane', 'setpoints', 'nucleus']);
+    expect(mount.querySelectorAll('[data-organ] [data-sample-tag]')).toHaveLength(4);
   });
 
   it('shows what it has, and says plainly what it cannot read', async () => {
@@ -194,7 +195,7 @@ describe('Body panel', () => {
     await vi.waitFor(() => expect($('[data-nucleus-chain]')?.textContent).toContain('860\u2009123'));
     expect($('[data-membrane-quiet]')?.textContent).toMatch(/^No knocks since \d\d:\d\d\.$/);
     expect($('[data-membrane-n2]')?.textContent).toContain('not available on your box yet');
-    expect($('[data-immune]')?.textContent).toBe('Evidence keeping: not available on your box yet.');
+    expect($('[data-immune]')).toBeNull();
     expect($('[data-nucleus-backup]')?.textContent).toContain('not verified');
     // The sample's daily approval starts off, like after a restart.
     await vi.waitFor(() => expect($('[data-setpoint-none]')?.textContent).toContain('Automatic payment is off. Manual messages and files still count against the saved app limit.'));

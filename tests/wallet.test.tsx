@@ -605,7 +605,7 @@ describe('the Wallet page', () => {
     expect(text('[data-wallet-basis]')).toMatch(/overlap.*do not add up/i);
     expect(text('[data-wallet-basis]')).toMatch(/closing.*before sweep fees.*already.*on-chain/i);
     expect(text('[data-balance-reserved]')).toMatch(/included in.*on-chain total/i);
-    expect(text('[data-wallet-balance]')).toContain('Node-reported total');
+    expect(text('[data-wallet-balance]')).toContain('Total from your box');
     expect(text('[data-balance-total]')).toBe('480\u202f000sats');
     // These deliberately non-reconciling amounts must never become a second total.
     expect(text('[data-wallet-balance]')).not.toMatch(/387\u202f000|412\u202f000|452\u202f000/);
@@ -1230,7 +1230,7 @@ describe('the Wallet page', () => {
     expect(host.used('spend_reconcile')).toHaveLength(1);
   });
 
-  it('spend now: the host field as is, on screen; the categories fold under "What’s in your wallet"', async () => {
+  it('spend now: the host field as is, on screen; the categories fold under "Details"', async () => {
     stubHost({ payments_overview: () => BREAKDOWN });
     await openWallet();
     await vi.waitFor(() => expect($('[data-wallet-spend-now]')).not.toBeNull());
@@ -1245,7 +1245,7 @@ describe('the Wallet page', () => {
     expect(folded($('[data-wallet-coins-come-back]'))).toBe(false);
     const cats = $<HTMLDetailsElement>('[data-wallet-categories]')!;
     expect(cats.open).toBe(false);
-    expect(cats.querySelector('summary')!.textContent).toBe('What’s in your wallet');
+    expect(cats.querySelector('summary')!.textContent).toBe('Details');
     for (const sel of ['[data-balance-total]', '[data-balance-lightning]', '[data-balance-onchain]', '[data-wallet-basis]']) {
       expect(cats.querySelector(sel), sel).not.toBeNull();
     }
@@ -1299,7 +1299,7 @@ describe('the Wallet page', () => {
     expect(text('[data-wallet-onchain-more]').replace(/\s/g, ' ')).toBe('12 500 sats mere ligger på kæden; flyt dem til en kanal for at bruge dem her.');
     expect(text('[data-wallet-coins-come-back]')).toBe('Mønter på kæden kommer tilbage med din gendannelsessætning.');
     expect(text('[data-wallet-channel-comes-back]')).toBe('Når en kanal lukkes, kommer din del selv tilbage til din wallet; det kan tage tid og et lille gebyr.');
-    expect($('[data-wallet-categories] summary')!.textContent).toBe('Hvad er der i din wallet');
+    expect($('[data-wallet-categories] summary')!.textContent).toBe('Detaljer');
     expect(text('[data-wallet-balance]').toLowerCase()).not.toMatch(/med det samme|alle dine penge/);
   });
 
