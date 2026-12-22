@@ -5,6 +5,7 @@ import { ControlCenter } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_LOCAL_INVITES, OWNER_DEVICE_LOCAL_SELF } from '../src/control/ownerApproval';
 import type { InviteOwnAsk, InviteOwnAsked } from '../src/control/types';
+import { petnameOf } from '../src/control/petnames';
 import { decideKnownLater, forgetInvite, invitePending, knownUndecided, notReachedSinceInvite, rememberInvite, resetSentInvitesForTests } from '../src/control/inviteJoin';
 import vectors from './fixtures/person-code.json';
 
@@ -511,4 +512,68 @@ it('a cancel forgets only the invite it cancelled: a newer one for the same pers
   expect(invitePending(SAMPLE_OWN_ID, B)).toBe(true);
   forgetInvite(SAMPLE_OWN_ID, B, EXPIRY * 1000 + 3_600_000);
   expect(invitePending(SAMPLE_OWN_ID, B)).toBe(false);
+});
+
+it('an invitation used before its cancel, proven while another invitation is shown: the join and the typed name are kept; only the line waits', async () => {
+  resetSentInvitesForTests();
+  const F = 'f6'.repeat(32);
+  const G = 'a8'.repeat(32);
+  const source = setup(OWN);
+  await openNew(F);
+  await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Next'));
+  type('[data-invitee-name]', 'Noor');
+  type('[data-addr]', ADDR);
+  $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
+  await vi.waitFor(() => expect($('[data-invite-own-approve]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-invite-own-approve]')!.click();
+  await vi.waitFor(() => expect($('[data-invite-link]')).not.toBeNull());
+  expect(invitePending(SAMPLE_OWN_ID, F)).toBe(true);
+  source.inviteOwnApprove = vi.fn(async () => { throw { code: 'invite_unknown', message: 'We do not know whether the invite was cancelled. Check again.' }; }) as never;
+  $<HTMLButtonElement>('[data-invite-own-cancel]')!.click();
+  await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_cancel"]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-invite-own-approve]')!.click();
+  await vi.waitFor(() => expect($('[data-invite-lost="invite_cancel"]')).not.toBeNull());
+  // Another invitation is opened from the list before the check.
+  source.invitesOpen = vi.fn(async () => [{ invite_id: 'inv-9', invite_link: 'bitsov://invite/other', invitee: G, addr: ADDR, expires_at_ms: Date.now() + 3_600_000 }]) as never;
+  $<HTMLButtonElement>('[data-meet-back]')!.click();
+  await vi.waitFor(() => expect($('[data-meet-open="inv-9"] [data-meet-open-show]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-meet-open="inv-9"] [data-meet-open-show]')!.click();
+  source.inviteOwnSettle = vi.fn(async () => ({ kind: 'invite_used' as const, invite_id: 'inv-1', invitee: F })) as never;
+  await vi.waitFor(() => expect($('[data-invite-check]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-invite-check]')!.click();
+  await vi.waitFor(() => expect($('[data-invite-lost]')).toBeNull());
+  // The record and the name follow the act.
+  expect(invitePending(SAMPLE_OWN_ID, F)).toBe(false);
+  expect(petnameOf(F)).toBe('Noor');
+  // What is drawn depends on what stands there: the other invitation, without the line.
+  await vi.waitFor(() => expect(text('[data-invite-link] details code')).toBe('bitsov://invite/other'));
+  expect($('[data-invite-used]')).toBeNull();
+});
+
+it('own box, accept: an answer that lands after another invitation was pasted still names the inviter, and draws nothing over the new one', async () => {
+  resetSentInvitesForTests();
+  const H = 'c9'.repeat(32);
+  const source = setup(OWN, true, true, (s) => {
+    s.inviteOwnAsk = vi.fn(async () => ask({ kind: 'invite_accept', terms: { token: 'tok' } }, H, ADDR)) as never;
+  });
+  const sign = slow(async () => ({ kind: 'invite_accept' as const, inviter_pubkey: H, addr: ADDR }));
+  source.inviteOwnApprove = sign.held as never;
+  await openNew('bitsov://invite/tok');
+  await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_accept"]')).not.toBeNull());
+  if (!$('[data-inviter-name]')) $<HTMLButtonElement>('[data-meet-rename]')!.click();
+  type('[data-inviter-name]', 'Ines');
+  $<HTMLButtonElement>('[data-invite-own-approve]')!.click();
+  await vi.waitFor(() => expect(sign.calls).toHaveBeenCalledTimes(1));
+  // While Touch ID is up, the person goes back and pastes another invitation.
+  $<HTMLButtonElement>('[data-meet-back]')!.click();
+  await vi.waitFor(() => expect($('[data-meet-job="paste"]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-meet-job="paste"]')!.click();
+  type('[data-meet-paste]', 'bitsov://invite/other');
+  await settle();
+  sign.let(0);
+  await settle();
+  // The accept was done: the name typed for it is kept.
+  expect(petnameOf(H)).toBe('Ines');
+  // Nothing about it is drawn over the invitation now on the page.
+  expect($('[data-redeemed]')).toBeNull();
 });

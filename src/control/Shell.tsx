@@ -11793,10 +11793,9 @@ function NewTrack(props: {
       applyDone(done, { ask: a, invited, inviting, form, known, before });
     });
   };
-  /** What an approved invite act did, kept and shown. */
   /**
    * Another invitation stands on the page than the one an act was about (by its id where known,
-   * else its person): what the act did is kept, but the page is left as it is.
+   * else its person): what the act did is kept (records and names), but the page is left as it is.
    */
   const shownIsOther = (person: string, id?: string) => {
     const m = made();
@@ -11824,10 +11823,12 @@ function NewTrack(props: {
         const had = before?.has(done.inviter_pubkey.toLowerCase());
         if (had === undefined) decideKnownLater(props.ownId, done.inviter_pubkey, 'accepted', props.askNow());
         else rememberAccepted(props.ownId, done.inviter_pubkey, { known: had });
+        // Named whatever the page shows now: the name typed for this invitation goes with its act.
+        const name = nameInvitedContact(done.inviter_pubkey, inviting);
         props.onAccepted();
         // Shown where the accept field still holds this invitation (or nothing): never over another one.
         if (form !== askRevision && token().trim()) return;
-        setRedeemed({ inviter: done.inviter_pubkey, addr: done.addr, name: nameInvitedContact(done.inviter_pubkey, inviting), at: Date.now() });
+        setRedeemed({ inviter: done.inviter_pubkey, addr: done.addr, name, at: Date.now() });
         if (form === askRevision) setToken('');
       } else if (done.kind === 'invite_used') {
         // Used just before the cancel: nothing was cancelled, and they are a contact now.
@@ -11835,11 +11836,13 @@ function NewTrack(props: {
         const sent = takeJoined(props.ownId, done.invitee);
         markReached(props.ownId, done.invitee);
         setOpenInvites((list) => list.filter((i) => i.invite_id !== done.invite_id));
-        // Said where this invitation is (or nothing) is shown; never beside another one.
+        // The record taken above and the name go with the act, whatever the page shows now.
+        const name = nameInvitedContact(done.invitee, sent?.name ?? invited);
+        // Only what is drawn depends on the page: said where this invitation (or nothing) is shown.
         if (shownIsOther(done.invitee, done.invite_id)) return;
         // Nothing was cancelled, so no new invite is made in its place either.
         batch(() => { setMade(null); setRemaking(false); setCancelled(false); });
-        setUsedBy(nameInvitedContact(done.invitee, sent?.name ?? invited));
+        setUsedBy(name);
       } else {
         // A proven cancel: the invite this device kept is gone too, so no later connection is
         // taken for a join through it, and nobody is waited for. By what was signed (its person

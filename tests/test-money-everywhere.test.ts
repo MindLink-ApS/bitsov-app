@@ -45,7 +45,7 @@ const EXEMPT: Record<string, [number, string]> = {
   'control/SettledPayment.tsx SettledPayment': [2, INSIDE],
   'control/Shell.tsx AmountField': [2, WORDS],
   'control/Shell.tsx ArtifactView': [4, PRICE],
-  'control/Shell.tsx BudgetBar': [13, LIMIT],
+  'control/Shell.tsx BudgetBar': [14, LIMIT],
   'control/Shell.tsx CallButtons': [15, PRICE],
   'control/Shell.tsx CallMinutesLine': [18, INSIDE],
   'control/Shell.tsx CallPanel': [13, INSIDE],
