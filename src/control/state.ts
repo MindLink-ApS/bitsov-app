@@ -6,6 +6,7 @@ import { betaSpendLimitsEnabled, type BetaSpendLimitsEnv } from './betaSpendLimi
 import { t, possessive } from '../i18n';
 import { isChainUnavailable, MONEY_NOT_READY } from './readiness';
 import { clock, day, feeCeiling } from './format';
+import { PAY_REFUSAL_REASONS } from './payOnce';
 // Control-center state as pure functions over plain data, so the rules are
 // testable without a window: which track a live message belongs to, how history
 // and live traffic merge, what a send would cost and on what basis, and how
@@ -259,6 +260,12 @@ export function asActionError(e: unknown): ActionError {
     if (typeof operation_id === 'string' && operation_id) out.operation_id = operation_id;
     // Owner approval refusals: only the node's known reasons, and an amount that is one.
     if (isChainUnavailable(e) || (typeof reason === 'string' && APPROVAL_OFF_REASONS.has(reason))) out.reason = reason;
+    // A one-approval refusal: the box's own reason, and for an earlier open payment
+    // from when it can end as unknown (the box's clock); the operation is kept above.
+    if (code === 'pay_refused' && typeof reason === 'string' && PAY_REFUSALS.has(reason)) {
+      out.reason = reason;
+      if (reason === 'payment_unresolved' && msat(opens_at_ms) && opens_at_ms > 0) out.opens_at_ms = opens_at_ms;
+    }
     if (msat(remaining_msat)) out.remaining_msat = remaining_msat;
     if (msat(required_msat)) out.required_msat = required_msat;
     // The rolling week: when it has room again, in the person's words, when the host knows.
@@ -292,6 +299,7 @@ export function asActionError(e: unknown): ActionError {
 }
 
 const msat = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) >= 0;
+const PAY_REFUSALS: ReadonlySet<string> = new Set(PAY_REFUSAL_REASONS);
 const APPROVAL_OFF_REASONS = new Set(['seed_not_encrypted', 'seed_password_not_typed', 'owner_key_unavailable']);
 
 /**

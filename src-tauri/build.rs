@@ -176,6 +176,7 @@ fn main() {
             "payment_records",
             "payment_outcome",
             "payment_pay",
+            "payment_pay_once",
             "payment_keysend",
             "invite_create",
             "invite_redeem",

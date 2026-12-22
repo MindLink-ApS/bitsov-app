@@ -32,6 +32,11 @@ const PROVEN_UNPAID = new Set([
   'call_hangup_above_message_max', 'call_price_unknown', 'call_minutes_above_hold',
   // A free call reply carries a zero cap: whatever happened to it, nothing could be paid.
   'call_reply_not_free', 'call_reply_not_sent', 'call_reply_unknown',
+  // A request paid by one approval (pay_once.rs): the box refused it before it paid, this box
+  // cannot pay requests, or its statement did not match and nothing was signed or sent.
+  'pay_refused', 'pay_once_unavailable', 'approval_changed', 'approval_key_cooldown', 'approval_off',
+  // The box's ten-minute, daily or weekly limit, which payments and messages share: refused before paying.
+  'grant_box_limit',
 ]);
 export const UNPAID_CODES: readonly string[] = [...PROVEN_UNPAID];
 export const provenUnpaid = (code: string) => PROVEN_UNPAID.has(code);
@@ -47,15 +52,24 @@ export type PaymentFacts = { paymentKnown: boolean; fenceCleared: boolean };
 const CLEAR: PaymentFacts = { paymentKnown: true, fenceCleared: true };
 const HELD: PaymentFacts = { paymentKnown: true, fenceCleared: false };
 const UNKNOWN: PaymentFacts = { paymentKnown: false, fenceCleared: false };
+/** Not known whether it was paid, and nothing held any more: the box's final "unknown". */
+const UNKNOWN_CLEARED: PaymentFacts = { paymentKnown: false, fenceCleared: true };
 
 /** Paid and refused for good: the host accounts it and clears its record. */
 const PAID_AND_CLOSED = 'failed_paid';
+/**
+ * The box's final "unknown": the host counted it at its most and holds no
+ * record, so nothing is blocked; but it is never proven unpaid, so the request
+ * is never offered again as unpaid.
+ */
+export const PAYMENT_UNKNOWN_FINAL = 'payment_unknown_final';
 /** Paid, not delivered: the host keeps the record until a delivery, "Stop retrying" or End. */
 const PAID_AND_HELD = new Set(['payment_settled_undelivered', 'undelivered_pending']);
 
 /** The host's refusal of a send. A proven-unpaid refusal leaves no record that holds anything. */
 export function sendFacts(code: string): PaymentFacts {
   if (provenUnpaid(code) || code === PAID_AND_CLOSED) return CLEAR;
+  if (code === PAYMENT_UNKNOWN_FINAL) return UNKNOWN_CLEARED;
   return PAID_AND_HELD.has(code) ? HELD : UNKNOWN;
 }
 
@@ -66,5 +80,38 @@ export function sendFacts(code: string): PaymentFacts {
  */
 export function checkFacts(outcome: { ok: true } | { ok: false; error: { code: string } }): PaymentFacts {
   if (outcome.ok || outcome.error.code === PAID_AND_CLOSED) return CLEAR;
+  if (outcome.error.code === PAYMENT_UNKNOWN_FINAL) return UNKNOWN_CLEARED;
   return PAID_AND_HELD.has(outcome.error.code) ? HELD : UNKNOWN;
 }
+
+/**
+ * Every code the host can send, by what it says about the money. Each code is in
+ * exactly one class (tests/payment-code-classes.test.ts reads the ActionError union):
+ * a new code without one fails, so it is never sorted by accident.
+ * `unpaid`: proven nothing was paid (PROVEN_UNPAID). `paidClosed`: paid, refused for
+ * good. `paidHeld`: paid, not delivered, record kept. `unknownFinal`: never known,
+ * nothing held. `partial`: a room send that reached some members. `unsure`: the
+ * money may have moved, or the code says nothing about it.
+ */
+export const CODE_CLASSES = {
+  unpaid: UNPAID_CODES,
+  paidClosed: [PAID_AND_CLOSED],
+  paidHeld: [...PAID_AND_HELD],
+  unknownFinal: [PAYMENT_UNKNOWN_FINAL],
+  partial: ['room_partial'],
+  unsure: [
+    'spend_unknown', 'budget_unreadable', 'payment_unknown', 'app_not_ready', 'node', 'spend_not_saved',
+    'device_not_registered', 'device_biometry', 'device_cancelled', 'device_unavailable', 'device_invalid', 'device_key',
+    'device_unsupported', 'device_remote_unsupported', 'device_approvals_off',
+    'porch_knock_first', 'porch_unreachable', 'porch_busy', 'porch_own_node', 'porch_path_invalid', 'porch_not_found',
+    'porch_quote_unavailable', 'porch_quote_invalid', 'porch_room', 'porch_unsupported', 'porch_unavailable',
+    'porch_needs_contact', 'porch_readmission', 'porch_timeout', 'porch_reply_invalid', 'porch_card_mismatch',
+    'approval_forbidden', 'approval_budget_exceeded', 'approval_expired', 'approval_unknown', 'approval_rate_limited',
+    'approval_invalid', 'approval_unsaved', 'approval_self', 'weekly_budget_unknown',
+    'words_not_saved', 'beta_cap_reached', 'beta_cap_unread', 'budget_not_armed', 'call_not_found', 'hangup_in_flight',
+    // Own invitations (#983, #999): no money moves, so never proof of anything about a payment.
+    'invite_unknown', 'invite_not_done', 'invite_pending', 'invite_wait',
+    // A weekly budget not asked on an old report of the box's terms: an approval, not a payment.
+    'box_quiet',
+  ],
+} as const;
