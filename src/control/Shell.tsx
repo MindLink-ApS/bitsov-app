@@ -69,6 +69,7 @@ import { DelayedSkeletonRows, DelayedSpinner } from './DelayedSpinner';
 import { StreamFrame, StreamNoteContext } from './StreamFrame';
 import { isChainUnavailable, MONEY_NOT_READY, readinessLine, readinessSource } from './readiness';
 import { boxCause, boxCauseLine, causeNeedsReopen } from './boxCause';
+import { macSaysOffline } from './macOnline';
 import { QuitButton } from './QuitButton';
 import { capNumber, fundingGate, fundingSource, wordsSaved, WORDS_NOT_SAVED, type FundingGate } from './fundingGate';
 import { WordsFirst } from './FundingGateNote';
@@ -3232,7 +3233,7 @@ export function ControlCenter(props: Props) {
   // sits in the column otherwise (start view, welcome, loading).
   // One line for the one cause, and a button only where a press ends it.
   const cause = () => boxCause({ stopped: props.boxStopped, live: live(), remote: props.remote, ready: props.ready, retryAfterSecs: props.retryAfterSecs, overview: overview() });
-  const moneyNotice = () => <p class="hint money-notice" data-money-notice data-cause={cause()} role="status">{boxCauseLine(cause(), props.remote)}
+  const moneyNotice = () => <p class="hint money-notice" data-money-notice data-cause={cause()} role="status">{boxCauseLine(cause(), props.remote, macSaysOffline())}
     <Show when={causeNeedsReopen(cause(), props.remote)}><QuitButton onQuit={() => source.appQuit()} /></Show></p>;
   const [streamFrames, setStreamFrames] = createSignal(0);
   const streamNote = { show: () => moneyBlocked() && !phoneShell(), note: moneyNotice, frame: (d: 1 | -1) => setStreamFrames((n) => n + d) };

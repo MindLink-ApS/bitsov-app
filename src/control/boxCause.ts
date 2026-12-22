@@ -14,7 +14,8 @@ export function boxCause(s: { stopped?: boolean; live: boolean; remote?: boolean
   if (!s.live) return s.remote || s.retryAfterSecs || s.ready ? 'link' : 'starting';
   switch (s.overview?.money_ready === false ? s.overview.readiness?.state : undefined) {
     case 'synchronizing': return 'catching-up';
-    // The box could not reach the Bitcoin network; it waits up to a minute and tries again.
+    // The box could not get Bitcoin data: its own network, or the public chain source limiting
+    // it ("too many requests") look the same here. It waits up to a minute and tries again.
     case 'offline': case 'retrying': return 'offline';
     // Its payment part ended for good: the box says no more retries.
     case 'failed': case 'stopped': return 'held';
@@ -25,13 +26,17 @@ export function boxCause(s: { stopped?: boolean; live: boolean; remote?: boolean
 /** Ends only when the box is started again, which on this computer is BitSov itself. */
 export const causeNeedsReopen = (cause: BoxCause, remote?: boolean) => !remote && (cause === 'stopped' || cause === 'held');
 
-export function boxCauseLine(cause: BoxCause, remote?: boolean): string {
+/**
+ * `macOffline`: this computer itself says it is offline (`macSaysOffline`). Only then is "check
+ * that this Mac is online" added: the box's own state never tells whose network is at fault.
+ */
+export function boxCauseLine(cause: BoxCause, remote?: boolean, macOffline?: boolean): string {
   switch (cause) {
     case 'stopped': return t('causeStopped');
     case 'starting': return t('causeStarting');
     case 'link': return t('causeLink');
     case 'catching-up': return t('causeCatchingUp');
-    case 'offline': return t(remote ? 'causeOfflineRemote' : 'causeOffline');
+    case 'offline': return macOffline ? `${t('causeOffline')} ${t('causeThisMacOffline')}` : t('causeOffline');
     case 'held': return t(remote ? 'causeHeldRemote' : 'causeHeld');
     case 'not-ready': return t('causeNotReady');
   }
