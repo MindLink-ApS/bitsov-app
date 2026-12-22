@@ -379,7 +379,7 @@ label.field input {
 /* The picker opens over the chat, not under the bar, so nothing moves. */
 .composer-emoji-wrap { position: relative; flex: none; display: flex; }
 /* Fixed over the chat, outside the composer's scroll box; Shell places it above the emoji button. */
-.composer-emoji-wrap .emoji-picker { position: fixed; margin: 0; width: 240px; max-width: calc(100vw - 32px); max-height: min(40vh, var(--overlay-room, 40vh)); overflow-y: auto; z-index: 5; box-shadow: 0 8px 24px rgba(0,0,0,.28); }
+.composer-emoji-wrap .emoji-picker { position: fixed; margin: 0; width: min(352px, calc(100vw - 24px)); max-width: none; height: min(400px, 52vh, var(--overlay-room, 52vh)); z-index: 5; box-shadow: 0 8px 24px rgba(0,0,0,.28); }
 .composer-icon { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; display: block; }
 .passive-status { margin: 0; }
 .passive-status > summary { display: none; }
@@ -529,11 +529,34 @@ select { font: inherit; font-size: max(var(--input-font-min, 0px), var(--t-sm));
 .received-file { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s-1); max-width: min(280px, 100%); }
 .received-file .file-meta { margin: 0; color: var(--faint); font-size: var(--t-xs); }
 .received-file .file-preview { max-width: 100%; max-height: 160px; border-radius: var(--r-control); object-fit: contain; }
-.emoji-picker { display: flex; flex-wrap: wrap; gap: 2px; padding: var(--s-2); margin: var(--s-1) 0 0; background: var(--sunk); border: 1px solid var(--line); border-radius: var(--r-control); max-width: 240px; }
-.emoji-pick { border: none; background: transparent; font-size: var(--t-lg); line-height: 1.2; padding: 4px; cursor: pointer; border-radius: var(--r-chip); }
-.emoji-pick:hover { background: var(--line); }
+/* Emoji picker: search and skin tone, category tabs, then one scrolling list (recent first). */
+.emoji-picker { display: flex; flex-direction: column; min-height: 0; padding: var(--s-2) var(--s-2) 0; margin: var(--s-1) 0 0; background: var(--sunk); border: 1px solid var(--line); border-radius: var(--r-control); overflow: hidden; }
+.emoji-head { display: flex; gap: var(--s-1); align-items: center; flex: none; }
+.emoji-head .emoji-search { flex: 1 1 auto; min-width: 0; padding: 7px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-chip); font-size: max(var(--input-font-min, 0px), var(--t-sm)); }
+.emoji-head .emoji-search::placeholder { color: var(--faint); }
+.emoji-tone-toggle { flex: none; width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); font-size: 18px; line-height: 1; padding: 0; cursor: pointer; }
+.emoji-tone-toggle[aria-expanded='true'] { border-color: var(--line-strong); background: var(--raised); }
+.emoji-tones { display: flex; justify-content: space-between; gap: 2px; flex: none; margin-top: var(--s-1); padding: 2px; background: var(--surface); border-radius: var(--r-chip); }
+.emoji-tone { flex: 1 1 0; border: none; background: transparent; font-size: 20px; line-height: 1; padding: 6px 0; border-radius: var(--r-chip); cursor: pointer; }
+.emoji-tone[aria-pressed='true'] { background: var(--raised); box-shadow: inset 0 0 0 1px var(--line-strong); }
+/* Tabs: one even row of line icons; the one in view gets the accent bar. */
+.emoji-tabs { display: grid; grid-template-columns: repeat(var(--tabs, 9), 1fr); flex: none; margin: var(--s-1) calc(-1 * var(--s-2)) 0; padding: 0 var(--s-1); border-bottom: 1px solid var(--line); }
+.emoji-tab { position: relative; display: grid; place-items: center; height: 36px; border: none; background: transparent; color: var(--faint); padding: 0; cursor: pointer; border-radius: 6px 6px 0 0; }
+.emoji-tab svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.emoji-tab:hover { color: var(--ink); }
+.emoji-tab[aria-current='true'] { color: var(--ink); }
+.emoji-tab[aria-current='true']::after { content: ''; position: absolute; left: 22%; right: 22%; bottom: -1px; height: 2px; border-radius: 2px; background: var(--accent); }
+.emoji-tab:focus-visible { outline-offset: -2px; }
+.emoji-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin: 0 calc(-1 * var(--s-2)); padding: 0 var(--s-2) var(--s-2); scrollbar-width: thin; }
+.emoji-section-title { margin: 0; padding: var(--s-2) 2px var(--s-1); font-size: var(--t-xs); font-weight: 600; color: var(--faint); position: sticky; top: 0; background: var(--sunk); z-index: 1; }
+.emoji-section[data-emoji-section='recent'], .emoji-section[data-emoji-section='search'] { padding-top: var(--s-2); }
+.emoji-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; }
+.emoji-pick { border: none; background: transparent; font-size: 24px; line-height: 1; aspect-ratio: 1; min-width: 0; padding: 0; cursor: pointer; border-radius: 8px; font-family: 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', sans-serif; }
+.emoji-pick:hover { background: var(--raised); }
+.emoji-pick:focus-visible { outline-offset: -2px; background: var(--raised); }
 /* Recently picked, first and on their own line, set off from the full set. */
-.emoji-recent { display: flex; flex-wrap: wrap; gap: 2px; width: 100%; padding-bottom: var(--s-1); margin-bottom: var(--s-1); border-bottom: 1px solid var(--line); }
+.emoji-recent { padding-bottom: var(--s-1); border-bottom: 1px solid var(--line); }
+.emoji-empty { margin: var(--s-4) var(--s-2); color: var(--faint); font-size: var(--t-sm); text-align: center; }
 .voice-note { display: inline-flex; align-items: center; }
 .voice-note audio, .file-chip audio { height: 32px; max-width: min(280px, 100%); }
 .voice-play { border: none; background: none; color: inherit; font: inherit; font-weight: 500; padding: 0; cursor: pointer; }
@@ -2260,3 +2283,6 @@ html[data-platform='ios'] .call-confirm {
 .wallet-hero > .custody-more > summary { justify-content: center; }
 .custody-more > .hint { margin: var(--s-1) 0 0; text-align: left; max-width: min(60ch, 100%); min-width: 0; overflow-wrap: anywhere; }
 .custody-note { margin: 0; text-align: center; color: var(--warn); max-width: 100%; overflow-wrap: anywhere; }
+/* The emoji picker's eight columns and nine tabs share its width on a phone or touch screen:
+   each control keeps the 44 px height and is as wide as fits (about 42 px at 390 px). */
+.emoji-grid .emoji-pick, .emoji-tabs .emoji-tab, .emoji-tones .emoji-tone { min-width: 0; }
