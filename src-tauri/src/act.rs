@@ -151,6 +151,9 @@ pub struct ActionError {
     pub required_msat: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation_id: Option<String>,
+    /// `week_exhausted` only: when the rolling week first has room for this send, if known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opens_at_ms: Option<u64>,
 }
 
 /// Paid, not delivered, as the conversation shows it.
@@ -503,6 +506,7 @@ impl ActionError {
             remaining_msat: None,
             required_msat: None,
             operation_id: None,
+            opens_at_ms: None,
         }
     }
     /// Name the durable record this error is about.
