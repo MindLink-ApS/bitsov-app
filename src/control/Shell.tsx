@@ -81,9 +81,10 @@ import { markMicAsked, micLineFirst } from './micFirst';
 import { amount as fmtAmount, shownTotal, estimatedSats, exactAmount, wholeSats, paidAmount, paidLineAfterRefusal, budgetNote, allIn, clock, day, feeCeiling, routingFee, sats, satsWhole, satUnit, shortId, uptime, type Rounding } from './format';
 import { ambiguousThousands, amountText, inPaymentBounds, MAX_PAYMENT_MSAT, MIN_PAYMENT_MSAT, parseAmount } from './amountInput';
 import { Organism } from './BodyPanel';
-import { NodeText, plainLine, SoftError } from './SoftError';
+import { NodeText, plainLine, SoftDetail, SoftError, SoftLine } from './SoftError';
 import { inviteProblem } from './inviteProblem';
-import { softenError } from './userFacing';
+import { failedReason, softenError } from './userFacing';
+import { hostPart, type HostLine } from '../textMark';
 import { DiscoverPanel, FrontDoorEditor } from './Discover';
 import { OperatorDetails } from './OperatorDetails';
 import { PorchPanel } from './Porch';
@@ -93,11 +94,12 @@ import { custodyBadge, CustodyBadgeView } from './custody';
 import './payPanel.css';
 import { CopyButton, NO_CHANNELS, OPEN_MARK, WalletPage, type WalletActions, type WalletTab } from './WalletPage';
 import { StarterAutoRequest, starterReadFor } from './StarterBalance';
+import { starterChannels, starterWaitLine } from './starterWait';
 import { plainDialFailure } from './dialFailure';
 import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, settleCard, spendNow, updatePayment, type LoggedActivity } from './wallet';
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
-import { answerCost, callCost, callPerPaymentMax, CALL_ANSWER, CALL_OFFER, createCallEngine, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
+import { answerCost, callCost, callErrorLine, callPerPaymentMax, CALL_ANSWER, CALL_OFFER, createCallEngine, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
 import { CallReportCopy } from './CallReportCopy';
 import { createMeetingEngine, declineCost, inviteCost, joinCost, MAX_PARTICIPANTS, MEETING_IDLE, type LegState, type MeetingView, type ShownQuotes } from './meeting';
 import { nodeRoutedAudio, nodeRoutedVideo, sealedAudio } from './callFlags';
@@ -4019,6 +4021,7 @@ export function ControlCenter(props: Props) {
           nodeId={ownId()}
           network={starterReadFor(ownId(), overview()).network}
           capabilities={starterReadFor(ownId(), overview()).capabilities}
+          channels={starterChannels(walletKnown() && !errors.wallet ? wallet() : null)}
           api={{ current: () => source.starterCurrent(ownId()), request: id => source.starterRequest(ownId(), id) }}
         />
       </Show>
@@ -6220,11 +6223,13 @@ export function CallPanel(props: {
           </Show>
         </Show>
         <Show when={v().phase === 'ended' && v().close && (v().close!.status !== 'closed' || !!v().close!.message) ? v().close : null}>
-          {(close) => (
+          {(close) => (<>
             <p class={close().status === 'refused' || close().status === 'unknown' ? 'err-note' : 'hint'} role={close().status === 'closing' ? 'status' : 'alert'} data-call-close={close().status}>
-              {close().status === 'closing' ? tr('uiEndingTheCallAtYourNode') : close().message}
+              {close().status === 'closing' ? tr('uiEndingTheCallAtYourNode') : softenError(close().message ?? '').summary}
             </p>
-          )}
+            {/* What the box said, when the line above is not its own words: under Details. */}
+            <Show when={close().status !== 'closing'}><SoftDetail message={close().message} data="call-close" /></Show>
+          </>)}
         </Show>
         {/* Display only: the browser reports no network. Recovery itself stays ICE-driven. */}
         <Show when={v().offline && v().phase !== 'ended' && v().phase !== 'idle'}>
@@ -6251,7 +6256,9 @@ export function CallPanel(props: {
         </Show>
         <Show when={v().phase !== 'ended' && v().error && !(v().phase === 'incoming' && v().mediaDenied)}>
           {/* Only a recovery that could not start is framed as one (the call still waits); any other error (a camera, say) as it is. */}
-          <p class="hint" data-call-error>{v().recoveryError === RECOVERY_CLOSING ? tr('caRecoveryClosing') : v().phase === 'reconnecting' && v().recoveryError !== null ? tr('uiRecoveryCouldNotStartStillWaitingForThe', v().recoveryError ?? '') : v().error}</p>
+          {/* Through softenError like any refusal: the host's words with no Danish go under Details. */}
+          <p class="hint" data-call-error>{softenError(callErrorLine(v())).summary}</p>
+          <SoftDetail message={callErrorLine(v())} data="call-error" />
         </Show>
         {/* M6: the call's paid minutes, from the node's own figures; after the call, what was paid and released.
             Before it is answered the running figures wait under Details, unless the node's hold needs the owner's confirm now. */}
@@ -7170,8 +7177,7 @@ function ArtifactView(props: { records?: PaymentRecords; now?: number; /** The c
 function FailedReason(props: { message: string }) {
   const soft = () => {
     const m = props.message;
-    if (/\d\s*m?sats?\b/i.test(m)) return { summary: m, detail: null };
-    return softenError(m, tr('caFailedReasonCheckNode'));
+    return failedReason(m, tr('caFailedReasonCheckNode'));
   };
   return (
     <div class="failed-reason" data-failed-reason>
@@ -7390,7 +7396,7 @@ function InCallPay(props: {
   const [amount, setAmount, amountCleared] = createAmountDraft({ clearOnUnitChange: true });
   const [busy, setBusy] = createSignal(false);
   const [approving, setApproving] = createSignal(false);
-  const [result, setResult] = createSignal<{ state: 'sent' | 'failed' | 'unknown' | 'checked'; text: string; /** The host's whole refusal: the box's own part of it goes under Details. */ error?: string } | null>(null);
+  const [result, setResult] = createSignal<{ state: 'sent' | 'failed' | 'unknown' | 'checked'; text: string | HostLine; /** The host's whole refusal: the box's own part of it goes under Details. */ error?: string } | null>(null);
   const destination = createMemo(() => props.lightningId && /^(02|03)[0-9a-f]{64}$/i.test(props.lightningId) ? props.lightningId.toLowerCase() : null);
   const live = () => props.view.callId === props.callId && props.view.peer === peer && props.view.phase === 'live';
   const open = () => spendLine(props.spend, props.now).open;
@@ -7467,8 +7473,8 @@ function InCallPay(props: {
             : { state: 'unknown', text: tr('uiPaymentInProgressSettlementIsNotConfirmedCheck') });
       } else {
         setResult(provenUnpaid(r.error.code)
-          ? { state: 'failed', text: tr('uiPaymentNotSent', plainLine(r.error.message)), error: r.error.message }
-          : { state: 'unknown', text: tr('uiPaymentOutcomeUnknownCheckPendingResultBeforePaying', plainLine(r.error.message)), error: r.error.message });
+          ? { state: 'failed', text: tr('uiPaymentNotSent', hostPart(plainLine(r.error.message))), error: r.error.message }
+          : { state: 'unknown', text: tr('uiPaymentOutcomeUnknownCheckPendingResultBeforePaying', hostPart(plainLine(r.error.message))), error: r.error.message });
       }
     } catch {
       setResult({ state: 'unknown', text: tr('uiPaymentOutcomeUnknownCheckPendingResultBeforePaying169') });
@@ -7505,7 +7511,7 @@ function InCallPay(props: {
       </Show>
     </Show>
     <Show when={busy()}><p class="hint" role="status" data-call-pay-status="sending">{tr('uiSendingPayment')}</p></Show>
-    <Show when={result()}>{(r) => <p class={r().state === 'failed' ? 'err-note' : 'hint'} role="status" data-call-pay-status={r().state}>{r().text}</p>}</Show>
+    <Show when={result()}>{(r) => <><p class={r().state === 'failed' ? 'err-note' : 'hint'} role="status" data-call-pay-status={r().state}><SoftLine text={r().text} /></p><SoftDetail message={r().text} data="call-pay" /></>}</Show>
     <Show when={result()?.error}>{(error) => <NodeText message={error()} />}</Show>
     <Show when={minuteOpen()}><p class="err-note" role="alert" data-call-lost-minute>{tr(minuteUndelivered() ? 'caUndeliveredMinuteWarning' : 'caLostMinuteWarning')}</p></Show>
     {/* While a call is being placed its own offer is on its way, not in doubt: the check waits until it rings. */}
@@ -8580,7 +8586,8 @@ function Composer(props: {
   const sendUnavailableLine = (reason: string): string => {
     const known = quoteProblemMessage(reason, moneyWho(), reachNow());
     if (known) return known;
-    if (reason === UPGRADE_FOR_ALL_IN) return tr('uiPriceUnavailable', hostText(reason));
+    // A fixed host line with its own Danish row (`hostCopy`): the app's words, not the host's.
+    if (reason === UPGRADE_FOR_ALL_IN) return tr('uiPriceUnavailable', hostText(UPGRADE_FOR_ALL_IN));
     return tr('caPriceCannotBeReadNow');
   };
   /** Only for a refusal shown as the generic line: the host's own words, folded behind ⓘ. */
@@ -10738,6 +10745,9 @@ function Composer(props: {
       <Show when={mode() === 'request' && lowered()}>
         {(sats) => <p class="hint" role="status" data-fund-cap-lowered>{tr('fundCapLowered', capNumber(sats()))}</p>}
       </Show>
+      <Show when={props.noChannel ? starterWaitLine(props.ownId) : null}>
+        {(w) => <p class="hint" role="status" data-starter-wait>{w().state ? `${w().line} ${w().state}` : w().line}</p>}
+      </Show>
       <Show when={waitShown() && props.paidWaiting}>
         {(w) => (
           <PaidWaitingNote
@@ -12612,6 +12622,7 @@ function NewTrack(props: {
     ...props.payNow(),
     keepsDialing: props.ownInvites === true,
     remote: props.remote,
+    starter: starterWaitLine(props.ownId),
   }, r.name);
   /** The old way sends the bare link; the words name buttons this box's app does not show. */
   const inviteMessage = (link: string) => (old() ? link : inviteText(link, props.ownId, ownName()));
