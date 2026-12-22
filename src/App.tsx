@@ -555,6 +555,7 @@ function AppScreen() {
                     onFinishing={localSetupFinishing}
                     onFinishFailed={localSetupFailed}
                     boxCommitted={status().setup_box_starting === true}
+                    noBoxHere={returning() === false}
                     onWholePage={setSetupWhole}
                   />
                 </Show>
