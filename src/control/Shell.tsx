@@ -8821,8 +8821,10 @@ function Composer(props: {
   /** The recipient's node refused as offline: the header says offline whatever the peer list last said. */
   const headOffline = () =>
     !room() && (recipientOffline(props.quote?.send_unavailable) || recipientOffline(door()?.error) || headProblem() === tr('caContactOfflineTryWhenOnline', moneyWho()));
+  // A room's members each have their own reachability, which the header does not know: it never
+  // claims online for a room, and shows its member count (in the chip) instead.
   const status = (): HeadStatus => room()
-    ? (props.linkDown ? 'connecting' : 'online')
+    ? (props.linkDown ? 'connecting' : 'unknown')
     : headStatus({ linkDown: !!props.linkDown, connected: props.peerConnected, offline: headOffline(), loading: headLoading() });
   /** The all-in ceiling Send caps at: the first line behind ⓘ, never the chip. Display only. */
   const ceilingMsat = () => (headProblem() || headLoading() ? null : messageShown().msat);
@@ -8841,7 +8843,8 @@ function Composer(props: {
       const r = props.roomQuote;
       return r ? r.members.reduce((sum, m) => sum + m.msat, 0) : null;
     }
-    if (props.admissionResume) return ceilingMsat();
+    // A resume's cap also holds the admission already paid and the fee allowance: that is the
+    // ceiling behind ⓘ. The chip stays their price per message, as for any other message.
     const c = props.cost;
     if (!c || !props.quote) return null;
     return Math.max(0, c.msat - (props.quote.max_routing_fee_msat ?? 0));
@@ -8883,31 +8886,37 @@ function Composer(props: {
     paidLine() !== null || readmitPrice() !== null || refusedHere() !== null || (priceProblem() !== null && cardExpired()) ||
     (raisedFrom() !== null && (messageShown().msat ?? 0) > raisedFrom()!);
   /**
-   * A Send reason with no other place in sight: a box that cannot pay. A phone
-   * that cannot spend keeps its own words in sight (`data-send-gate-line`); the
-   * price its reason adds is the header's chip.
+   * Why Send is off, in sight as one short line once there is something to send. Not said
+   * twice: a price problem is the header's (its status, its mark and ⓘ), a phone that cannot
+   * spend keeps its own words (`data-send-gate-line`), and a send already under way is its
+   * bubble. In the normal case (Send on) nothing is said under the input.
    */
   const reasonInSight = () => {
     if (!draft().trim()) return false;
     const r = disabledReason();
-    return r !== null && phoneGate() === null && props.moneyBlocked && r === tr('firstSpendOffline');
+    if (r === null || phoneGate() !== null || busy()) return false;
+    return !(priceProblem() !== null && r === priceProblem());
   };
+  /** A room says nothing of a status it does not know: its chip already names the members. */
+  const roomQuiet = () => room() && status() === 'unknown';
   const gateInSight = () => (mode() === 'message' && draft().trim() && disabled() && disabledReason()?.startsWith(phoneGate() ?? '\u0000') ? phoneGate() : null);
   const headMeta = () => (
     <>
       <details class="composer-info head-info" data-composer-info ref={(el) => { headInfo = el; }} onToggle={(e) => setHeadOpen(e.currentTarget.open)}>
         <summary
-          aria-label={tr('headStatusDetails', headStatusWord(status()), chipTitle())}
+          aria-label={tr('headStatusDetails', roomQuiet() ? chipText() : headStatusWord(status()), chipTitle())}
           title={chipTitle()}
           classList={{ problem: mode() === 'message' && headProblem() !== null }}
         >
           <span class="head-chip" classList={{ unknown: chipMsat() === null }} data-head-chip>{chipText()}</span>
-          <span class="head-status" data-head-status={status()}>
-            <Show when={status() !== 'unknown'}>
-              <span class={`dot ${status() === 'online' ? 'ok' : status() === 'connecting' ? 'warn' : ''}`} aria-hidden="true" />
-            </Show>
-            <span class="head-status-word">{headStatusShown(status())}</span>
-          </span>
+          <Show when={!roomQuiet()}>
+            <span class="head-status" data-head-status={status()}>
+              <Show when={status() !== 'unknown'}>
+                <span class={`dot ${status() === 'online' ? 'ok' : status() === 'connecting' ? 'warn' : ''}`} aria-hidden="true" />
+              </Show>
+              <span class="head-status-word">{headStatusShown(status())}</span>
+            </span>
+          </Show>
           <span class="head-info-mark" aria-hidden="true">ⓘ</span>
         </summary>
         <div class="head-panel">

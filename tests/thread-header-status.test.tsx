@@ -254,3 +254,38 @@ describe('the refresh spinner while our box is unreachable', () => {
     }
   });
 });
+
+// One table over the header's states: what a sighted owner reads (chip, status word, the ⓘ mark,
+// the refresh) is true, and the line under the input appears only to say why Send is off when
+// nothing else in sight says it.
+describe('the header, state by state', () => {
+  type Row = { name: string; setup?: (s: ReturnType<typeof sourceForSend>) => void; chip: string; status: string; problem: boolean; spinning: boolean; under: string | RegExp };
+  // Rooms, an admission resume and the budget reasons for Send are in control-budget and optimistic-h1.
+  const rows: Row[] = [
+    { name: 'a price known, online', chip: '3 sats', status: 'online', problem: false, spinning: false, under: '' },
+    { name: 'the price still being read', setup: (s) => { s.priceQuote = () => new Promise(() => {}); }, chip: '–', status: 'online', problem: false, spinning: true, under: '' },
+    { name: 'their node refused as offline', setup: (s) => { s.priceQuote = async () => ({ ...quote, send_unavailable: `Quote unavailable: ${OFFLINE}` }); }, chip: '–', status: 'offline', problem: true, spinning: false, under: '' },
+    { name: 'any other price refusal', setup: (s) => { s.priceQuote = async () => ({ ...quote, send_unavailable: 'Quote unavailable: bad gateway' }); }, chip: '–', status: 'online', problem: true, spinning: false, under: '' },
+    {
+      name: 'a first contact',
+      setup: (s) => {
+        const read = s.budgetStatus;
+        s.budgetStatus = async () => ({ ...await read(), autopay: { state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 100000, ceiling_msat: 500000 }, rows: [] });
+        s.firstContactQuote = async () => ({ recipient: A, admission_msat: 1000, message_msat: 1000, max_routing_fee_msat: 5000, total_msat: 7000, expires_at: Math.floor(Date.now() / 1000) + 600 });
+      },
+      // The first contact's own budget line stays under the input: it asks something of the owner.
+      chip: '1 sat', status: 'online', problem: false, spinning: false, under: /Up to 100 sats a day to Robin/,
+    },
+  ];
+  it.each(rows.map((r) => [r.name, r] as const))('%s', async (_name, row) => {
+    const source = sourceForSend();
+    row.setup?.(source);
+    await open(source);
+    await vi.waitFor(() => expect(chip()).toBe(row.chip));
+    await vi.waitFor(() => expect(status()?.dataset.headStatus).toBe(row.status));
+    expect(summary().classList.contains('problem')).toBe(row.problem);
+    expect(refresh()?.classList.contains('spinning') ?? false).toBe(row.spinning);
+    if (typeof row.under === 'string') expect(visibleUnderComposer()).toBe(row.under);
+    else expect(visibleUnderComposer()).toMatch(row.under);
+  });
+});
