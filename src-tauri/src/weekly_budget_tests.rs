@@ -127,8 +127,13 @@ fn a_self_approval_signs_only_the_terms_this_app_asked_for() {
     // The renderer and the host state the same numbers.
     let ts = include_str!("../../src/control/ownerApproval.ts");
     assert!(ts.contains(
-        "WEEKLY_BUDGET_TERMS = { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 700_000, days: 7 }"
+        "WEEKLY_BUDGET_TERMS_STANDARD = { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 700_000, days: 7 }"
     ));
+    assert!(ts.contains(
+        "WEEKLY_BUDGET_TERMS_BETA = { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 2_500_000, days: 7 }"
+    ));
+    // The test build has VITE_BETA_SPEND_LIMITS off: the card asks what it always asked.
+    assert_eq!(ASKED, STANDARD);
     let v = view(true);
     assert_eq!(*checked_view(&v).unwrap().terms(), ASKED);
     // A node view whose bytes match its own fields, but whose numbers are not
@@ -608,4 +613,31 @@ fn the_allowance_is_read_strictly_and_its_absence_is_none() {
     assert_eq!((a.weekly_msat, a.weekly_remaining_msat, a.until), (Some(10_000_000), Some(9_000_000), 5));
     assert_eq!(grant::parse_allowance(r#"{"allowance":{"daily_msat":"x"}}"#).unwrap_err().code, "grant_unknown");
     assert_eq!(grant::parse_allowance("[]").unwrap_err().code, "grant_unknown");
+}
+
+#[test]
+fn every_limit_this_app_asks_the_node_to_sign_is_within_the_node_bounds() {
+    assert_eq!(STANDARD, Terms { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 700_000, days: 7 });
+    assert_eq!(asked(false), STANDARD);
+    assert_eq!(asked(true), BETA);
+    // The node's weekly-budget bounds, as compiled in here: a daily cap of at
+    // most 2,500 sats, a per-payment cap of at most the daily cap, at most
+    // seven days, and a week of at most the daily cap times the days.
+    for t in [STANDARD, BETA, ASKED] {
+        assert!(t.daily_msat <= NODE_WEEKLY_MAX_DAILY_MSAT, "{t:?}");
+        assert!(t.per_call_max_msat <= t.daily_msat, "{t:?}");
+        assert!(t.days <= NODE_WEEKLY_MAX_DAYS, "{t:?}");
+        assert!(t.weekly_msat <= t.daily_msat * u64::from(t.days), "{t:?}");
+    }
+    // The requested beta figures are above what the node signs today. The
+    // card does not shrink them quietly: it asks for the node's own ceiling,
+    // stated as such, and its lines show the number that is signed.
+    assert!(crate::budget::BETA_PER_PAYMENT_MSAT > NODE_WEEKLY_MAX_DAILY_MSAT);
+    assert!(crate::budget::BETA_WEEK_MSAT > NODE_WEEKLY_MAX_DAILY_MSAT * u64::from(NODE_WEEKLY_MAX_DAYS));
+    assert_eq!(BETA.per_call_max_msat, NODE_WEEKLY_MAX_DAILY_MSAT);
+    assert_eq!(BETA.weekly_msat, NODE_WEEKLY_MAX_DAILY_MSAT * u64::from(NODE_WEEKLY_MAX_DAYS));
+    let shown = lines(&BETA).join("\n");
+    assert!(shown.contains(&bitsov_app::format::grouped_amount(BETA.per_call_max_msat)), "{shown}");
+    // Never below what the card asked before.
+    assert!(BETA.per_call_max_msat >= STANDARD.per_call_max_msat && BETA.weekly_msat >= STANDARD.weekly_msat);
 }

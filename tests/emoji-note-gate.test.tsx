@@ -64,6 +64,14 @@ const type = (text: string) => {
 };
 const $ = (s: string) => document.querySelector<HTMLElement>(s);
 const reason = () => $('[data-composer] [data-send-disabled-reason]')?.textContent ?? null;
+
+/** What a sighted owner reads: screen-reader-only text and folded ⓘ panels left out. */
+const onScreen = () => {
+  const copy = document.body.cloneNode(true) as HTMLElement;
+  copy.querySelectorAll('.sr-only').forEach((n) => n.remove());
+  copy.querySelectorAll('details:not([open])').forEach((d) => d.querySelectorAll(':scope > :not(summary)').forEach((n) => n.remove()));
+  return copy.textContent ?? '';
+};
 const send = () => $('[data-composer] [data-send]') as HTMLButtonElement;
 
 it.each(['en', 'da'] as const)('%s: gated, first contact, a 👍 draft: the reason with its one price, and no emoji price line', async (lang) => {
@@ -78,7 +86,10 @@ it.each(['en', 'da'] as const)('%s: gated, first contact, a 👍 draft: the reas
   expect(send().disabled).toBe(true);
   expect($('[data-emoji-price]')).toBeNull();
   expect(document.body.textContent).not.toContain(NOTE[lang]);
-  expect((document.body.textContent!.match(/5 sats/g) ?? []).length).toBe(1);
+  // The chip is the message part; the total is behind the header's ⓘ, not in sight twice. The full reason is the screen reader's.
+  expect((onScreen().match(/5 sats/g) ?? []).length).toBe(0);
+  expect(document.querySelector('.track-head [data-head-chip]')?.textContent).toBe('2 sats');
+  expect(document.querySelector('.track-head [data-head-ceiling]')?.textContent).toMatch(/5 sats/);
 });
 
 it.each(['en', 'da'] as const)('%s: gated, returning contact, a 👍 draft: the reason, and no emoji price line', async (lang) => {

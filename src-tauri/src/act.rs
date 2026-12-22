@@ -151,6 +151,9 @@ pub struct ActionError {
     pub required_msat: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation_id: Option<String>,
+    /// `week_exhausted` only: when the rolling week first has room for this send, if known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opens_at_ms: Option<u64>,
 }
 
 /// Paid, not delivered, as the conversation shows it.
@@ -348,6 +351,54 @@ pub fn reports_no_payment(reply: &serde_json::Value) -> bool {
     matches!(reply.get("state").map(serde_json::Value::as_str), None | Some(Some("prepared" | "released")))
 }
 
+/// The reply leaves room for a payment under this operation: it names a state that
+/// may hold one, a settled amount, or anything but "not paid". Genome wraps every
+/// refusal of a message in the operation's own record, also one about admission
+/// again after the message itself was paid (`rejected_retryable`): there "not
+/// dispatched" is about the admission, and proves nothing about the message.
+pub fn may_hold_payment(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body).ok().is_some_and(|v| {
+        !reports_no_payment(&v)
+            || v.get("settled_msat").is_some_and(|settled| settled != 0)
+            || v.get("paid").is_some_and(|paid| paid != false)
+    })
+}
+
+/// Genome `ApiError::NotDispatched("disk_low")`: `503` with `code: "disk_low"` and
+/// `retry_allowed: true`. For a direct payment (`/payments/pay`, `/payments/keysend`)
+/// it is proof: the disk is checked before the wallet is asked
+/// (`guarded_lightning.rs`), and the route answers it only for the attempt that
+/// recorded this request id, whose reservation and id it then frees (`direct.rs`).
+/// A reply that names an operation is not this one: a message is judged by
+/// [`released_without_payment`].
+pub fn disk_low_refusal(status: u16, body: &str) -> bool {
+    status == 503 && serde_json::from_str::<serde_json::Value>(body).ok().is_some_and(|v| {
+        v["code"] == "disk_low" && v["retry_allowed"] == true
+            && ["state", "payment_hash", "operation_id"].iter().all(|field| v.get(field).is_none())
+    })
+}
+
+/// The owner's words for that refusal: a direct payment is refused for this box's own disk.
+pub const DISK_LOW: &str = "Not sent - nothing was paid. Your box is low on disk space. Free up space, then try again.";
+/// A message is refused the same way for the recipient's disk, and the reply does not say whose.
+pub const DISK_LOW_EITHER: &str = "Not sent - nothing was paid. Your box or theirs is low on disk space. Check yours, then try again.";
+const PEER_CATCHING_UP: &str = "Not sent - nothing was paid. Their box is still catching up. Try again shortly.";
+const PEER_CHAIN_UNAVAILABLE: &str = "Not sent - nothing was paid. Their box cannot reach Bitcoin right now. Try again later.";
+
+/// Genome's call time limit (`400`, `code: 400`, `reason: "call_duration_cap"`) on a
+/// minute. The caller checks that the attempt is a fresh minute. It is refused before
+/// the operation exists (`compose_call`), before it may pay, or with the operation
+/// `released` (`revalidate_outgoing_block`); any other record is not proof.
+pub fn call_duration_cap_refusal(status: u16, body: &str) -> bool {
+    status == 400 && serde_json::from_str::<serde_json::Value>(body).ok().is_some_and(|v| {
+        v["code"] == 400 && v["reason"] == "call_duration_cap" && !may_hold_payment(body)
+            && v.get("state").is_none_or(|state| state == "released")
+            && v.get("payment_hash").is_none_or(serde_json::Value::is_null)
+    })
+}
+
+pub const CALL_DURATION_CAP: &str = "This call has reached its longest time. The next minute was not paid. Call again to keep talking.";
+
 /// The callee's node refused the minute's invoice because it is catching up, and
 /// the caller's node records this attempt as holding no payment: `released`, no
 /// hash, nothing settled, retry allowed, for this operation. Node compose writes
@@ -389,11 +440,16 @@ pub const PEER_NOT_READY_MINUTE: &str = "Their node is catching up and could not
 /// wording promises a queue, but a released operation is not sent later.
 pub const RECIPIENT_OFFLINE: &str = "They’re offline. Nothing was sent or paid.";
 
-/// The owner's words for that refusal. Only the wording reads the node's text.
+/// The owner's words for that refusal. Only the wording reads the node's code and text.
 pub fn released_refusal_message(body: &str) -> String {
-    let offline = serde_json::from_str::<serde_json::Value>(body).ok()
-        .is_some_and(|v| v["error"].as_str().is_some_and(|e| e.starts_with("Recipient is offline")));
-    if offline { RECIPIENT_OFFLINE.to_string() } else { not_dispatched_message(body) }
+    let v = serde_json::from_str::<serde_json::Value>(body).unwrap_or_default();
+    if v["error"].as_str().is_some_and(|e| e.starts_with("Recipient is offline")) { return RECIPIENT_OFFLINE.to_string(); }
+    match (v["code"].as_str(), v["reason"].as_str()) {
+        (Some("disk_low"), _) => DISK_LOW_EITHER.to_string(),
+        (Some("peer_not_ready"), Some("not_synced")) => PEER_CATCHING_UP.to_string(),
+        (Some("peer_not_ready"), Some("chain_unavailable")) => PEER_CHAIN_UNAVAILABLE.to_string(),
+        _ => not_dispatched_message(body),
+    }
 }
 
 /// Genome `room_binding_v1` compose refusals (`reason` on a `not_dispatched`),
@@ -450,6 +506,7 @@ impl ActionError {
             remaining_msat: None,
             required_msat: None,
             operation_id: None,
+            opens_at_ms: None,
         }
     }
     /// Name the durable record this error is about.
