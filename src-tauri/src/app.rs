@@ -4140,7 +4140,7 @@ async fn remote_access_forget_at(state: &NodeState, app_data_dir: &Path) -> Resu
         state.remote_mode.store(state.remote_only, Ordering::SeqCst);
         state.remote_retry.clear_connection_error();
         #[cfg(all(desktop, not(feature = "mobile")))]
-        set_error(state, "Restart BitSov to continue after forgetting your box.");
+        set_error(state, "Quit BitSov and open it again to continue after forgetting your box.");
     }
     Ok(())
 }
@@ -4176,7 +4176,7 @@ async fn pairing_retry_as(state: &NodeState, app_data_dir: &Path, interaction: I
             && (state.local_startup.load(Ordering::SeqCst)
                 || state.config.lock().unwrap().is_some() || state.external_node.lock().unwrap().is_some())
         {
-            return Err("Restart BitSov to connect to the saved remote node.".into());
+            return Err("Quit BitSov and open it again to connect to the saved remote node.".into());
         }
         connect_remote_with(state, app_data_dir, false, interaction).await?;
         return Ok(state.pairing_snapshot());
@@ -13562,7 +13562,7 @@ fn tray_action(id: &str) -> Option<TrayAction> {
 /// The menu-bar item's two lines: open and quit.
 #[cfg_attr(not(all(target_os = "macos", not(feature = "mobile"))), allow(dead_code))]
 fn tray_labels(danish: bool) -> (&'static str, &'static str) {
-    if danish { ("Åbn BitSov", "Afslut") } else { ("Open BitSov", "Quit") }
+    if danish { ("Åbn BitSov", "Afslut BitSov") } else { ("Open BitSov", "Quit BitSov") }
 }
 
 /// The menu bar's Quit: the same teardown as Cmd-Q, which stops the box
@@ -13645,9 +13645,9 @@ const CLOSE_NOTICE_MARKER: &str = "close-keeps-running-notice";
 /// The notice, in Danish when the first preferred language is Danish.
 fn close_notice_body(danish: bool) -> &'static str {
     if danish {
-        "BitSov kører videre, så du kan få beskeder og opkald. Vælg Afslut i menuen for at lukke helt."
+        "BitSov kører videre, så du kan få beskeder og opkald. Vælg Afslut BitSov i menuen for at stoppe den."
     } else {
-        "BitSov keeps running so you can get messages and calls. Choose Quit in the menu to close fully."
+        "BitSov keeps running so you can get messages and calls. Choose Quit BitSov in the menu to stop it."
     }
 }
 
@@ -13787,7 +13787,7 @@ fn guard_ios_startup<R: tauri::Runtime>(
         let startup = webview.state::<Mutex<crate::ios_install::Startup>>();
         let ready = startup.lock().unwrap().ready();
         if !ready && !matches!(invoke.message.command(), "node_status" | "pairing_status" | "secure_setup_retry") {
-            invoke.resolver.reject("Unlock this device and return to BitSov to finish secure setup. If it still fails, restart BitSov.");
+            invoke.resolver.reject("Unlock this device and return to BitSov to finish secure setup. If it still fails, quit BitSov and open it again.");
             return true;
         }
         handler(invoke)
@@ -13823,7 +13823,7 @@ fn resume_ios_startup(app: &AppHandle) -> bool {
     match result {
         Ok(true) => start_after_ios_setup(app),
         Ok(false) => {},
-        Err(_) => set_error(&app.state::<NodeState>(), "Secure setup could not finish. Unlock this device and restart BitSov."),
+        Err(_) => set_error(&app.state::<NodeState>(), "Secure setup could not finish. Unlock this device, then quit BitSov and open it again."),
     }
     false
 }
@@ -13841,7 +13841,7 @@ fn start_after_ios_setup(app: &AppHandle) {
 #[cfg(target_os = "ios")]
 fn retry_ios_startup(app: &AppHandle) -> Result<(), String> {
     // The same sentence the foreground resume reports; the phone shows its own held-setup screen.
-    const FAILED: &str = "Secure setup could not finish. Unlock this device and restart BitSov.";
+    const FAILED: &str = "Secure setup could not finish. Unlock this device, then quit BitSov and open it again.";
     let startup = app.state::<Mutex<crate::ios_install::Startup>>();
     let mut startup = startup.lock().unwrap();
     let result = app.path().app_data_dir().map_err(|error| error.to_string()).and_then(|dir| {
@@ -14751,8 +14751,8 @@ mod close_keeps_box_tests {
         assert_eq!(tray_action(TRAY_OPEN), Some(TrayAction::Open));
         assert_eq!(tray_action(TRAY_QUIT), Some(TrayAction::Quit));
         assert_eq!(tray_action("something-else"), None);
-        assert_eq!(tray_labels(true), ("Åbn BitSov", "Afslut"));
-        assert_eq!(tray_labels(false), ("Open BitSov", "Quit"));
+        assert_eq!(tray_labels(true), ("Åbn BitSov", "Afslut BitSov"));
+        assert_eq!(tray_labels(false), ("Open BitSov", "Quit BitSov"));
     }
 
     #[test]
@@ -15344,7 +15344,7 @@ mod remote_onboarding_tests {
         assert!(state.external_node.lock().unwrap().is_none());
         let result = tokio::time::timeout(Duration::from_secs(5), pairing_retry_at(&state, dir.path())).await;
         assert!(result.is_ok(), "Reconnect must refuse promptly during local startup");
-        assert!(result.unwrap().unwrap_err().contains("Restart BitSov"));
+        assert!(result.unwrap().unwrap_err().contains("Quit BitSov and open it again"));
         assert!(!state.remote_mode.load(Ordering::SeqCst));
         assert!(state.pairing.lock().unwrap().is_none());
         assert!(tokio::time::timeout(Duration::from_millis(50), listener.accept()).await.is_err());
@@ -15375,7 +15375,7 @@ mod remote_onboarding_tests {
         }).await.expect("Forget must cancel startup");
         connected.unwrap();
         forgotten.unwrap();
-        assert!(state.status_snapshot().error.as_deref().unwrap_or_default().contains("Restart BitSov"));
+        assert!(state.status_snapshot().error.as_deref().unwrap_or_default().contains("Quit BitSov and open it again"));
         assert!(!state.status_snapshot().ready);
         assert!(state.pairing.lock().unwrap().is_none());
         assert!(!state.remote_mode.load(Ordering::SeqCst));
@@ -15397,7 +15397,7 @@ mod remote_onboarding_tests {
             *state.external_node.lock().unwrap() = external.then(|| dir.path().to_path_buf());
             *state.ready.lock().unwrap() = true;
             let error = pairing_retry_at(&state, dir.path()).await.unwrap_err();
-            assert_eq!(error, "Restart BitSov to connect to the saved remote node.");
+            assert_eq!(error, "Quit BitSov and open it again to connect to the saved remote node.");
             assert!(!state.remote_mode.load(Ordering::SeqCst));
             assert!(state.status_snapshot().ready);
             assert!(state.pairing.lock().unwrap().is_none());
