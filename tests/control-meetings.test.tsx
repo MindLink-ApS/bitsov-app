@@ -293,6 +293,136 @@ describe('meeting engine', () => {
   });
 });
 
+describe('a signal the box answers after the 30 s wait', () => {
+  type Outcome = Awaited<ReturnType<MeetingDeps['signal']>>;
+  const receipt = (kind: number, total: number): Outcome => ({ ok: true, value: { message_id: `m${kind}`, kind, amount_msat: total - 5_000, total_msat: total, max_routing_fee_msat: 5_000, delivered: true, accepted: true, sent_at_ms: 0 } });
+  /** `slow` signals wait for the test; every other one answers at once. */
+  function slowEngine(slow: (peer: string, kind: number) => boolean) {
+    const waits: { peer: string; kind: number; land: (r: Outcome) => void; fail: (e: unknown) => void }[] = [];
+    const sent: [string, number][] = [];
+    const it = engine({ provenUnpaid: (code) => code === 'spend_refused', signal: (peer, kind) => {
+      sent.push([peer, kind]);
+      return slow(peer, kind) ? new Promise((land, fail) => { waits.push({ peer, kind, land, fail }); }) : Promise.resolve(receipt(kind, kind === 400 ? 15_000 : 6_000));
+    } });
+    return { ...it, waits, sent };
+  }
+  const flush = () => vi.advanceTimersByTimeAsync(0);
+  const wait = () => vi.advanceTimersByTimeAsync(SIGNAL_TIMEOUT_MS + 10);
+  beforeEach(() => { FakePc.made = []; vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('an offer: not known meanwhile, the next person is rung, and once it lands it is paid and the call to them goes on', async () => {
+    const { e, waits, sent, last } = slowEngine((peer, kind) => peer === A && kind === 400);
+    void e.invite([A, B], 'audio', SHOWN);
+    await wait();
+    expect(last()).toMatchObject({ phase: 'active', pendingCount: 0, unknownCount: 1, unknownMsat: 15_000, paidMsat: 15_000 });
+    expect(last().legs.map((l) => l.state)).toEqual(['placing', 'ringing']);
+    waits[0].land(receipt(400, 15_000)); await flush();
+    expect(last()).toMatchObject({ unknownCount: 0, unknownMsat: 0, paidMsat: 30_000 });
+    expect(legOf(last(), A)).toMatchObject({ state: 'ringing', error: null });
+    await e.receive(sig(401, A, cid(1), { sdp: 'v=0 answer' }), OWN);
+    FakePc.made[0].connect();
+    expect(legOf(last(), A).state).toBe('live');
+    expect(sent).toEqual([[A, 400], [B, 400]]);
+    e.endLocal();
+  });
+
+  it('they answered before the box said the offer went out: they come in, and the late receipt only counts', async () => {
+    const { e, waits, last } = slowEngine((peer, kind) => kind === 400);
+    void e.invite([A], 'audio', SHOWN);
+    await wait();
+    await e.receive(sig(401, A, cid(1), { sdp: 'v=0 answer' }), OWN);
+    FakePc.made[0].connect();
+    expect(legOf(last(), A).state).toBe('live');
+    waits[0].land(receipt(400, 15_000)); await flush();
+    expect(legOf(last(), A).state).toBe('live');
+    expect(last()).toMatchObject({ unknownCount: 0, paidMsat: 15_000 });
+    e.endLocal();
+  });
+
+  it('an answer: they connect as usual, before or after it lands', async () => {
+    const { e, waits, last } = slowEngine((_peer, kind) => kind === 401);
+    await e.receive(offer(A, cid(0xa1), [A, OWN]), OWN);
+    void e.join(SHOWN);
+    await wait();
+    expect(legOf(last(), A)).toMatchObject({ state: 'connecting', error: null });
+    expect(last().unknownCount).toBe(1);
+    waits[0].land(receipt(401, 6_000)); await flush();
+    expect(last()).toMatchObject({ unknownCount: 0, paidMsat: 6_000 });
+    FakePc.made[0].connect();
+    expect(legOf(last(), A).state).toBe('live');
+    e.endLocal();
+  });
+
+  it.each(['offer', 'answer'] as const)('an %s that lands after Leave is followed by its one hangup', async (which) => {
+    const kind = which === 'offer' ? 400 : 401;
+    const { e, waits, sent, last } = slowEngine((_peer, k) => k === kind);
+    if (which === 'offer') void e.invite([A], 'audio', SHOWN);
+    else { await e.receive(offer(A, cid(0xa1), [A, OWN]), OWN); void e.join(SHOWN); }
+    await wait();
+    await e.leave();
+    expect(sent).toEqual([[A, kind]]);
+    const first = which === 'offer' ? 15_000 : 6_000;
+    waits[0].land(receipt(kind, first)); await vi.advanceTimersByTimeAsync(60_000);
+    expect(sent).toEqual([[A, kind], [A, 403]]);
+    expect(last()).toMatchObject({ phase: 'ended', pendingCount: 0, unknownCount: 0, paidMsat: first + 6_000 });
+  });
+
+  it('a late refusal that proves nothing was paid takes the count away, and the person is not there; nobody is hung up on', async () => {
+    const { e, waits, sent, last } = slowEngine((peer, kind) => peer === A && kind === 400);
+    void e.invite([A, B], 'audio', SHOWN);
+    await wait();
+    waits[0].land({ ok: false, error: { code: 'spend_refused', message: 'refused' } }); await flush();
+    expect(last()).toMatchObject({ phase: 'active', unknownCount: 0, paidMsat: 15_000 });
+    expect(legOf(last(), A)).toMatchObject({ state: 'nolink', error: 'refused' });
+    expect(sent).toEqual([[A, 400], [B, 400]]);
+    e.endLocal();
+  });
+
+  it('a late failure is caught and stays not known', async () => {
+    const { e, waits, sent, last } = slowEngine((_peer, kind) => kind === 400);
+    void e.invite([A], 'audio', SHOWN);
+    await wait();
+    await e.leave();
+    waits[0].fail(new Error('gone')); await flush();
+    expect(last()).toMatchObject({ unknownCount: 1, paidMsat: 0 });
+    expect(sent).toEqual([[A, 400]]);
+  });
+
+  it('a hangup that lands late moves from not known to paid', async () => {
+    const { e, waits, last } = slowEngine((_peer, kind) => kind === 403);
+    await e.invite([A], 'audio', SHOWN);
+    void e.leave();
+    await wait();
+    expect(last()).toMatchObject({ unknownCount: 1, unknownMsat: 6_000, paidMsat: 15_000 });
+    waits[0].land(receipt(403, 6_000)); await flush();
+    expect(last()).toMatchObject({ unknownCount: 0, unknownMsat: 0, paidMsat: 21_000 });
+  });
+
+  it('one that never lands holds nobody: that person ends after a ring; landing after that, they are hung up on', async () => {
+    const { e, waits, sent, captures, last } = slowEngine((_peer, kind) => kind === 400);
+    void e.invite([A], 'audio', SHOWN);
+    await wait();
+    await vi.advanceTimersByTimeAsync(RING_MS);
+    expect(legOf(last(), A).state).toBe('nolink');
+    expect(last().phase).toBe('ended');
+    expect(captures[0].getTracks()[0].stop).toHaveBeenCalled();
+    waits[0].land(receipt(400, 15_000)); await flush();
+    expect(sent).toEqual([[A, 400], [A, 403]]);
+  });
+
+  it('a box that stopped, or a locked page, sends nothing after it either', async () => {
+    for (const end of ['cancelSetup', 'endLocal'] as const) {
+      const { e, waits, sent } = slowEngine((_peer, kind) => kind === 400);
+      void e.invite([A], 'audio', SHOWN);
+      await wait();
+      e[end]();
+      waits[0].land(receipt(400, 15_000)); await flush();
+      expect(sent).toEqual([[A, 400]]);
+    }
+  });
+});
+
 describe('the window is closed during a meeting of three', () => {
   beforeEach(() => { FakePc.made = []; vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
@@ -430,9 +560,10 @@ describe('meeting engine: the tally (pending, unknown, paid)', () => {
   type Outcome = Awaited<ReturnType<MeetingDeps['signal']>>;
   const receipt = (kind: number, total: number): Outcome => ({ ok: true, value: { message_id: `m${kind}`, kind, amount_msat: total - 5_000, total_msat: total, max_routing_fee_msat: 5_000, delivered: true, accepted: true, sent_at_ms: 0 } });
 
-  it('leaving while the offer is in flight ends with it pending, then counts its receipt', async () => {
+  it('leaving while the offer is in flight ends with it pending, then counts its receipt and hangs up', async () => {
     let land!: (r: Outcome) => void;
-    const { e, last } = engine({ signal: () => new Promise((resolve) => { land = resolve; }) });
+    const kinds: number[] = [];
+    const { e, last } = engine({ signal: async (_peer, kind) => { kinds.push(kind); return kind === 400 ? new Promise((resolve) => { land = resolve; }) : receipt(kind, 6_000); } });
     const inviting = e.invite([A], 'audio', SHOWN);
     await vi.waitFor(() => expect(land).toBeDefined());
     expect(last()).toMatchObject({ phase: 'active', paidMsat: 0, pendingCount: 1, pendingMsat: 15_000 });
@@ -440,7 +571,9 @@ describe('meeting engine: the tally (pending, unknown, paid)', () => {
     expect(last()).toMatchObject({ phase: 'ended', paidMsat: 0, unknownCount: 0, pendingCount: 1, pendingMsat: 15_000 });
     land(receipt(400, 15_000));
     await inviting;
-    expect(last()).toMatchObject({ phase: 'ended', paidMsat: 15_000, unknownCount: 0, pendingCount: 0, pendingMsat: 0 });
+    // It rings at their end now, for nobody: they are told, once.
+    await vi.waitFor(() => expect(last()).toMatchObject({ phase: 'ended', paidMsat: 21_000, unknownCount: 0, pendingCount: 0, pendingMsat: 0 }));
+    expect(kinds).toEqual([400, 403]);
   });
 
   it('leaving while the answer is in flight keeps it pending; it lands, then its hangup is paid', async () => {
@@ -834,9 +967,11 @@ describe('meetings in the shell', () => {
     $<HTMLButtonElement>('[data-meeting-invite]')!.click();
   }
 
-  it('leaving while the offer is in flight says it is settling, never "paid nothing", then shows what it paid', async () => {
+  it('leaving while the offer is in flight says it is settling, never "paid nothing", then shows what it paid, with the hangup that tells them', async () => {
     let land!: (r: unknown) => void;
-    stubHost({ call_signal: () => new Promise((resolve) => { land = resolve; }) });
+    const host = stubHost({ call_signal: (args) => ((args as { kind: number }).kind === 403
+      ? { message_id: 'end', kind: 403, amount_msat: 1_000, total_msat: 6_000, max_routing_fee_msat: 5000, delivered: true, accepted: true, sent_at_ms: Date.now() }
+      : new Promise((resolve) => { land = resolve; })) });
     await inviteRobin();
     await vi.waitFor(() => expect(land).toBeDefined());
     await vi.waitFor(() => expect($('[data-meeting-paid]')?.getAttribute('data-meeting-paid')).toBe('pending'));
@@ -846,7 +981,8 @@ describe('meetings in the shell', () => {
     expect($('[data-meeting-paid="nothing"]')).toBeNull();
     land({ message_id: 'sig', kind: 400, amount_msat: 10_000, total_msat: 15_000, max_routing_fee_msat: 5000, delivered: true, accepted: true, sent_at_ms: Date.now() });
     await vi.waitFor(() => expect($('[data-meeting-paid]')?.getAttribute('data-meeting-paid')).toBe('settled'));
-    expect(text('[data-meeting-paid]')).toMatch(/^Paid up to 15 sats for this meeting’s signals/);
+    expect(text('[data-meeting-paid]')).toMatch(/^Paid up to 21 sats for this meeting’s signals/);
+    expect(host.used('call_signal').map((c) => (c.args as { kind: number }).kind)).toEqual([400, 403]);
   });
 
   it('declining never shows "paid nothing", even for a moment, while its hangup is owed; Close waits for it', async () => {
