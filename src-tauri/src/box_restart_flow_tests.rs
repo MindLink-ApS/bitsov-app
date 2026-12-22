@@ -620,7 +620,8 @@ async fn a_leftover_ends_while_a_setup_waits_and_the_setups_box_is_left_alone() 
     let own = state.child.lock().unwrap().clone().unwrap();
     leftover_box::test::note_from_a_crashed_app(&old.config(), old.pid, |_, _, _| {});
     let waiting = wait_for_setup_box(&state, true);
-    let ending = leftover_box::clear(&state, &old.config());
+    let config = old.config();
+    let ending = leftover_box::clear(&state, &config);
     let (waited, clear) = tokio::join!(tokio::time::timeout(Duration::from_millis(1_500), waiting), ending);
     assert!(clear && old.has("settled") && !old.has("old-runs"));
     assert!(waited.is_err(), "the setup still waits for its own box");
