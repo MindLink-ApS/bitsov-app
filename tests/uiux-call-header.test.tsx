@@ -163,7 +163,7 @@ it('the composer + menu closes with Escape and gives focus back to +', async () 
   expect(document.activeElement).toBe(plus);
 });
 
-it('the emoji picker is a named group that closes with Escape', async () => {
+it('the emoji picker is a named group that closes with Escape, back to the draft', async () => {
   await shell();
   const btn = $<HTMLButtonElement>('[data-emoji]')!;
   btn.click();
@@ -172,7 +172,7 @@ it('the emoji picker is a named group that closes with Escape', async () => {
   expect(picker.getAttribute('aria-label')).toBe('Emoji');
   esc();
   expect($('[data-emoji-picker]')).toBeNull();
-  expect(document.activeElement).toBe(btn);
+  expect(document.activeElement).toBe($('[data-composer] textarea'));
 });
 
 it('the You menu: focus moves in on open, Escape closes it and focus returns to You', async () => {
