@@ -553,6 +553,74 @@ describe('received files and emoji in the thread', () => {
     expect(host.used('spend_request')).toEqual([]);
   });
 
+  it.each([
+    ['isComposing', { isComposing: true }],
+    ['keyCode 229 with isComposing false', { keyCode: 229 }],
+  ] as const)('a composing Enter in the emoji search confirms the character, and the browser\'s submit from it never sends (%s)', async (_name, how) => {
+    const host = stubHost();
+    await openShell();
+    const form = $<HTMLFormElement>('[data-composer]')!;
+    const ta = $<HTMLTextAreaElement>('[data-composer] textarea')!;
+    ta.focus();
+    ta.value = 'a paid draft';
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    const send = $<HTMLButtonElement>('[data-composer] [data-send]')!;
+    $<HTMLButtonElement>('[data-emoji]')!.click();
+    await vi.waitFor(() => expect($('[data-emoji-search]')).not.toBeNull());
+    const search = $<HTMLInputElement>('[data-emoji-search]')!;
+    // The search field is in the composer's form: a browser may submit the form from it.
+    expect(form.contains(search)).toBe(true);
+    search.focus();
+    // An input method is composing a character in the search; Enter confirms it.
+    search.value = 'ハート';
+    const down = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, isComposing: 'isComposing' in how });
+    if ('keyCode' in how) Object.defineProperty(down, 'keyCode', { value: how.keyCode });
+    expect(down.isComposing).toBe('isComposing' in how);
+    search.dispatchEvent(down);
+    // The input method's own: not cancelled (the character is confirmed), nothing picked.
+    expect(down.defaultPrevented).toBe(false);
+    expect(search.value).toBe('ハート');
+    expect(ta.value).toBe('a paid draft');
+    // What a browser then does with an Enter it was left: submit the form, by its default button.
+    let submitted = 0;
+    form.addEventListener('submit', () => { submitted += 1; });
+    form.requestSubmit(send);
+    expect(submitted).toBe(1);
+    search.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(host.used('message_send')).toEqual([]);
+    expect(host.used('spend_request')).toEqual([]);
+    expect(ta.value).toBe('a paid draft');
+    // The Send button itself still sends from the same form.
+    send.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    send.click();
+    await vi.waitFor(() => expect(host.used('message_send').length + host.used('spend_request').length).toBeGreaterThan(0));
+  });
+
+  it('Enter in a payment field of the same form never sends: only the Send button does', async () => {
+    const host = stubHost();
+    await openShell();
+    const form = $<HTMLFormElement>('[data-composer]')!;
+    const fields = [...form.querySelectorAll<HTMLElement>('input:not([type="file"]), select, textarea')].filter((f) => f !== $('[data-composer] textarea'));
+    // Every field the form holds besides the message box is listed here (none unknown).
+    for (const f of fields) expect(f.matches('[data-emoji-search], [data-pay-pubkey], [data-pay-note], [data-pay-invoice], [data-pay-amount], [data-request-note], [data-contact-owner-command]'), f.outerHTML.slice(0, 80)).toBe(true);
+    const ta = $<HTMLTextAreaElement>('[data-composer] textarea')!;
+    ta.value = 'a paid draft';
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    const send = $<HTMLButtonElement>('[data-composer] [data-send]')!;
+    // A field of the form (built here as any other field there is): Enter, then the browser's submit.
+    const field = document.createElement('input');
+    form.appendChild(field);
+    field.focus();
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    form.requestSubmit(send);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(host.used('message_send')).toEqual([]);
+    expect(host.used('spend_request')).toEqual([]);
+    expect(ta.value).toBe('a paid draft');
+    field.remove();
+  });
+
   it('Down from the search lands on the first result, not a row further', async () => {
     stubHost();
     await openShell();
