@@ -4,6 +4,14 @@ import App from '../src/App';
 import { BIG_EMOJI_MAX, EMOJIS, bigEmojiCount, insertEmoji } from '../src/control/emoji';
 import { safeImageMime } from '../src/control/frontDoorMedia';
 import type { SpendView } from '../src/control/types';
+import { usePictureEncoder, type Encode } from '../src/control/photoFit';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+// A real JPEG stored turned, with a made-up GPS position in its EXIF (see photo-fit.test.ts).
+const GPS_JPEG = new Uint8Array(readFileSync(resolve(__dirname, 'fixtures', 'photo-gps-turned.jpg')));
+const hasGpsTag = (b: Uint8Array) => { for (let i = 0; i < b.length - 1; i++) if ((b[i] === 0x88 && b[i + 1] === 0x25) || (b[i] === 0x25 && b[i + 1] === 0x88)) return true; return false; };
+const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 const OWN = 'aa'.repeat(32);
 const A = 'bb'.repeat(32);
@@ -125,6 +133,7 @@ describe('received files and emoji in the thread', () => {
     dispose = undefined;
     mount?.remove();
     vi.unstubAllGlobals();
+    usePictureEncoder(null);
   });
 
   const $ = <T extends Element = HTMLElement>(sel: string) => mount.querySelector<T>(sel);
@@ -256,7 +265,8 @@ describe('received files and emoji in the thread', () => {
     expect(host.used('file_fetch')).toHaveLength(0);
   });
 
-  it('says an oversize file is too large when it is picked, without pricing or sending it', async () => {
+  it('says an oversize picture this window cannot read is too large, with one tip, without pricing or sending it', async () => {
+    usePictureEncoder(async () => { throw new Error('undecodable'); });
     const host = stubHost();
     await openShell();
     $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
@@ -265,7 +275,7 @@ describe('received files and emoji in the thread', () => {
     Object.defineProperty(big, 'size', { value: 2_000_000 });
     Object.defineProperty(input, 'files', { configurable: true, value: [big] });
     input.dispatchEvent(new Event('change', { bubbles: true }));
-    await vi.waitFor(() => expect(text('[data-composer-note]')).toMatch(/holiday\.heic is over 1\.4 MB.*Nothing was sent or paid/));
+    await vi.waitFor(() => expect(text('[data-composer-note]')).toMatch(/holiday\.heic is over 1\.4 MB.*Nothing was sent or paid.*Tip: save it as a JPEG, then choose it again\.$/));
     expect($('[data-file-chip] .file-name')).toBeNull();
     expect($<HTMLButtonElement>('[data-file-chip] ~ [data-send]')?.disabled ?? true).toBe(true);
     expect(host.used('file_send')).toHaveLength(0);
@@ -274,6 +284,109 @@ describe('received files and emoji in the thread', () => {
     input.dispatchEvent(new Event('change', { bubbles: true }));
     await vi.waitFor(() => expect(text('[data-file-chip] .file-name')).toBe('brief.txt'));
     expect($('[data-composer-note]')).toBeNull();
+  });
+
+  describe('a picture chosen to send', () => {
+    const sent = (host: ReturnType<typeof stubHost>) => host.used('file_send')[0]?.args as { filename: string; mime_type: string; data_b64: string } | undefined;
+    // Spending already approved for ten minutes (as the node grants it), so Send goes straight on.
+    const open = () => ({ spend_status: () => ({ state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 600_000, pending: null, window_ms: 600_000, granted_op: 'cd34', armed_by_request: 'ab12' }) });
+    const fileSend = (args?: Record<string, unknown>) => ({ message_id: 'file-1', recipient: A, filename: args!.filename, size_bytes: 1, delivered: true, amount_msat: 3000, fee_paid_msat: 0, total_msat: 8000, max_routing_fee_msat: 5000, sent_at_ms: Date.now() });
+    const choose = (f: File) => {
+      const input = $<HTMLInputElement>('[data-file-input]')!;
+      Object.defineProperty(input, 'files', { configurable: true, value: [f] });
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    const phonePhoto = () => {
+      const f = new File([new Uint8Array(GPS_JPEG)], 'IMG_0007.JPG', { type: 'image/jpeg' });
+      Object.defineProperty(f, 'size', { value: 3_200_000 });
+      return f;
+    };
+
+    it('a 3 MB phone photo is made smaller, shown, said, and exactly those bytes are sent', async () => {
+      vi.useRealTimers();
+      const out = new Uint8Array(812_345);
+      out.set([0xff, 0xd8, 0xff, 0xd9]);
+      const encode = vi.fn<Encode>(async () => new Blob([out], { type: 'image/jpeg' }));
+      usePictureEncoder(encode);
+      const host = stubHost({ file_send: fileSend, ...open() });
+      await openShell();
+      $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+      choose(phonePhoto());
+      await vi.waitFor(() => expect($('[data-photo-chip]')).not.toBeNull());
+      expect($<HTMLImageElement>('[data-photo-preview]')!.getAttribute('src')).toMatch(/^data:image\/jpeg;base64,/);
+      expect(text('[data-photo-chip] .file-name')).toBe('IMG_0007.jpg');
+      expect(text('[data-photo-smaller]')).toBe('The picture was made smaller so it can be sent (0.8 MB).');
+      expect(text('[data-photo-no-place]')).toBe('Sent without location data.');
+      expect($('[data-composer-note]')).toBeNull();
+      expect(encode).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      $<HTMLButtonElement>('[data-send]')!.click();
+      await vi.waitFor(() => expect(host.used('file_send')).toHaveLength(1));
+      expect(sent(host)!.filename).toBe('IMG_0007.jpg');
+      expect(sent(host)!.mime_type).toBe('image/jpeg');
+      const got = unb64(sent(host)!.data_b64);
+      expect(got.length).toBe(out.length);
+      expect(got.every((v, i) => v === out[i])).toBe(true);
+    });
+
+    it('a photo that fits goes as it is, without its GPS (a real JPEG); the Danish line says so', async () => {
+      vi.useRealTimers();
+      const { setLanguagePref } = await import('../src/i18n');
+      try {
+        usePictureEncoder(async () => { throw new Error('a fitting JPEG is never drawn again'); });
+        const host = stubHost({ file_send: fileSend, ...open() });
+        await openShell();
+        setLanguagePref('da');
+        $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+        choose(new File([new Uint8Array(GPS_JPEG)], 'IMG_0008.jpg', { type: 'image/jpeg' }));
+        await vi.waitFor(() => expect($('[data-photo-chip]')).not.toBeNull());
+        expect($('[data-photo-smaller]')).toBeNull();
+        expect(text('[data-photo-no-place]')).toBe('Sendes uden stedoplysninger.');
+        await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+        $<HTMLButtonElement>('[data-send]')!.click();
+        await vi.waitFor(() => expect(host.used('file_send')).toHaveLength(1));
+        const bytes = unb64(sent(host)!.data_b64);
+        expect(hasGpsTag(GPS_JPEG)).toBe(true);
+        expect(hasGpsTag(bytes)).toBe(false);
+        expect(sent(host)!.filename).toBe('IMG_0008.jpg');
+        expect(bytes.length).toBeLessThan(GPS_JPEG.length);
+      } finally { setLanguagePref('en'); }
+    });
+
+    it('choosing another file while a picture is made ready starts over: the late picture never lands', async () => {
+      vi.useRealTimers();
+      let finish!: (b: Blob) => void;
+      usePictureEncoder(() => new Promise<Blob>((r) => { finish = r; }));
+      const host = stubHost({ file_send: fileSend, ...open() });
+      await openShell();
+      $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+      choose(phonePhoto());
+      await vi.waitFor(() => expect(text('[data-composer-note]')).toBe('Making the picture ready to send.'));
+      expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
+      choose(new File(['hi'], 'brief.txt', { type: 'text/plain' }));
+      await vi.waitFor(() => expect(text('[data-file-chip] .file-name')).toBe('brief.txt'));
+      finish(new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], { type: 'image/jpeg' }));
+      await new Promise((r) => setTimeout(r, 30));
+      expect(text('[data-file-chip] .file-name')).toBe('brief.txt');
+      expect($('[data-photo-chip]')).toBeNull();
+      expect(host.used('file_send')).toHaveLength(0);
+    });
+
+    it('a picture with too many pixels is refused at once with the tip; videos and other files keep their words', async () => {
+      vi.useRealTimers();
+      usePictureEncoder(async () => { throw new Error('too_many_pixels'); });
+      stubHost();
+      await openShell();
+      $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+      const pano = new File([new Uint8Array(8)], 'pano.heic', { type: 'image/heic' });
+      Object.defineProperty(pano, 'size', { value: 40_000_000 });
+      choose(pano);
+      await vi.waitFor(() => expect(text('[data-composer-note]')).toBe('pano.heic has too many pixels to make smaller here. Nothing was sent or paid. Tip: save it as a JPEG, then choose it again.'));
+      const video = new File(['x'], 'clip.mov', { type: 'video/quicktime' });
+      Object.defineProperty(video, 'size', { value: 9_000_000 });
+      choose(video);
+      await vi.waitFor(() => expect(text('[data-composer-note]')).toBe('clip.mov is over 1.4 MB, too large to send. Nothing was sent or paid. Choose a smaller file.'));
+    });
   });
 
   it('shows a message of only emoji large and leaves text, mixed text and files as bubbles', async () => {

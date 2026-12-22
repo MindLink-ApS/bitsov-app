@@ -15,7 +15,8 @@ import { isTauri, invoke } from '@tauri-apps/api/core';
 import { OwnerApprovalSheets } from './OwnerApprovalSheet';
 import { FirstSpendSheet, type FirstSpendChoice } from './FirstSpendSheet';
 import { createAmountDraft } from './amountDraft';
-import { t as tr, possessive, type CopyKey, languagePref, setLanguagePref, type LanguagePref } from '../i18n';
+import { t as tr, possessive, type CopyKey, language, languagePref, setLanguagePref, type LanguagePref } from '../i18n';
+import { dataUrlOf, fitPicture, isPicture, megabytes } from './photoFit';
 import { CallRepairs } from './CallRepairs';
 import { checkFacts, type PaymentFacts, provenUnpaid, sendFacts } from './paymentOutcome';
 import { hostText, UPGRADE_FOR_ALL_IN } from './hostCopy';
@@ -7335,6 +7336,8 @@ function Composer(props: {
   const [created, setCreated] = createSignal<InvoiceView | null>(null);
   // file
   const [file, setFile] = createSignal<File | null>(null);
+  /** The picture made ready from the chosen one: only while it is the file that goes. */
+  const [photo, setPhoto] = createSignal<{ file: File; smaller: boolean; clean: boolean; preview: string | null } | null>(null);
   let fileInput: HTMLInputElement | undefined;
   let draftInput: HTMLTextAreaElement | undefined;
   const [emojiOpen, setEmojiOpen] = createSignal(false);
@@ -9847,6 +9850,40 @@ function Composer(props: {
           attachmentEdit++;
           composerRevision++; withdrawSelf();
           const picked = e.currentTarget.files?.[0] ?? null;
+          setPhoto(null);
+          // A picture is made to fit and cleared of place data first (photoFit); the bytes that
+          // come out are the ones priced, approved and sent. Another choice starts over.
+          if (picked && isPicture(picked)) {
+            const edit = attachmentEdit;
+            const input = e.currentTarget;
+            setFile(null);
+            setNote(tr('photoPreparing'));
+            void fitPicture(picked).then(async (fit) => {
+              if (edit !== attachmentEdit) return;
+              if (fit.kind === 'refused') {
+                input.value = '';
+                setNote(`${tr(fit.why === 'too_many_pixels' ? 'photoTooManyPixels' : 'uiThatFileIsOver14MB', picked.name)} ${tr('photoTip')}`);
+                return;
+              }
+              const ready = fit.kind === 'not_picture' ? picked : fit.file;
+              if (ready.size > FILE_MAX_BYTES) {
+                input.value = '';
+                setNote(tr('uiThatFileIsOver14MB', picked.name));
+                return;
+              }
+              const preview = fit.kind === 'not_picture' ? null : await dataUrlOf(ready).catch(() => null);
+              if (edit !== attachmentEdit) return;
+              composerRevision++; withdrawSelf();
+              setNote(null);
+              setPhoto(fit.kind === 'not_picture' ? null : { file: ready, smaller: fit.kind === 'smaller', clean: fit.clean, preview });
+              setFile(ready);
+            }, () => {
+              if (edit !== attachmentEdit) return;
+              input.value = '';
+              setNote(`${tr('uiThatFileIsOver14MB', picked.name)} ${tr('photoTip')}`);
+            });
+            return;
+          }
           // Said at once, before any price or Send: this file can never go.
           if (picked && picked.size > FILE_MAX_BYTES) {
             e.currentTarget.value = '';
@@ -9881,7 +9918,18 @@ function Composer(props: {
               <div class="file-chip" data-file-chip>
                 <Show when={file()} fallback={<span class="hint">{recording() ? tr('uiRecordingUpTo', duration(recording()?.rec.limitMs ?? VOICE_MAX_MS)) : tr('uiChooseAFileFor', props.name)}</span>}>
                   {(f) => (
-                    <Show when={voicePreview()} fallback={<span class="file-name">{f().name}</span>}>
+                    <Show when={voicePreview()} fallback={
+                      <Show when={photo()?.file === f() ? photo() : null} fallback={<span class="file-name">{f().name}</span>}>
+                        {(p) => (
+                          <span class="photo-chip" data-photo-chip>
+                            <Show when={p().preview}>{(src) => <img class="photo-preview" src={src()} alt={tr('photoPreview')} data-photo-preview />}</Show>
+                            <span class="file-name">{f().name}</span>
+                            <Show when={p().smaller}><span class="hint" data-photo-smaller>{tr('photoMadeSmaller', megabytes(f().size, language()))}</span></Show>
+                            <Show when={p().clean}><span class="hint" data-photo-no-place>{tr('photoNoPlace')}</span></Show>
+                          </span>
+                        )}
+                      </Show>
+                    }>
                       <audio controls src={voicePreview()!} data-voice-preview aria-label={tr('uiVoiceNotePreview')} />
                     </Show>
                   )}
