@@ -6,6 +6,7 @@ import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_FIRST_CONTACT_SELF, OWNER_DEVICE_LO
 import type { BudgetView } from '../src/control/types';
 import { readAddRequest } from '../src/control/addRequest';
 import { setPetname } from '../src/control/petnames';
+import { setLanguagePref } from '../src/i18n';
 
 // A Mac that runs its own box (paired over the local API, not remote), on a box
 // that takes its only owner device's approval locally (node #820): one press of
@@ -40,9 +41,9 @@ const armed = { id: 'g-fc', ready: true, expires_at_ms: Date.now() + 120_000, ow
   request: { client_id: 'this-mac', grant_op_id: 'g-fc', recipient: A, max_total_msat: 14000, contact_budget_msat: 14000 } };
 const LOCAL = [OWNER_DEVICE_APPROVAL, OWNER_DEVICE_FIRST_CONTACT_SELF, OWNER_DEVICE_LOCAL_SELF];
 
-function setup(caps: string[], newContact = true, localOwner = true, remote?: boolean) {
+function setup(caps: string[], newContact = true, localOwner = true, remote?: boolean, budgetView: () => BudgetView = budget) {
   const source = sampleSource({ firstLiveMs: 1e9 });
-  source.budgetStatus = async () => budget();
+  source.budgetStatus = async () => budgetView();
   source.spendStatus = async () => ({ state: 'open', basis: 'node_grant', open_until_ms: Date.now() + WINDOW, pending: null, window_ms: WINDOW });
   // Someone new: nothing was ever sent to them from here.
   const messages = source.messages.bind(source);
@@ -273,4 +274,165 @@ it('with an empty field neither the most it can cost nor the invitation line is 
   expect(mount.querySelector('[data-card-answer-needs-invite]')).not.toBeNull();
   type('');
   await vi.waitFor(() => expect(mount.querySelector('[data-press-max]')).toBeNull());
+});
+
+// A file, a Retry delivery or a call to someone the box has not let in makes no Send press of its
+// own, and the host refuses it "at your node". On this Mac's own box that is this person, here:
+// the step that works is a first message (one Touch ID), then files and calls go.
+const HOST_REFUSAL = 'Approve this contact at your node first. Nothing was sent.';
+const OWN_MAC_STEP = {
+  en: 'Your box has not let this contact in yet. Send them a message first: it asks for your Touch ID once, and then files and calls to them work. Nothing was sent.',
+  da: 'Din boks har ikke lukket denne kontakt ind endnu. Send en besked til dem først: den beder om dit Touch ID én gang, og derefter virker filer og opkald til dem. Intet blev sendt.',
+};
+// The host's sentence as the app shows it in Danish (hostCopy): never left on this Mac either.
+const HOST_REFUSAL_DA = 'Godkend først denne kontakt på din boks. Intet blev sendt.';
+
+it.each(([
+  ['own box that lets a contact in with Touch ID', LOCAL, undefined, true],
+  ['a box at home', LOCAL, true, false],
+  ['own box without the local capability', [OWNER_DEVICE_APPROVAL], undefined, false],
+] as const).flatMap((row) => (['en', 'da'] as const).map((lang) => [...row, lang] as const)))('a refusal "at your node" for a contact not let in: %s (%s, %s, %s, %s)', async (_, caps, remote, ownWords, lang) => {
+  setLanguagePref(lang);
+  const source = setup([...caps], true, true, remote);
+  source.send = vi.fn(async () => { throw { code: 'owner_only', message: HOST_REFUSAL }; }) as never;
+  await vi.waitFor(() => expect(mount.querySelector('[data-composer] textarea')).not.toBeNull());
+  type('hello');
+  await vi.waitFor(() => expect(element<HTMLButtonElement>('[data-send]').disabled).toBe(false));
+  element<HTMLButtonElement>('[data-send]').click();
+  if (ownWords) {
+    await vi.waitFor(() => expect(source.send).toHaveBeenCalled());
+    await vi.waitFor(() => expect(mount.textContent).toContain(OWN_MAC_STEP[lang]));
+    expect(mount.textContent).not.toContain(HOST_REFUSAL);
+    expect(mount.textContent).not.toContain(HOST_REFUSAL_DA);
+  } else {
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(mount.textContent).not.toContain(OWN_MAC_STEP[lang]);
+  }
+  setLanguagePref('en');
+});
+
+// Through the composer, as a real own-Mac box reports itself (the local capability, this Mac its
+// only owner device, registered): a file, a Retry and a call to someone the box has not let in.
+// None waits for "your other device" (there is none) or for a command at the node: each says the
+// one step that works, in Danish too, and asks the box for nothing it cannot approve here.
+const OTHER_DEVICE = /Venter på din anden enhed|Venter på din godkendelse på din anden ejerenhed|Waiting for your other device|on your other owner device|konsensus|Terminal/;
+const autopayOpen = (): BudgetView => ({ ...budget(), node_grant: null,
+  autopay: { state: 'open', open_until_ms: Date.now() + 86_400_000, ceiling_msat: 500000, basis: 'node_grant' }, window_ms: 86_400_000 });
+
+it.each(['da', 'en'] as const)('own box, a FILE to a contact not let in: the step that works, no wait for another device, nothing asked (%s)', async (lang) => {
+  setLanguagePref(lang);
+  const source = setup(LOCAL, true, true, undefined, autopayOpen);
+  source.fileSend = vi.fn(async () => { throw new Error('no file may be sent'); }) as never;
+  await vi.waitFor(() => expect(mount.querySelector('[data-composer-mode="file"]')).not.toBeNull());
+  element<HTMLButtonElement>('[data-composer-mode="file"]').click();
+  const input = element<HTMLInputElement>('[data-composer] input[type="file"]');
+  Object.defineProperty(input, 'files', { value: [new File(['x'], 'a.txt', { type: 'text/plain' })] });
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+  await vi.waitFor(() => expect(element<HTMLButtonElement>('[data-send]').disabled).toBe(false));
+  element<HTMLButtonElement>('[data-send]').click();
+  await vi.waitFor(() => expect(mount.textContent).toContain(OWN_MAC_STEP[lang]));
+  await new Promise((r) => setTimeout(r, 300));
+  expect(mount.querySelector('[data-owner-approval-wait]')).toBeNull();
+  expect(mount.textContent).not.toMatch(OTHER_DEVICE);
+  expect(source.approvalRequest).not.toHaveBeenCalled();
+  expect(source.firstContactRequest).not.toHaveBeenCalled();
+  expect(source.fileSend).not.toHaveBeenCalled();
+  setLanguagePref('en');
+});
+
+it('a box with a second owner device keeps the wait for it on a file: that device exists', async () => {
+  const source = setup(LOCAL, true, true, undefined, autopayOpen);
+  source.deviceKeys = async () => ({ device_approvals: 'enabled', owner_device_count: 2, owner_device_root: true, owner_key_cooldown_until: null, local_owner_device: true,
+    device_keys: [{ key_id: 'k1', fingerprint: 'AB', name: null, registered_at: 1 }, { key_id: 'k2', fingerprint: 'CD', name: null, registered_at: 2 }] }) as never;
+  source.approvalRequest = vi.fn(async () => view({ self_approval: false }) as never);
+  source.approvalStatus = vi.fn(async () => view({ self_approval: false }) as never);
+  await vi.waitFor(() => expect(mount.querySelector('[data-composer-mode="file"]')).not.toBeNull());
+  element<HTMLButtonElement>('[data-composer-mode="file"]').click();
+  const input = element<HTMLInputElement>('[data-composer] input[type="file"]');
+  Object.defineProperty(input, 'files', { value: [new File(['x'], 'a.txt', { type: 'text/plain' })] });
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+  await vi.waitFor(() => expect(element<HTMLButtonElement>('[data-send]').disabled).toBe(false));
+  element<HTMLButtonElement>('[data-send]').click();
+  await vi.waitFor(() => expect(element('[data-owner-approval-wait="pending"]')).not.toBeNull());
+  expect(mount.textContent).not.toContain(OWN_MAC_STEP.en);
+});
+
+const UNDELIVERED = { code: 'payment_settled_undelivered', message: 'Payment settled (14000 msat paid), message not yet delivered.', undelivered: { paid_msat: 14000, retry: true }, pending_id: 'rec-1' };
+const sendUndelivered = async (source: ReturnType<typeof setup>) => {
+  source.send = vi.fn(async () => { throw UNDELIVERED; }) as never;
+  await vi.waitFor(() => expect(mount.querySelector('[data-composer] textarea')).not.toBeNull());
+  type('hej Robin');
+  await vi.waitFor(() => expect(element<HTMLButtonElement>('[data-send]').disabled).toBe(false));
+  element<HTMLButtonElement>('[data-send]').click();
+  await vi.waitFor(() => expect(mount.querySelector('[data-artifact="undelivered"]')).not.toBeNull());
+};
+
+it('own box, Retry delivery the box refuses "at your node": the step that works, in Danish', async () => {
+  setLanguagePref('da');
+  const source = setup(LOCAL);
+  await sendUndelivered(source);
+  source.retry = vi.fn(async () => { throw { code: 'owner_only', message: HOST_REFUSAL }; }) as never;
+  element<HTMLButtonElement>('[data-retry-delivery]').click();
+  await vi.waitFor(() => expect(source.retry).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(mount.textContent).toContain(OWN_MAC_STEP.da));
+  expect(mount.textContent).not.toContain(HOST_REFUSAL_DA);
+  expect(mount.textContent).not.toContain(HOST_REFUSAL);
+  expect(mount.textContent).not.toMatch(OTHER_DEVICE);
+  setLanguagePref('en');
+});
+
+it('own box, a Retry that needs admission again: no request for "the owner at the node"; the step that works, in Danish', async () => {
+  setLanguagePref('da');
+  const source = setup(LOCAL);
+  await sendUndelivered(source);
+  source.retry = vi.fn(async () => { throw { code: 'retry_needs_admission', message: 'Deliver again paid nothing new. Delivering the message needs a new payment. Nothing was paid.',
+    admission: { admission_msat: 0, message_msat: 2000, max_routing_fee_msat: 5000, total_msat: 7000, quoted: true } }; }) as never;
+  element<HTMLButtonElement>('[data-retry-delivery]').click();
+  await vi.waitFor(() => expect(mount.querySelector('[data-retry-approve]')).not.toBeNull());
+  element<HTMLButtonElement>('[data-retry-approve]').click();
+  await vi.waitFor(() => expect(element('[data-retry-note]')?.textContent).toBe(OWN_MAC_STEP.da));
+  expect(source.firstContactRequest).not.toHaveBeenCalled();
+  expect(mount.querySelector('[data-retry-owner]')).toBeNull();
+  expect(source.retry).toHaveBeenCalledTimes(1);
+  expect(mount.textContent).not.toMatch(OTHER_DEVICE);
+  setLanguagePref('en');
+});
+
+it('own box, a CALL the box refuses "at your node": the step that works, in Danish', async () => {
+  setLanguagePref('da');
+  vi.stubGlobal('__TAURI_INTERNALS__', {});
+  vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
+  // A microphone and a peer connection that do nothing: the box's answer to the offer is what is tested.
+  localStorage.setItem('bitsov.mic.offered', '1');
+  const track = { kind: 'audio', enabled: true, readyState: 'live', stop() {}, addEventListener() {}, removeEventListener() {} };
+  const stream = { getTracks: () => [track], getAudioTracks: () => [track], getVideoTracks: () => [], addTrack() {}, removeTrack() {} };
+  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async () => stream } });
+  vi.stubGlobal('RTCPeerConnection', class {
+    iceGatheringState = 'complete'; iceConnectionState = 'new'; connectionState = 'new'; localDescription: unknown = null;
+    onconnectionstatechange = null;
+    addTrack() { return { replaceTrack: async () => {} }; }
+    async createOffer() { return { type: 'offer', sdp: 'x' }; } async createAnswer() { return { type: 'answer', sdp: 'x' }; }
+    async setLocalDescription(d: unknown) { this.localDescription = d; } async setRemoteDescription() {} async addIceCandidate() {} async getStats() { return new Map(); }
+    addEventListener() {} removeEventListener() {} restartIce() {} close() {}
+  });
+  const source = setup(LOCAL, true, true, undefined, () => ({ ...budget(), autopay: { state: 'open', open_until_ms: Date.now() + 86_400_000, ceiling_msat: 5_000_000, basis: 'node_grant' } }));
+  // Paired with spending, as this Mac's own app is: the call goes as far as the box's answer.
+  const pairing = source.pairingStatus.bind(source);
+  source.pairingStatus = async () => ({ ...await pairing(), state: 'paired', scopes: ['read', 'receive', 'spend'] }) as never;
+  source.callSignal = vi.fn(async () => { throw { code: 'owner_only', message: HOST_REFUSAL }; }) as never;
+  await vi.waitFor(() => expect(mount.querySelector('[data-call-buttons] [data-call="audio"]')).not.toBeNull());
+  await vi.waitFor(() => expect(element<HTMLButtonElement>('[data-call-buttons] [data-call="audio"]').disabled).toBe(false));
+  element<HTMLButtonElement>('[data-call-buttons] [data-call="audio"]').click();
+  await vi.waitFor(() => expect(element<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+  element<HTMLButtonElement>('[data-call-confirm="audio"]').click();
+  await vi.waitFor(() => expect(source.callSignal).toHaveBeenCalled());
+  await vi.waitFor(() => expect(mount.textContent).toContain(OWN_MAC_STEP.da));
+  expect(mount.textContent).not.toContain(HOST_REFUSAL_DA);
+  expect(mount.textContent).not.toContain(HOST_REFUSAL);
+  expect(mount.textContent).not.toMatch(OTHER_DEVICE);
+  delete (navigator as { mediaDevices?: unknown }).mediaDevices;
+  localStorage.removeItem('bitsov.mic.offered');
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  setLanguagePref('en');
 });
