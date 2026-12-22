@@ -116,7 +116,8 @@ describe('the checks before Confirm', () => {
     ['spendable', { spendableSats: 3_000 }, 'Your box can send at most 3 000 sats now.', 'Din boks kan højst sende 3 000 sats nu.'],
     ['per_payment', { budget: betaBook({ per_call_max_msat: 2_500_000 }) }, 'One payment can be at most 2 500 sats.', 'Én betaling kan højst være 2 500 sats.'],
     ['speed', { budget: betaBook({ breakers: breakers() }) }, 'Your box sends at most 1 000 sats per 10 minutes.', 'Din boks sender højst 1 000 sats pr. 10 minutter.'],
-    ['week_left', { budget: betaBook({ remaining_msat: 4_000_000 }) }, 'At most 4 000 sats are left to send this week.', 'Der er højst 4 000 sats tilbage at sende denne uge.'],
+    ['grant_left', { budget: betaBook({ remaining_msat: 4_000_000 }) }, 'At most 4 000 sats are left in this approval.', 'Der er højst 4 000 sats tilbage i denne godkendelse.'],
+    ['week_left', { budget: { ...betaBook(), week_msat: 25_000_000, week_accounted_msat: 21_000_000 } }, 'At most 4 000 sats are left to send this week.', 'Der er højst 4 000 sats tilbage at sende denne uge.'],
     ['day_left', { budget: { ...betaBook(), ceiling_msat: 500_000 } }, 'At most 500 sats are left to send today.', 'Der er højst 500 sats tilbage at sende i dag.'],
     ['day_left', { budget: { ...betaBook(), rows: [{ target: 'app:invoice-payments', room: false, limit_msat: 2_000_000, spent_msat: 0 }] } }, 'At most 2 000 sats are left to send today.', 'Der er højst 2 000 sats tilbage at sende i dag.'],
     ['invoice', { invoiceOk: false }, 'The invoice does not fit this amount, or it has expired.', 'Fakturaen passer ikke til beløbet, eller den er udløbet.'],
@@ -164,7 +165,7 @@ describe('the checks before Confirm', () => {
     expect(r?.line).toBe('At most 3 000 sats are left to send today.');
   });
 
-  it('runs in the stated order: ready, pause, cooldown, spendable, per payment, week, invoice', () => {
+  it('runs in the stated order: ready, pause, cooldown, spendable, per payment, what is left of the approval, invoice', () => {
     const all: Partial<SendPrecheckInput> = {
       ready: false, cooldown: true, spendableSats: 10, invoiceOk: false,
       budget: { ...betaBook({ per_call_max_msat: 1_000_000, remaining_msat: 1_000_000 }), paused: true },
@@ -175,7 +176,7 @@ describe('the checks before Confirm', () => {
       cooldown: { cooldown: false },
       spendable: { spendableSats: 40_000 },
       per_payment: { budget: betaBook({ remaining_msat: 1_000_000 }) },
-      week_left: { budget: betaBook() },
+      grant_left: { budget: betaBook() },
       invoice: { invoiceOk: true },
     };
     const order: string[] = [];
@@ -186,7 +187,7 @@ describe('the checks before Confirm', () => {
       order.push(r.code);
       over = { ...over, ...fixes[r.code] };
     }
-    expect(order).toEqual(['not_ready', 'paused', 'cooldown', 'spendable', 'per_payment', 'week_left', 'invoice']);
+    expect(order).toEqual(['not_ready', 'paused', 'cooldown', 'spendable', 'per_payment', 'grant_left', 'invoice']);
   });
 
   it('an ended grant is the host’s to explain, not a number', () => {

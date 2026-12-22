@@ -26,7 +26,8 @@ export type SendPrecheckInput = {
 };
 
 export type SendPrecheckCode =
-  | 'not_ready' | 'paused' | 'cooldown' | 'spendable' | 'per_payment' | 'speed' | 'speed_wait' | 'week_left' | 'day_left' | 'invoice';
+  | 'not_ready' | 'paused' | 'cooldown' | 'spendable' | 'per_payment' | 'speed' | 'speed_wait'
+  | 'rate_minute' | 'rate_hour' | 'unsettled' | 'failures' | 'grant_left' | 'week_left' | 'day_left' | 'invoice';
 export type SendPrecheck = { code: SendPrecheckCode; line: string };
 
 export const INVOICE_PAYMENTS_TARGET = 'app:invoice-payments';
@@ -41,7 +42,11 @@ export function sendPrecheck(i: SendPrecheckInput): SendPrecheck | null {
   const g = b?.node_grant && b.node_grant.expires_at_ms > i.nowMs ? b.node_grant : null;
   // 1. The box is ready, not paused, no cooldown.
   if (!i.ready) return fail('not_ready', t('precheckNotReady'));
-  if (b?.paused || g?.breakers?.paused) return fail('paused', t('precheckPaused'));
+  const br = g?.breakers;
+  const l = br?.limits;
+  // As the box: limits it would not accept refuse every payment (konsensus-api BreakerLimits::valid).
+  const invalid = l && !(l.max_payments_per_minute > 0 && l.max_payments_per_hour > 0 && l.max_consecutive_failures > 0 && l.max_msat_per_10_minutes > 0);
+  if (b?.paused || br?.paused || invalid) return fail('paused', t('precheckPaused'));
   if (i.cooldown) return fail('cooldown', t('precheckCooldown'));
   // 2. All-in against what the box can send over Lightning now.
   if (i.spendableSats !== null && i.allInMsat > i.spendableSats * 1000) {
@@ -59,10 +64,23 @@ export function sendPrecheck(i: SendPrecheckInput): SendPrecheck | null {
     if (i.allInMsat > most) return fail('speed', t('precheckSpeed', satsDown(most)));
     if (i.allInMsat > Math.max(0, most - g.breakers.reserved_msat_last_10_minutes)) return fail('speed_wait', t('precheckSpeedWait'));
   }
-  // 4. All-in against what is left: the grant's week and the book's rolling week, then the app's own day (and this row's).
-  const bookWeekLeft = b && b.week_msat !== undefined ? b.week_msat - (b.week_accounted_msat ?? 0) : Infinity;
-  const weekLeft = Math.min(g ? g.remaining_msat : Infinity, bookWeekLeft);
-  if (i.allInMsat > weekLeft) return fail('week_left', t('precheckWeekLeft', satsDown(weekLeft)));
+  // The box's other breakers, counted as it counts them: payments in the last
+  // minute and hour, and failures in a row together with unsettled payments.
+  if (br && l) {
+    if (br.payments_last_minute >= l.max_payments_per_minute) return fail('rate_minute', t('precheckRateMinute', l.max_payments_per_minute));
+    if (br.payments_last_hour >= l.max_payments_per_hour) return fail('rate_hour', t('precheckRateHour', l.max_payments_per_hour));
+    if (br.consecutive_failures + br.unresolved_payments >= l.max_consecutive_failures) {
+      return br.unresolved_payments > 0 ? fail('unsettled', t('precheckUnsettled')) : fail('failures', t('precheckFailures', l.max_consecutive_failures));
+    }
+  }
+  // 4. All-in against what is left: of the approval (the grant), then of the
+  // book's rolling week, then of the app's own day (and this row's). A week
+  // whose spending is not known makes no claim.
+  if (g && i.allInMsat > g.remaining_msat) return fail('grant_left', t('precheckGrantLeft', satsDown(g.remaining_msat)));
+  if (b && b.week_msat !== undefined && b.week_accounted_msat !== undefined) {
+    const weekLeft = b.week_msat - b.week_accounted_msat;
+    if (i.allInMsat > weekLeft) return fail('week_left', t('precheckWeekLeft', satsDown(weekLeft)));
+  }
   if (b) {
     const total = b.accounted_msat ?? b.spent_msat + b.unsettled_msat;
     let left = b.ceiling_msat - total;

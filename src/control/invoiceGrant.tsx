@@ -45,7 +45,8 @@ export function invoiceGrantFits(
 ): boolean {
   if (!offer || kind !== 'invoice' || allInMsat > offer.perPaymentMaxMsat) return false;
   if (!windowOpen) return precheck === null;
-  return precheck === 'per_payment' || precheck === 'week_left';
+  // What the approval allows (one payment, or what is left of it); never the app's own week or day.
+  return precheck === 'per_payment' || precheck === 'grant_left';
 }
 
 export type InvoiceGrantActions = {

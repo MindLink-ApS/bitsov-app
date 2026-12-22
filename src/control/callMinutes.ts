@@ -168,7 +168,7 @@ export type MinutesStop = {
   raw?: string;
   theirBox?: boolean;
   /** The node grant or separate app limit that refused the minute, including its accounted amount. */
-  limit?: Pick<ActionError, 'code' | 'message'>;
+  limit?: Pick<ActionError, 'code' | 'message' | 'opens_at_ms'>;
   /** Display only: a `hold_refused` stop because the next minute would go past the hold (its paid time used up). */
   pastHold?: true;
 };
@@ -367,7 +367,7 @@ export function createCallMinutes(opts: {
   };
 
   /** Stops while ringing (the hold was refused) or while paying; never after the call ended. */
-  const stopWith = (code: MinutesStopCode, detail: string | null = null, limit?: Pick<ActionError, 'code' | 'message'>, refusal?: ActionError, pastHold = false) => {
+  const stopWith = (code: MinutesStopCode, detail: string | null = null, limit?: Pick<ActionError, 'code' | 'message' | 'opens_at_ms'>, refusal?: ActionError, pastHold = false) => {
     if (stopped || disposed || settling) return;
     stopped = true;
     running = false;
@@ -377,7 +377,7 @@ export function createCallMinutes(opts: {
     const stop: MinutesStop = code === 'payment_failed' && detail && refusal && theirBoxRefused(refusal)
       ? { code, message: tr('caMinutesTheirBoxStopped'), detail, raw: detail, theirBox: true }
       : { code, message: detail ? `${STOP_MESSAGE[code]()} ${detail}` : STOP_MESSAGE[code](), ...(detail ? { raw: detail } : {}) };
-    if (limit) stop.limit = { code: limit.code, message: limit.message };
+    if (limit) stop.limit = { code: limit.code, message: limit.message, ...(limit.opens_at_ms ? { opens_at_ms: limit.opens_at_ms } : {}) };
     if (code === 'hold_refused' && pastHold) stop.pastHold = true;
     emit({ stop });
     opts.onStop(stop);

@@ -5517,7 +5517,8 @@ export function CallPanel(props: {
               {hostText(limit().message)}{' '}
               {limit().code === 'budget_exhausted' ? tr('caCallContactBudgetSettings')
                 : limit().code === 'ceiling_exhausted' ? tr('caCallTotalBudgetSettings')
-                : limit().code === 'week_exhausted' ? tr('caCallWeekLimitWait')
+                // "Call again" only when the host said when the week opens (its message then names the time).
+                : limit().code === 'week_exhausted' ? (limit().opens_at_ms ? `${tr('caCallWeekLimitWait')} ${tr('caCallWeekLimitAgain')}` : tr('caCallWeekLimitWait'))
                 : limit().code === 'grant_exhausted' ? tr('caCallNodeGrantApproval') : ''}
             </p>}
           </Show>

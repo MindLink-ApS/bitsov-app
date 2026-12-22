@@ -128,7 +128,7 @@ describe('an invoice above the weekly window: a device spend grant, its own pres
   it('fits an invoice the open window cannot pay, never one above the box', () => {
     const offer = { names: [], perPaymentMaxMsat: 6_010_000 };
     expect(invoiceGrantFits(offer, 'invoice', allIn(5_000_000), 'per_payment', true)).toBe(true);
-    expect(invoiceGrantFits(offer, 'invoice', allIn(5_000_000), 'week_left', true)).toBe(true);
+    expect(invoiceGrantFits(offer, 'invoice', allIn(5_000_000), 'grant_left', true)).toBe(true);
     expect(invoiceGrantFits(offer, 'invoice', allIn(5_000_000), null, false)).toBe(true);
     expect(invoiceGrantFits(offer, 'invoice', allIn(5_000_000), null, true)).toBe(false);
     expect(invoiceGrantFits(offer, 'invoice', allIn(6_001_000), 'per_payment', true)).toBe(false);
