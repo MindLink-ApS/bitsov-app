@@ -143,8 +143,10 @@ pub(crate) fn classify(message: &str) -> Option<Ask> {
             };
             let f = fields(&lines[1..], &names)?;
             let (recipient, max_total, budget, per_call, window) = (f[6], f[7], f[8], f[9], f[10]);
-            // node, client, client_pubkey and epoch: what the node binds to.
-            let pairing = [f[0], f[2], f[3], f[4]].join("\n");
+            // The node, client, client_pubkey and epoch lines, labels kept:
+            // what the node binds to. One field per line, so no value can
+            // carry a newline into another.
+            let pairing = [lines[1], lines[3], lines[4], lines[5]].join("\n");
             let expires_at = time(f[13])?;
             if kind == "first_contact" {
                 if !node_id(recipient) || per_call != "-" || window != "-" {
@@ -567,6 +569,21 @@ mod tests {
         assert_eq!(reserve(&both, &for_pairing(&card(12_500 * SAT), "other"), NOW + 1), Presence::Unlocked);
         assert_eq!(reserve(&both, &for_pairing(&first_contact(100 * SAT, 12_500 * SAT), "other"), NOW + 2), Presence::Unlocked);
         assert_eq!(reserve(&both, &intent(1), NOW + 3), Presence::Biometric);
+    }
+
+    #[test]
+    fn different_pairings_never_share_an_identity() {
+        let pairing = |message: &str| match classify(message) {
+            Some(Ask::Contact { pairing, .. }) => pairing,
+            other => panic!("{other:?}"),
+        };
+        let fc = first_contact(100 * SAT, 500 * SAT);
+        let a = pairing(&fc.replace("client:requester\nclient_pubkey:AB", "client:ab\nclient_pubkey:C"));
+        let b = pairing(&fc.replace("client:requester\nclient_pubkey:AB", "client:a\nclient_pubkey:bC"));
+        assert_ne!(a, b);
+        assert_eq!(a, "node:fp\nclient:ab\nclient_pubkey:C\nepoch:2");
+        // A value cannot carry a newline: the message no longer parses.
+        assert_eq!(classify(&fc.replace("client:requester", "client:requester\nclient_pubkey:AB")), None);
     }
 
     #[test]
