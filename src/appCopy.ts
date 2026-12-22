@@ -275,6 +275,9 @@ export const appEn = {
   "starterTriesAgain": "The app tries again by itself.",
   "starterOnTheWay": "Your starter money is on its way (test money). It usually takes 5 to 15 minutes.",
   "starterLate": "The starter money has not come. Write to the person who invited you.",
+  "starterMakingReady": "The starter money is being made ready in your box.",
+  "starterBoxNotReady": "Your box is getting its wallet ready. Then it asks for starter money.",
+  "starterBoxNotReadyLate": "Your box is still getting its wallet ready. It asks for starter money as soon as it is.",
 
   "amountUseSpaces": "Use spaces: 1 000",
   "amountDraftCleared": "Amount cleared after changing unit or language. Enter it again.",
@@ -1507,6 +1510,9 @@ export const appDa: Record<keyof typeof appEn, string> = {
   "starterTriesAgain": "Appen prøver igen af sig selv.",
   "starterOnTheWay": "Dine startpenge er på vej (testpenge). Det tager som regel 5 til 15 minutter.",
   "starterLate": "Startpengene er ikke kommet. Skriv til den, der inviterede dig.",
+  "starterMakingReady": "Startpengene bliver gjort klar i din boks.",
+  "starterBoxNotReady": "Din boks er ved at gøre pungen klar. Så spørger den efter startpenge.",
+  "starterBoxNotReadyLate": "Din boks er stadig ved at gøre pungen klar. Den spørger efter startpenge, så snart den er klar.",
 
   "amountUseSpaces": "Brug mellemrum: 1 000",
   "amountDraftCleared": "Beløbet blev ryddet efter skift af enhed eller sprog. Indtast det igen.",

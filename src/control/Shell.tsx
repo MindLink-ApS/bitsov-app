@@ -85,7 +85,7 @@ import { custodyBadge, CustodyBadgeView } from './custody';
 import './payPanel.css';
 import { CopyButton, NO_CHANNELS, OPEN_MARK, WalletPage, type WalletActions, type WalletTab } from './WalletPage';
 import { StarterAutoRequest, starterReadFor } from './StarterBalance';
-import { starterWaitLine } from './starterWait';
+import { starterChannels, starterWaitLine } from './starterWait';
 import { plainDialFailure } from './dialFailure';
 import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, settleCard, spendNow, updatePayment, type LoggedActivity } from './wallet';
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
@@ -3813,7 +3813,7 @@ export function ControlCenter(props: Props) {
           nodeId={ownId()}
           network={starterReadFor(ownId(), overview()).network}
           capabilities={starterReadFor(ownId(), overview()).capabilities}
-          hasChannel={walletKnown() && !errors.wallet && wallet() ? wallet()!.channels.length > 0 : null}
+          channels={starterChannels(walletKnown() && !errors.wallet ? wallet() : null)}
           api={{ current: () => source.starterCurrent(ownId()), request: id => source.starterRequest(ownId(), id) }}
         />
       </Show>

@@ -1,5 +1,7 @@
 import { createSignal } from 'solid-js';
 import { t, type CopyKey } from '../i18n';
+import type { WalletOverview } from './types';
+import { spendNow } from './wallet';
 
 /**
  * Where the automatic starter request stands, as one fixed word. Help copies the word as it is
@@ -44,6 +46,19 @@ export const STARTER_WAIT_SENTENCE: Partial<Record<StarterWaitWord, CopyKey>> = 
   intet_svar: 'starterNoAnswer',
 };
 
+/**
+ * What the wallet's channel list says for the starter money: no channel; a channel not active yet
+ * (still opening, or down); an active one with nothing to send; or money to send now, the very
+ * figure Send uses (`spendNow`, `lightning_spendable_sats`). Null while the list is not read.
+ */
+export type StarterChannels = 'none' | 'not_active' | 'active_empty' | 'funded';
+export function starterChannels(w: WalletOverview | null | undefined): StarterChannels | null {
+  if (!w || !Array.isArray(w.channels)) return null;
+  if (!w.channels.some((c) => c.active === true)) return w.channels.length ? 'not_active' : 'none';
+  const n = spendNow(w, false);
+  return n !== null && n > 0 ? 'funded' : 'active_empty';
+}
+
 /** The automatic request runs for this box: the app itself asks again. */
 export const starterAutoRunsFor = (nodeId: string | null | undefined) => {
   const w = wait();
@@ -58,7 +73,10 @@ export const starterAutoRunsFor = (nodeId: string | null | undefined) => {
 export function starterWaitLine(nodeId: string | null | undefined): { line: string; state?: string } | null {
   const w = wait();
   if (!w || !starterAutoRunsFor(nodeId)) return null;
+  // The box has not asked anyone yet: nothing is on its way, and nobody else can help with that.
+  if (w.word === 'boks_ikke_klar') return { line: t(w.late ? 'starterBoxNotReadyLate' : 'starterBoxNotReady') };
   if (w.late) return { line: t('starterLate') };
+  if (w.word === 'aabner') return { line: t('starterOnTheWay'), state: t('starterMakingReady') };
   const key = STARTER_WAIT_SENTENCE[w.word];
   return key ? { line: t('starterOnTheWay'), state: `${t(key)} ${t('starterTriesAgain')}` } : { line: t('starterOnTheWay') };
 }

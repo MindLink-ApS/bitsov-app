@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import { StarterAutoRequest, StarterBalance } from '../src/control/StarterBalance';
 import type { StarterStatus } from '../src/control/starter';
-import { starterWait, starterWaitLine, STARTER_LATE_MS, type StarterWaitWord } from '../src/control/starterWait';
+import { starterChannels, starterWait, starterWaitLine, STARTER_LATE_MS, type StarterChannels, type StarterWaitWord } from '../src/control/starterWait';
+import { createSignal } from 'solid-js';
+import type { WalletOverview } from '../src/control/types';
 import { meetState, type MeetFacts } from '../src/control/meetState';
 import { helpReport } from '../src/control/helpFacts';
 import { setLanguagePref } from '../src/i18n';
@@ -56,12 +58,12 @@ function box(first: StarterStatus = NOTHING) {
 
 let dispose: (() => void) | undefined;
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
-function mount(b: ReturnType<typeof box>, over: { setupDone?: boolean; hasChannel?: boolean | null } = {}) {
+function mount(b: ReturnType<typeof box>, over: { setupDone?: boolean; channels?: () => StarterChannels | null } = {}) {
   const el = document.createElement('div');
   document.body.append(el);
   const off = render(() => (
     <StarterAutoRequest auto enabled network="signet" capabilities={['starter_channel_request_v1']} nodeId={NODE}
-      setupDone={over.setupDone ?? true} hasChannel={over.hasChannel ?? null} api={b.api} />
+      setupDone={over.setupDone ?? true} channels={over.channels?.() ?? null} api={b.api} />
   ), el);
   dispose = () => { off(); el.remove(); };
 }
@@ -271,9 +273,9 @@ describe('it never asks when the person said no, or once the money came', () => 
     expect(starterWaitLine(NODE)).toBeNull();
   });
 
-  it('the box has a channel: no ask', async () => {
+  it('money to send: no ask', async () => {
     const b = box();
-    mount(b, { hasChannel: true });
+    mount(b, { channels: () => 'funded' });
     await minutes(30);
     expect(b.asks).toHaveLength(0);
     expect(starterWaitLine(NODE)).toBeNull();
@@ -322,7 +324,7 @@ describe('a restart and a sleep do not end it', () => {
 describe('the lines where the person waits', () => {
   const facts = (starter: MeetFacts['starter']): MeetFacts => ({
     known: true, usable: true, net: 'public', tailscale: null, reach: null, onThisMac: true, connected: true, reached: true,
-    waited: 120_000, session: true, cost: 21_000, funds: 0, approved: true, keepsDialing: true, remote: false, starter,
+    waited: 120_000, answering: 0, session: true, cost: 21_000, funds: 0, approved: true, keepsDialing: true, remote: false, starter,
   });
 
   it('the meeting page says the money is on its way with why, in place of "cannot pay yet"', () => {
@@ -370,6 +372,149 @@ describe('the lines where the person waits', () => {
   });
 });
 
+describe('the reason after a failed send, and a box that is not ready', () => {
+  it('keeps the last reason (no answer, box not ready) until the next ask or a new answer from the box', async () => {
+    const b = box();
+    let lost = 1;
+    b.answer(async (id) => { if (lost-- > 0) throw NO_ANSWER; b.set(requested(id)); return requested(id); });
+    mount(b);
+    await flush();
+    expect(word()).toBe('intet_svar');
+    // Reads in between say nothing new (still nothing stored): the reason stays.
+    await minutes(0.5);
+    expect(b.api.current.mock.calls.length).toBeGreaterThan(3);
+    expect(word()).toBe('intet_svar');
+    expect(help()).toBe('intet_svar');
+    // The next ask goes through: the box's own answer replaces it.
+    await minutes(0.6);
+    expect(b.asks).toHaveLength(2);
+    expect(word()).toBe('venter');
+  });
+
+  it('a new answer from the box replaces a kept reason', async () => {
+    const b = box();
+    b.answer(async () => { throw NOT_READY_MONEY; });
+    mount(b);
+    await flush();
+    expect(word()).toBe('boks_ikke_klar');
+    await minutes(0.3);
+    expect(word()).toBe('boks_ikke_klar');
+    // The person pressed the card's button meanwhile and the box took it.
+    b.set(requested('12345678-1234-4234-8234-123456789abc'));
+    await minutes(0.1);
+    expect(word()).toBe('venter');
+  });
+
+  it('money_not_ready: says the box is getting ready and asks nobody yet; after half an hour, what it waits for', async () => {
+    const b = box();
+    b.answer(async () => { throw NOT_READY_MONEY; });
+    mount(b);
+    await flush();
+    expect(starterWaitLine(NODE)).toEqual({ line: 'Din boks er ved at gøre pungen klar. Så spørger den efter startpenge.' });
+    setLanguagePref('en');
+    expect(starterWaitLine(NODE)).toEqual({ line: 'Your box is getting its wallet ready. Then it asks for starter money.' });
+    setLanguagePref('da');
+    await minutes(31);
+    expect(word()).toBe('boks_ikke_klar');
+    expect(starterWaitLine(NODE)).toEqual({ line: 'Din boks er stadig ved at gøre pungen klar. Den spørger efter startpenge, så snart den er klar.' });
+    expect(starterWaitLine(NODE)!.line).not.toContain('inviterede');
+    expect(help()).toBe('boks_ikke_klar efter_30_min');
+  });
+});
+
+describe('the channel list: only money to send ends it, and only while it is there', () => {
+  const ch = (active: boolean, local: number) => ({ channel_id: 'c'.repeat(64), peer_pubkey: '02' + 'a'.repeat(64), capacity_msat: 100_000_000, local_balance_msat: local, remote_balance_msat: 0, active });
+  const wallet = (channels: ReturnType<typeof ch>[], spendable: number | null): WalletOverview => ({
+    balance_msat: 0, lightning_outbound_msat: 0, lightning_spendable_sats: spendable, channels,
+  });
+  it('reads the list the way Send does', () => {
+    expect(starterChannels(null)).toBeNull();
+    expect(starterChannels(wallet([], 0))).toBe('none');
+    expect(starterChannels(wallet([ch(false, 0)], 0))).toBe('not_active');
+    expect(starterChannels(wallet([ch(false, 10_000_000)], 0))).toBe('not_active');
+    expect(starterChannels(wallet([ch(true, 0)], 0))).toBe('active_empty');
+    expect(starterChannels(wallet([ch(true, 10_000_000)], null))).toBe('active_empty');
+    expect(starterChannels(wallet([ch(true, 10_000_000)], 10_000))).toBe('funded');
+  });
+
+  it('an opening channel is part of the wait; when it goes, the asking goes on', async () => {
+    const [channels, setChannels] = createSignal<StarterChannels | null>('none');
+    const b = box();
+    mount(b, { channels });
+    await flush();
+    const first = b.asks[0].id;
+    b.set(host({ state: 'opening', request_id: first }));
+    setChannels('not_active');
+    await minutes(10);
+    expect(starterWaitLine(NODE)).toEqual({ line: 'Dine startpenge er på vej (testpenge). Det tager som regel 5 til 15 minutter.', state: 'Startpengene bliver gjort klar i din boks.' });
+    expect(b.asks).toHaveLength(1);
+    // The open failed: the channel is gone and the hub ended the request.
+    setChannels('none');
+    b.set(refused(first, 'open_failed', { detail: 'auto_retry_exhausted' }));
+    b.answer(async (id) => requested(id));
+    await minutes(1.1);
+    expect(b.asks).toHaveLength(2);
+    expect(b.asks[1].id).not.toBe(first);
+  });
+
+  it('money to send ends it only while it is there', async () => {
+    const [channels, setChannels] = createSignal<StarterChannels | null>('funded');
+    const b = box(refused('12345678-1234-4234-8234-123456789abc', 'not_invited'));
+    b.answer(async (id) => refused(id, 'not_invited'));
+    mount(b, { channels });
+    await minutes(15);
+    expect(b.asks).toHaveLength(0);
+    expect(starterWaitLine(NODE)).toBeNull();
+    setChannels('none');
+    await minutes(0.1);
+    expect(b.asks).toHaveLength(1);
+  });
+
+  // The box's states × the channel list × time. Every box state stays as it is through the run;
+  // the marker says the first automatic ask was at mount.
+  const ID = '12345678-1234-4234-8234-123456789abc';
+  type Box = { name: string; first: StarterStatus; answer: (id: string) => Promise<StarterStatus>; asks: boolean; word: StarterWaitWord | null };
+  const BOXES: Box[] = [
+    { name: 'nothing, sends: box not ready', first: NOTHING, answer: async () => { throw NOT_READY_MONEY; }, asks: true, word: 'boks_ikke_klar' },
+    { name: 'nothing, sends: no answer', first: NOTHING, answer: async () => { throw NO_ANSWER; }, asks: true, word: 'intet_svar' },
+    { name: 'requested', first: requested(ID), answer: async (id) => requested(id), asks: false, word: 'venter' },
+    { name: 'opening', first: host({ state: 'opening', request_id: ID }), answer: async (id) => requested(id), asks: false, word: 'aabner' },
+    { name: 'ready, not verified', first: host({ state: 'ready', request_id: ID }), answer: async (id) => requested(id), asks: false, word: 'aabner' },
+    { name: 'refused not_invited', first: refused(ID, 'not_invited'), answer: async (id) => refused(id, 'not_invited'), asks: true, word: 'not_invited' },
+    { name: 'hub_busy, the box retries', first: refused(ID, 'hub_busy', { retry_allowed: true, retry_after_unix: 4_102_444_800 }), answer: async (id) => requested(id), asks: false, word: 'hub_busy' },
+    { name: 'served', first: host({ state: 'ready', request_id: ID, verified: true, push_sats: 10000 }), answer: async (id) => requested(id), asks: false, word: 'klar' },
+  ];
+  const LISTS: StarterChannels[] = ['none', 'not_active', 'active_empty', 'funded'];
+  const rows = BOXES.flatMap((bx) => LISTS.flatMap((list) => [5, 31].map((at) => ({ bx, list, at }))));
+  it.each(rows.map((r) => [r.bx.name, r.list, r.at, r] as const))('%s · %s · %i min', async (_n, _l, _a, { bx, list, at }) => {
+    localStorage.setItem(MARKER, String(Date.now()));
+    const b = box(bx.first);
+    b.answer(bx.answer);
+    mount(b, { channels: () => list });
+    await minutes(at);
+    const funded = list === 'funded';
+    // Asks: only for a reason that passes, and never with money to send.
+    expect(b.asks.length > 0).toBe(bx.asks && !funded);
+    if (b.asks.length > 1) expect(b.most()).toBe(1);
+    // The word: a channel not active yet turns a wait into "being made ready".
+    const waits = ['venter', 'aabner', 'hub_busy'].includes(bx.word ?? '');
+    const want = funded ? null : list === 'not_active' && waits ? 'aabner' : bx.word;
+    expect(word()).toBe(want);
+    const line = starterWaitLine(NODE);
+    if (want === null || want === 'klar') { expect(line).toBeNull(); return; }
+    const late = at >= 30;
+    if (want === 'boks_ikke_klar') {
+      expect(line!.line).toBe(late ? 'Din boks er stadig ved at gøre pungen klar. Den spørger efter startpenge, så snart den er klar.' : 'Din boks er ved at gøre pungen klar. Så spørger den efter startpenge.');
+    } else if (late) {
+      expect(line).toEqual({ line: 'Startpengene er ikke kommet. Skriv til den, der inviterede dig.' });
+    } else {
+      expect(line!.line).toBe('Dine startpenge er på vej (testpenge). Det tager som regel 5 til 15 minutter.');
+      if (want === 'aabner') expect(line!.state).toBe('Startpengene bliver gjort klar i din boks.');
+    }
+    expect(help()).toBe(`${want}${late ? ' efter_30_min' : ''}`);
+  });
+});
+
 describe('wiring in the shell', () => {
   it('the meeting page, the chat and the automatic step read the same wait', async () => {
     const { readFileSync } = await import('node:fs');
@@ -380,6 +525,6 @@ describe('wiring in the shell', () => {
     // The chat: only while the box has no channel.
     expect(shell).toMatch(/<Show when=\{props\.noChannel \? starterWaitLine\(props\.ownId\) : null\}>[\s\S]{0,200}data-starter-wait/);
     // The automatic step stops once the box has a channel.
-    expect(shell).toMatch(/<StarterAutoRequest[\s\S]{0,300}hasChannel=\{walletKnown\(\) && !errors\.wallet && wallet\(\) \? wallet\(\)!\.channels\.length > 0 : null\}/);
+    expect(shell).toMatch(/<StarterAutoRequest[\s\S]{0,300}channels=\{starterChannels\(walletKnown\(\) && !errors\.wallet \? wallet\(\) : null\)\}/);
   });
 });

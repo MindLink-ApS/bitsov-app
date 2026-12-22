@@ -5,7 +5,7 @@ import { t, type CopyKey } from '../i18n';
 import { amount } from './format';
 import { localSetupCompletedFor } from './setupSession';
 import { starterNotReady, type StarterApi, type StarterNotReady, type StarterStatus } from './starter';
-import { noteStarterWait, STARTER_LATE_MS, STARTER_WAIT_SENTENCE, starterAutoRunsFor, starterReasonWord, starterWait, type StarterWaitWord } from './starterWait';
+import { noteStarterWait, STARTER_LATE_MS, STARTER_WAIT_SENTENCE, starterAutoRunsFor, starterReasonWord, starterWait, type StarterChannels, type StarterWaitWord } from './starterWait';
 
 const inFlight = new Set<string>();
 const requestKey = (nodeId: string) => `bitsov.starter-request.${nodeId}`;
@@ -114,7 +114,11 @@ export function StarterBalance(props: StarterBalanceProps & Navigation) {
 }
 
 /** The automatic first request (behind VITE_STARTER_AUTO); renders nothing visible. */
-export function StarterAutoRequest(props: StarterBalanceProps & { setupDone?: boolean; hasChannel?: boolean | null }) {
+/**
+ * `channels`: what the wallet's channel list says (`starterChannels`). Only money to send ends the
+ * asking, and only while it is there: a channel still opening, or not active, is part of the wait.
+ */
+export function StarterAutoRequest(props: StarterBalanceProps & { setupDone?: boolean; channels?: StarterChannels | null }) {
   const active = () => {
     if (!(props.auto ?? (import.meta.env.VITE_STARTER_AUTO === '1'))) return false;
     const nodeId = eligibleNodeId(props);
@@ -122,7 +126,7 @@ export function StarterAutoRequest(props: StarterBalanceProps & { setupDone?: bo
     // A box whose automatic request has begun keeps it after a restart: the setup flag lives in memory only.
     return (props.setupDone ?? localSetupCompletedFor(nodeId)) || autoBegun(nodeId) ? nodeId : false;
   };
-  return <Show when={active()} keyed>{nodeId => <StarterAutoStep nodeId={nodeId} api={props.api} hasChannel={() => props.hasChannel === true} />}</Show>;
+  return <Show when={active()} keyed>{nodeId => <StarterAutoStep nodeId={nodeId} api={props.api} channels={() => props.channels ?? null} />}</Show>;
 }
 
 const AUTO_POLL_MS = 5000;
@@ -168,7 +172,7 @@ export function autoNext(s: StarterStatus): AutoNext {
   }
 }
 
-function StarterAutoStep(props: { nodeId: string; api: StarterApi; hasChannel: () => boolean }) {
+function StarterAutoStep(props: { nodeId: string; api: StarterApi; channels: () => StarterChannels | null }) {
   const key = requestKey(props.nodeId);
   const marker = autoMarkerKey(props.nodeId);
   const declined = declinedKey(props.nodeId);
@@ -181,6 +185,10 @@ function StarterAutoStep(props: { nodeId: string; api: StarterApi; hasChannel: (
   let askAt = 0;
   let asks = 0;
   const mountedAt = Date.now();
+  // Why the last send did not go (no answer, box not ready): said until the next ask or until the
+  // box says something new, so a read in between never turns it back into "waiting".
+  let held: { word: StarterWaitWord; box: string } | null = null;
+  const boxSays = (s: StarterStatus) => JSON.stringify([s.state, s.reason ?? null, s.detail ?? null, s.request_id ?? null, s.retry_after_unix ?? null, s.verified ?? null]);
   const get = (k: string) => { try { return localStorage.getItem(k); } catch { return null; } };
   // An older app marked its one ask with "1": not a time, so the half hour starts when this one first asks.
   const since = () => { const v = Number(get(marker)); return Number.isSafeInteger(v) && v > 1e12 ? v : null; };
@@ -221,6 +229,7 @@ function StarterAutoStep(props: { nodeId: string; api: StarterApi; hasChannel: (
     } else {
       nextId = () => saved ?? crypto.randomUUID();
     }
+    held = null;
     const result = await writeAheadRequest(key, props.api, nextId);
     if (!alive || stopped) return;
     if (result.ok) {
@@ -231,12 +240,16 @@ function StarterAutoStep(props: { nodeId: string; api: StarterApi; hasChannel: (
     }
     if (result.notReady && result.notReady !== 'money_not_ready') { stop(null); return; }
     backOff(next.notBefore);
-    publish(result.notReady === 'money_not_ready' ? 'boks_ikke_klar' : result.kind === 'request' ? 'intet_svar' : next.word);
+    if (result.notReady === 'money_not_ready' || result.kind === 'request') {
+      held = { word: result.notReady === 'money_not_ready' ? 'boks_ikke_klar' : 'intet_svar', box: boxSays(s) };
+      publish(held.word);
+    } else publish(next.word);
   };
   const poll = async () => {
     if (!alive || stopped || working) return;
     if (get(declined) != null) { stop(null); return; }
-    if (props.hasChannel()) { stop(null); return; }
+    // Money to send: nothing to wait for, and nothing to ask. Not for good: if it goes, so does this.
+    if (props.channels() === 'funded') { publish(null); return; }
     const now = Date.now();
     if (now < readAt) return;
     readAt = now + (now - mountedAt < AUTO_FAST_MS ? AUTO_POLL_MS : AUTO_SLOW_POLL_MS) - 50;
@@ -247,18 +260,22 @@ function StarterAutoStep(props: { nodeId: string; api: StarterApi; hasChannel: (
       try { s = await props.api.current(); }
       catch { if (since() !== null) publish('intet_svar'); return; }
       if (!alive || stopped) return;
+      if (props.channels() === 'funded') { publish(null); return; }
       // No hub to ask: nothing is on its way.
       if (s.state === 'not_requested' && s.hub_configured !== true) { publish(null); return; }
+      if (held && held.box !== boxSays(s)) held = null;
       const next = autoNext(s);
       if (next.act === 'stop') { stop(next.word); return; }
       if (next.act === 'wait') {
+        // A channel in the list that is not active yet is the money being made ready.
+        const word = props.channels() === 'not_active' ? 'aabner' : next.word;
         // The box is working on it: the next ask, if one is needed, starts from the first wait again.
-        if (next.word === 'aabner') { asks = 0; askAt = 0; }
-        publish(next.word);
+        if (word === 'aabner') { asks = 0; askAt = 0; }
+        publish(word);
         return;
       }
       if (get(declined) != null) { stop(null); return; }
-      if (Date.now() < Math.max(askAt, next.notBefore ?? 0)) { publish(next.word); return; }
+      if (Date.now() < Math.max(askAt, next.notBefore ?? 0)) { publish(held?.word ?? next.word); return; }
       await ask(next, s);
     } finally { working = false; }
   };
