@@ -413,7 +413,7 @@ struct NodeState {
     box_slow: AtomicBool,
     /// What the last Time Machine exclusion of the live stores found, and when.
     #[cfg(all(desktop, not(feature = "mobile")))]
-    live_store_backup: Mutex<Option<(backup_exclusion::Protection, std::time::Instant)>>,
+    live_store_backup: Mutex<Option<(backup_exclusion::Found, std::time::Instant)>>,
     /// This app is stopping its own box to start it again: its exit is no surprise.
     #[cfg(all(desktop, not(feature = "mobile")))]
     box_stop_expected: AtomicBool,
@@ -1001,7 +1001,7 @@ impl NodeState {
         #[cfg(any(mobile, feature = "mobile"))]
         let box_stopped = false;
         #[cfg(all(desktop, not(feature = "mobile")))]
-        let live_store_backup = (*self.live_store_backup.lock().unwrap()).map(|(found, _)| found.wire());
+        let live_store_backup = self.live_store_backup.lock().unwrap().as_ref().map(|(found, _)| found.shown());
         #[cfg(any(mobile, feature = "mobile"))]
         let live_store_backup = None;
         let (unlock_state, pending_device) = home_unlock::locked_view(self);
@@ -1678,15 +1678,16 @@ fn protect_live_stores(state: &NodeState, config: &Path) {
     if !state.child_running() {
         return;
     }
-    let found = backup_exclusion::protect(config);
-    *state.live_store_backup.lock().unwrap() = Some((found, std::time::Instant::now()));
+    // None where there is no Time Machine: the recovery page then says nothing about it.
+    let found = backup_exclusion::protect(config).map(|found| (found, std::time::Instant::now()));
+    *state.live_store_backup.lock().unwrap() = found;
 }
 
-/// While the box runs and is not yet protected, a status read tries again, at most every 30 s.
+/// While the box runs, a status read looks again: at most every 30 s while it is not yet
+/// protected, and at once when a live file appeared since the last run (`Found::due`).
 #[cfg(all(desktop, not(feature = "mobile")))]
 fn protect_live_stores_again(state: &NodeState) {
-    let due = matches!(*state.live_store_backup.lock().unwrap(),
-        Some((found, at)) if found != backup_exclusion::Protection::Excluded && at.elapsed() >= Duration::from_secs(30));
+    let due = matches!(&*state.live_store_backup.lock().unwrap(), Some((found, at)) if found.due(at.elapsed()));
     if !due || !*state.ready.lock().unwrap() {
         return;
     }

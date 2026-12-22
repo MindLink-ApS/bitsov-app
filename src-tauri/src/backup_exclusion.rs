@@ -12,7 +12,11 @@
 //! stale, so it must be backed up. Elsewhere this does nothing.
 //!
 //! Which stores are live is read from the config the box starts with (`live_stores`), and
-//! the app says it is protected only once Time Machine reports every one excluded.
+//! the app says it is protected only once Time Machine reports every one excluded, and only
+//! while every live file that exists is one of those (`Watch::holds`). SQLite makes its side
+//! files when it needs them, and a file made later under the same name is a new file without
+//! the attribute; a fixed-path exclusion (`addexclusion -p`) would cover a name before it
+//! exists, but needs root and Full Disk Access, so the app looks again instead.
 //!
 //! This crate forbids `unsafe`, so the attribute is set by Apple's own tool,
 //! not by a direct `setxattr` call.
@@ -85,6 +89,61 @@ pub(crate) fn live_stores(config: &Path) -> Result<LiveStores, String> {
     Ok(stores)
 }
 
+/// What one exclusion run found, and which files it covered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) struct Found {
+    pub protection: Protection,
+    pub watch: Watch,
+}
+
+/// Every live path of the box, and the files (device and inode) the run excluded and Time
+/// Machine confirmed. The attribute sits on the file, not on its name.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) struct Watch {
+    paths: Vec<PathBuf>,
+    covered: Vec<(u64, u64)>,
+}
+
+impl Watch {
+    /// Every live file that exists now is one the run excluded: none appeared since (a SQLite
+    /// side file made after the run, or remade under its old name). Only a stat per path.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn holds(&self) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        self.paths.iter().all(|path| match std::fs::symlink_metadata(path) {
+            Ok(m) => self.covered.contains(&(m.dev(), m.ino())),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        })
+    }
+    /// Not macOS: nothing was excluded, so nothing holds.
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn holds(&self) -> bool {
+        false
+    }
+}
+
+impl Found {
+    /// What the recovery page may say now: `excluded` only while the run's files are still the
+    /// live ones; a live file that appeared since is not left out yet.
+    pub(crate) fn shown(&self) -> &'static str {
+        if self.protection == Protection::Excluded && !self.watch.holds() {
+            Protection::NotYet.wire()
+        } else {
+            self.protection.wire()
+        }
+    }
+    /// A later look is due: not yet protected and 30 s passed, or a live file appeared since.
+    pub(crate) fn due(&self, since: std::time::Duration) -> bool {
+        if self.protection == Protection::Excluded {
+            !self.watch.holds()
+        } else {
+            since >= std::time::Duration::from_secs(30)
+        }
+    }
+}
+
 /// What the last exclusion run found. Only `Excluded` is protection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -109,19 +168,23 @@ impl Protection {
 
 /// Exclude every live store of the box `config` starts that exists now, and say what that
 /// proves. It creates nothing. Every store is tried; a refusal outranks a missing store.
+/// Not macOS: there is no Time Machine, so there is nothing to say (`None`).
 #[cfg(target_os = "macos")]
-pub(crate) fn protect(config: &Path) -> Protection {
+pub(crate) fn protect(config: &Path) -> Option<Found> {
+    use std::os::unix::fs::MetadataExt;
     let stores = match live_stores(config) {
         Ok(stores) => stores,
         Err(error) => {
             eprintln!("[box] cannot name the live stores: {error}");
-            return Protection::Failed;
+            return Some(Found { protection: Protection::Failed, watch: Watch::default() });
         }
     };
     let mut missing = false;
     let mut failed = false;
+    let mut watch = Watch::default();
     let all = stores.required.iter().map(|p| (p, true)).chain(stores.optional.iter().map(|p| (p, false)));
     for (path, required) in all {
+        watch.paths.push(path.clone());
         match path.try_exists() {
             Ok(true) => {}
             Ok(false) => {
@@ -133,18 +196,22 @@ pub(crate) fn protect(config: &Path) -> Protection {
                 continue;
             }
         }
-        if let Err(error) = exclude_one(path).and_then(|()| confirm(path)) {
-            eprintln!("[box] could not exclude a live store from Time Machine: {error}");
-            failed = true;
+        match exclude_one(path).and_then(|()| confirm(path)).and_then(|()| std::fs::symlink_metadata(path)) {
+            Ok(m) => watch.covered.push((m.dev(), m.ino())),
+            Err(error) => {
+                eprintln!("[box] could not exclude a live store from Time Machine: {error}");
+                failed = true;
+            }
         }
     }
-    if failed { Protection::Failed } else if missing { Protection::NotYet } else { Protection::Excluded }
+    let protection = if failed { Protection::Failed } else if missing { Protection::NotYet } else { Protection::Excluded };
+    Some(Found { protection, watch })
 }
 
 /// Not macOS: there is no Time Machine; nothing runs, and the app says nothing about it.
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn protect(_config: &Path) -> Protection {
-    Protection::Excluded
+pub(crate) fn protect(_config: &Path) -> Option<Found> {
+    None
 }
 
 #[cfg(target_os = "macos")]
@@ -263,7 +330,13 @@ mod tests {
         std::fs::write(&config, "[identity]\nmnemonic_file = \"backups/id\"\n[lightning]\nbackend = \"ldk\"\n[backup]\nscb_dir = \"backups\"\n").unwrap();
         assert!(live_stores(&config).is_err());
         #[cfg(target_os = "macos")]
-        assert_eq!(protect(&config), Protection::Failed);
+        assert_eq!(found(&config), Protection::Failed);
+    }
+
+    /// What a run proved, on macOS.
+    #[cfg(target_os = "macos")]
+    fn found(config: &Path) -> Protection {
+        protect(config).expect("macOS has Time Machine").protection
     }
 
     /// The attribute on one path, read with Apple's `xattr` tool (no unsafe here).
@@ -287,11 +360,11 @@ mod tests {
     #[test]
     fn bootstrap_is_not_yet_and_the_running_box_is_excluded_with_its_backup_kept() {
         let (root, data, config) = setup_box();
-        assert_eq!(protect(&config), Protection::NotYet);
+        assert_eq!(found(&config), Protection::NotYet);
         assert_eq!(std::fs::read_dir(&data).unwrap().count(), 1, "the exclusion created something");
         assert!(!data.join("identity").exists());
         node_runs(&data);
-        assert_eq!(protect(&config), Protection::Excluded);
+        assert_eq!(found(&config), Protection::Excluded);
         for live in ["identity/ldk", "konsensus.db", "konsensus.db-wal"] {
             assert!(excluded(&data.join(live)), "{live} must be excluded");
         }
@@ -304,7 +377,7 @@ mod tests {
         }
         assert!(!excluded(root.path()));
         // Again at every later start: still excluded, nothing more.
-        assert_eq!(protect(&config), Protection::Excluded);
+        assert_eq!(found(&config), Protection::Excluded);
     }
 
     /// A restore writes the identity, then the node makes its store: until it exists the box
@@ -315,10 +388,10 @@ mod tests {
         let (_root, data, config) = setup_box();
         std::fs::create_dir_all(data.join("identity")).unwrap();
         std::fs::write(data.join("konsensus.db"), b"x").unwrap();
-        assert_eq!(protect(&config), Protection::NotYet, "a missing LDK store is not a success");
+        assert_eq!(found(&config), Protection::NotYet, "a missing LDK store is not a success");
         assert!(!data.join("identity/ldk").exists());
         node_runs(&data);
-        assert_eq!(protect(&config), Protection::Excluded);
+        assert_eq!(found(&config), Protection::Excluded);
         assert!(excluded(&data.join("identity/ldk")));
     }
 
@@ -330,15 +403,68 @@ mod tests {
         let (_root, data, config) = setup_box();
         node_runs(&data);
         assert!(!excluded(&data.join("identity/ldk")));
-        assert_eq!(protect(&config), Protection::Excluded);
+        assert_eq!(found(&config), Protection::Excluded);
         assert!(excluded(&data.join("identity/ldk")) && excluded(&data.join("konsensus.db")));
         assert!(!excluded(&data.join("backups/scb-latest.aes")));
     }
 
+    /// Windows and Linux have no Time Machine: nothing runs and nothing is said, not even
+    /// "left out" (the recovery page shows the line only when the host gives a state).
     #[cfg(not(target_os = "macos"))]
     #[test]
-    fn elsewhere_nothing_runs() {
-        assert_eq!(protect(Path::new("/definitely/absent/box/konsensus.toml")), Protection::Excluded);
+    fn elsewhere_nothing_runs_and_nothing_is_said() {
+        let (_root, _data, config) = setup_box();
+        assert_eq!(protect(&config), None);
+        assert_eq!(protect(Path::new("/definitely/absent/box/konsensus.toml")), None);
+    }
+
+    /// SQLite makes `-wal` and `-shm` when it needs them, and a side file removed and made
+    /// again is a new file without the attribute. Until a run has excluded it, the page never
+    /// says "left out": the state shown is "not yet", and a status read looks again at once.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_live_file_that_appears_after_the_run_is_not_said_left_out_until_it_is_excluded() {
+        let (_root, data, config) = setup_box();
+        node_runs(&data);
+        let first = protect(&config).unwrap();
+        assert_eq!(first.protection, Protection::Excluded);
+        assert!(first.watch.holds());
+        assert_eq!(first.shown(), "excluded");
+        assert!(!first.due(std::time::Duration::from_secs(3600)), "nothing new: no look needed");
+
+        let shm = data.join("konsensus.db-shm");
+        std::fs::write(&shm, b"x").unwrap();
+        assert!(!excluded(&shm));
+        assert!(!first.watch.holds());
+        assert_eq!(first.shown(), "not_yet");
+        assert!(first.due(std::time::Duration::ZERO), "a new live file is looked at at once");
+        let again = protect(&config).unwrap();
+        assert!(excluded(&shm) && again.watch.holds());
+        assert_eq!(again.shown(), "excluded");
+
+        // The write-ahead log removed at a checkpoint and made again: a new file, same name.
+        let wal = data.join("konsensus.db-wal");
+        std::fs::remove_file(&wal).unwrap();
+        std::fs::write(&wal, b"y").unwrap();
+        assert!(!excluded(&wal));
+        assert_eq!(again.shown(), "not_yet");
+        let third = protect(&config).unwrap();
+        assert!(excluded(&wal));
+        assert_eq!(third.shown(), "excluded");
+        // A side file that goes away leaves nothing unprotected.
+        std::fs::remove_file(&shm).unwrap();
+        assert_eq!(third.shown(), "excluded");
+    }
+
+    /// A run that is not protection waits 30 s between looks; a failed config shows failed.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_box_not_yet_protected_is_looked_at_again_every_30_seconds() {
+        let (_root, _data, config) = setup_box();
+        let bootstrap = protect(&config).unwrap();
+        assert_eq!(bootstrap.shown(), "not_yet");
+        assert!(!bootstrap.due(std::time::Duration::from_secs(29)));
+        assert!(bootstrap.due(std::time::Duration::from_secs(30)));
     }
 
     /// Every start goes through `spawn_node` and every wait for the box through
@@ -359,6 +485,9 @@ mod tests {
         let ok = health.find("return Ok(());").expect("health ok");
         assert!(health[..ok].contains("protect_live_stores("), "the ready box is excluded again");
         assert!(body("async fn node_status(").contains("protect_live_stores_again("));
+        // The status says what holds now, and a new live file makes the next status read look again.
+        assert!(app.contains(".map(|(found, _)| found.shown())"));
+        assert!(body("fn protect_live_stores_again(").contains("found.due(at.elapsed())"));
         let owner = include_str!("local_owner.rs");
         let restart = &owner[owner.find("pub(crate) async fn restart_and_verify_with(").unwrap()..];
         assert!(restart.find("spawn_node(").unwrap() < restart.find("wait_for_health(").unwrap());

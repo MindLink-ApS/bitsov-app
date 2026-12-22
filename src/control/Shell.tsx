@@ -3588,7 +3588,7 @@ export function ControlCenter(props: Props) {
         <Switch>
           {/* The weekly figure is this pairing's own: on a phone or iPad it is what that device could spend if lost. On a
               computer it is not the phone's, so no cap sentence shows there. */}
-          <Match when={tab() === 'help'}><HelpPage onDevices={() => { setTab('devices'); setContextOpen(true); }} weeklyMsat={weeklyFigure()} localBox={props.remote !== true && !isMobilePlatform()} liveStoreBackup={props.liveStoreBackup ?? null} /></Match>
+          <Match when={tab() === 'help'}><HelpPage onDevices={() => { setTab('devices'); setContextOpen(true); }} weeklyMsat={weeklyFigure()} localBox={props.remote !== true && !isMobilePlatform()} liveStoreBackup={isMacOS() ? props.liveStoreBackup ?? null : null} /></Match>
           <Match when={tab() === 'general'}>
             <SettingsDisplay own={ownStun()} />
             <Show when={notifications}>{n => <NotificationSettings notifications={n()} />}</Show>

@@ -303,9 +303,12 @@ describe('Time Machine and the box on this computer', () => {
     expect(EN.helpBackupNotKept).toBe('Time Machine may still copy your box’s live payment state. Never restore your box from it.');
   });
 
-  it('the page reads the host status, for the box on this computer only', () => {
+  it('the page reads the host status, for the box on this computer only, and only on a Mac', () => {
     const shell = readFileSync(join(__dirname, '../src/control/Shell.tsx'), 'utf8');
-    expect(shell).toContain('localBox={props.remote !== true && !isMobilePlatform()} liveStoreBackup={props.liveStoreBackup ?? null}');
+    // Windows and Linux have no Time Machine: the host gives no state there, and the page passes none either.
+    expect(shell).toContain('localBox={props.remote !== true && !isMobilePlatform()} liveStoreBackup={isMacOS() ? props.liveStoreBackup ?? null : null}');
+    const rs = readFileSync(join(__dirname, '../src-tauri/src/backup_exclusion.rs'), 'utf8');
+    expect(rs).toMatch(/#\[cfg\(not\(target_os = "macos"\)\)\]\npub\(crate\) fn protect\(_config: &Path\) -> Option<Found> \{\n    None\n\}/);
     const app = readFileSync(join(__dirname, '../src/App.tsx'), 'utf8');
     expect(app).toContain('liveStoreBackup={status().live_store_backup ?? null}');
   });
