@@ -1698,12 +1698,13 @@ fn protect_live_stores(state: &NodeState, config: &Path) {
     *state.live_store_backup.lock().unwrap() = found;
 }
 
-/// While the box runs, a status read looks again: at most every 30 s while it is not yet
-/// protected, and at once when a live file appeared since the last run (`Found::due`).
+/// While this app's own box process runs, signed in or not, a status read looks again: at most
+/// every 30 s while it is not yet protected, and within 5 s when a live file appeared since the
+/// last run (`backup_exclusion::look_again`).
 #[cfg(all(desktop, not(feature = "mobile")))]
 fn protect_live_stores_again(state: &NodeState) {
-    let due = matches!(&*state.live_store_backup.lock().unwrap(), Some((found, at)) if found.due(at.elapsed()));
-    if !due || !*state.ready.lock().unwrap() {
+    let running = state.child_running();
+    if !backup_exclusion::look_again(state.live_store_backup.lock().unwrap().as_ref(), running) {
         return;
     }
     if let Some(config) = state.config.lock().unwrap().clone() {

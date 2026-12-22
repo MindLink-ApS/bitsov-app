@@ -134,14 +134,23 @@ impl Found {
             self.protection.wire()
         }
     }
-    /// A later look is due: not yet protected and 30 s passed, or a live file appeared since.
+    /// A later look is due: not yet protected and 30 s passed, or a live file appeared since and
+    /// 5 s passed. Either way `tmutil` runs at most that often, however often the status is read.
     pub(crate) fn due(&self, since: std::time::Duration) -> bool {
         if self.protection == Protection::Excluded {
-            !self.watch.holds()
+            since >= std::time::Duration::from_secs(5) && !self.watch.holds()
         } else {
             since >= std::time::Duration::from_secs(30)
         }
     }
+}
+
+/// Whether a status read runs the exclusion again now: only while this app's own box process
+/// runs, ready or not (a restore or repair whose health check failed may leave it running, and
+/// its live files still appear), and only when the last run is due (`Found::due`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn look_again(last: Option<&(Found, std::time::Instant)>, child_running: bool) -> bool {
+    child_running && last.is_some_and(|(found, at)| found.due(at.elapsed()))
 }
 
 /// What the last exclusion run found. Only `Excluded` is protection.
@@ -437,7 +446,8 @@ mod tests {
         assert!(!excluded(&shm));
         assert!(!first.watch.holds());
         assert_eq!(first.shown(), "not_yet");
-        assert!(first.due(std::time::Duration::ZERO), "a new live file is looked at at once");
+        assert!(!first.due(std::time::Duration::from_secs(4)), "tmutil runs at most every 5 s");
+        assert!(first.due(std::time::Duration::from_secs(5)), "a new live file is looked at within 5 s");
         let again = protect(&config).unwrap();
         assert!(excluded(&shm) && again.watch.holds());
         assert_eq!(again.shown(), "excluded");
@@ -454,6 +464,38 @@ mod tests {
         // A side file that goes away leaves nothing unprotected.
         std::fs::remove_file(&shm).unwrap();
         assert_eq!(third.shown(), "excluded");
+    }
+
+    /// The look again follows this app's own running process, not `ready`: live files that appear
+    /// after the spawn, before sign-in or after a failed health check, are excluded while the process
+    /// runs; once it is gone, nothing runs.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_look_again_follows_the_running_process_not_sign_in() {
+        use std::time::{Duration, Instant};
+        let ago = |s: u64| Instant::now().checked_sub(Duration::from_secs(s)).unwrap();
+        let (_root, data, config) = setup_box();
+        // Spawned, not yet ready: the store is missing (a restore whose health check then fails).
+        let spawned = protect(&config).unwrap();
+        assert_eq!(spawned.protection, Protection::NotYet);
+        assert!(look_again(Some(&(spawned.clone(), ago(31))), true), "the process runs: look again");
+        assert!(!look_again(Some(&(spawned.clone(), ago(10))), true), "at most every 30 s");
+        assert!(!look_again(Some(&(spawned, ago(31))), false), "the process is gone: no tmutil");
+        // The node made its stores while not ready: the next look excludes them.
+        node_runs(&data);
+        let first = protect(&config).unwrap();
+        assert_eq!(first.shown(), "excluded");
+        // A side file made later, still not ready.
+        let shm = data.join("konsensus.db-shm");
+        std::fs::write(&shm, b"x").unwrap();
+        assert_eq!(first.shown(), "not_yet");
+        assert!(look_again(Some(&(first.clone(), ago(6))), true));
+        assert!(!look_again(Some(&(first.clone(), ago(6))), false));
+        assert!(!look_again(None, true), "nothing was ever run: nothing to look at again");
+        let again = protect(&config).unwrap();
+        assert!(excluded(&shm));
+        assert_eq!(again.shown(), "excluded");
+        assert!(!look_again(Some(&(again, ago(3600))), true), "nothing new: no tmutil");
     }
 
     /// A run that is not protection waits 30 s between looks; a failed config shows failed.
@@ -487,7 +529,9 @@ mod tests {
         assert!(body("async fn node_status(").contains("protect_live_stores_again("));
         // The status says what holds now, and a new live file makes the next status read look again.
         assert!(app.contains(".map(|(found, _)| found.shown())"));
-        assert!(body("fn protect_live_stores_again(").contains("found.due(at.elapsed())"));
+        let again = body("fn protect_live_stores_again(");
+        assert!(again.contains("backup_exclusion::look_again(") && again.contains("state.child_running()"));
+        assert!(!again.contains("ready"), "the look again follows the running process, not sign-in");
         let owner = include_str!("local_owner.rs");
         let restart = &owner[owner.find("pub(crate) async fn restart_and_verify_with(").unwrap()..];
         assert!(restart.find("spawn_node(").unwrap() < restart.find("wait_for_health(").unwrap());
