@@ -24,10 +24,11 @@ const alerts = () => [...document.querySelectorAll('[role=alert]')].map(e => e.t
 const confirm = () => document.querySelector<HTMLButtonElement>('[data-backup-confirm]');
 const WORDS = ['abandon', 'above', 'abuse'];
 
-function mount(overrides: Partial<OwnerApi> = {}, expiresIn = 3600) {
+/** `host`: what the host says of this computer; by default no box and no identity here. */
+function mount(overrides: Partial<OwnerApi> = {}, expiresIn = 3600, host: { noBoxHere?: boolean; boxCommitted?: boolean } = { noBoxHere: true }) {
   const complete = vi.fn();
   const api: OwnerApi = { create: vi.fn(async () => pending(expiresIn)), cancel: vi.fn(async () => {}), finalize: vi.fn(async () => {}), reconcile: vi.fn(async () => {}), restore: vi.fn(async () => {}), ...overrides };
-  dispose = render(() => <LocalOwnerCeremony api={api} onComplete={complete} />, document.body);
+  dispose = render(() => <LocalOwnerCeremony api={api} onComplete={complete} noBoxHere={host.noBoxHere} boxCommitted={host.boxCommitted} />, document.body);
   return { api, complete };
 }
 async function toWords() {
@@ -113,15 +114,22 @@ describe('Touch ID at the confirm of the three words', () => {
     expect(alerts()).toEqual(['Touch ID blev annulleret. Intet er sat op endnu. Prøv igen.']);
   });
 
-  it('cancelled as the time runs out: nothing was set up and the time is over, so it says so', async () => {
+  it.each(['setup_not_committed:cancelled', 'setup_not_committed:locked'])('%s as the time runs out: only the expired page with its one button', async (code) => {
     let release!: () => void;
-    mount({ finalize: vi.fn(() => new Promise<void>((_, reject) => { release = () => reject('setup_not_committed:cancelled'); })) }, 0.15);
+    const { api } = mount({ finalize: vi.fn(() => new Promise<void>((_, reject) => { release = () => reject(code); })) }, 0.15);
     await toWords();
     await press('Confirm with Touch ID');
     await new Promise(r => setTimeout(r, 200));
     release(); await tick(); await tick();
     expect(alerts()).toEqual([EN.obLocalSetupExpired]);
     expect(document.querySelectorAll('[data-backup-word]')).toHaveLength(0);
+    // Nothing was set up: never "not confirmed yet, press Check" beside "expired, create a new one".
+    expect(document.body.textContent).not.toContain(EN.obLocalSetupUncertain);
+    expect(buttons().map(b => b.textContent)).toEqual([EN.obCancelSetup]);
+    await press(EN.obCancelSetup);
+    expect(api.cancel).toHaveBeenCalledTimes(1);
+    expect(alerts()).toEqual([EN.obLocalSetupCancelled]);
+    expect(buttons().some(b => b.textContent === 'Create identity')).toBe(true);
   });
 
   it('commit unknown: the check page as today, never back to the words', async () => {
@@ -156,6 +164,59 @@ describe('a set-up begun here and not finished', () => {
     expect(localStorage.getItem('bitsov.setupBegun')).toBeNull();
     expect(document.querySelector('[data-setup-begun-before]')).toBeNull();
   });
+  const quit = () => { dispose!(); dispose = undefined; document.body.innerHTML = ''; };
+  const line = () => document.querySelector('[data-setup-begun-before]');
+
+  // UX-RT 504: from the moment the words are sent they may be the TRUE paper. The line says a
+  // paper is worthless only when that is known, and in doubt says nothing.
+  it.each([
+    ['the box is still starting at the end (180 s)', 'setup_box_start_timeout'],
+    ['the box died after the identity was written', 'The box stopped before it was ready.'],
+    ['an answer that says nothing', 'Outcome unknown; check the node'],
+  ])('finalize fails after the commit (%s): the line never shows', async (_why, error) => {
+    mount({ finalize: vi.fn(async () => { throw error; }) });
+    await toWords();
+    await press('Confirm with Touch ID');
+    expect(localStorage.getItem('bitsov.setupBegun')).toBeNull();
+    quit(); mount();
+    expect(line()).toBeNull();
+  });
+
+  it('a quit between "identity on disk" and ready, or a slow start: the line never shows', async () => {
+    mount({ finalize: vi.fn(() => new Promise<void>(() => {})) });
+    await toWords();
+    await press('Confirm with Touch ID');
+    // Sent: from here the words may be valid.
+    expect(localStorage.getItem('bitsov.setupBegun')).toBeNull();
+    quit();
+    for (const host of [{ noBoxHere: true }, { noBoxHere: false }, { noBoxHere: true, boxCommitted: true }, {}]) {
+      mount({}, 3600, host);
+      expect(line()).toBeNull();
+      quit();
+    }
+  });
+
+  it('never while the host has a box or an identity here, or has not said: the flag alone is not enough', () => {
+    for (const host of [{ noBoxHere: false }, { noBoxHere: true, boxCommitted: true }, {}]) {
+      localStorage.setItem('bitsov.setupBegun', '1');
+      mount({}, 3600, host);
+      expect(line()).toBeNull();
+      quit();
+    }
+  });
+
+  it('Touch ID cancelled before the words were used, then a quit: the line shows once', async () => {
+    mount({ finalize: vi.fn(async () => { throw 'setup_not_committed:cancelled'; }) });
+    await toWords();
+    await press('Confirm with Touch ID');
+    // The host proved nothing was sent: the words fit nothing if the set-up stops here.
+    expect(localStorage.getItem('bitsov.setupBegun')).toBe('1');
+    quit(); mount();
+    expect(line()!.textContent).toBe(EN.obSetupBegunBefore);
+    quit(); mount();
+    expect(line()).toBeNull();
+  });
+
   it('no line on a first start', () => {
     mount();
     expect(document.querySelector('[data-setup-begun-before]')).toBeNull();
@@ -166,6 +227,9 @@ describe('a set-up begun here and not finished', () => {
     expect(localStorage.getItem('bitsov.setupBegun')).toBe('1');
     const src = readFileSync(join(__dirname, '../src/onboarding/setupBegun.ts'), 'utf8');
     expect(src.match(/localStorage\.setItem\([^)]*\)/g)).toEqual(["localStorage.setItem(KEY, '1')"]);
-    expect(DA.obSetupBegunBefore).toBe('En opsætning blev startet her og ikke gjort færdig. Ordene, du skrev ned dengang, virker ikke længere. Smid det papir ud.');
+    // The host's own answer: a box or an identity on this computer makes `returning` true.
+    expect(readFileSync(join(__dirname, '../src/App.tsx'), 'utf8')).toContain('noBoxHere={returning() === false}');
+    expect(DA.obSetupBegunBefore).toBe('Ordene fra dengang hører til en opsætning, der ikke blev færdig. Smid papiret ud.');
+    expect(EN.obSetupBegunBefore).toBe('The words from back then belong to a setup that was not finished. Throw that paper away.');
   });
 });
