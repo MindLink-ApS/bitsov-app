@@ -153,6 +153,23 @@ pub(crate) fn remote_client(state: &NodeState) -> Result<String, ActionError> {
 /// the same machine. Advertised in `/status`.
 pub(crate) const LOCAL_SELF_CAPABILITY: &str = "owner_device_approval_local_self_v1";
 
+/// Whether the box this app runs takes its owner approvals locally on this
+/// start (node #820): the version offers it, and the box was started with
+/// this app as its local owner device. Only the device-keys answer tells
+/// the second; an unreadable answer counts as not started that way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LocalSelf { Ready, NeedsUpdate, NeedsStart }
+
+pub(crate) async fn local_self(state: &NodeState) -> LocalSelf {
+    if !node_offers(state, LOCAL_SELF_CAPABILITY).await {
+        return LocalSelf::NeedsUpdate;
+    }
+    match device_binding(state).await {
+        Ok(binding) if binding.local_owner_device == Some(true) => LocalSelf::Ready,
+        _ => LocalSelf::NeedsStart,
+    }
+}
+
 /// The pairing that approves its own self-marked request: over this device's
 /// Noise session, or, on a box that takes it locally (node #820), as the app
 /// paired with its own box. The signature is what authorizes, never the link.
@@ -160,11 +177,20 @@ pub(crate) async fn self_client(state: &NodeState) -> Result<String, ActionError
     if state.remote_mode.load(Ordering::SeqCst) {
         return remote_client(state);
     }
-    if !node_offers(state, LOCAL_SELF_CAPABILITY).await {
-        return Err(refusal(
-            403,
-            r#"{"error":"Your box needs an update before this Mac can approve its own requests."}"#,
-        ));
+    match local_self(state).await {
+        LocalSelf::NeedsUpdate => {
+            return Err(refusal(
+                403,
+                r#"{"error":"Your box needs an update before this Mac can approve its own requests."}"#,
+            ))
+        }
+        LocalSelf::NeedsStart => {
+            return Err(refusal(
+                403,
+                r#"{"error":"Your box was started without this Mac as its owner device. Start your box again from this Mac to approve here."}"#,
+            ))
+        }
+        LocalSelf::Ready => {}
     }
     match &*state.auth.lock().unwrap() {
         AuthMode::Paired(session) => Ok(session.client_id.clone()),

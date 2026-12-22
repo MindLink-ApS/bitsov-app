@@ -148,6 +148,14 @@ fn changed() -> ActionError {
     ActionError::new("approval_changed", "The invite changed after it was shown. Nothing was signed.")
 }
 
+/// A box that can, but was started without this Mac as its owner device.
+pub(crate) fn needs_start() -> ActionError {
+    ActionError::new(
+        "owner_only",
+        "Your box was started without this Mac as its owner device. Start your box again from this Mac to make or accept invites here.",
+    )
+}
+
 /// A box without the capability: the words say what is true on this Mac.
 pub(crate) fn needs_update() -> ActionError {
     ActionError::new("owner_only", "Your box needs an update before this Mac can make or accept invites.")
@@ -269,6 +277,11 @@ pub(crate) fn prompt_in<Tz: chrono::TimeZone>(kind: &str, t: &Terms, lang: Lang,
 async fn own_client(state: &NodeState) -> Result<(String, DeviceSigningKey, String), ActionError> {
     if state.remote_mode.load(Ordering::SeqCst) || !node_offers(state, CAPABILITY).await {
         return Err(needs_update());
+    }
+    match owner_approval::local_self(state).await {
+        owner_approval::LocalSelf::Ready => {}
+        owner_approval::LocalSelf::NeedsUpdate => return Err(needs_update()),
+        owner_approval::LocalSelf::NeedsStart => return Err(needs_start()),
     }
     let client = match &*state.auth.lock().unwrap() {
         AuthMode::Paired(session) => session.client_id.clone(),

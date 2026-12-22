@@ -33,7 +33,7 @@ function setup(caps = CAPS) {
   source.spendStatus = async () => ({ state: 'locked', basis: null, open_until_ms: null, pending: null, window_ms: 600_000 }) as never;
   const overview = source.nodeOverview.bind(source);
   source.nodeOverview = async () => ({ ...await overview(), capabilities: caps });
-  source.deviceKeys = async () => ({ device_approvals: 'enabled', owner_device_count: 1, owner_device_root: true, owner_key_cooldown_until: null,
+  source.deviceKeys = async () => ({ device_approvals: 'enabled', owner_device_count: 1, owner_device_root: true, owner_key_cooldown_until: null, local_owner_device: true,
     device_keys: [{ key_id: 'k1', fingerprint: 'AB', name: null, registered_at: 1 }] }) as never;
   source.deviceKeyStatus = async () => ({ state: 'registered', fingerprint: 'AB' }) as never;
   source.approvalRequest = vi.fn(async () => weekly as never);

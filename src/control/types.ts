@@ -489,7 +489,7 @@ export type ActionError = {
     // Node #696: device approvals pause after an owner device change; no weekly budget to open from yet.
     | 'approval_key_cooldown' | 'weekly_budget_unknown'
     // App funding guards (src/control/fundingGate.ts), refused before the box is asked:
-    | 'words_not_saved' | 'beta_cap_reached' | 'beta_cap_unread'
+    | 'words_not_saved' | 'reply_not_admitted' | 'beta_cap_reached' | 'beta_cap_unread'
     // The window opened, but not by this call: the waiting budget approval was not added to it.
     | 'budget_not_armed'
     // The withdrawn request's absence could not be saved: payments were locked (fail closed).

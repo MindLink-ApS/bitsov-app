@@ -38,7 +38,7 @@ const armed = { id: 'g-fc', ready: true, expires_at_ms: Date.now() + 120_000, ow
   request: { client_id: 'this-mac', grant_op_id: 'g-fc', recipient: A, max_total_msat: 14000, contact_budget_msat: 14000 } };
 const LOCAL = [OWNER_DEVICE_APPROVAL, OWNER_DEVICE_FIRST_CONTACT_SELF, OWNER_DEVICE_LOCAL_SELF];
 
-function setup(caps: string[], newContact = true) {
+function setup(caps: string[], newContact = true, localOwner = true) {
   const source = sampleSource({ firstLiveMs: 1e9 });
   source.budgetStatus = async () => budget();
   source.spendStatus = async () => ({ state: 'open', basis: 'node_grant', open_until_ms: Date.now() + WINDOW, pending: null, window_ms: WINDOW });
@@ -47,7 +47,7 @@ function setup(caps: string[], newContact = true) {
   if (newContact) source.messages = async (peer, before) => (await messages(peer, before)).filter((m) => m.sender.toLowerCase() !== SAMPLE_OWN_ID.toLowerCase());
   const overview = source.nodeOverview.bind(source);
   source.nodeOverview = async () => ({ ...await overview(), capabilities: caps });
-  source.deviceKeys = async () => ({ device_approvals: 'enabled', owner_device_count: 1, owner_device_root: true, owner_key_cooldown_until: null,
+  source.deviceKeys = async () => ({ device_approvals: 'enabled', owner_device_count: 1, owner_device_root: true, owner_key_cooldown_until: null, local_owner_device: localOwner,
     device_keys: [{ key_id: 'k1', fingerprint: 'AB', name: null, registered_at: 1 }] }) as never;
   source.deviceKeyStatus = async () => ({ state: 'registered', fingerprint: 'AB' }) as never;
   source.firstContactRequest = vi.fn(async () => { throw new Error('the console request must not be used'); });
@@ -97,6 +97,19 @@ it('own box on a node without the local capability (rc25): nothing is signed her
   expect(vi.mocked(source.send).mock.calls[0][5]).toBeUndefined();
 });
 
+it('own box started without this Mac as its owner device (node #820 flag off): nothing is signed here; the box words are shown', async () => {
+  const source = setup(LOCAL, true, false);
+  const words = 'Your box must approve this contact first, and it was started without this Mac as its owner device. Start your box again from this Mac, then send. Nothing was sent.';
+  source.send = vi.fn(async () => { throw { code: 'box_needs_update', message: words }; }) as never;
+  await press('box started plainly');
+  await vi.waitFor(() => expect(source.send).toHaveBeenCalledTimes(1));
+  expect(source.firstContactSelfApprove).not.toHaveBeenCalled();
+  expect(source.approvalRequest).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(mount.textContent).toContain('Start your box again from this Mac'));
+  await new Promise((r) => setTimeout(r, 300));
+  expect(source.send).toHaveBeenCalledTimes(1);
+});
+
 it('a refused self approval on the plain path sends nothing and keeps the words', async () => {
   const source = setup(LOCAL);
   source.firstContactSelfApprove = vi.fn(async () => { throw { code: 'approval_forbidden', message: 'raw' }; });
@@ -132,4 +145,34 @@ it('a reply the box refuses as a first contact (price_open: their entry fee) is 
   expect(source.approvalRequest).toHaveBeenCalledWith({ kind: 'first_contact', terms: { recipient: A, max_total_msat: 14000 } });
   expect(source.firstContactSelfApprove).toHaveBeenCalledTimes(1);
   expect(vi.mocked(source.send).mock.calls[1][5]).toBe(14000);
+});
+
+it('an answer the box would refuse whatever is approved (a session exists, their door is over the message limit): a plain line, no approval', async () => {
+  const source = setup(LOCAL, false);
+  source.send = vi.fn(async () => {
+    throw { code: 'reply_not_admitted', message: 'This person has not opened for your answer yet. Ask them to send you an invitation. Nothing was sent.' };
+  }) as never;
+  await vi.waitFor(() => expect(mount.querySelector('[data-composer] textarea')).not.toBeNull());
+  type('thanks for writing');
+  await vi.waitFor(() => expect(element<HTMLButtonElement>('[data-send]').disabled).toBe(false));
+  element<HTMLButtonElement>('[data-send]').click();
+  await vi.waitFor(() => expect(element('[data-reply-not-admitted]')).not.toBeNull());
+  expect(element('[data-reply-not-admitted]').textContent).toContain('has not opened for your answer yet. Ask them to send you an invitation. Nothing was sent.');
+  // The words stay, and nothing offers an approval or a first-time cost.
+  await vi.waitFor(() => expect(element<HTMLTextAreaElement>('[data-composer] textarea').value).toBe('thanks for writing'));
+  expect(element('[data-reply-first]')).toBeNull();
+  // Said with their name once, under the composer.
+  expect(mount.textContent!.split('Robin has not opened').length - 1).toBe(1);
+  // One action: a ready line to send them, with this box's id.
+  const copied: string[] = [];
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t: string) => { copied.push(t); } } });
+  element<HTMLButtonElement>('[data-reply-ask-invite]').click();
+  await vi.waitFor(() => expect(copied.length).toBe(1));
+  expect(copied[0]).toContain(SAMPLE_OWN_ID);
+  // Another press asks nothing either: it is refused the same way, unpaid.
+  await vi.waitFor(() => expect(element<HTMLButtonElement>('[data-send]').disabled).toBe(false));
+  element<HTMLButtonElement>('[data-send]').click();
+  await vi.waitFor(() => expect(source.send).toHaveBeenCalledTimes(2));
+  expect(source.approvalRequest).not.toHaveBeenCalled();
+  expect(source.firstContactSelfApprove).not.toHaveBeenCalled();
 });

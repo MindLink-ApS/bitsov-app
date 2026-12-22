@@ -1190,11 +1190,13 @@ export function ControlCenter(props: Props) {
   const [approvals, setApprovals] = createSignal<ApprovalView[]>([]);
   const approvalsCapable = () => props.remote === true && overview()?.capabilities?.includes(OWNER_DEVICE_APPROVAL) === true;
   const canApprove = () => approvalsCapable() && deviceKeys()?.device_approvals === 'enabled';
-  /** Node #820: this app runs its own box (not remote) and the box takes its own self-marked approvals locally. */
-  const localSelf = () => props.remote !== true && overview()?.capabilities?.includes(OWNER_DEVICE_APPROVAL) === true
+  /** Node #820: this app runs its own box (not remote) on a version that can take its own approvals locally. */
+  const localSelfOffered = () => props.remote !== true && overview()?.capabilities?.includes(OWNER_DEVICE_APPROVAL) === true
     && overview()?.capabilities?.includes(OWNER_DEVICE_LOCAL_SELF) === true;
-  /** This device's own key and the box's owner devices are read: remotely, or locally where the box takes self approvals. */
-  const keysReadable = () => approvalsCapable() || localSelf();
+  /** ...and this start of the box took this app as its owner device: only the device-keys answer says so. */
+  const localSelf = () => localSelfOffered() && deviceKeys()?.local_owner_device === true;
+  /** This device's own key and the box's owner devices are read: remotely, or locally where the box can take self approvals. */
+  const keysReadable = () => approvalsCapable() || localSelfOffered();
   // A failed read is said, never shown as "nothing is waiting", and stale entries go.
   const [approvalsError, setApprovalsError] = createSignal<string | null>(null);
   // Kept outcomes outlive the Settings panel (Node → Body → Node), until Dismiss.
@@ -2627,9 +2629,9 @@ export function ControlCenter(props: Props) {
     weeklySelfApprove: (opId, message) => act(() => source.weeklySelfApprove(opId, message)),
     firstContactSelfOffered: () => {
       const caps = overview()?.capabilities;
-      // Remotely over its tunnel; on its own box only where the box takes it locally (node #820).
+      // Remotely over its tunnel; on its own box only where this start of the box takes it locally (node #820).
       return caps?.includes(OWNER_DEVICE_APPROVAL) === true && caps.includes(OWNER_DEVICE_FIRST_CONTACT_SELF)
-        && (props.remote === true || caps.includes(OWNER_DEVICE_LOCAL_SELF));
+        && (props.remote === true || localSelf());
     },
     firstContactSelfLikely: () => {
       const keys = keysReadable() ? deviceKeys() : null;
@@ -3188,7 +3190,7 @@ export function ControlCenter(props: Props) {
                     moneyBlocked={moneyBlocked()}
                     ownId={ownId()}
                     remote={props.remote === true}
-                    ownInvites={props.remote !== true && device()?.state === 'registered'
+                    ownInvites={localSelf() && device()?.state === 'registered'
                       && overview()?.capabilities?.includes(OWNER_DEVICE_LOCAL_INVITES) === true}
                     invitesOnTheBoxOnly={props.remote === true && overview()?.capabilities?.includes(OWNER_DEVICE_LOCAL_INVITES) === true}
                     connectedNow={connectedNow}
@@ -7590,6 +7592,9 @@ function Composer(props: {
   // A known contact the node would not re-admit from the budget after a
   // reconnect (its grant does not budget them yet): the door card, once more.
   const [readmitFor, setReadmitFor] = createSignal<string | null>(null);
+  /** The box will not take this answer whatever is approved (a session exists, the door is over the message limit): who to ask for an invitation. */
+  const [askInviteFor, setAskInviteFor] = createSignal<string | null>(null);
+  const [askInviteCopied, setAskInviteCopied] = createSignal<'ok' | 'fail' | null>(null);
   const readmit = () => !room() && readmitFor() === target();
   // Genome quoted_readmission_v1: after a reconnect or restart the contact
   // asks for admission again and the node kept their signed quote. The
@@ -8717,6 +8722,7 @@ function Composer(props: {
       if (!r.ok && r.error.code === 'readmission_quoted' && r.error.admission) setReadmitQuote({ peer: submittedPeer, price: r.error.admission });
       if (r.ok) props.actions.doorOpened(submittedPeer);
       if (r.ok) props.actions.setDoorRefused(submittedPeer, null);
+      if (r.ok && askInviteFor() === submittedPeer) setAskInviteFor(null);
       if (r.ok && readmitFor() === submittedPeer) setReadmitFor(null);
       // Keyed by the peer submitted at the press, not the open track: a switch
       // while the send is out still records the refusal for that contact.
@@ -8727,6 +8733,11 @@ function Composer(props: {
         if (submittedMode === 'message') props.actions.setDoorRefused(submittedPeer, cap);
         if (untrack(door)?.peer === submittedPeer) setDoor(null);
         props.actions.doorOpened(submittedPeer);
+      } else if (!r.ok && r.error.code === 'reply_not_admitted') {
+        // No approval is offered: the box would refuse it.
+        setReadmitFor(null);
+        setAskInviteFor(submittedPeer);
+        setAskInviteCopied(null);
       } else if (!r.ok && r.error.code === 'grant_readmission') {
         if (target() === submittedPeer) setDoor(null);
         setReadmitFor(submittedPeer);
@@ -9019,6 +9030,13 @@ function Composer(props: {
           if (r.ok) props.actions.doorOpened(peer);
           if (r.ok) props.actions.setDoorRefused(peer, null);
           if (!r.ok && r.error.code === 'readmission_quoted' && r.error.admission) setReadmitQuote({ peer, price: r.error.admission });
+          else if (!r.ok && r.error.code === 'reply_not_admitted') {
+            // No approval is offered: the box would refuse it. The words stay; one plain line and a ready message to send them.
+            setReadmitFor(null);
+            setAskInviteFor(peer);
+            setAskInviteCopied(null);
+            if (unchanged() && !draft().trim()) { setDraft(text); setDrafted(true); }
+          }
           else if (!r.ok && r.error.code === 'grant_readmission') {
             // The box wants this contact's door paid first (a reply on a price_open box, or a
             // reconnect): its quote shows, the words come back, and the next press approves it.
@@ -9613,6 +9631,18 @@ function Composer(props: {
       </Show>
       <Show when={note() && note() !== MONEY_NOT_READY}>
         <p class="err-note" data-composer-note role="status">{note()}</p>
+      </Show>
+      <Show when={!room() && askInviteFor() === target() ? target() : null}>
+        {(peer) => <div class="hint" data-reply-not-admitted role="status">
+          <p>{tr('replyNotOpened', peerPlainName(peer()))}</p>
+          <button type="button" class="quiet" data-reply-ask-invite onClick={() => {
+            setAskInviteCopied(null);
+            void copyPlainText(tr('replyAskInviteLine', props.ownId)).then(() => setAskInviteCopied('ok'), () => setAskInviteCopied('fail'));
+          }}>{tr('replyAskInviteCopy')}</button>
+          <Show when={askInviteCopied()}>
+            {(c) => <span class="hint" data-reply-ask-invite-copied>{c() === 'ok' ? tr('caCopied') : tr('replyAskInviteLine', props.ownId)}</span>}
+          </Show>
+        </div>}
       </Show>
       {/* A reply the box wants paid as a first contact, on the plain path: said as a first-time cost. */}
       <Show when={readmit() && !viaBudget() && props.actions.firstContactSelfOffered?.() === true && props.actions.firstContactSelfLikely?.() === true ? (readmitPrice() ?? doorQuote()) : null}>

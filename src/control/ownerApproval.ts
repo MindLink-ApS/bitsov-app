@@ -165,6 +165,8 @@ export type DeviceKeysView = {
   owner_device_root?: boolean;
   /** Node #696: device approvals pause until then (unix seconds) after an owner device was added or removed; null without a pause. */
   owner_key_cooldown_until?: number | null;
+  /** Node #820: this start of the box takes owner approvals from the app paired on it. The capability alone says only that the version can. */
+  local_owner_device?: boolean;
 };
 
 /**
