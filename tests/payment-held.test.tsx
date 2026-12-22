@@ -201,3 +201,23 @@ describe('an invoice the wallet tried before (payment_invoice_used)', () => {
     expect(JSON.parse(localStorage.getItem('bitsov.payment-records.v1')!)[BOX].tried[HASH].old).toBeDefined();
   });
 });
+
+describe('the host’s refusal reaches the page whole (asActionError)', () => {
+  const OP_ID = 'op-' + '1'.repeat(16);
+  const FROM_MS = NOW + 7_200_000;
+
+  it('payment_unresolved keeps its reason, the box’s time and the open operation', async () => {
+    const { asActionError } = await import('../src/control/state');
+    const e = asActionError({ code: 'pay_refused', message: 'An earlier payment has no final result yet. Wait for it, then pay. Nothing was paid.', reason: 'payment_unresolved', opens_at_ms: FROM_MS, operation_id: OP_ID });
+    expect([e.reason, e.opens_at_ms, e.operation_id]).toEqual(['payment_unresolved', FROM_MS, OP_ID]);
+  });
+
+  it('every refusal reason of the box passes, as its own plain name; nothing else does', async () => {
+    const { asActionError } = await import('../src/control/state');
+    for (const reason of PAY_REFUSAL_REASONS) expect(asActionError({ code: 'pay_refused', message: 'x', reason }).reason, reason).toBe(reason);
+    expect(asActionError({ code: 'pay_refused', message: 'x', reason: 'made_up' }).reason).toBeUndefined();
+    // Another code with the same reason keeps nothing of it.
+    expect(asActionError({ code: 'node', message: 'x', reason: 'payment_unresolved', opens_at_ms: FROM_MS }).reason).toBeUndefined();
+    expect(asActionError({ code: 'node', message: 'x', reason: 'payment_unresolved', opens_at_ms: FROM_MS }).opens_at_ms).toBeUndefined();
+  });
+});
