@@ -80,14 +80,14 @@ export function RequestCard(props: {
         <Match when={state() === 'unresolved'}>
           <span class="request-paid" role="status" data-request-unresolved>{tr('chatPaymentNotResolved')}</span>
           <Show when={props.holdsOthers && props.records?.tried(hash())}>
-            <span class="hint" data-request-held>{heldText(props.inv.amount_msat, heldWhen(props.records?.heldFrom?.(hash()), props.inv.expires_at_ms, props.records?.boxOffset?.() ?? null))}</span>
+            <span class="hint" data-request-held>{heldText(props.inv.amount_msat, heldWhen(props.records?.heldFrom?.(hash()), props.inv.expires_at_ms, props.records?.boxOffset?.() ?? null), true)}</span>
           </Show>
           {props.check}
         </Match>
         <Match when={state() === 'untold'}>
           <span class="request-paid" role="status" data-request-untold>{tr('chatPaymentCannotTell', props.name)}</span>
           <Show when={props.holdsOthers && props.records?.tried(hash())}>
-            <span class="hint" data-request-held>{heldText(props.inv.amount_msat, heldWhen(props.records?.heldFrom?.(hash()), props.inv.expires_at_ms, props.records?.boxOffset?.() ?? null))}</span>
+            <span class="hint" data-request-held>{heldText(props.inv.amount_msat, heldWhen(props.records?.heldFrom?.(hash()), props.inv.expires_at_ms, props.records?.boxOffset?.() ?? null), true)}</span>
           </Show>
           {props.check}
         </Match>

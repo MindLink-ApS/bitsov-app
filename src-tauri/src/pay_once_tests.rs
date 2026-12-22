@@ -1051,6 +1051,8 @@ async fn the_hosts_own_checks_before_asking_prove_nothing_was_sent() {
     drop(journal);
     let err = ActionError::from(before_asking(&state).map(|_| ()).unwrap_err());
     assert!(not_sent_code(err.code), "{} ({})", err.code, err.message);
+    // Said as what it is: this payment never left, an earlier one holds it. Never "outcome unknown".
+    assert_eq!(err.message, spend_journal::HELD_BY_PAYMENT);
     // Not paired: not sent.
     let unpaired = NodeState::for_api("http://127.0.0.1:9/api/v1");
     let err = ActionError::from(before_asking(&unpaired).map(|_| ()).unwrap_err());
@@ -1367,4 +1369,50 @@ async fn the_answer_and_the_later_check_read_the_box_the_same_way() {
             }
         }
     }
+}
+
+/// While this Mac's own payment by one approval has no final result, nothing
+/// paid leaves this Mac: a message, a Ring, another payment. Each is refused
+/// before anything is sent, as not sent, in words that name the open
+/// payment, never "unknown" about the new one.
+#[tokio::test]
+async fn while_a_payment_is_open_nothing_paid_leaves_and_each_refusal_says_why() {
+    let p = payment();
+    let mut replies = up_to_signature(&p);
+    replies.push((approve(), 502, json!({})));
+    replies.push((approval(), 200, statement(&p)));
+    let (state, seen, server) = scripted(replies).await;
+    let _dir = with_journal(&state);
+    approve_and_pay(&state, "requester", KEY, &p, signs).await.unwrap_err();
+    server.await.unwrap();
+    assert!(pending(&state).is_some_and(|k| k.approval_op.is_some()), "the payment stays open");
+    let asked = seen.lock().unwrap().len();
+    let held = |what: &str, err: ActionError| {
+        assert_eq!((err.code, err.message.as_str()), ("not_dispatched", spend_journal::HELD_BY_PAYMENT), "{what}");
+        assert!(not_sent_code(err.code), "{what}");
+    };
+    let peer = "a".repeat(64);
+    let message = json!({"kind": 1, "recipient": peer, "plaintext": "hi", "is_room": false});
+    held("a message", money_post_with(&state, Auth::Window(0), "/messages/compose", message, 10, None, None).await.map(|_| ()).unwrap_err());
+    let ring = json!({"kind": 400, "recipient": peer, "plaintext": "{}", "is_room": false});
+    held("a Ring", money_post_with(&state, Auth::Window(0), "/messages/compose", ring, 10, None, None).await.map(|_| ()).unwrap_err());
+    held("another payment", ActionError::from(before_asking(&state).map(|_| ()).unwrap_err()));
+    held("a new record", spend_journal(&state).unwrap().begin("02cd", "/messages/compose", &json!({}), 5).unwrap_err());
+    held("the fence", no_pending_spend(&state).unwrap_err());
+    assert_eq!(seen.lock().unwrap().len(), asked, "something was sent");
+    assert!(pending(&state).is_some_and(|k| k.approval_op.is_some()), "the open payment is untouched");
+}
+
+/// Any other open record keeps today's words: it may be the very send asked about.
+#[tokio::test]
+async fn another_open_record_still_says_unknown() {
+    let (state, _seen, _server) = scripted(vec![]).await;
+    let _dir = with_journal(&state);
+    let journal = spend_journal(&state).unwrap();
+    let mut open = journal.begin_operation("02cd", "/messages/compose", &json!({"kind": 1}), 5, None).unwrap();
+    open.dispatched_at = Some(now_ms());
+    journal.save(&open).unwrap();
+    assert_eq!(journal.begin("02cd", "/messages/compose", &json!({}), 5).unwrap_err().code, "spend_unknown");
+    drop(journal);
+    assert_eq!(no_pending_spend(&state).unwrap_err().code, "spend_unknown");
 }

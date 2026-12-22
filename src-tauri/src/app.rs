@@ -6170,6 +6170,7 @@ fn ceiling(price: u64, max_msat: u64) -> Result<(), ActionError> {
 fn no_pending_spend(state: &NodeState) -> Result<(), ActionError> {
     // A resumable record holds no payment; the next send may replace it.
     if let Some(p) = spend_journal(state)?.pending()?.filter(|p| !p.resumable) {
+        if p.approval_op.is_some() { return Err(spend_journal::fenced(&p, "")); }
         return act::with_op(Active(p.operation_id.as_deref()), Err(spend_journal::unknown("Check the pending result before starting another action.")));
     }
     Ok(())
@@ -6646,7 +6647,8 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
         // Holds no payment: this action replaces it, or resumes it below.
         (Some(p), None) if p.resumable && p.node_id == node_id => {}
         (Some(p), Some(u)) if u.retry && !u.in_flight && !p.over_budget && p.node_id == node_id && p.undelivered.as_ref() == Some(u) => {}
-        _ => return Err(spend_journal::unknown("Check the pending result before sending again.")),
+        (Some(p), _) => return Err(spend_journal::fenced(p, "Check the pending result before sending again.")),
+        (None, Some(_)) => return Err(spend_journal::unknown("Check the pending result before sending again.")),
     }
     // Pause all binds every money request, whatever window or approval is open.
     refuse_if_paused(state)?;
@@ -10920,7 +10922,7 @@ async fn porch_post(state: &NodeState, auth: Auth, body: serde_json::Value, max_
     match &prior {
         None => {}
         Some(p) if p.resumable && p.node_id == node_id => {}
-        _ => return Err(spend_journal::unknown("Check the pending result before sending again.")),
+        Some(p) => return Err(spend_journal::fenced(p, "Check the pending result before sending again.")),
     }
     let abandon = |journal: &Journal| -> Result<(), ActionError> {
         // Tests only: this step can be made to fail (`fault_points`).

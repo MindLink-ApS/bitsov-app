@@ -6666,7 +6666,8 @@ export function heldRefusalText(box: string, except: string | null | undefined, 
   const tells = typeof said.opens_at_ms === 'number';
   const held = !tells || said.operation_id ? heldPayment(box, except ?? undefined) : null;
   const offset = boxOffsetOf(box);
-  return heldText(held?.msat ?? null, heldWhen(said.opens_at_ms ?? held?.fromBoxMs, held?.expiresAtMs, offset));
+  // The box refused, so this Mac holds no open record of its own: only payments wait.
+  return heldText(held?.msat ?? null, heldWhen(said.opens_at_ms ?? held?.fromBoxMs, held?.expiresAtMs, offset), false);
 }
 
 /** A payment refused after a recent key change, with the end of the pause when the box gives it; never a guessed time. */

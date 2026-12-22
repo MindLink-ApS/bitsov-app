@@ -1012,7 +1012,10 @@ pub(crate) async fn pay(state: &NodeState, bolt11: &str, amount_msat: u64, max_m
 /// The host's own checks before the box is asked: before the send, so [`NotSent`].
 pub(crate) fn before_asking(state: &NodeState) -> Result<(String, (DeviceSigningKey, String)), NotSent> {
     refuse_if_paused(state)?;
-    no_pending_spend(state)?;
+    // Any open record holds this payment back, and it never leaves: said as such.
+    if spend_journal(state)?.pending()?.is_some_and(|p| !p.resumable) {
+        return Err(ActionError::new("not_dispatched", spend_journal::HELD_BY_PAYMENT).into());
+    }
     let client = client(state)?;
     Ok((client, owner_approval::registered_key(state)?))
 }
