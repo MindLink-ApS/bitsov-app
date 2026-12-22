@@ -1,9 +1,10 @@
 import { cleanSelfName, shownSelfName } from './selfName';
 import { hostText } from './hostCopy';
 import { t as tr } from '../i18n';
+import { betaSpendLimitsEnabled, type BetaSpendLimitsEnv } from './betaSpendLimits';
 import { t, possessive } from '../i18n';
 import { isChainUnavailable, MONEY_NOT_READY } from './readiness';
-import { feeCeiling } from './format';
+import { clock, day, feeCeiling } from './format';
 // Control-center state as pure functions over plain data, so the rules are
 // testable without a window: which track a live message belongs to, how history
 // and live traffic merge, what a send would cost and on what basis, and how
@@ -256,7 +257,7 @@ export function asActionError(e: unknown): ActionError {
   if (e === 'not_ready:chain_unavailable') return { code: 'not_ready', reason: 'chain_unavailable', message: tr('chainUnavailable') };
   if (e === MONEY_NOT_READY) return { code: 'not_ready', message: MONEY_NOT_READY };
   if (e && typeof e === 'object' && 'code' in e && 'message' in e) {
-    const { code, message, undelivered, admission, pending_id, reason, remaining_msat, required_msat, operation_id } = e as ActionError;
+    const { code, message, undelivered, admission, pending_id, reason, remaining_msat, required_msat, operation_id, opens_at_ms } = e as ActionError;
     // Host refusals with their own plain words, in the app's language.
     const out: ActionError = { code, message: isChainUnavailable(e) ? tr('chainUnavailable') : code === 'not_ready' ? MONEY_NOT_READY
       : code === 'grant_messaging' ? tr('caGrantMessagingPayment')
@@ -270,6 +271,11 @@ export function asActionError(e: unknown): ActionError {
     if (isChainUnavailable(e) || (typeof reason === 'string' && APPROVAL_OFF_REASONS.has(reason))) out.reason = reason;
     if (msat(remaining_msat)) out.remaining_msat = remaining_msat;
     if (msat(required_msat)) out.required_msat = required_msat;
+    // The rolling week: when it has room again, in the person's words, when the host knows.
+    if (code === 'week_exhausted' && msat(opens_at_ms) && opens_at_ms > 0) {
+      out.opens_at_ms = opens_at_ms;
+      out.message = `${out.message} ${tr('budgetWeekOpensAt', day(opens_at_ms), clock(opens_at_ms))}`;
+    }
     if (undelivered && msat(undelivered.paid_msat)) {
       out.undelivered = {
         paid_msat: undelivered.paid_msat,
@@ -354,7 +360,7 @@ export const needsApproval = (e: ActionError) =>
 
 /** The host stopped a message on a budget rule: explain in the composer, not as a failed send. */
 export const isBudgetStop = (e: ActionError) =>
-  ['budget_paused', 'budget_exhausted', 'ceiling_exhausted', 'first_contact', 'budget_needed'].includes(e.code) || isGrantStop(e);
+  ['budget_paused', 'budget_exhausted', 'ceiling_exhausted', 'week_exhausted', 'first_contact', 'budget_needed'].includes(e.code) || isGrantStop(e);
 
 /** A G1 node refused under its spend grant before any payment. Nothing was sent. */
 export const isGrantStop = (e: ActionError) => e.code.startsWith('grant_');
@@ -506,6 +512,10 @@ export function budgetStand(view: BudgetView | null, target: string, room: boole
 
 /** The daily budget a first Send gives a new contact or room (100 sats), unless that very message costs more. */
 export const FIRST_CONTACT_DEFAULT_MSAT = 100_000;
+/** With VITE_BETA_SPEND_LIMITS: 500 sats, so a first call's hold fits. A cap on what may be spent, never a spend. */
+export const BETA_FIRST_CONTACT_DEFAULT_MSAT = 500_000;
+export const firstContactDefaultMsat = (env?: BetaSpendLimitsEnv): number =>
+  betaSpendLimitsEnabled(env) ? BETA_FIRST_CONTACT_DEFAULT_MSAT : FIRST_CONTACT_DEFAULT_MSAT;
 
 /**
  * The budget a first Send gives a new contact (or room), with no picker:
@@ -517,7 +527,7 @@ export const FIRST_CONTACT_DEFAULT_MSAT = 100_000;
  */
 export function firstBudgetDefault(st: Extract<BudgetStand, { kind: 'first' }>, view: Pick<BudgetView, 'node_grant'> | null, costMsat: number | null): number {
   if (st.again) return st.suggest;
-  return Math.min(Math.max(FIRST_CONTACT_DEFAULT_MSAT, costMsat ?? 0), st.ceiling, view?.node_grant?.budget_msat ?? Infinity);
+  return Math.min(Math.max(firstContactDefaultMsat(), costMsat ?? 0), st.ceiling, view?.node_grant?.budget_msat ?? Infinity);
 }
 
 /** A budget in the recipient's own price as the unit: "about 25 messages". */
@@ -666,7 +676,7 @@ export const NOT_ANSWERING_AFTER_MS = 5_000;
 export const STALE_OVERVIEW_NOT_ANSWERING_MS = 180_000;
 
 /** Host errors that mean "could not reach the node right now", not a verdict from it. */
-const TRANSIENT_NODE_ERROR = /connection[ _](refused|lost|closed)|ECONN|network[ _]error|failed to fetch|timed?[ _]out|unreachable|remote unavailable|remote handshake limit or endpoint unavailable|remote_handshake_unavailable/i;
+const TRANSIENT_NODE_ERROR = /connection[ _](refused|lost|closed)|\bECONN|network[ _]error|failed to fetch|timed?[ _]out|unreachable|remote unavailable|remote handshake limit or endpoint unavailable|remote_handshake_unavailable/i;
 
 export function transientNodeError(error: string | null | undefined): boolean {
   return !!error && TRANSIENT_NODE_ERROR.test(error);
@@ -708,6 +718,8 @@ export function nodePill(input: {
   remote?: boolean;
   /** A phone has no local node: until it is paired to a remote one it is simply not connected. */
   phone?: boolean;
+  /** The box this app started has ended by itself: the host saw its process go. */
+  stopped?: boolean;
   retryAfterSecs?: number | null;
   ready: boolean;
   error: string | null;
@@ -723,6 +735,7 @@ export function nodePill(input: {
    */
   statusChecked?: boolean;
 }): Pill {
+  if (input.stopped) return { tone: 'err', text: t('uiNodeStopped'), live: false, stuck: true };
   if (input.phone && !input.remote) return { tone: 'idle', text: t('uiConnectToYourNode'), live: false };
   // One short line: the wait and its seconds are said once, where the retry is (the offline card's note).
   if (input.retryAfterSecs) return { tone: 'warn', text: t('uiNotConnected'), live: false, stuck: true };

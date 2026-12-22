@@ -67,13 +67,13 @@ describe('M2 UI sweep', () => {
     const heads = [...mount.querySelectorAll('.track-group h2')].map((h) => h.textContent);
     expect(heads).toContain('Find people');
     expect(heads).not.toContain('Discover');
-    expect($('[data-rooms-coming-soon]')!.textContent).toMatch(/This node does not support rooms yet/);
+    expect($('[data-rooms-coming-soon]')!.textContent).toMatch(/Your box cannot use rooms yet/);
     expect($('[data-track="porch"]')!.textContent).toContain('Public pages');
     const roomBtn = mount.querySelector<HTMLButtonElement>('[data-track^="room:"]');
     if (roomBtn) {
       roomBtn.click();
       await vi.waitFor(() => expect($('[data-room-day-notice]')).not.toBeNull());
-      expect($('[data-room-day-notice]')!.textContent).toMatch(/This node does not support rooms yet/);
+      expect($('[data-room-day-notice]')!.textContent).toMatch(/Your box cannot use rooms yet/);
     }
   });
 
@@ -87,7 +87,7 @@ describe('M2 UI sweep', () => {
 
   it('opens a plain-language card from each Body term ⓘ', async () => {
     await start();
-    for (const id of ['metabolism', 'membrane', 'setpoints', 'immune']) {
+    for (const id of ['metabolism', 'membrane', 'setpoints']) {
       $<HTMLButtonElement>(`[data-info="${id}"]`)!.click();
       await vi.waitFor(() => expect($(`[data-info-modal="${id}"]`)).not.toBeNull());
       expect(mount.querySelectorAll(`[data-info-modal="${id}"] .info-card`).length).toBeGreaterThanOrEqual(2);

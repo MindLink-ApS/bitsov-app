@@ -15,6 +15,7 @@ export const UPGRADE_FOR_ALL_IN = 'Upgrade the node to enforce an all-in message
 export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ...HOST_COPY_MONEY_DA,
   ['A contact approval requires the exact retry price.', 'En godkendelse af kontakten kræver den præcise pris for det nye forsøg.'],
+  ['Too many invoices in one read.', 'For mange fakturaer i én læsning.'],
   ['No app storage.', 'Appen har ikke sit lager klar.'],
   ['Your box’s approval ends before this call could end, and the call would stop there. Nothing was sent or paid. Ask the person who set up your box for a new approval.', 'Godkendelsen fra din boks udløber, før opkaldet kan nå at slutte, så opkaldet ville stoppe der. Intet blev sendt eller betalt. Bed den, der har sat din boks op, om en ny godkendelse.'],
   ['The connection changed during authentication.', 'Forbindelsen ændrede sig under godkendelsen.'],
@@ -79,6 +80,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ["Your node has closed this call's reservation. Nothing more was paid.", 'Din boks har lukket reservationen til dette opkald. Intet mere blev betalt.'],
   ['Their node does not take calls yet (no call price advertised). Nothing was paid.', 'Deres boks tager ikke imod opkald endnu (den oplyser ingen opkaldspris). Intet blev betalt.'],
   ['The call price is unavailable. Read it again before requesting a call budget.', 'Opkaldsprisen er ikke tilgængelig. Hent den igen, før du beder om et opkaldsbudget.'],
+  ['You have used {} of your {} weekly limit (rolling 7 days), and this costs {}. Nothing was sent.', 'Du har brugt {0} af din ugegrænse på {1} (seneste 7 dage), og dette koster {2}. Intet blev sendt.'],
   ['You have used {} of your {} app all-in payment limit (rolling 24 hours), and this costs {}. Raise the limit to send.', 'Du har brugt {0} af appens samlede betalingsgrænse på {1} (seneste 24 timer), og dette koster {2}. Hæv grænsen for at sende.'],
   ['Strong biometric approval is not available on this phone right now (none enrolled, unavailable, or locked out). Nothing was approved. Ask the person who set up your box to approve it there instead.', 'Stærk biometrisk godkendelse er ikke tilgængelig på denne telefon lige nu (ikke sat op, utilgængelig eller låst). Intet blev godkendt. Bed den, der har sat din boks op, om at godkende det der i stedet.'],
   ['Touch ID or Face ID is not available on this device right now (not enrolled, or locked out after failed tries). Nothing was approved. Ask the person who set up your box to approve it there instead.', 'Touch ID eller Face ID er ikke tilgængelig på denne enhed lige nu (ikke sat op, eller låst efter mislykkede forsøg). Intet blev godkendt. Bed den, der har sat din boks op, om at godkende det der i stedet.'],

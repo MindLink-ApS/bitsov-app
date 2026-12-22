@@ -445,7 +445,7 @@ export type ActionError = {
     | 'call_id_used' | 'call_busy' | 'call_signal_in_flight' | 'call_signal_invalid' | 'call_not_live'
     | 'owner_only' | 'owner_contact_expired' | 'owner_contact_unavailable'
     | 'sponsor_owner_approval_required'
-    | 'budget_paused' | 'budget_exhausted' | 'ceiling_exhausted' | 'first_contact' | 'budget_needed' | 'budget_unreadable'
+    | 'budget_paused' | 'budget_exhausted' | 'ceiling_exhausted' | 'week_exhausted' | 'budget_ledger_full' | 'first_contact' | 'budget_needed' | 'budget_unreadable'
     // G1 node grants: refused before any payment (see src-tauri/src/grant.rs).
     | 'grant_ended' | 'grant_exhausted' | 'grant_per_call' | 'grant_recipient' | 'grant_unpriced' | 'grant_ledger' | 'grant_refused' | 'grant_unknown' | 'grant_first_contact' | 'grant_readmission'
     | 'grant_no_envelope'
@@ -533,6 +533,8 @@ export type ActionError = {
   pending_id?: string;
   /** H1: the host's id for the operation this error is about (kept whole, never parsed). */
   operation_id?: string;
+  /** `week_exhausted` only: when the rolling week first has room for this send, if the host knows. */
+  opens_at_ms?: number;
 };
 
 /** H1 `op_list`: the host's own record of a paid operation (read only; never a spending authority). */
@@ -675,6 +677,9 @@ export type BudgetView = BudgetAccounting & {
   max_daily_msat: number;
   /** The live G1 node grant (`GET /pair/grant`) bounding this session's approvals. */
   node_grant: NodeGrantSummary | null;
+  /** VITE_BETA_SPEND_LIMITS: the book's rolling seven-day limit, and what it holds now. Absent without one. */
+  week_msat?: number;
+  week_accounted_msat?: number;
   /** Too many unresolved sends to track another: the host refuses every paid send. Absent on older hosts. */
   ledger_full?: boolean;
 };
@@ -752,6 +757,15 @@ export type InvoiceAmount = {
 };
 /** `invoice_status`: an invoice we issued, as the node reports it. Read only. */
 export type InvoiceStatus = { state: 'paid' | 'waiting' | 'failed' | 'unknown'; amount_msat: number | null };
+/** `payment_records`: what the box's own payment record says about one invoice (`act::PaymentRecord`). */
+export type PaymentRecord = {
+  payment_hash: string;
+  direction: 'sent' | 'received' | null;
+  state: 'settled' | 'open' | 'failed' | 'none' | 'unread' | 'hidden';
+  amount_msat: number | null;
+  /** `settled` and `failed`: the box's own time, Unix ms; null when it named none. */
+  at_ms: number | null;
+};
 export type PaymentReceipt = {
   /** Proven routing fee for a settled payment; absent when unknown or unsupported. */
   fee_paid_msat?: number;

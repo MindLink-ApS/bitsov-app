@@ -399,6 +399,16 @@ struct NodeState {
     /// Config/external_node are still empty while first-run init is awaiting.
     #[cfg(all(desktop, not(feature = "mobile")))]
     local_startup: AtomicBool,
+    /// Whether somebody already has a box behind this app (`has_box`): read once per
+    /// launch, before anything starts. `None` until then. Display only.
+    returning: Mutex<Option<bool>>,
+    /// A link to a box elsewhere was saved here but could not be read at launch. Display only.
+    link_unreadable: AtomicBool,
+    /// The box this app started is alive but has not answered for a health budget.
+    box_slow: AtomicBool,
+    /// This app is stopping its own box to start it again: its exit is no surprise.
+    #[cfg(all(desktop, not(feature = "mobile")))]
+    box_stop_expected: AtomicBool,
     /// A fresh profile: startup created nothing and waits for the owner to
     /// choose this Mac (`node_setup_local`) or a node at home.
     #[cfg(all(desktop, not(feature = "mobile")))]
@@ -815,6 +825,8 @@ impl NodeState {
         state.remote_mode.store(state.remote_only, Ordering::SeqCst);
         #[cfg(all(desktop, not(feature = "mobile")))]
         state.local_startup.store(!state.remote_only, Ordering::SeqCst);
+        #[cfg(all(desktop, not(feature = "mobile")))]
+        { *state.returning.lock().unwrap() = None; }
         state
     }
 
@@ -965,6 +977,10 @@ impl NodeState {
         let local_setup_needed = self.local_setup_needed.load(Ordering::SeqCst);
         #[cfg(any(mobile, feature = "mobile"))]
         let local_setup_needed = false;
+        #[cfg(all(desktop, not(feature = "mobile")))]
+        let box_stopped = self.box_stopped();
+        #[cfg(any(mobile, feature = "mobile"))]
+        let box_stopped = false;
         let (unlock_state, pending_device) = home_unlock::locked_view(self);
         // A signed Mac package carries the private Keychain entitlement; an
         // unsigned development build does not and says so in owner setup.
@@ -989,8 +1005,13 @@ impl NodeState {
             network_refusal: *self.network_refusal.lock().unwrap(),
             regtest_test_build: crate::network_policy::REGTEST_TEST_BUILD,
             retry_after_secs,
-            // A transport cooldown pauses reads; it does not revoke pairing.
-            ready: *self.ready.lock().unwrap(),
+            returning: *self.returning.lock().unwrap(),
+            link_unreadable: self.link_unreadable.load(Ordering::SeqCst),
+            box_slow: self.box_slow.load(Ordering::SeqCst),
+            box_stopped,
+            // A transport cooldown pauses reads; it does not revoke pairing. A box whose
+            // process is gone answers nothing, so nothing may be sent through it.
+            ready: *self.ready.lock().unwrap() && !box_stopped,
             node_id: self.node_id.lock().unwrap().clone(),
             error: self.error.lock().unwrap().clone(),
             connection_error: self.remote_retry.connection_error(),
@@ -1039,6 +1060,11 @@ impl NodeState {
             remote_connect_generation: tokio::sync::watch::channel(0).0,
             #[cfg(all(desktop, not(feature = "mobile")))]
             local_startup: AtomicBool::new(false),
+            returning: Mutex::new(Some(false)),
+            link_unreadable: AtomicBool::new(false),
+            box_slow: AtomicBool::new(false),
+            #[cfg(all(desktop, not(feature = "mobile")))]
+            box_stop_expected: AtomicBool::new(false),
             #[cfg(all(desktop, not(feature = "mobile")))]
             local_setup_needed: AtomicBool::new(false),
             #[cfg(all(desktop, not(feature = "mobile")))]
@@ -1139,6 +1165,14 @@ struct Status {
     /// A debug build with the `regtest-test` feature; the app says it is a test build.
     regtest_test_build: bool,
     retry_after_secs: Option<u64>,
+    /// Somebody has a box behind this app; `None` while startup has not looked yet.
+    returning: Option<bool>,
+    /// The saved link to a box elsewhere could not be read: somebody's box, never a fresh start.
+    link_unreadable: bool,
+    /// The box on this computer is starting and has taken longer than a health budget.
+    box_slow: bool,
+    /// The box this app started has ended by itself. Nothing starts it again meanwhile.
+    box_stopped: bool,
     ready: bool,
     node_id: Option<String>,
     error: Option<String>,
@@ -1620,6 +1654,45 @@ async fn wait_for_health(state: &NodeState) -> Result<(), String> {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     Err("node did not become healthy within 60s".into())
+}
+
+/// The same wait for an ordinary launch, without giving up on a box that is still running:
+/// it is this app's one child, so waiting on starts nothing twice. Past the first budget it
+/// is `box_slow`. Ends when the box answers, when its process ends, or when the app quits.
+#[cfg(all(desktop, not(feature = "mobile")))]
+async fn wait_while_starting(state: &NodeState) -> Result<(), String> {
+    let result = loop {
+        match wait_for_health(state).await {
+            Err(_) if state.child_running() && !state.quitting.load(Ordering::SeqCst) =>
+                state.box_slow.store(true, Ordering::SeqCst),
+            ended => break ended,
+        }
+    };
+    state.box_slow.store(false, Ordering::SeqCst);
+    result
+}
+
+/// Whether somebody already has a box behind this app: a saved link to a box at home whose
+/// terms were read here, or a node on this computer that has an identity. A setup that was
+/// only begun is not a box. Reads files' presence only; an unreadable one is somebody's.
+#[cfg(all(desktop, not(feature = "mobile")))]
+fn has_box(app_data_dir: &Path) -> bool {
+    match remote_access::load_persisted(app_data_dir) {
+        Ok(Some(_)) => bitsov_app::trust::any(&app_data_dir.join(PAIRING_STORE_DIR), true),
+        Ok(None) => {
+            let config = app_data_dir.join("konsensus.toml");
+            config.try_exists().unwrap_or(true) && !local_owner::awaiting_identity(&config).unwrap_or(false)
+        }
+        Err(_) => true,
+    }
+}
+
+/// What the page may know before anything starts. The link's own flag is set first, so no
+/// status read finds a returning owner without it.
+#[cfg(all(desktop, not(feature = "mobile")))]
+fn note_box(state: &NodeState, app_data_dir: &Path) {
+    state.link_unreadable.store(remote_access::load_persisted(app_data_dir).is_err(), Ordering::SeqCst);
+    *state.returning.lock().unwrap() = Some(has_box(app_data_dir));
 }
 
 /// The port of a loopback `http://127.0.0.1:<port>/api/v1` base; `None` otherwise.
@@ -2226,6 +2299,10 @@ async fn attach_remote_with(
 #[cfg(all(desktop, not(feature = "mobile"), not(unix)))]
 async fn bootstrap_node(app: AppHandle) {
     let state = app.state::<NodeState>();
+    match app.path().app_data_dir() {
+        Ok(dir) => note_box(&state, &dir),
+        Err(_) => *state.returning.lock().unwrap() = Some(false),
+    }
     if state.signet_only {
         let dir = match app.path().app_data_dir() {
             Ok(dir) => dir,
@@ -2257,6 +2334,7 @@ async fn bootstrap_node(app: AppHandle) {
         Err(e) => {
             let state = app.state::<NodeState>();
             state.local_startup.store(false, Ordering::SeqCst);
+            *state.returning.lock().unwrap() = Some(false);
             return set_error(&state, format!("no app data dir: {e}"));
         }
     };
@@ -2267,6 +2345,7 @@ async fn bootstrap_node(app: AppHandle) {
 async fn bootstrap_node_at(app: &AppHandle<impl tauri::Runtime>, app_data_dir: PathBuf) {
     let state = app.state::<NodeState>();
     let _startup = StartupFinished(&state.local_startup);
+    note_box(&state, &app_data_dir);
     match remote_access::load_persisted(&app_data_dir) {
         Ok(Some(_)) => {
             if let Err(error) = connect_remote_at(&state, &app_data_dir, true).await {
@@ -2403,7 +2482,7 @@ async fn run_local_node(
     if let Err(e) = spawn_node(app, config) {
         return set_error(state, e);
     }
-    if let Err(e) = wait_for_health(state).await {
+    if let Err(e) = wait_while_starting(state).await {
         return set_error(state, e);
     }
     finish_auth(state, data_dir).await;
@@ -3596,6 +3675,22 @@ async fn local_owner_reconcile(
 ) -> Result<(), String> {
     reject_sealed_window(&window)?;
     Err("A phone cannot run the local owner ceremony.".into())
+}
+
+/// The owner's press on a page that says the box did not start or has stopped: quit as
+/// Cmd-Q does, box first (the exit handler), so opening the app again starts it afresh.
+#[tauri::command]
+#[cfg(all(desktop, not(feature = "mobile")))]
+fn app_quit(window: WebviewWindow<impl tauri::Runtime>, app: AppHandle<impl tauri::Runtime>) -> Result<(), String> {
+    reject_sealed_window(&window)?;
+    app.exit(0);
+    Ok(())
+}
+#[tauri::command]
+#[cfg(any(mobile, feature = "mobile"))]
+fn app_quit(window: WebviewWindow<impl tauri::Runtime>) -> Result<(), String> {
+    reject_sealed_window(&window)?;
+    Err("A phone app is closed from the phone.".into())
 }
 
 /// The only initialization-repair entry point; no startup/polling path calls it.
@@ -8698,6 +8793,39 @@ fn do_payment_outcome(state: &NodeState, pending_id: &str) -> Result<act::Paymen
     with_book(state, false, |book| Ok(act::PaymentOutcome { status: budget::payment_outcome(book, pending_id) }))
 }
 
+/// One read of the newest payments answers every card at once. Only when that
+/// page is full is an invoice missing from it asked for by its own hash, which
+/// comes from the host's decode of the invoice. No request at all for no invoice.
+async fn do_payment_records(state: &NodeState, invoices: &[String]) -> Result<Vec<act::PaymentRecord>, ActionError> {
+    if invoices.len() > act::PAYMENT_RECORDS_MAX {
+        return Err(ActionError::invalid("Too many invoices in one read."));
+    }
+    // One body the host cannot read (a contact wrote it) says nothing about the others: it stays unread, unnamed.
+    let hashes: Vec<String> = invoices.iter().map(|text| act::invoice_amount(text).map(|read| read.payment_hash).unwrap_or_default()).collect();
+    if hashes.iter().all(String::is_empty) {
+        return Ok(hashes.iter().map(|hash| act::PaymentRecord::without(hash, "unread")).collect());
+    }
+    let all = |state: &'static str| Ok(hashes.iter().map(|hash| act::PaymentRecord::without(hash, state)).collect());
+    let (status, body) = call_api(state, reqwest::Method::GET, &format!("/payments?limit={}", act::PAYMENT_PAGE), None).await?;
+    if act::payments_hidden(status.as_u16()) { return all("hidden"); }
+    if !status.is_success() { return all("unread"); }
+    let Ok(rows) = serde_json::from_str::<Vec<act::PaymentRow>>(&body) else { return all("unread") };
+    let mut records = Vec::with_capacity(hashes.len());
+    for hash in &hashes {
+        if hash.is_empty() { records.push(act::PaymentRecord::without(hash, "unread")); continue; }
+        let row = rows.iter().find(|row| row.payment_hash.eq_ignore_ascii_case(hash));
+        records.push(if let Some(row) = row {
+            row.record(hash)
+        } else if rows.len() < act::PAYMENT_PAGE {
+            act::PaymentRecord::without(hash, "none")
+        } else {
+            let (status, body) = call_api(state, reqwest::Method::GET, &format!("/payments/{hash}"), None).await?;
+            act::payment_record_by_hash(hash, status.as_u16(), &body)
+        });
+    }
+    Ok(records)
+}
+
 async fn do_payment_pay(state: &NodeState, bolt11: &str, amount_msat: u64, max_msat: u64) -> Result<act::PaymentReceipt, ActionError> {
     let existing_operation = pending_operation_id(state).unwrap_or_default();
     let result = async {
@@ -11871,6 +11999,18 @@ async fn invoice_status(
     Ok(act::invoice_status(status.as_u16(), &body))
 }
 
+/// Read only: what the box's own payment record says about these invoices, in order.
+#[tauri::command(rename_all = "snake_case")]
+async fn payment_records(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+    bolt11: Vec<String>,
+) -> Result<Vec<act::PaymentRecord>, ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    do_payment_records(state.inner(), &bolt11).await
+}
+
 /// `POST /payments/pay`, only for the amount the owner was shown.
 #[tauri::command(rename_all = "snake_case")]
 async fn payment_pay(
@@ -12804,11 +12944,28 @@ impl NodeState {
         }
         let child =
             Arc::new(SharedChild::spawn(cmd).map_err(|e| format!("node start failed: {e}"))?);
+        self.box_stop_expected.store(false, Ordering::SeqCst);
         self.sidecar_terminated.store(false, Ordering::SeqCst);
         self.initialization_refused.store(false, Ordering::SeqCst);
         self.price_floor_refused.store(false, Ordering::SeqCst);
         *slot = Some(child.clone());
         Ok(child)
+    }
+
+    /// The registered box is a live process. Its exit is recorded by `record_node_exit`.
+    fn child_running(&self) -> bool {
+        self.child.lock().unwrap().is_some() && !self.sidecar_terminated.load(Ordering::SeqCst)
+    }
+
+    /// The box this app started ended by itself: still registered (nothing took it down),
+    /// its exit recorded, no stop of ours under way and no repair waiting for the owner.
+    fn box_stopped(&self) -> bool {
+        self.child.lock().unwrap().is_some()
+            && self.sidecar_terminated.load(Ordering::SeqCst)
+            && !self.box_stop_expected.load(Ordering::SeqCst)
+            && !self.initialization_refused.load(Ordering::SeqCst)
+            && !self.price_floor_refused.load(Ordering::SeqCst)
+            && *self.initialization_repair.lock().unwrap() == InitializationRepair::None
     }
 
     fn record_node_exit(&self, child: &Arc<SharedChild>, initialization_refused: bool, price_floor_refused: bool) {
@@ -12833,6 +12990,7 @@ impl NodeState {
         let Some(child) = self.child.lock().unwrap().as_ref().cloned() else {
             return false;
         };
+        self.box_stop_expected.store(true, Ordering::SeqCst);
         stop_supervised_node(&child, budget);
         let mut slot = self.child.lock().unwrap();
         if slot.as_ref().is_some_and(|c| Arc::ptr_eq(c, &child)) {
@@ -13524,6 +13682,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             local_owner_cancel,
             local_owner_finalize,
             local_owner_reconcile,
+            app_quit,
             node_setup_local,
             node_repair_initialized,
             node_repair_price_floor,
@@ -13613,6 +13772,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             invoice_create,
             invoice_amount,
             invoice_status,
+            payment_records,
             payment_outcome,
             payment_pay,
             payment_keysend,
@@ -34636,6 +34796,143 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert_eq!(with_pending_id(receipt("pending"), &unreserved, true).pending_id, None, "no reservation, no line");
     }
 
+    /// The payment hash of `act::TEST_INVOICE_1000`.
+    fn test_invoice_hash() -> String { act::invoice_amount(act::TEST_INVOICE_1000).unwrap().payment_hash }
+
+    fn payment_rows(others: usize, own: Option<(&str, &str)>) -> String {
+        let row = |hash: String, direction: &str, status: &str| serde_json::json!({"payment_hash": hash, "preimage": "PREIMAGE",
+            "amount_msat": 1000, "status": status, "direction": direction, "timestamp": 1_700_000_000u64, "memo": "secret", "fee_msat": 0});
+        let mut rows: Vec<_> = (0..others).map(|n| row(format!("{n:064x}"), "outgoing", "settled")).collect();
+        if let Some((direction, status)) = own { rows.push(row(test_invoice_hash(), direction, status)); }
+        serde_json::Value::Array(rows).to_string()
+    }
+
+    /// A request card's state comes from the box's record of exactly its hash:
+    /// one read for all cards, and one more only when the page is full.
+    #[tokio::test]
+    async fn payment_records_come_from_the_box_and_never_guess() {
+        let hash = test_invoice_hash();
+        let not_found = serde_json::json!({"error": format!("payment not found: {hash}"), "code": 502}).to_string();
+        let by_hash = |status: &str, direction: &str| serde_json::json!({"payment_hash": hash, "status": status, "direction": direction, "amount_msat": 1000}).to_string();
+        // (list status, list body, by-hash reply, direction, state, has the time, reads)
+        for (code, list, single, direction, state, timed, reads) in [
+            (200, payment_rows(3, Some(("outgoing", "settled"))), (500, String::new()), Some("sent"), "settled", true, 1),
+            (200, payment_rows(3, Some(("incoming", "settled"))), (500, String::new()), Some("received"), "settled", true, 1),
+            (200, payment_rows(3, Some(("outgoing", "pending"))), (500, String::new()), Some("sent"), "open", false, 1),
+            (200, payment_rows(3, Some(("outgoing", "inflight"))), (500, String::new()), Some("sent"), "open", false, 1),
+            (200, payment_rows(3, Some(("outgoing", "failed"))), (500, String::new()), Some("sent"), "failed", true, 1),
+            (200, payment_rows(3, Some(("outgoing", "novel"))), (500, String::new()), None, "unread", false, 1),
+            (200, payment_rows(3, None), (500, String::new()), None, "none", false, 1),
+            // A full page proves nothing about an older payment: its hash is asked for.
+            (200, payment_rows(100, None), (200, by_hash("Settled", "Outgoing")), Some("sent"), "settled", false, 2),
+            (200, payment_rows(100, None), (200, by_hash("InFlight", "Outgoing")), Some("sent"), "open", false, 2),
+            (200, payment_rows(100, None), (502, not_found.clone()), None, "none", false, 2),
+            // Any other failure is not "not paid".
+            (200, payment_rows(100, None), (502, r#"{"error":"lightning error: timed out","code":502}"#.into()), None, "unread", false, 2),
+            (200, payment_rows(100, None), (503, not_found.clone()), None, "unread", false, 2),
+            (200, payment_rows(100, None), (200, serde_json::json!({"payment_hash": "cd".repeat(32), "status": "Settled", "direction": "Outgoing"}).to_string()), None, "unread", false, 2),
+            (503, "{}".into(), (500, String::new()), None, "unread", false, 1),
+            (200, "not json".into(), (500, String::new()), None, "unread", false, 1),
+            (403, r#"{"code":"missing_scope"}"#.into(), (500, String::new()), None, "hidden", false, 1),
+        ] {
+            let node = fake(AuthMode::Local, Arc::new(move |m, p, b| {
+                if p == "/payments?limit=100" { (code, list.clone()) }
+                else if p.starts_with("/payments/") { single.clone() }
+                else { happy()(m, p, b) }
+            }));
+            let got = do_payment_records(&node.state, &[act::TEST_INVOICE_1000.to_string()]).await.unwrap();
+            assert_eq!(got.len(), 1);
+            assert_eq!((got[0].payment_hash.as_str(), got[0].direction, got[0].state), (hash.as_str(), direction, state));
+            assert_eq!(got[0].at_ms, timed.then_some(1_700_000_000_000));
+            assert_eq!(node.targets().iter().filter(|t| t.starts_with("GET /payments")).count(), reads, "{state}");
+            let wire = serde_json::to_string(&got).unwrap();
+            assert!(!wire.contains("PREIMAGE") && !wire.contains("secret"), "{wire}");
+        }
+        let idle = fake(AuthMode::Local, happy());
+        assert!(do_payment_records(&idle.state, &[]).await.unwrap().is_empty());
+        assert!(idle.targets().is_empty(), "no invoice, no read");
+        assert_eq!(do_payment_records(&idle.state, &["lnbc1notaninvoice".to_string()]).await.unwrap(), [act::PaymentRecord::without("", "unread")]);
+        assert!(idle.targets().is_empty(), "an unreadable body is asked about nowhere");
+        assert_eq!(do_payment_records(&idle.state, &vec![act::TEST_INVOICE_1000.to_string(); 51]).await.unwrap_err().code, "invalid");
+        // A contact's broken body never hides the state of the other cards.
+        let rows = payment_rows(0, Some(("outgoing", "settled")));
+        let mixed = fake(AuthMode::Local, Arc::new(move |m, p, b| if p == "/payments?limit=100" { (200, rows.clone()) } else { happy()(m, p, b) }));
+        let got = do_payment_records(&mixed.state, &["lnbc1notaninvoice".to_string(), act::TEST_INVOICE_1000.to_string()]).await.unwrap();
+        assert_eq!((got[0].state, got[1].state), ("unread", "settled"));
+    }
+
+    /// A node that pays each payment hash once, as the real one does. A repeat under a
+    /// grant is refused before the wallet (409 `duplicate_payment`, spend_budget.rs); with
+    /// the owner's key the wallet refuses it (ldk-node `DuplicatePayment`, a 502), and the
+    /// same `request_id` asked again is answered from the payment itself (direct.rs `replay`).
+    fn once_per_hash_node(metered: bool) -> (Routes, Arc<Mutex<Vec<String>>>) {
+        let paid: Arc<Mutex<Vec<String>>> = Arc::default();
+        let refused: Arc<Mutex<Vec<String>>> = Arc::default();
+        let seen = paid.clone();
+        (Arc::new(move |m, p, b| {
+            if p == "/status" {
+                return (200, serde_json::json!({"api_capabilities": ["paid_send_caps_v1", "direct_payment_operations_v1"]}).to_string());
+            }
+            if p != "/payments/pay" { return happy()(m, p, b); }
+            let body: serde_json::Value = serde_json::from_str(b).unwrap();
+            let id = body["request_id"].as_str().unwrap().to_string();
+            let mut paid = seen.lock().unwrap();
+            let mut refused = refused.lock().unwrap();
+            if !paid.is_empty() && !paid.contains(&id) && !refused.contains(&id) {
+                if metered {
+                    return (409, r#"{"code":"budget_exceeded","reason":"duplicate_payment","error":"payment hash already used"}"#.into());
+                }
+                refused.push(id);
+                return (502, r#"{"error":"payment failed: An invoice must not be paid twice.","code":502}"#.into());
+            }
+            if paid.is_empty() { paid.push(id.clone()); }
+            (200, serde_json::json!({"status": "settled", "request_id": id, "operation_id": format!("pay:owner:{id}"), "max_routing_fee_msat": 5000,
+                "fee_paid_msat": 0, "payment_hash": test_invoice_hash(), "amount_msat": 1000, "preimage": "PREIMAGE"}).to_string())
+        }), paid)
+    }
+
+    /// The same request paid again: from a second window at the same moment, and after a
+    /// restart. The box pays it once, and the book counts it once.
+    #[tokio::test]
+    async fn the_same_request_is_paid_once_from_two_windows_and_after_a_restart() {
+        for metered in [true, false] {
+            let (routes, paid) = once_per_hash_node(metered);
+            let node = fake(AuthMode::Local, routes);
+            spend_advance(&node.state, true).await.unwrap();
+            // Two windows of one app share this state: the money lock orders them.
+            let (one, two) = tokio::join!(
+                do_payment_pay(&node.state, act::TEST_INVOICE_1000, 1000, 6000),
+                do_payment_pay(&node.state, act::TEST_INVOICE_1000, 1000, 6000),
+            );
+            let settled = [&one, &two].into_iter().filter(|r| r.as_ref().is_ok_and(|r| r.status == "settled")).count();
+            assert_eq!(settled, 1, "metered {metered}: {one:?} {two:?}");
+            let refused = if let Err(e) = one { e } else { two.unwrap_err() };
+            assert_eq!(paid.lock().unwrap().len(), 1);
+            if metered {
+                // Refused before the wallet: nothing new was paid, and nothing is locked.
+                assert_eq!(refused.code, "grant_refused");
+                assert!(refused.message.contains("Nothing new was paid"), "{}", refused.message);
+                assert!(pending(&node).is_none());
+            } else {
+                // The wallet's refusal is not proof for the app: unknown and locked until checked.
+                assert_eq!(refused.code, "spend_unknown", "{}", refused.message);
+                assert!(pending(&node).is_some());
+                assert!(do_spend_reconcile(&node.state).await.unwrap().contains("settled"));
+                assert!(pending(&node).is_none());
+            }
+            assert_eq!(budget_now(&node.state).spent_msat, 1000, "metered {metered}: counted once");
+
+            // After a restart: the box still has the payment, so the answer is the same.
+            let again = reopen(&node);
+            spend_advance(&again, true).await.unwrap();
+            let refused = do_payment_pay(&again, act::TEST_INVOICE_1000, 1000, 6000).await.unwrap_err();
+            assert_eq!(refused.code, if metered { "grant_refused" } else { "spend_unknown" }, "{}", refused.message);
+            if !metered { assert!(do_spend_reconcile(&again).await.unwrap().contains("settled")); }
+            assert_eq!(paid.lock().unwrap().len(), 1, "metered {metered}: still paid once");
+            assert_eq!(budget_now(&again).spent_msat, 1000);
+        }
+    }
+
     /// A receipt whose result is not final names its ledger id, and the read-only
     /// `payment_outcome` follows that line: open while held, settled once the
     /// check accounts it. The read saves nothing to the book or the journal.
@@ -35309,6 +35606,7 @@ mod assistant_acl_tests {
                 "local_owner_cancel",
                 "local_owner_finalize",
                 "local_owner_reconcile",
+                "app_quit",
                 "node_setup_local",
                 "node_repair_initialized",
                 "node_repair_price_floor",
@@ -35401,6 +35699,7 @@ mod assistant_acl_tests {
                 "invoice_create",
                 "invoice_amount",
                 "invoice_status",
+                "payment_records",
                 "payment_outcome",
                 "payment_pay",
                 "payment_keysend",

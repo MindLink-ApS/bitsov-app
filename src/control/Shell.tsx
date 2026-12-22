@@ -7,7 +7,7 @@ import { createPhoneLayout, createPhoneNavigationGuard, PhoneTabs, type PhoneTab
 import { MediaView } from './CallMedia';
 import { CallVideoStage } from './CallVideoStage';
 import { MicAccessNote } from './MicAccessNote';
-import { currentCallLimit, directChannelTo, knownCallLimit, RingBudgetNote, ringVelocityShort } from './ringBudget';
+import { currentCallLimit, directChannelTo, knownCallLimit, ringBlockedByContactBudget, ringBudgetShort, ringBudgetText, RingBudgetNote, ringVelocityShort } from './ringBudget';
 import { callContinuity, callReadiness, freeReplies, holdRenewal } from './callCapabilities';
 import { createMessageNotifications, NotificationSettings } from './messageNotifications';
 import { isTauri, invoke } from '@tauri-apps/api/core';
@@ -58,6 +58,8 @@ import { ChainNotice } from './ChainNotice';
 import { DelayedSkeletonRows, DelayedSpinner } from './DelayedSpinner';
 import { StreamFrame, StreamNoteContext } from './StreamFrame';
 import { isChainUnavailable, MONEY_NOT_READY, readinessLine, readinessSource } from './readiness';
+import { boxCause, boxCauseLine, causeNeedsReopen } from './boxCause';
+import { QuitButton } from './QuitButton';
 import { capNumber, fundingGate, fundingSource, wordsSaved, WORDS_NOT_SAVED, type FundingGate } from './fundingGate';
 import { WordsFirst } from './FundingGateNote';
 import { batch, createEffect, createMemo, createResource, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack } from 'solid-js';
@@ -82,7 +84,8 @@ import { custodyBadge, CustodyBadgeView } from './custody';
 import { CopyButton, NO_CHANNELS, OPEN_MARK, WalletPage, type WalletActions, type WalletTab } from './WalletPage';
 import { StarterAutoRequest, starterReadFor } from './StarterBalance';
 import { plainDialFailure } from './dialFailure';
-import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, settleCard, updatePayment, type LoggedActivity } from './wallet';
+import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, settleCard, spendNow, updatePayment, type LoggedActivity } from './wallet';
+import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
 import { answerCost, callCost, callPerPaymentMax, createCallEngine, NO_MEDIA_DEVICES, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
 import { CallReportCopy } from './CallReportCopy';
@@ -101,9 +104,11 @@ import { attachmentOf, type Attachment, blobUrl, duration, FILE_MAX_BYTES, fileN
 import { bigEmojiCount, insertEmoji, loadRecent, nextRecent, pickerMove, saveRecent } from './emoji';
 import { EmojiPicker } from './EmojiPicker';
 import { initials, lastLine } from './trackPreview';
-import { cleanPurpose, hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice } from './bolt11';
+import { hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice, requestIn } from './bolt11';
+import { CopyInvoice, OwnRequestCard, OwnText, RequestCard } from './RequestCards';
+import { type ChatRequest, createPaymentRecords, endAttempt, startAttempt, type PaymentRecords } from './paymentRecords';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
-import type { PaymentReceipt, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
+import type { PaymentReceipt, PaymentRecord, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
 import {
   doorCard,
   gateWords,
@@ -254,6 +259,8 @@ type Props = {
   /** The node is locked (for the connection card's wording). */
   nodeLocked?: boolean;
   ready: boolean;
+  /** The box this app started has ended by itself (the host saw its process go). */
+  boxStopped?: boolean;
   error: string | null;
   /** The pill's own ready/error, debounced in App so one missed status read does not flip it. */
   pillStatus?: PillStatus;
@@ -445,6 +452,10 @@ export type Actions = {
   invoice: (t: TrackRef, msat: number, note: string) => Promise<Outcome<unknown>>;
   /** The host's read-only decode of an invoice: the only payee and amount shown. */
   readInvoice: (bolt11: string) => Promise<Outcome<InvoiceAmount>>;
+  /** A new object each time a pending result was checked. */
+  lastCheck: () => object | null;
+  /** Read only: the box's own payment record for each of these invoices. */
+  paymentRecords: (bolt11: string[]) => Promise<PaymentRecord[]>;
   /** `maxMsat`: the cap a review already showed, sent as is; without one, the all-in cap. */
   pay: (t: TrackRef, bolt11: string, msat: number, maxMsat?: number) => Promise<Outcome<PaymentReceipt>>;
   keysend: (t: TrackRef, pubkey: string, msat: number, memo: string, maxMsat?: number) => Promise<Outcome<PaymentReceipt>>;
@@ -469,6 +480,8 @@ export type Actions = {
   callGrant?: () => NodeGrantSummary | null;
   /** Display only: the call limit (minutes) this box pinned on a reservation earlier this session; null when not seen. */
   callLimitMinutes?: () => number | null;
+  /** The same route reading the call engine uses: true on a known direct channel, false routed, null unknown. */
+  callDirect?: (peer: string, quote: CallQuote) => boolean | null;
   /** Our node keeps an admitted call after its grant ends (`call_continuity_v1`). */
   callContinuity?: () => boolean;
   callView?: () => CallView;
@@ -757,6 +770,7 @@ export function ControlCenter(props: Props) {
   // A check or dismissal, from any card, that settled what a payment is. `pendingId`:
   // the record the host still holds for it, which only stopping retries or End releases.
   const [lastReconciliation, setLastReconciliation] = createSignal<Reconciliation | null>(null);
+  const [lastCheck, setLastCheck] = createSignal<object | null>(null);
   // The host's one current paid-undelivered record, as its own last answer named it. Only a card for
   // this record holds new sends in the app; anything else lets Send reach the host, which decides.
   const [hostPending, setHostPending] = createSignal<string | null>(null);
@@ -1561,11 +1575,11 @@ export function ControlCenter(props: Props) {
   createEffect(on(() => props.active && caps().energy, (on) => void (on && loadEnergy()), { defer: false }));
   createEffect(on(() => props.active && caps().membrane, (on) => void (on && loadMembrane()), { defer: false }));
 
-  // Opening a track: clear its unread count, load history, quote its cost.
+  // Opening a track: load history, quote its cost. Its unread count is cleared by the effect
+  // above, and only once someone looks: a chat picked at a background start stays unread.
   createEffect(
     on(track, (t) => {
       if (!t || !props.active) return;
-      readTrack(trackKey(t));
       quoteRead++;
       setQuote(null);
       setQuoteError(undefined);
@@ -2013,17 +2027,48 @@ export function ControlCenter(props: Props) {
     if (node && minutes !== null) setSeenCallLimit({ node, minutes });
   });
   const callLimitMinutes = () => currentCallLimit(ownId(), overview(), seenCallLimit());
+  // One route reading for the call engine, the Ring gate and the note: true on a known direct channel, false routed, null unknown.
+  const callDirect = (peer: string, q: CallQuote) => directChannelTo(peerById().get(peer.toLowerCase()), wallet()?.channels ?? null, q);
+  /** The node grant as the call confirm shows it; null when unknown or stale. */
+  const shownCallGrant = () => grantUnknown() || (budget() !== null && (!budgetConfirmed() || !!errors.budgetPoll)) ? null : budget()?.node_grant ?? null;
+  /**
+   * Why Ring would be refused before anything is reserved, or null. Every way of placing
+   * a call (the header's confirm, Call again, a missed call, a banner) goes through
+   * `ringCall`, which asks this first: the contact's budget (beta builds), then the
+   * node's 10-minute spending window. The confirm shows the same words.
+   */
+  const ringRefusal = (peer: string, q: CallQuote): string | null => {
+    const grant = shownCallGrant();
+    const limit = callLimitMinutes();
+    const now = Date.now();
+    const direct = callDirect(peer, q);
+    if (nodeRoutedAudio() && ringBlockedByContactBudget(grant, peer, q, limit, now, direct)) {
+      const short = ringBudgetShort(grant, peer, q, limit, now, direct);
+      return short ? ringBudgetText(peerPlainName(peer), short) : tr('caCallVelocityBeforeRing');
+    }
+    return ringVelocityShort(grant, q, limit, now) ? tr('caCallVelocityBeforeRing') : null;
+  };
+  /** The one place a call is placed by Ring. */
+  const ringCall = (peer: string, media: CallMedia, q: CallQuote) => {
+    if (moneyBlocked() || ringRefusal(peer, q) !== null) return;
+    void calls.place(peer, media, q, true);
+  };
   const [waitingCalls, setWaitingCalls] = createSignal<CallView[]>([]);
   const waitingPanels = new Map<string, HTMLElement>();
   const isIncoming = (peer: string, id: string) => [callView(), ...waitingCalls()].some(v => v.peer === peer && v.callId === id && v.phase === 'incoming' && !v.silenced);
   /** The most answering costs, as each ringing call's card shows it (none on a free reply or before its price is read). */
   const shownCeilings = new Map<string, number | null>();
   /** `undefined`: the card is still reading it; `null`: the card shows no figure (free reply, or no price could be read). */
-  const shownCeiling = (callId: string, msat: number | null | undefined) => { if (msat === undefined) shownCeilings.delete(callId); else shownCeilings.set(callId, msat); };
+  // Keyed by caller and call id, as calls are told apart: two callers may use the same call id.
+  const shownCeiling = (peer: string, callId: string, msat: number | null | undefined) => {
+    const key = `${peer}:${callId}`;
+    if (msat === undefined) shownCeilings.delete(key); else shownCeilings.set(key, msat);
+  };
   /** For a call's banner: the card's figure at the moment the banner is sent, or nothing. */
-  const shownCeilingOf = (callId: string) => (): string | null | undefined => {
-    if (!shownCeilings.has(callId)) return undefined;
-    const msat = shownCeilings.get(callId);
+  const shownCeilingOf = (peer: string, callId: string) => (): string | null | undefined => {
+    const key = `${peer}:${callId}`;
+    if (!shownCeilings.has(key)) return undefined;
+    const msat = shownCeilings.get(key);
     return msat == null ? null : fmtAmount(msat, 'up');
   };
   const revealIncoming = (id: string, peer: string) => {
@@ -2169,7 +2214,7 @@ export function ControlCenter(props: Props) {
     callLimitMinutes,
     // A direct channel peer only when the node reported their Lightning key and the wallet lists an
     // active channel to it; otherwise unknown, and the pre-Ring check uses the routed hold.
-    directChannel: (peer, q) => directChannelTo(peerById().get(peer.toLowerCase()), wallet()?.channels ?? null, q),
+    directChannel: (peer, q) => callDirect(peer, q),
     // Only by the exact names our node and the caller's node advertise; an older node lists neither.
     callContinuity: () => callContinuity(overview()?.capabilities),
     holdRenew: () => holdRenewal(overview()?.capabilities),
@@ -2230,7 +2275,7 @@ export function ControlCenter(props: Props) {
       const stopping = callStoppingId(view);
       if (stopping) notifications?.callStopping(stopping, () => callStoppingLive(callView(), stopping, Date.now()));
       notifications?.callSettled();
-      if (view.phase === 'incoming' && !view.silenced && view.callId && view.peer) notifications?.call(`${view.peer}:${view.callId}`, callNotifyName(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!), shownCeilingOf(view.callId));
+      if (view.phase === 'incoming' && !view.silenced && view.callId && view.peer) notifications?.call(`${view.peer}:${view.callId}`, callNotifyName(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!), shownCeilingOf(view.peer, view.callId));
     },
     onMissed: call => {
       missedCalls.add(call, openKey() === `peer:${call.peer}` && document.hasFocus() && !contextOpen() && walletTab() === null);
@@ -2240,7 +2285,7 @@ export function ControlCenter(props: Props) {
       setWaitingCalls(views);
       notifications?.callSettled();
       for (const view of views) if (view.phase === 'incoming' && !view.silenced && view.callId && view.peer) {
-        notifications?.call(`${view.peer}:${view.callId}`, callNotifyName(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!), shownCeilingOf(view.callId));
+        notifications?.call(`${view.peer}:${view.callId}`, callNotifyName(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!), shownCeilingOf(view.peer, view.callId));
       }
     },
     onStreams: (local, remote) => setCallStreams({ local, remote }),
@@ -2340,12 +2385,13 @@ export function ControlCenter(props: Props) {
     moneyBlocked,
     linkDown: () => !live(),
     callQuote: (peer) => act(() => source.callQuote(peer)),
-    placeCallByRing: (peer, media, quote) => { if (!moneyBlocked()) void calls.place(peer, media, quote, true); },
+    placeCallByRing: (peer, media, quote) => ringCall(peer, media, quote),
     callView,
     callActive: () => !['idle', 'ended'].includes(callView().phase) || meetingOn(),
     callLimitMinutes,
+    callDirect: (peer, q) => callDirect(peer, q),
     callContinuity: () => callContinuity(overview()?.capabilities),
-    callGrant: () => grantUnknown() || (budget() !== null && (!budgetConfirmed() || !!errors.budgetPoll)) ? null : budget()?.node_grant ?? null,
+    callGrant: shownCallGrant,
     // Opens the planner; the contact is pre-picked only if their node takes meetings.
     planMeeting: (peer) => {
       if (meetingOn() || routedCalls) return;
@@ -2475,6 +2521,7 @@ export function ControlCenter(props: Props) {
         return { ok: false, error: { code: 'spend_unknown', message: tr('caANewerPaymentStartedCheckPendingResultAgain') } };
       }
       const facts = checkFacts(r);
+      setLastCheck({});
       if (facts.paymentKnown) {
         if (facts.fenceCleared) setReconciled((v) => v + 1);
         setLastReconciliation({ ...facts, text: r.ok ? r.value : r.error.message, pendingId: r.ok ? null : r.error.pending_id ?? null });
@@ -2788,9 +2835,17 @@ export function ControlCenter(props: Props) {
       return r;
     },
     readInvoice: (bolt11) => act(() => source.invoiceAmount(bolt11)),
+    lastCheck,
+    paymentRecords: (bolt11) => source.paymentRecords(bolt11),
     pay: async (t, bolt11, msat, maxMsat) => {
       paymentGeneration++;
+      const box = props.ownId;
+      const hash = invoicePaymentHash(bolt11);
+      // Before it leaves: a restart in the middle never offers this request again as unpaid.
+      const attempt = hash && box ? startAttempt(box, hash) : null;
       const r = await act(() => source.pay(bolt11, msat, maxMsat ?? allIn(msat)));
+      // Proof about this attempt only: another window's try at the same request keeps its own mark.
+      if (hash && box && attempt) endAttempt(box, hash, attempt, (r.ok ? r.value.status === 'failed' : provenUnpaid(r.error.code)) ? 'not_paid' : 'open');
       void loadBudget();
       if (r.ok) {
         addArtifact(t, { type: 'payment', receipt: r.value, invoice: bolt11, at: r.value.paid_at_ms });
@@ -2844,7 +2899,7 @@ export function ControlCenter(props: Props) {
   const pill = () => {
     const held = props.pillStatus;
     return nodePill({
-      remote: props.remote, phone: props.phone, retryAfterSecs: props.retryAfterSecs,
+      remote: props.remote, phone: props.phone, stopped: props.boxStopped, retryAfterSecs: props.retryAfterSecs,
       ready: held ? held.ready : props.ready, error: held ? held.error : props.error,
       quiet: held?.quiet, statusChecked: !!held,
       overview: overview(), link: link(), nowMs: now(),
@@ -2946,7 +3001,10 @@ export function ControlCenter(props: Props) {
 
   // Desktop: the money notice floats over the message list (StreamFrame) when there is one, and
   // sits in the column otherwise (start view, welcome, loading).
-  const moneyNotice = () => <p class="hint money-notice" data-money-notice role="status">{!live() ? tr('waitingConnection') : tr('moneyNotReady')} {tr('moneyReadinessScope')}</p>;
+  // One line for the one cause, and a button only where a press ends it.
+  const cause = () => boxCause({ stopped: props.boxStopped, live: live(), remote: props.remote, ready: props.ready, retryAfterSecs: props.retryAfterSecs, overview: overview() });
+  const moneyNotice = () => <p class="hint money-notice" data-money-notice data-cause={cause()} role="status">{boxCauseLine(cause(), props.remote)}
+    <Show when={causeNeedsReopen(cause(), props.remote)}><QuitButton onQuit={() => source.appQuit()} /></Show></p>;
   const [streamFrames, setStreamFrames] = createSignal(0);
   const streamNote = { show: () => moneyBlocked() && !phoneShell(), note: moneyNotice, frame: (d: 1 | -1) => setStreamFrames((n) => n + d) };
 
@@ -2979,7 +3037,7 @@ export function ControlCenter(props: Props) {
           {props.offline}
           <CallRepairs source={source} refreshKey={callView().error} blocked={moneyBlocked()}
             onEnded={() => { void loadBudget(); void loadWallet(); }} />
-          <Show when={moneyBlocked()}><p class="hint money-notice" data-money-notice role="status">{!live() ? tr('waitingConnection') : tr('moneyNotReady')} {tr('moneyReadinessScope')}</p></Show>
+          <Show when={moneyBlocked()}>{moneyNotice()}</Show>
         </header>
       </Show>
       <Rail
@@ -3247,6 +3305,7 @@ export function ControlCenter(props: Props) {
                     artifacts={[...(artifacts[trackKey(t())] ?? []), ...missedCalls.records().filter(r => t().kind === 'peer' && `peer:${r.peer}` === trackKey(t()))]}
                     paidWaiting={paidWaitingOf(artifacts, hostPending())}
                     noChannel={wallet()?.channels.length === 0}
+                    spendableSats={spendNow(wallet(), moneyBlocked() || !!errors.wallet)}
                     fresh={threads.fresh}
                     unreadFrom={(() => { const u = unreadFrom(); return u && u.key === trackKey(t()) ? u : null; })()}
                     seenEntrances={seenEntrances}
@@ -3419,7 +3478,7 @@ export function ControlCenter(props: Props) {
               onScan={mobileQrScannerAvailable() ? scanPairingLink : cameraQrScannerAvailable() ? scanPairingLinkWithCamera : undefined}
               mobile={isMobilePlatform()}
               phone={isMobilePlatform()}
-            /> : undefined} stuck={pill().stuck ? (props.remote ? 'remote' : 'local') : null} overview={overview()} link={link()} peers={peers()} peersKnown={peersLoaded() && !errors.peers} now={now()} error={props.error ?? errors.overview ?? errors.peers} waiting={waiting.overview} onReconnect={async () => { await reconnect(); await loadOverview(); await loadPeers(); }} />
+            /> : undefined} stuck={pill().stuck ? (props.boxStopped ? 'stopped' : props.remote ? 'remote' : 'local') : null} onQuit={() => source.appQuit()} overview={overview()} link={link()} peers={peers()} peersKnown={peersLoaded() && !errors.peers} now={now()} error={props.error ?? errors.overview ?? errors.peers} waiting={waiting.overview} onReconnect={async () => { await reconnect(); await loadOverview(); await loadPeers(); }} />
           </Match>
           <Match when={tab() === 'devices'}>
             {/* The host offers Add a device only to a remote node (add_device::supported checks remote mode). */}
@@ -3525,8 +3584,8 @@ export function ControlCenter(props: Props) {
         dismiss={() => { closeCallApproval(); calls.dismiss(); }}
         closeAgain={() => void calls.closeAgain()}
         endStuck={() => void calls.endStuck()}
-        callAgain={(peer, media, quote) => { if (!moneyBlocked() && callGate() === null) void calls.place(peer, media, quote, true); }}
-        ringShort={(quote) => ringVelocityShort(actions.callGrant?.() ?? null, quote, actions.callLimitMinutes?.() ?? null, Date.now()) ? tr('caCallVelocityBeforeRing') : null}
+        callAgain={(peer, media, quote) => { if (callGate() === null) ringCall(peer, media, quote); }}
+        ringShort={(peer, quote) => ringRefusal(peer, quote)}
         writeInstead={(peer) => { closeCallApproval(); calls.dismiss(); setWalletTab(null); setContextOpen(false); if (phoneShell()) setPhoneTab('chats'); openPeerKeepingDraft(track(), peer, setTrack); setWriteSeq((n) => n + 1); queueMicrotask(() => document.querySelector<HTMLTextAreaElement>('[data-message-draft]:not(:disabled)')?.focus()); }}
         callGate={callGate()}
         confirmMinutes={() => { if (!moneyBlocked()) void calls.confirmMinutes(); }}
@@ -3586,6 +3645,7 @@ export function ControlCenter(props: Props) {
             paymentOpen={!!queue.blocked() || (budget()?.unsettled_msat ?? 0) > 0}
             spendHeld={!!queue.blocked()}
             spend={spend()}
+            budget={budget()}
             spendGate={<SpendBar spend={spend()} error={errors.spend ?? errors.spendPoll} now={now()} actions={actions} />}
             now={now()}
             ownId={ownId()}
@@ -3661,7 +3721,8 @@ function CallSettings(props: { own: OwnStun | null }) {
             ? tr('extraSTUNIsTurnedOffCallsContactNoThird')
             : tr('extraNoSTUNServerCallsContactNoThirdParty')}
       </p>
-      <p class="hint" data-call-relay-limit>{tr('extraThereIsNoRelayYetSomeNetworksStrict')}</p>
+      {/* With a helper, nothing more can be done for strict networks yet; without one, choosing one is the way. */}
+      <p class="hint" data-call-relay-limit>{using() ? tr('extraThereIsNoRelayYetSomeNetworksStrict') : tr('extraCallHelperGetsThroughMostNetworks')}</p>
       <Show when={ownUrl() && using() !== ownUrl()}>
         <div class="row">
           <button type="button" class="soft" data-stun-own onClick={() => { setDraft(ownUrl()!); setError(null); }}>
@@ -4149,6 +4210,8 @@ function Conversation(props: {
   paidWaiting?: PaidWaiting | null;
   /** The wallet was read and has no channel: nobody could pay an invoice made now. */
   noChannel?: boolean;
+  /** Lightning spendable now, whole sats; null when not known. The pay card checks it before its review. */
+  spendableSats?: number | null;
   fresh: Record<string, true>;
   /** What arrived unread before the chat was looked at: "N new" above the first of it. */
   unreadFrom?: { id: string; count: number } | null;
@@ -4219,14 +4282,33 @@ function Conversation(props: {
     const st = verifyState(props.track.id);
     return { verified: st === 'verified', keyChanged: st === 'key-changed' };
   };
-  // Invoice payments made in this thread, by payment hash: a card they paid shows it.
-  // Only this session's records; after a restart the node's duplicate refusal remains.
+  // The payment requests in this chat, both ways, and what the box's own record says of each.
+  const requests = createMemo((): ChatRequest[] => {
+    if (props.track.kind !== 'peer') return [];
+    const out = new Map<string, ChatRequest>();
+    const add = (text: string | null, own: boolean) => {
+      const read = readChatInvoice(text, 0, props.homeNetwork);
+      if (read?.ok) out.set(read.invoice.paymentHash, { bolt11: read.invoice.bolt11, hash: read.invoice.paymentHash, own, expiresAtMs: read.invoice.expiresAtMs });
+    };
+    for (const m of props.messages) if (m.kind !== 200) add(m.plaintext, isOutgoing(m, props.ownId));
+    for (const a of props.artifacts) if (a.type === 'invoice') add(a.invoice.bolt11, true);
+    return [...out.values()];
+  });
+  const records = createPaymentRecords({
+    box: () => props.ownId,
+    requests,
+    read: (bolt11) => props.actions.paymentRecords(bolt11),
+    live: () => !props.moneyBlocked,
+    changed: () => props.artifacts.filter((a) => a.type === 'payment' || (a.type === 'failed' && a.payment)).length,
+    checked: () => props.actions.lastCheck(),
+  });
+  // Invoice payments made in this thread since the app started: the box's own replies, by payment hash.
   const paidInvoices = createMemo(() => {
-    const out = new Map<string, PaymentStatus>();
+    const out = new Map<string, { status: PaymentStatus; at: number }>();
     for (const a of props.artifacts) {
       if (a.type !== 'payment' || !a.invoice) continue;
       const hash = invoicePaymentHash(a.invoice);
-      if (hash && out.get(hash) !== 'settled') out.set(hash, a.receipt.status);
+      if (hash && out.get(hash)?.status !== 'settled') out.set(hash, { status: a.receipt.status, at: a.receipt.paid_at_ms });
     }
     return out;
   });
@@ -4242,7 +4324,10 @@ function Conversation(props: {
     const own = props.messages.filter((m) => !isPorchKind(m.kind) && !(props.track.kind === 'peer' && roomOf(m, props.ownId)));
     const missed = new Set(props.artifacts.flatMap((a) => a.type === 'missed-call' ? [a.id.slice(a.id.lastIndexOf(':') + 1)] : []));
     const lines = props.track.kind === 'peer' ? callLines(own, (callId) => missed.has(callId)) : [];
-    return streamItems(own.filter((m) => !isCallControlMessage(m)), [...props.artifacts, ...lines]);
+    // Sent as a message, a request is that message's card: the one it was made on gives way.
+    const sent = new Set(own.flatMap((m) => (isOutgoing(m, props.ownId) ? [invoicePaymentHash(m.plaintext ?? '')] : [])).filter((h) => h !== null));
+    const artifacts = props.artifacts.filter((a) => a.type !== 'invoice' || !sent.has(invoicePaymentHash(a.invoice.bolt11) ?? ''));
+    return streamItems(own.filter((m) => !isCallControlMessage(m)), [...artifacts, ...lines]);
   });
   // Solid's For keys by identity. Primitive ids keep rows mounted when reads replace objects.
   const keyedItems = createMemo(() => new Map(items().map((item) => [
@@ -4428,6 +4513,8 @@ function Conversation(props: {
                         onPay={props.track.kind === 'peer' ? (bolt11) => setPayRequest({ seq: ++payRequestSeq, bolt11 }) : undefined}
                         readInvoice={props.track.kind === 'peer' ? props.actions.readInvoice : undefined}
                         paidInvoices={paidInvoices()}
+                        records={records}
+                        callActions={props.actions}
                         voiceUrl={props.actions.voiceUrl}
                         fileFetch={props.actions.fileFetch}
                         fileSave={props.actions.fileSave}
@@ -4435,7 +4522,7 @@ function Conversation(props: {
                     )}
                   </Match>
                   <Match when={artifact()}>
-                    {(a) => <ArtifactView callActions={props.actions} moneyBlocked={props.moneyBlocked} a={a()} nameOf={props.nameOf} offlineOf={(id) => props.peer?.node_id === id && props.peer.connected === false} delivery={a().type === 'file' ? props.deliveries[(a() as { receipt: { message_id: string } }).receipt.message_id] : undefined} onRetry={(id, approved) => props.actions.retryDelivery(props.track, id, approved)} onStop={(pendingId) => props.actions.stopRetrying(props.track, pendingId)} onRestore={(id) => props.actions.restoreUnsent(props.track, id)} onDiscard={(id) => props.actions.discardUnsent(props.track, id)} />}
+                    {(a) => <ArtifactView records={records} now={props.now} to={props.track.kind === 'peer' ? props.track.id : null} callActions={props.actions} moneyBlocked={props.moneyBlocked} a={a()} nameOf={props.nameOf} offlineOf={(id) => props.peer?.node_id === id && props.peer.connected === false} delivery={a().type === 'file' ? props.deliveries[(a() as { receipt: { message_id: string } }).receipt.message_id] : undefined} onRetry={(id, approved) => props.actions.retryDelivery(props.track, id, approved)} onStop={(pendingId) => props.actions.stopRetrying(props.track, pendingId)} onRestore={(id) => props.actions.restoreUnsent(props.track, id)} onDiscard={(id) => props.actions.discardUnsent(props.track, id)} />}
                   </Match>
                 </Switch>
               </>
@@ -4483,6 +4570,7 @@ function Conversation(props: {
         payRequest={payRequest()}
         paidWaiting={props.paidWaiting ?? null}
         noChannel={props.noChannel}
+        spendableSats={props.spendableSats ?? null}
         hasPending={pendingCards().length > 0 || Boolean(props.spend?.pending) || Boolean(props.budget && props.budget.unsettled_msat > 0)}
         pendingKey={pendingKey()}
         headSlot={metaSlot()}
@@ -4512,45 +4600,7 @@ function PayeeLine(props: { payee: string; peer: string; name: string }) {
   );
 }
 
-/**
- * A received message whose whole body is a payable invoice. Display only:
- * Pay opens the composer's amount-first review, and only its confirm pays.
- */
 type PaymentStatus = Extract<Artifact, { type: 'payment' }>['receipt']['status'];
-
-function RequestCard(props: { inv: InvoiceAmount; peer: string; name: string; blocked: boolean; paid?: PaymentStatus; onPay: (bolt11: string) => void }) {
-  // A failed attempt may be tried again; a settled or unresolved one may not.
-  const done = () => (props.paid && props.paid !== 'failed' ? props.paid : null);
-  const purpose = () => (props.inv.description === null ? null : cleanPurpose(props.inv.description));
-  return (
-    <div class="request-card" data-request-card data-request-msat={props.inv.amount_msat} data-request-status={done() ?? 'open'}>
-      <span class="kind">{tr('chatPaymentRequestFrom')} {props.name}</span>
-      <span class="sats big">{sats(props.inv.amount_msat, 'up', true)} <span class="unit">{satUnit(props.inv.amount_msat, 'up')}</span></span>
-      <TestMoneyMark />
-      <Show when={purpose()} fallback={<span class="hint">{tr('chatNoPurposeGiven')}</span>}>
-        <span class="purpose" data-request-purpose>{tr('chatFor')} {purpose()}</span>
-      </Show>
-      <PayeeLine payee={props.inv.payee} peer={props.peer} name={props.name} />
-      <Show
-        when={done()}
-        fallback={
-          <>
-            <span class="hint">{tr('chatExpiresAt')} {clock(props.inv.expires_at_ms)}{tr('chatNothingIsPaidUntilYouConfirm')}</span>
-            <button type="button" class="primary money" data-request-pay disabled={props.blocked} onClick={() => props.onPay(props.inv.bolt11)}>
-              {tr('uiPay')}
-            </button>
-          </>
-        }
-      >
-        {(status) => (
-          <span class="request-paid" data-request-paid={status()}>
-            {status() === 'settled' ? tr('chatPaidYouPaidThisInvoice') : tr('chatPaymentInProgressCheckItsReceiptBelowBefore')}
-          </span>
-        )}
-      </Show>
-    </div>
-  );
-}
 
 function MessageView(props: {
   m: Message;
@@ -4569,8 +4619,11 @@ function MessageView(props: {
   onPay?: (bolt11: string) => void;
   /** The host's decode; a card shows only what it returns. */
   readInvoice?: (bolt11: string) => Promise<Outcome<InvoiceAmount>>;
-  /** This thread's invoice payments by payment hash. */
-  paidInvoices?: Map<string, PaymentStatus>;
+  /** This thread's invoice payments since the app started, by payment hash. */
+  paidInvoices?: Map<string, { status: string; at: number }>;
+  /** The box's own payment record for the requests in this thread. */
+  records?: PaymentRecords;
+  callActions?: Actions;
   voiceUrl?: (messageId: string) => Promise<string>;
   fileFetch?: (messageId: string) => Promise<VoiceBlob>;
   fileSave?: (messageId: string) => Promise<FileSaveResult>;
@@ -4589,8 +4642,11 @@ function MessageView(props: {
   const request = createMemo(() =>
     props.out || props.room || !props.onPay || props.m.kind === 200
       ? null
-      : readChatInvoice(props.m.plaintext, props.now ?? Date.now(), props.homeNetwork ?? null),
+      // Expiry aside (`0`): an expired request keeps its card, which says so or that it was paid.
+      : readChatInvoice(props.m.plaintext, 0, props.homeNetwork ?? null),
   );
+  // A request the owner sent: its own card, whatever became of it; never its text.
+  const ownRequest = createMemo(() => (props.out && !props.room && props.m.kind !== 200 ? requestIn(props.m.plaintext) : null));
   // The shape filter passed: ask the host. Nothing is shown as payable until it answers.
   const [hostRead] = createResource(
     () => {
@@ -4605,7 +4661,7 @@ function MessageView(props: {
     const read = hostRead.loading ? undefined : hostRead();
     if (read === undefined) return null;
     if (!read.ok) return { ok: false, reason: 'invalid' };
-    const problem = hostReadProblem(read.value, props.now ?? Date.now(), props.homeNetwork ?? null);
+    const problem = hostReadProblem(read.value, 0, props.homeNetwork ?? null);
     return problem ? { ok: false, reason: problem } : { ok: true, inv: read.value };
   };
   const payable = () => {
@@ -4627,10 +4683,10 @@ function MessageView(props: {
       </Show>
       <Show
         when={payable()}
-        fallback={
+        fallback={<Show when={ownRequest()} fallback={
           <div class="bubble" classList={{ file: props.m.kind === 200, 'big-emoji': bigEmoji() > 0 }} data-kind={props.m.kind} data-big-emoji={bigEmoji() || undefined}>
             <Show when={props.m.kind === 200} fallback={
-              <Show when={attachmentOf(props.m.plaintext)} fallback={props.m.plaintext ?? tr('extraEncryptedContentNotAvailableOnThisDevice')}>
+              <Show when={attachmentOf(props.m.plaintext)} fallback={request()?.ok && hostVerdict() === null ? tr('chatRequestPreview') : props.m.plaintext ?? tr('extraEncryptedContentNotAvailableOnThisDevice')}>
                 {(a) => <AttachmentCard attachment={a()} />}
               </Show>
             }>
@@ -4653,9 +4709,14 @@ function MessageView(props: {
               </Show>
             </Show>
           </div>
-        }
+        }>
+          {(r) => <OwnRequestCard msat={r().msat} purpose={r().purpose} expiresAtMs={r().expiresAtMs} hash={r().paymentHash} to={props.m.recipient} now={props.now ?? Date.now()} records={props.records} />}
+        </Show>}
       >
-        {(inv) => <RequestCard inv={inv()} peer={props.m.sender} name={moneyName(props.nameOf, props.m.sender)} blocked={!!props.moneyBlocked} paid={props.paidInvoices?.get(inv().payment_hash)} onPay={props.onPay!} />}
+        {(inv) => <RequestCard inv={inv()} name={moneyName(props.nameOf, props.m.sender)} now={props.now ?? Date.now()} blocked={!!props.moneyBlocked}
+          records={props.records} session={props.paidInvoices?.get(inv().payment_hash)} onPay={props.onPay!}
+          payee={<PayeeLine payee={inv().payee} peer={props.m.sender} name={moneyName(props.nameOf, props.m.sender)} />}
+          check={<Show when={props.callActions}>{(acts) => <Reconcile actions={acts()} hasPending />}</Show>} />}
       </Show>
       <Show when={notPayable()}>
         {(reason) => <p class="hint request-note" data-request-plain={reason()}>{NOT_PAYABLE_NOTE[reason()]}</p>}
@@ -4781,6 +4842,9 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   // The Ring button's own click: the one place that marks a call as placed by Ring.
   // The node's 10-minute spending window cannot take even this call's least hold: said before Ring, and Ring waits.
   const velocity = () => priceReady() && ringVelocityShort(props.actions.callGrant?.() ?? null, quote(), props.actions.callLimitMinutes?.() ?? null, Date.now());
+  // Beta builds: a call this contact's budget cannot hold is not rung; RingBudgetNote says why in one line.
+  const routeDirect = () => { const q = quote(); return q ? props.actions.callDirect?.(props.peer, q) ?? null : null; };
+  const contactShort = () => priceReady() && nodeRoutedAudio() && ringBlockedByContactBudget(props.actions.callGrant?.() ?? null, props.peer, quote(), props.actions.callLimitMinutes?.() ?? null, Date.now(), routeDirect());
   const place = (media: CallMedia) => { const q = quote(); if (q && !off() && priceReady()) props.actions.placeCallByRing(props.peer, media, q); };
   // A call pays and rings someone, so one tap only asks: the call/video button
   // opens a small confirm with the price, and Ring places it. A mis-tap on the
@@ -4884,7 +4948,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
             </Show>
             <Show when={priceReady() && nodeRoutedAudio() && quote()?.block_msat != null ? quote() : null}>{(q) => <>
               <MinutesConsent quote={q()} ringMsat={cost()} />
-              <RingBudgetNote grant={props.actions.callGrant?.() ?? null} peer={props.peer} name={props.name} quote={q()} callLimitMinutes={props.actions.callLimitMinutes?.() ?? null} />
+              <RingBudgetNote grant={props.actions.callGrant?.() ?? null} peer={props.peer} name={props.name} quote={q()} callLimitMinutes={props.actions.callLimitMinutes?.() ?? null} direct={routeDirect()} />
             </>}</Show>
             <Show when={velocity()}><p class="hint" role="status" data-call-velocity>{tr('caCallVelocityBeforeRing')}</p></Show>
             {/* The route finder's address is technical: only under Details. */}
@@ -4894,7 +4958,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
             </details>
             <div class="call-confirm-actions">
               <button type="button" class="soft" data-call-confirm-cancel onClick={() => disarm()}>{tr('uiCancel')}</button>
-              <button ref={ringBtn} type="button" class="primary soft money" data-call-confirm={media()} disabled={off() || !priceReady() || velocity()} onClick={() => { if (off() || !priceReady() || velocity()) return; const m = media(); setArmed(null); place(m); }}>{tr('uiRing')}</button>
+              <button ref={ringBtn} type="button" class="primary soft money" data-call-confirm={media()} disabled={off() || !priceReady() || velocity() || contactShort()} onClick={() => { if (off() || !priceReady() || velocity() || contactShort()) return; const m = media(); setArmed(null); place(m); }}>{tr('uiRing')}</button>
             </div>
           </div>
         )}
@@ -5134,7 +5198,7 @@ export function openPeerKeepingDraft(current: TrackRef | null, peer: string, ope
 export function CallPanel(props: {
   waiting?: boolean;
   /** Reports the most answering costs as this card shows it, so a banner can say the same figure. */
-  shownCeiling?: (callId: string, msat: number | null | undefined) => void;
+  shownCeiling?: (peer: string, callId: string, msat: number | null | undefined) => void;
   answerBlocked?: boolean;
   /** A phone that cannot spend: Answer waits with these words, and Decline only stops the ring here. */
   answerGate?: string | null;
@@ -5179,7 +5243,7 @@ export function CallPanel(props: {
   endStuck: () => void;
   callAgain: (peer: string, media: CallMedia, quote: CallQuote) => void;
   /** Why "Call again" cannot ring with this price right now (the 10-minute spending window), or null. */
-  ringShort?: (quote: CallQuote) => string | null;
+  ringShort?: (peer: string, quote: CallQuote) => string | null;
   /** Close this ended card and go to that chat's text field. Sends nothing. */
   writeInstead?: (peer: string) => void;
   /** A phone that cannot spend: Call again and Ring wait with this sentence (placing would be refused). */
@@ -5214,7 +5278,7 @@ export function CallPanel(props: {
     else if (q.ok && callCost(q.value) !== null && props.routed && q.value.minutes_payable !== true) setAgainError(tr('caMinutesOwnerSession'));
     else if (q.ok && callCost(q.value) !== null) {
       // Said before Ring, which would be refused for spending speed; never a looser check.
-      const short = props.ringShort?.(q.value) ?? null;
+      const short = props.ringShort?.(peer, q.value) ?? null;
       if (short !== null) setAgainError(short);
       else setAgain(q.value);
     }
@@ -5256,7 +5320,7 @@ export function CallPanel(props: {
     if (most !== null) return most;
     return noPrice() ? null : undefined;
   };
-  createEffect(() => { const id = v().callId; const most = bannerCeiling(); if (id) props.shownCeiling?.(id, most); });
+  createEffect(() => { const id = v().callId; const peer = v().peer; const most = bannerCeiling(); if (id && peer) props.shownCeiling?.(peer, id, most); });
   /** The owner's own name for them, or Unknown contact: never a remote claim or an id on the card. */
   const person = () => callPersonName(v().peer);
   const who = () => person().name;
@@ -5457,6 +5521,7 @@ export function CallPanel(props: {
               {hostText(limit().message)}{' '}
               {limit().code === 'budget_exhausted' ? tr('caCallContactBudgetSettings')
                 : limit().code === 'ceiling_exhausted' ? tr('caCallTotalBudgetSettings')
+                : limit().code === 'week_exhausted' ? tr('caCallWeekLimitWait')
                 : limit().code === 'grant_exhausted' ? tr('caCallNodeGrantApproval') : ''}
             </p>}
           </Show>
@@ -6163,7 +6228,7 @@ function DoorView(props: { card: DoorCard; at: number; nameOf: (id: string) => s
   );
 }
 
-function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: Artifact; delivery?: Delivery; nameOf: (id: string) => string; /** The same offline signal the header call buttons get, so Call back re-reads the price when they are back. */ offlineOf?: (id: string) => boolean; onRetry?: (id: string, approvedMsat?: number) => Promise<unknown>; onStop?: (pendingId: string | null) => Promise<unknown>; onRestore?: (id: string) => void; onDiscard?: (id: string) => void }) {
+function ArtifactView(props: { records?: PaymentRecords; now?: number; /** The contact a request made here is for, by id. */ to?: string | null; callActions?: Actions; moneyBlocked: boolean; a: Artifact; delivery?: Delivery; nameOf: (id: string) => string; /** The same offline signal the header call buttons get, so Call back re-reads the price when they are back. */ offlineOf?: (id: string) => boolean; onRetry?: (id: string, approvedMsat?: number) => Promise<unknown>; onStop?: (pendingId: string | null) => Promise<unknown>; onRestore?: (id: string) => void; onDiscard?: (id: string) => void }) {
   return (
     <Switch>
       <Match when={props.a.type === 'call-line' && props.a}>
@@ -6192,7 +6257,7 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
           const u = () => a() as Extract<Artifact, { type: 'unsent' }>;
           return (
             <article class="msg out unsent" data-unsent={u().why}>
-              <div class="bubble">{u().text}</div>
+              <div class="bubble"><OwnText text={u().text} /></div>
               <div class="stamp">
                 <span class="sats" data-unsent-reason>{u().why === 'held' ? tr('chatWaitingForPaymentCheck') : tr('chatNotSentNothingPaid')}{plainLine(u().reason)}</span>
               </div>
@@ -6222,7 +6287,7 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
           }));
           return (
             <article class="msg out sending" data-sending={m().waiting ? 'waiting' : ''} aria-busy="true">
-              <div class="bubble">{m().text}</div>
+              <div class="bubble"><OwnText text={m().text} /></div>
               <div class="stamp">
                 <span class="sats" data-sending-cap={m().capMsat}>{m().waiting ? (m().waitWord === 'allowed' ? tr('chatSendsWhenAllowed') : tr('chatSendsWhenApproved')) : tr('chatSending')} {tr('chatUpTo')} {fmtAmount(m().capMsat, 'up', true)}</span>
               </div>
@@ -6243,20 +6308,15 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
           });
           return (
             <div class="artifact out" data-artifact="invoice">
-              <span class="kind">{tr('chatInvoiceYouReceive')}</span>
-              <span class="sats big"><AmountWithExact msat={inv().amount_msat} round="down" nowrap /></span>
-              <TestMoneyMark />
-              <Show when={inv().note}>
-                <span class="hint">{inv().note}</span>
-              </Show>
+              <OwnRequestCard msat={inv().amount_msat} purpose={inv().note} expiresAtMs={inv().expires_at_ms} hash={invoicePaymentHash(inv().bolt11)} to={props.to ?? null} now={props.now ?? Date.now()} records={props.records}>
               <Show when={qr()}>
                 <svg class="qr" viewBox={`0 0 ${qr()!.extent} ${qr()!.extent}`} shape-rendering="crispEdges" role="img" aria-label={tr('chatInvoiceAsAQRCode')}>
                   <rect width={qr()!.extent} height={qr()!.extent} fill="#ffffff" />
                   <path d={qr()!.path} fill="#000000" />
                 </svg>
               </Show>
-              <code class="address" data-bolt11>{inv().bolt11}</code>
-              <span class="hint">{tr('chatExpiresAt')} {clock(inv().expires_at_ms)}{tr('chatPayingItSendsSatsToYourNode')}</span>
+              <CopyInvoice bolt11={inv().bolt11} />
+              </OwnRequestCard>
             </div>
           );
         }}
@@ -6336,7 +6396,7 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
               </Show>
               <Show when={f().text !== undefined}>
                 {/* The whole message stays readable here; no resend while the payment result is open. */}
-                <blockquote class="failed-text" data-failed-text>{f().text}</blockquote>
+                <blockquote class="failed-text" data-failed-text><OwnText text={f().text!} /></blockquote>
                 <Show when={unknown()}>
                   <span class="hint" data-failed-check>{tr('chatCheckPendingResultBeforeSendingItAgain')}</span>
                 </Show>
@@ -6954,6 +7014,8 @@ function Composer(props: {
   paidWaiting?: PaidWaiting | null;
   /** The wallet was read and has no channel: nobody could pay an invoice made now. */
   noChannel?: boolean;
+  /** Lightning spendable now, whole sats; null when not known. The pay card checks it before its review. */
+  spendableSats?: number | null;
 }) {
   const [mode, setMode] = createSignal<Mode>('message');
   // UX-RT 27 item 1: the host refuses a new paid send while a paid message has not arrived.
@@ -7909,7 +7971,7 @@ function Composer(props: {
       case 'message':
         return (text ?? draft()).trim().length > 0 && messageShown().msat !== null;
       case 'pay':
-        return payKind() === 'invoice' ? invoiceMsat() !== null : pubkey().trim().length > 0 && amountMsat() !== null;
+        return (payKind() === 'invoice' ? invoiceMsat() !== null : pubkey().trim().length > 0 && amountMsat() !== null) && payPrecheck() === null;
       case 'request':
         return !props.noChannel && amountMsat() !== null;
       case 'file':
@@ -8932,7 +8994,7 @@ function Composer(props: {
   /** The confirm tap: pays exactly the reviewed amount through the same host command. */
   const confirmPay = async () => {
     const rv = review();
-    if (!rv || props.moneyBlocked || props.budgetStale || busy() || !line().open || queue.blocked()) return;
+    if (!rv || props.moneyBlocked || props.budgetStale || busy() || !line().open || queue.blocked() || payPrecheck() !== null) return;
     // Consumed at dispatch: a review pays at most once, whatever happens to
     // the draft while the host answers. Paying again needs a new review.
     setReview(null);
@@ -8974,6 +9036,32 @@ function Composer(props: {
     const c = messageShown();
     return c.msat === null ? '' : ` · ${estimatedSats(c.msat, c.estimate, 'up')} ${satUnit(c.msat, 'up')}`;
   };
+
+  /**
+   * Every limit the app already knows, checked before the review and again on
+   * its Confirm: the first that fails says why, and nothing is pressed into a
+   * refusal the app could have known.
+   */
+  const payPrecheck = () => {
+    if (mode() !== 'pay') return null;
+    const rv = review();
+    const kind = rv?.kind ?? payKind();
+    const msat = rv ? rv.msat : kind === 'invoice' ? invoiceMsat() : pubkey().trim() ? amountMsat() : null;
+    if (msat === null) return null;
+    const inv = invoiceRead();
+    return sendPrecheck({
+      ready: !props.moneyBlocked && !queue.blocked(),
+      cooldown: false,
+      allInMsat: allIn(msat),
+      spendableSats: props.spendableSats ?? null,
+      budget: props.budget ?? null,
+      target: kind === 'invoice' ? INVOICE_PAYMENTS_TARGET : KEYSEND_PAYMENTS_TARGET,
+      nowMs: props.now,
+      invoiceOk: kind !== 'invoice' || !inv || inv.expires_at_ms > props.now,
+    });
+  };
+  // Not ready and an unknown result already have their own words.
+  const payPrecheckLine = () => { const p = payPrecheck(); return p && p.code !== 'not_ready' ? p : null; };
 
   // A closed spending window, money going offline or an open payment result withdraws the review.
   createEffect(() => { if (props.moneyBlocked || props.budgetStale || !line().open || queue.blocked()) setReview(null); });
@@ -9377,13 +9465,14 @@ function Composer(props: {
                   <div class="composer-bar">
                     <button type="button" class="link" data-pay-back disabled={busy()} onClick={() => setReview(null)}>{tr('uiBack')}</button>
                     <span class="basis">{tr('uiYouPayTheRealFeeNeverAboveThis')}</span>
-                    <button type="button" class="primary soft money" data-pay-confirm disabled={busy() || props.moneyBlocked} onClick={() => void confirmPay()}>
+                    <button type="button" class="primary soft money" data-pay-confirm disabled={busy() || props.moneyBlocked || payPrecheck() !== null} onClick={() => void confirmPay()}>
                       {tr('uiConfirmAndPay')}
                     </button>
                   </div>
                 </div>
               )}
             </Show>
+            <Show when={payPrecheckLine()}>{(p) => <p class="err-note" role="status" data-pay-precheck={p().code}>{p().line}</p>}</Show>
           </div>
         </Match>
         <Match when={mode() === 'request'}>
@@ -11307,7 +11396,7 @@ function DoorAddContact(props: { id: string }) {
 
 // ---- context panels ---------------------------------------------------------
 
-function NodePanel(props: { stuck?: 'remote' | 'local' | null; peersKnown?: boolean; connection?: JSX.Element; deviceApprovals?: JSX.Element; onForgetRemote?: () => Promise<void>; pairAnother?: JSX.Element; overview: NodeOverview | null; link: LinkState | null; peers: Peer[]; now: number; error?: string; waiting?: boolean; onReconnect: () => Promise<void> }) {
+function NodePanel(props: { stuck?: 'remote' | 'local' | 'stopped' | null; onQuit?: () => Promise<void>; peersKnown?: boolean; connection?: JSX.Element; deviceApprovals?: JSX.Element; onForgetRemote?: () => Promise<void>; pairAnother?: JSX.Element; overview: NodeOverview | null; link: LinkState | null; peers: Peer[]; now: number; error?: string; waiting?: boolean; onReconnect: () => Promise<void> }) {
   const fresh = () => freshness(props.overview?.read_at ?? null, props.now);
   const linkText = () =>
     props.link === 'open' ? tr('callLive') : props.link === 'connecting' ? tr('callConnecting') : props.link === 'closed' ? tr('caReconnecting') : tr('caWaiting');
@@ -11320,11 +11409,14 @@ function NodePanel(props: { stuck?: 'remote' | 'local' | null; peersKnown?: bool
           const [trying, setTrying] = createSignal(false);
           return (
             <div class="node-todo" data-node-todo={where()} role="status">
-              <p>{where() === 'remote' ? tr('uiBoxTodoRemote') : tr('uiBoxTodoLocal')}</p>
+              <p>{where() === 'stopped' ? tr('causeStopped') : where() === 'remote' ? tr('uiBoxTodoRemote') : tr('uiBoxTodoLocal')}</p>
+              {/* A box that has ended does not answer a new try: only starting it again does. */}
+              <Show when={where() !== 'stopped'} fallback={<QuitButton primary onQuit={() => props.onQuit?.() ?? Promise.resolve()} />}>
               <button type="button" class="primary" data-node-try-now disabled={trying()}
                 onClick={async () => { setTrying(true); try { await props.onReconnect(); } finally { setTrying(false); } }}>
                 {trying() ? <DelayedSpinner label={tr('waitTryAgain')} /> : tr('uiBoxTryNow')}
               </button>
+              </Show>
             </div>
           );
         }}

@@ -157,6 +157,13 @@ export function callSealFlag(env: Record<string, string | undefined>): 'sealed' 
   return env.VITE_CALL_SEAL === 'sealed' ? 'sealed' : 'off';
 }
 
+// Beta spend limits (src/control/betaSpendLimits.ts): off unless the exact
+// value "1" is set. Same parent-process rule as the flags above; the host's
+// option_env!("VITE_BETA_SPEND_LIMITS") reads the same variable.
+export function betaSpendLimitsFlag(env: Record<string, string | undefined>): '1' | '0' {
+  return env.VITE_BETA_SPEND_LIMITS === '1' ? '1' : '0';
+}
+
 // The sidebar's "Advanced" fold (helpers, "Ask your box", public pages) is
 // built in unless VITE_RAIL_ADVANCED is "0" or "off"; beta builds set it off.
 // Same parent-process rule as the flags above.
@@ -207,7 +214,11 @@ export function appCommit(env: Record<string, string | undefined>, git: Git = ru
   try { if (git(['status', '--porcelain']).trim() !== '') commit += '-dirty'; } catch { /* the commit alone */ }
   return commit;
 }
-export function appVersion(): string {
+// A release names its app version (BITSOV_APP_VERSION, scripts/package-mac.sh
+// --release), bumped per beta drop; otherwise package.json's.
+export function appVersion(env: Record<string, string | undefined> = {}): string {
+  const named = env.BITSOV_APP_VERSION?.trim() ?? '';
+  if (/^\d+\.\d+\.\d+$/.test(named)) return named;
   try { return String(JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')).version ?? 'unknown'); } catch { return 'unknown'; }
 }
 
@@ -247,6 +258,35 @@ export function betaFundingCapFlag(env: Record<string, string | undefined>): str
   return /^[1-9]\d*$/.test(value) ? value : '';
 }
 
+// The flags a release build was made with, from the same functions as `define`,
+// so scripts/package-mac.sh --release can check the finished app against its
+// inputs. Public values only: no hub address, key or path.
+export function releaseBuildFlags(env: Record<string, string | undefined>) {
+  return {
+    app_version: appVersion(env),
+    network: env.BITSOV_BUILD_NETWORK ?? '',
+    starter_balance: starterBalanceFlag(env),
+    starter_auto: starterAutoFlag(env),
+    spend_limits: env.VITE_BETA_SPEND_LIMITS === '1' ? '1' : '0',
+    funding_cap_sats: betaFundingCapFlag(env),
+    call_video: callVideoFlag(env),
+    call_seal: callSealFlag(env),
+    rail_advanced: railAdvancedFlag(env),
+  };
+}
+
+// Release builds only (BITSOV_RELEASE=1): write those flags as build-flags.json.
+export function releaseFlagsPlugin(env: Record<string, string | undefined>): Plugin {
+  return {
+    name: 'release-build-flags',
+    apply: 'build',
+    generateBundle() {
+      if (env.BITSOV_RELEASE !== '1') return;
+      this.emitFile({ type: 'asset', fileName: 'build-flags.json', source: `${JSON.stringify(releaseBuildFlags(env), null, 2)}\n` });
+    },
+  };
+}
+
 // Tauri desktop dev server. strictPort: a taken port fails instead of moving,
 // so devUrl always matches.
 // The assistant entry is not the window Tauri shows at startup.
@@ -258,15 +298,16 @@ export default defineConfig({
     'import.meta.env.VITE_CALL_VIDEO': JSON.stringify(callVideoFlag(process.env)),
     'import.meta.env.VITE_CALL_SEAL': JSON.stringify(callSealFlag(process.env)),
     'import.meta.env.VITE_RAIL_ADVANCED': JSON.stringify(railAdvancedFlag(process.env)),
+    'import.meta.env.VITE_BETA_SPEND_LIMITS': JSON.stringify(betaSpendLimitsFlag(process.env)),
     'import.meta.env.VITE_TRUST_IN_SETUP': JSON.stringify(trustInSetupFlag(process.env)),
     'import.meta.env.VITE_TOUCH_SEND_FIRST': JSON.stringify(touchSendFirstFlag(process.env)),
     'import.meta.env.VITE_KNOCK_IN_SEND': JSON.stringify(knockInSendFlag(process.env)),
     'import.meta.env.VITE_PASTE_ON_WELCOME': JSON.stringify(pasteOnWelcomeFlag(process.env)),
     'import.meta.env.VITE_BETA_FUNDING_CAP_SATS': JSON.stringify(betaFundingCapFlag(process.env)),
     __APP_COMMIT__: JSON.stringify(appCommit(process.env)),
-    __APP_VERSION__: JSON.stringify(appVersion()),
+    __APP_VERSION__: JSON.stringify(appVersion(process.env)),
   },
-  plugins: [solid(), assistantDevCsp(), uiE2eDriver()],
+  plugins: [solid(), assistantDevCsp(), uiE2eDriver(), releaseFlagsPlugin(process.env)],
   clearScreen: false,
   server: { port: devPort(process.env), strictPort: true },
   build: {

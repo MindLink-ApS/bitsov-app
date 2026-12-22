@@ -4,10 +4,11 @@ import App from '../src/App';
 import * as bolt11Module from '../src/control/bolt11';
 import { BECH32_CHARSET, bech32Checksum, cleanPurpose, payeeView, readChatInvoice } from '../src/control/bolt11';
 import { compress, G, N, pointMul, sha256, toBig } from './secp';
-import type { InvoiceAmount, SpendView } from '../src/control/types';
+import type { InvoiceAmount, PaymentRecord, SpendView } from '../src/control/types';
 import { resetContactsForTests, setPetname } from '../src/control/petnames';
 import { assumeWordsSavedForTests, wordsRecorded } from '../src/control/fundingGate';
 import { resetActivityLog } from '../src/control/wallet';
+import { resetPaymentRecords } from '../src/control/paymentRecords';
 
 // Demo gap 6: Request's invoice travels as an ordinary paid chat message, and
 // a received one renders as a request card whose Pay only opens the review.
@@ -313,8 +314,12 @@ const openView = () => view('open', { basis: 'node_grant', open_until_ms: Date.n
 const msg = (id: string, plaintext: string, sender = A, kind = 1) =>
   ({ id, kind, sender, recipient: sender === A ? OWN : A, timestamp: Date.now() - 1000, plaintext, payment_amount_msat: 2000 });
 
+/** The box has no payment under this hash. */
+const noRecord = (payment_hash: string): PaymentRecord => ({ payment_hash, direction: null, state: 'none', amount_msat: null, at_ms: null });
+
 function stubHost(overrides: Record<string, Reply> = {}, network: string | null = 'regtest') {
   resetContactsForTests();
+  resetPaymentRecords();
   setPetname(A, 'Robin');
   const calls: Call[] = [];
   const spend = { v: view('locked') };
@@ -341,6 +346,7 @@ function stubHost(overrides: Record<string, Reply> = {}, network: string | null 
     },
     message_send: (args) => ({ message_id: 'sent-1', recipient: args!.recipient, is_room: args!.is_room, delivered: true, amount_msat: 2000, sent_at_ms: Date.now() }),
     invoice_amount: (args) => hostDecode(args!.bolt11 as string),
+    payment_records: (args) => (args!.bolt11 as string[]).map((b) => noRecord(hostDecode(b).payment_hash)),
     payment_pay: (args) => ({ method: 'invoice', amount_msat: args!.amount_msat, status: 'settled', paid_at_ms: Date.now() }),
     invoice_create: (args) => ({ bolt11: invoice(), amount_msat: args!.amount_msat, note: args!.note || null, expires_at_ms: Date.now() + 3_600_000 }),
     live_link: () => null,
@@ -427,7 +433,7 @@ describe('a request in chat', () => {
     await vi.waitFor(() => expect(host.used('spend_request')).toHaveLength(1));
     expect(host.used('message_send')).toHaveLength(0);
     // Approve & send: the invoice waits in its bubble until the approval lands; nothing is sent before.
-    expect(text('[data-sending="waiting"] .bubble')).toBe(invoice());
+    expect(text('[data-sending="waiting"] .bubble')).toBe('Payment request · 21 sats · dinner');
     expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('');
     await vi.waitFor(() => expect($('[data-approval="pending"]')).not.toBeNull());
   });
@@ -588,6 +594,33 @@ describe('a request in chat', () => {
     expect(host.used('payment_keysend')).toHaveLength(0);
   });
 
+  it('the pay card says a limit before its review, and no payment is tried', async () => {
+    const grant = { expires_at_ms: Date.now() + 86_400_000, budget_msat: 17_500_000, remaining_msat: 17_500_000, per_call_max_msat: 700_000 };
+    const budget = {
+      paused: false, waiting_for_owner: false, ceiling_msat: 25_000_000, max_daily_msat: 100_000_000, spent_msat: 0, unsettled_msat: 0,
+      preset: 'careful', presets: [{ id: 'careful', contact_msat: 50_000, room_msat: 100_000, ceiling_msat: 500_000 }], rows: [],
+      autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null }, window_ms: WINDOW, node_grant: grant,
+    };
+    const host = stubHost({ budget_status: () => budget });
+    host.spend.v = openView();
+    mount = document.createElement('div');
+    document.body.appendChild(mount);
+    dispose = render(() => <App />, mount);
+    await vi.waitFor(() => expect([...mount.querySelectorAll('button')].some((b) => b.textContent?.includes('I understand'))).toBe(true));
+    [...mount.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('I understand'))!.click();
+    await vi.waitFor(() => expect($('[data-composer-mode="pay"]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-composer-mode="pay"]')!.click();
+    [...mount.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Direct')!.click();
+    await vi.waitFor(() => expect($('[data-pay-pubkey]')).not.toBeNull());
+    type('[data-pay-amount]', '5000');
+    type('[data-pay-pubkey]', pubOf(STRANGER_KEY));
+    await vi.waitFor(() => expect(text('[data-pay-precheck]')).toBe('One payment can be at most 700 sats.'));
+    expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
+    $<HTMLButtonElement>('[data-send]')!.click();
+    expect($('[data-pay-review]')).toBeNull();
+    expect(host.used('payment_keysend')).toHaveLength(0);
+  });
+
   // After paying, the card says so and offers no second Pay.
   it('marks a paid card by payment hash, including a re-cased copy, and keeps other cards payable', async () => {
     const bolt11 = invoice();
@@ -596,12 +629,12 @@ describe('a request in chat', () => {
     host.spend.v = openView();
     await openShell();
     await vi.waitFor(() => expect($('[data-message="in-3"] [data-request-card]')).not.toBeNull());
-    for (const id of ['in-1', 'in-2', 'in-3']) expect($(`[data-message="${id}"] [data-request-card]`)!.getAttribute('data-request-status')).toBe('open');
+    for (const id of ['in-1', 'in-2', 'in-3']) expect($(`[data-message="${id}"] [data-request-card]`)!.getAttribute('data-request-status')).toBe('payable');
     $<HTMLButtonElement>('[data-message="in-1"] [data-request-pay]')!.click();
     await vi.waitFor(() => expect($('[data-pay-confirm]')).not.toBeNull());
     $<HTMLButtonElement>('[data-pay-confirm]')!.click();
     await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-paid]')).not.toBeNull());
-    expect(text('[data-message="in-1"] [data-request-paid]')).toBe('Paid. You paid this invoice.');
+    expect(text('[data-message="in-1"] [data-request-paid]')).toMatch(/^Paid at \d\d:\d\d\.$/);
     for (const id of ['in-1', 'in-2']) {
       expect($(`[data-message="${id}"] [data-request-card]`)!.getAttribute('data-request-status')).toBe('settled');
       expect($(`[data-message="${id}"] [data-request-pay]`)).toBeNull();
@@ -611,9 +644,9 @@ describe('a request in chat', () => {
   });
 
   it.each([
-    ['pending', 'pending'],
-    ['inflight', 'inflight'],
-    ['failed', 'open'],
+    ['pending', 'unresolved'],
+    ['inflight', 'unresolved'],
+    ['failed', 'payable'],
   ])('a %s payment leaves the card %s', async (status, shown) => {
     const host = stubHost({
       messages_list: () => [msg('in-1', invoice())],
@@ -627,7 +660,9 @@ describe('a request in chat', () => {
     $<HTMLButtonElement>('[data-pay-confirm]')!.click();
     await vi.waitFor(() => expect($('[data-artifact="payment"]')).not.toBeNull());
     expect($('[data-request-card]')!.getAttribute('data-request-status')).toBe(shown);
-    expect($('[data-request-pay]') === null).toBe(shown !== 'open');
+    expect($('[data-request-pay]') === null).toBe(shown !== 'payable');
+    // Not settled: the card says so and offers the check, never a second Pay.
+    expect($('[data-request-unresolved]')?.textContent ?? null).toBe(shown === 'payable' ? null : 'This payment is not settled yet. Do not pay again.');
   });
 
   // A retained readmission quote raises the message price.
@@ -683,17 +718,17 @@ describe('a request in chat', () => {
     expect(host.used('payment_pay')).toHaveLength(0);
   });
 
-  it('shows hostile, invalid, expired, wrong-network and zero-amount bodies as plain text with a short note', async () => {
+  it('shows hostile, invalid, expired, wrong-network and zero-amount bodies without anything to pay', async () => {
     const hostile = invoice({ purpose: '<img src=x onerror="window.__pwned=1">\u202eyap ot\u202c' });
     const bodies: [string, string, string | null][] = [
       ['h', hostile, null],
-      ['exp', invoice({ at: NOW_S - 7200 }), 'expired'],
       ['net', invoice({ hrp: 'lnbc210n' }), 'wrong_network'],
       ['zero', invoice({ hrp: 'lnbcrt' }), 'no_amount'],
       ['bad', invoice().slice(0, -3) + 'qqq', 'invalid'],
       ['mixed', `see ${invoice()}`, null],
     ];
-    const host = stubHost({ messages_list: () => [...bodies.map(([id, body]) => msg(id, body)), msg('out-1', invoice(), OWN)] });
+    const expired = invoice({ at: NOW_S - 7200, hashByte: 9 });
+    const host = stubHost({ messages_list: () => [...bodies.map(([id, body]) => msg(id, body)), msg('exp', expired), msg('out-1', invoice(), OWN)] });
     host.spend.v = openView();
     await openShell();
     await vi.waitFor(() => expect($('[data-message="out-1"]')).not.toBeNull());
@@ -709,13 +744,19 @@ describe('a request in chat', () => {
       expect(text(`[data-message="${id}"] .bubble`)).toBe(body);
       expect($(`[data-message="${id}"] [data-request-plain]`)?.getAttribute('data-request-plain') ?? null).toBe(reason);
     }
-    expect(text('[data-message="exp"] [data-request-plain]')).toBe('This invoice has expired.');
+    // An expired request keeps its card: it says so, offers no Pay and never prints the invoice.
+    await vi.waitFor(() => expect($('[data-message="exp"] [data-request-expired]')).not.toBeNull());
+    expect(text('[data-message="exp"] [data-request-expired]')).toMatch(/^This request has expired\. Ask Robin for a new one\.$/);
+    expect($('[data-message="exp"] [data-request-pay]')).toBeNull();
+    expect(text('[data-message="exp"]')).not.toContain('lnbcrt');
     expect(text('[data-message="net"] [data-request-plain]')).toBe('This invoice is for another Bitcoin network.');
-    // Our own sent invoice stays plain: no card, no Pay.
+    // Our own sent request: what was asked, no Pay, never its text.
     expect($('[data-message="out-1"] [data-request-card]')).toBeNull();
+    expect(text('[data-message="out-1"] [data-own-request]')).toMatch(/^Your payment request to Robin21 sats.*For: dinner/);
+    expect(text('[data-message="out-1"]')).not.toContain('lnbcrt');
     expect($('[data-message="out-1"] [data-request-plain]')).toBeNull();
-    // Only the body that passed the shape filter was read by the host.
-    expect(host.used('invoice_amount').map((c) => c.args)).toEqual([{ bolt11: hostile }]);
+    // Only the bodies that passed the shape filter were read by the host.
+    expect(host.used('invoice_amount').map((c) => c.args)).toEqual([{ bolt11: expired }, { bolt11: hostile }]);
     expect(host.used('payment_pay')).toHaveLength(0);
   });
 
@@ -754,7 +795,7 @@ describe('a request in chat', () => {
     expect(host.used('payment_pay')[0].args).toEqual({ bolt11: signedByRobin, amount_msat: 22_000, max_msat: 27_000 });
   });
 
-  it('until the host answers, a received invoice is plain text with no card, amount or payee', async () => {
+  it('until the host answers, a received invoice has no card, amount or payee', async () => {
     let answer: (v: InvoiceAmount) => void = () => {};
     const bolt11 = invoice();
     const host = stubHost({ messages_list: () => [msg('in-1', bolt11)], invoice_amount: () => new Promise<InvoiceAmount>((r) => { answer = r; }) });
@@ -763,7 +804,7 @@ describe('a request in chat', () => {
     await vi.waitFor(() => expect(host.used('invoice_amount')).toHaveLength(1));
     expect($('[data-request-card]')).toBeNull();
     expect($('[data-payee]')).toBeNull();
-    expect(text('[data-message="in-1"] .bubble')).toBe(bolt11);
+    expect(text('[data-message="in-1"] .bubble')).toBe('Payment request');
     answer(hostDecode(bolt11));
     await vi.waitFor(() => expect($('[data-request-card] [data-payee]')).not.toBeNull());
   });

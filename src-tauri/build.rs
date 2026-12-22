@@ -5,6 +5,8 @@ fn main() {
     // is on only in a build for a test network. The value set here is the one
     // the host's option_env!("VITE_STARTER_BALANCE") reads.
     println!("cargo:rerun-if-env-changed=VITE_STARTER_BALANCE");
+    // Beta spend limits (budget::beta_spend_limits): read with option_env!.
+    println!("cargo:rerun-if-env-changed=VITE_BETA_SPEND_LIMITS");
     println!("cargo:rerun-if-env-changed=BITSOV_BUILD_NETWORK");
     let network = std::env::var("BITSOV_BUILD_NETWORK").ok();
     let starter = std::env::var("VITE_STARTER_BALANCE").ok();
@@ -65,6 +67,7 @@ fn main() {
             "local_owner_cancel",
             "local_owner_finalize",
             "local_owner_reconcile",
+            "app_quit",
             "node_setup_local",
             "node_repair_initialized",
             "node_repair_price_floor",
@@ -154,6 +157,7 @@ fn main() {
             "invoice_create",
             "invoice_amount",
             "invoice_status",
+            "payment_records",
             "payment_outcome",
             "payment_pay",
             "payment_keysend",

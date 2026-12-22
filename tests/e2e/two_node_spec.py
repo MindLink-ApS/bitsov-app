@@ -82,8 +82,8 @@ def run(r):
         r.ui('click', selector='[data-tab="body"]', timeoutMs=20000)
         s.need('Body tab opens the organism panel', r.ui_try('wait', selector='[data-panel="body"]'))
         organs = r.ui('attrs', selector='[data-panel="body"] [data-organ]', names=['data-organ'])
-        s.check('Body shows all five organs', {o['data-organ'] for o in organs} ==
-                {'metabolism', 'membrane', 'setpoints', 'immune', 'nucleus'}, organs)
+        s.check('Body shows all four organs', {o['data-organ'] for o in organs} ==
+                {'metabolism', 'membrane', 'setpoints', 'nucleus'}, organs)
         identity = r.ui('attrs', selector='[data-nucleus-id]', names=['title'])
         s.check('Body identifies the running node', identity and identity[0]['title'] == a, identity)
         s.snap('body')
