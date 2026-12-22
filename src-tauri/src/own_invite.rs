@@ -135,9 +135,16 @@ pub(crate) fn not_done(asked: &Asked, cause: &ActionError) -> ActionError {
     error
 }
 
-/// The box refused to state the act. One refusal has plain words: a second
-/// invite for someone who already has an open one (refused before Touch ID).
+/// The box refused to state the act. Two refusals have plain words: too many
+/// questions open at once, and a second invite for someone who already has an
+/// open one (both before Touch ID).
 fn asked_refusal(asked: &Asked, e: ActionError) -> ActionError {
+    if e.code == "approval_rate_limited" {
+        return ActionError::new(
+            "invite_wait",
+            "Your box has too many open questions. Wait up to five minutes, then try again. Nothing was changed.",
+        );
+    }
     if matches!(asked, Asked::InviteCreate { .. }) && e.message.contains("pending invite already exists") {
         return ActionError::new(
             "invite_pending",
@@ -329,6 +336,8 @@ fn answer_lost(e: &ActionError) -> bool {
 /// inviter was a contact already (read by the host before the approval was posted).
 #[derive(Clone, Debug)]
 pub(crate) struct Signed {
+    /// The operation the approval was posted for (the page's, or a statement asked for again).
+    signed_op: String,
     asked: Asked,
     terms: Terms,
     known_before: bool,
@@ -353,7 +362,7 @@ pub(crate) async fn settle_signed(state: &NodeState, op_id: &str, asked: &Asked,
     match kept {
         Some(s) if s.asked == *asked && s.terms.peer.eq_ignore_ascii_case(&page.peer)
             && s.terms.address == page.address && s.terms.expiry_unix == page.expiry_unix =>
-            settle(state, op_id, &s.asked, &s.terms, s.known_before).await,
+            settle(state, &s.signed_op, &s.asked, &s.terms, s.known_before).await,
         _ => Err(unknown(asked)),
     }
 }
@@ -440,10 +449,168 @@ pub(crate) fn accept_terms(invite: &str) -> Result<Asked, ActionError> {
     Ok(Asked::InviteAccept { token: act::invite_token(invite)? })
 }
 
+/// The box keeps a stated act for five minutes and at most three at a time for
+/// one app; none can be withdrawn. So what was stated is remembered here, and
+/// the same question is not asked twice while the box still holds the answer.
+/// Memory only: nothing in it authorizes anything, and it is read again at the
+/// box before it is shown or signed.
+#[derive(Clone, Debug)]
+pub(crate) struct Stated {
+    client: String,
+    asked: Asked,
+    /// How long the owner chose for a new invite. The same choice a minute
+    /// later is the same question, though its end would be a minute later.
+    hours: Option<u64>,
+    op_id: String,
+}
+
+impl Stated {
+    fn same(&self, client: &str, asked: &Asked, hours: Option<u64>) -> bool {
+        self.client == client && self.hours == hours && match (&self.asked, asked) {
+            (Asked::InviteCreate { invitee_pubkey, addr, .. }, Asked::InviteCreate { invitee_pubkey: i, addr: a, .. }) => invitee_pubkey == i && addr == a,
+            (kept, asked) => kept == asked,
+        }
+    }
+}
+
+/// A statement with less than this left is asked for again before it is shown
+/// or signed: reading a code aloud and Touch ID take time.
+const LEFT_TO_SIGN_SECS: i64 = 60;
+
+fn now_s() -> i64 {
+    (now_ms() / 1000) as i64
+}
+
+fn forget(state: &NodeState, op_id: &str) {
+    state.own_invite_stated.lock().unwrap().retain(|s| s.op_id != op_id);
+}
+
 /// Ask the box to state the act. Nothing is created, accepted or cancelled.
-pub(crate) async fn ask(state: &NodeState, asked: Asked) -> Result<Ask, ActionError> {
+/// `hours`: the length chosen for a new invite.
+pub(crate) async fn ask(state: &NodeState, asked: Asked, hours: Option<u64>) -> Result<Ask, ActionError> {
     let (client, _, _) = own_client(state).await?;
-    ask_with(state, &client, asked).await
+    ask_once(state, &client, asked, hours).await
+}
+
+/// `ask`, answered by what the box already stated for the same question while
+/// that still has time left.
+pub(crate) async fn ask_once(state: &NodeState, client: &str, asked: Asked, hours: Option<u64>) -> Result<Ask, ActionError> {
+    let kept = state.own_invite_stated.lock().unwrap().iter().find(|s| s.same(client, &asked, hours)).cloned();
+    if let Some(kept) = kept {
+        // Read at the box, never taken from memory. Anything but the same open statement: ask anew.
+        let open = match owner_approval::status(state, &kept.op_id).await {
+            Ok(value) => checked(&value, client, &kept.asked, None).ok()
+                .filter(|v| v.op_id == kept.op_id && v.expires_at - now_s() >= LEFT_TO_SIGN_SECS),
+            Err(_) => None,
+        };
+        match open {
+            Some(view) => return Ok(shown(view, kept.asked)),
+            None => forget(state, &kept.op_id),
+        }
+    }
+    let ask = ask_with(state, client, asked).await?;
+    let mut stated = state.own_invite_stated.lock().unwrap();
+    // More than the box ever holds open at once; the oldest is long gone there.
+    if stated.len() >= 8 { stated.remove(0); }
+    stated.push(Stated { client: client.to_owned(), asked: ask.asked.clone(), hours, op_id: ask.op_id.clone() });
+    drop(stated);
+    Ok(ask)
+}
+
+fn shown(view: View, asked: Asked) -> Ask {
+    Ask {
+        op_id: view.op_id,
+        approval_message: view.approval_message,
+        kind: asked.kind().into(),
+        asked,
+        peer: view.invite.peer,
+        address: view.invite.address,
+        expiry_unix: view.invite.expiry_unix,
+    }
+}
+
+/// The signed lines that say what the act is: every one but the three that name
+/// one statement of it (its id, its nonce and its five minutes).
+fn act_lines(message: &str) -> Vec<&str> {
+    message.split('\n').filter(|l| !["op_id:", "nonce:", "expires_at:"].iter().any(|one| l.starts_with(one))).collect()
+}
+
+/// The statement to sign for what the person was shown (`displayed`). Two people
+/// comparing a code on the phone easily outlast the box's five minutes: an old
+/// statement, or one about to run out, is asked for again here, and goes on
+/// without a word when the act is the same in every line. Only a real
+/// difference is a change.
+async fn to_sign(state: &NodeState, client: &str, op_id: &str, displayed: &str, asked: &Asked, expected: Option<&str>) -> Result<View, ActionError> {
+    let first = match owner_approval::status(state, op_id).await {
+        Ok(value) => Some(value),
+        // The box no longer knows it: it ran out, or the box started again.
+        Err(e) if e.code == "approval_unknown" => None,
+        Err(e) => return Err(e),
+    };
+    let ran_out = first.as_ref().is_none_or(|v| v["status"] == "expired");
+    let old = if ran_out { None } else {
+        let view = checked(first.as_ref().expect("read"), client, asked, expected)?;
+        if view.op_id != op_id || view.approval_message.as_bytes() != displayed.as_bytes() {
+            return Err(changed());
+        }
+        if view.expires_at - now_s() >= LEFT_TO_SIGN_SECS {
+            return Ok(view);
+        }
+        Some(view)
+    };
+    let value = match owner_approval::create(state, asked.body()).await {
+        Ok(value) => value,
+        Err(e) => {
+            let e = asked_refusal(asked, e);
+            // No room for another question: the old one still has a little time.
+            return match old {
+                Some(view) if e.code == "invite_wait" && view.expires_at > now_s() => Ok(view),
+                _ => Err(e),
+            };
+        }
+    };
+    let view = checked(&value, client, asked, expected)?;
+    if act_lines(&view.approval_message) != act_lines(displayed) {
+        return Err(changed());
+    }
+    let mut stated = state.own_invite_stated.lock().unwrap();
+    for s in stated.iter_mut().filter(|s| s.op_id == op_id) {
+        s.op_id = view.op_id.clone();
+    }
+    drop(stated);
+    Ok(view)
+}
+
+/// An invite of this box that nobody has used yet, with the link to send again:
+/// the box signs the same invite again when it lists it.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OpenInvite {
+    pub invite_id: String,
+    pub invite_link: String,
+    pub invitee: String,
+    pub addr: String,
+    pub expires_at_ms: u64,
+}
+
+/// `GET /invites`: the open ones, newest first. A read; nothing is asked or changed.
+pub(crate) async fn open_invites(state: &NodeState) -> Result<Vec<OpenInvite>, ActionError> {
+    let mut list: Vec<Value> = get_json(state, "/invites").await.map_err(ActionError::node)?;
+    list.sort_by_key(|i| std::cmp::Reverse(i["created_at"].as_u64().unwrap_or(0)));
+    let now = now_s() as u64;
+    Ok(list.iter().filter_map(|i| {
+        let expiry = i["expiry_unix"].as_u64().filter(|e| *e > now && i["state"] == "pending")?;
+        let invitee = i["invitee_pubkey"].as_str().map(str::to_ascii_lowercase).filter(|id| node_id(id))?;
+        let token = i["invite_token_b64"].as_str()
+            .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))?;
+        let invite_link = format!("bitsov://invite/{token}");
+        let addr = i["addr"].as_str().unwrap_or_default().to_owned();
+        // The link to send again is the invite listed: that person, address and end, or it is not offered.
+        let (to, at, ends) = link_terms(&invite_link)?;
+        if !to.eq_ignore_ascii_case(&invitee) || at != addr || ends != expiry {
+            return None;
+        }
+        Some(OpenInvite { invite_id: listed_id(i)?.to_owned(), invite_link, invitee, addr, expires_at_ms: expiry.saturating_mul(1000) })
+    }).collect())
 }
 
 pub(crate) async fn ask_with(state: &NodeState, client: &str, asked: Asked) -> Result<Ask, ActionError> {
@@ -453,15 +620,7 @@ pub(crate) async fn ask_with(state: &NodeState, client: &str, asked: Asked) -> R
     };
     let value = owner_approval::create(state, asked.body()).await.map_err(|e| asked_refusal(&asked, e))?;
     let view = checked(&value, client, &asked, expected.as_deref())?;
-    Ok(Ask {
-        op_id: view.op_id,
-        approval_message: view.approval_message,
-        kind: asked.kind().into(),
-        asked,
-        peer: view.invite.peer,
-        address: view.invite.address,
-        expiry_unix: view.invite.expiry_unix,
-    })
+    Ok(shown(view, asked))
 }
 
 pub(crate) async fn approve(state: &NodeState, op_id: &str, displayed: &str, asked: Asked, lang: Lang) -> Result<Done, ActionError> {
@@ -484,18 +643,15 @@ where
     F: FnOnce(String, String) -> Fut,
     Fut: std::future::Future<Output = Result<String, ActionError>>,
 {
-    let path = owner_approval::operation_path(op_id)?;
     let expected = match &asked {
         Asked::InviteCancel { invite_id } => Some(invitee_of(state, invite_id).await?),
         _ => None,
     };
+    let first = to_sign(state, client, op_id, displayed, &asked, expected.as_deref()).await?;
+    let path = owner_approval::operation_path(&first.op_id)?;
     // Read twice: any change in between, and nothing is signed.
-    let first = checked(&owner_approval::status(state, op_id).await?, client, &asked, expected.as_deref())?;
-    let again = checked(&owner_approval::status(state, op_id).await?, client, &asked, expected.as_deref())?;
-    if first.op_id != op_id
-        || again.approval_message != first.approval_message
-        || first.approval_message.as_bytes() != displayed.as_bytes()
-    {
+    let again = checked(&owner_approval::status(state, &first.op_id).await?, client, &asked, expected.as_deref())?;
+    if again.op_id != first.op_id || again.approval_message != first.approval_message {
         return Err(changed());
     }
     let signature = sign(first.approval_message.clone(), prompt(asked.kind(), &first.invite, lang)).await?;
@@ -511,19 +667,22 @@ where
         Asked::InviteAccept { .. } => listed_peer(state, &first.invite.peer).await.unwrap_or(true),
         _ => false,
     };
-    // What is about to be approved, kept by the host for this operation: a lost answer is read
-    // back against it, never against what the page later says was signed.
-    remember(state, op_id, Signed { asked: asked.clone(), terms: first.invite.clone(), known_before });
+    // What is about to be approved, kept by the host under the operation the page knows (`op_id`)
+    // with the one actually signed (`first.op_id`: a statement asked for again has a new one): a
+    // lost answer is read back against it, never against what the page later says was signed.
+    remember(state, op_id, Signed { signed_op: first.op_id.clone(), asked: asked.clone(), terms: first.invite.clone(), known_before });
+    // From here the statement is used up, whatever the answer.
+    forget(state, &first.op_id);
     let answer = match owner_approval::post_approve(state, &path, key_id, &signature).await {
         Ok(answer) => answer,
         // The box said it refused, or that the act failed after the approval: proof nothing was done.
         Err(e) if !answer_lost(&e) => return Err(not_done(&asked, &e)),
         // No readable answer: what happened is read, never assumed.
-        Err(_) => return settle(state, op_id, &asked, &first.invite, known_before).await,
+        Err(_) => return settle(state, &first.op_id, &asked, &first.invite, known_before).await,
     };
     match carried_out(&answer["result"], asked.clone(), &first.invite) {
         // The box answered that it did the act, but what it did cannot be read: read the lists.
-        Err(e) if e.code == "invite_unreadable" => settle(state, op_id, &asked, &first.invite, known_before).await,
+        Err(e) if e.code == "invite_unreadable" => settle(state, &first.op_id, &asked, &first.invite, known_before).await,
         done => done,
     }
 }
