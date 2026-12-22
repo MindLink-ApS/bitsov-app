@@ -274,7 +274,7 @@ describe('the header, state by state', () => {
         s.firstContactQuote = async () => ({ recipient: A, admission_msat: 1000, message_msat: 1000, max_routing_fee_msat: 5000, total_msat: 7000, expires_at: Math.floor(Date.now() / 1000) + 600 });
       },
       // The first contact's own budget line stays under the input: it asks something of the owner.
-      chip: '1 sat', status: 'online', problem: false, spinning: false, under: /Up to 100 sats a day to Robin/,
+      chip: '1 sat', status: 'online', problem: false, spinning: false, under: /After that: up to 100 sats a day to Robin/,
     },
   ];
   it.each(rows.map((r) => [r.name, r] as const))('%s', async (_name, row) => {

@@ -176,3 +176,30 @@ it('an answer the box would refuse whatever is approved (a session exists, their
   expect(source.approvalRequest).not.toHaveBeenCalled();
   expect(source.firstContactSelfApprove).not.toHaveBeenCalled();
 });
+
+it('before the press, the most the first message can cost stands by the field; one press then approves and sends under it', async () => {
+  const source = setup(LOCAL);
+  await vi.waitFor(() => expect(mount.querySelector('[data-composer] textarea')).not.toBeNull());
+  type('first words');
+  await vi.waitFor(() => expect(element('[data-first-message-max]')).not.toBeNull());
+  const line = element('[data-first-message-max]');
+  expect(line.getAttribute('data-first-message-max')).toBe('14000');
+  expect(line.textContent).toBe('First message: at most 14 sats');
+  expect(line.closest('.sr-only')).toBeNull();
+  expect(source.send).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(element<HTMLButtonElement>('[data-send]').disabled).toBe(false));
+  element<HTMLButtonElement>('[data-send]').click();
+  await vi.waitFor(() => expect(source.send).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(source.send).mock.calls[0][3]).toBe(14000);
+});
+
+it('writing first to someone not invited: before the press it says they can answer only after an invitation, with the way to make one', async () => {
+  setup(LOCAL);
+  await vi.waitFor(() => expect(mount.querySelector('[data-composer] textarea')).not.toBeNull());
+  type('first words');
+  await vi.waitFor(() => expect(element('[data-card-answer-needs-invite]')).not.toBeNull());
+  expect(element('[data-card-answer-needs-invite]').textContent).toContain('can answer only once you have sent them an invitation.');
+  element<HTMLButtonElement>('[data-card-make-invite]').click();
+  // New opens with them filled in as the invitee; nothing is made until its own presses.
+  await vi.waitFor(() => expect(mount.querySelector<HTMLInputElement>('[data-invitee]')?.value).toBe(A));
+});

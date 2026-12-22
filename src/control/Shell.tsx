@@ -136,7 +136,7 @@ import {
 import { petnameOf, petnameTakenByOther, reconcileKeyChange, setPetname, shortFingerprint, verifyState } from './petnames';
 import { addressNote, addressRefusal, startAddress, usableAddress } from './inviteAddress';
 import { recipientOffline, refusalLine, type Reach } from './offlineWords';
-import { markReached, nameInvitedContact, notReachedSinceInvite, rememberAccepted, rememberInvite, takeJoined, type JoinSign } from './inviteJoin';
+import { invitePending, markReached, nameInvitedContact, notReachedSinceInvite, rememberAccepted, rememberInvite, takeJoined, type JoinSign } from './inviteJoin';
 import { selfNameClash, setOwnNames, setSelfNames, shownSelfName } from './selfName';
 import { isPersonMuted } from './mutedPeople';
 import {
@@ -146,7 +146,6 @@ import {
   asActionError,
   peerNotReadyMessage,
   quoteProblemMessage,
-  recipientOffline,
   admissionCopy,
   undeliveredCopy,
   appRoomLeft,
@@ -332,6 +331,8 @@ export type Actions = {
   openNodeSettings?: () => void;
   /** The Budget tab, where each contact's daily budget is changed. */
   openBudget?: () => void;
+  /** Opens New with an invite for this person filled in (nothing is made until its own presses). */
+  openInviteFor?: (peer: string) => void;
   /** The node approves spending and first contact from an enrolled owner device (owner_device_approval_v1). */
   ownerDeviceApproval?: () => boolean;
   cancelDevice: () => Promise<void>;
@@ -428,6 +429,7 @@ export type Actions = {
   approveWhere?: () => ApproveWhere | null;
   weeklyAsk?: WeeklyActions['weeklyAsk'];
   weeklySelfApprove?: WeeklyActions['weeklySelfApprove'];
+  weeklyPrompts?: WeeklyActions['weeklyPrompts'];
   weeklyOpen?: WeeklyActions['weeklyOpen'];
   /**
    * Node #818: the node takes the box's only owner device approving its own
@@ -504,6 +506,8 @@ export function ControlCenter(props: Props) {
   onCleanup(() => notifications?.dispose());
   const phoneLayout = createPhoneLayout();
   const phoneShell = () => props.active && phoneLayout();
+  /** Someone written to by card, for whom New opens with an invite filled in. */
+  const [inviteFor, setInviteFor] = createSignal<string | null>(null);
   const phoneGuard = createPhoneNavigationGuard(phoneShell);
   const [phoneTab, setPhoneTab] = createSignal<PhoneTab>('chats');
   let phoneList: HTMLElement | undefined;
@@ -2484,6 +2488,11 @@ export function ControlCenter(props: Props) {
       setTab('budget');
       setContextOpen(true);
     },
+    openInviteFor: (peer: string) => {
+      setInviteFor(peer.toLowerCase());
+      const next = { kind: 'new' } as const;
+      if (phoneShell()) openPhoneTrack(next); else setTrack(next);
+    },
     registerDevice: async () => {
       clearContactApprovalError();
       setErrors('spend', undefined);
@@ -2630,6 +2639,7 @@ export function ControlCenter(props: Props) {
     approveWhere: () => approveWhere(approvalsCapable() ? deviceKeys() : null, device()?.fingerprint ?? null, now()),
     weeklyAsk: () => act(() => source.approvalRequest({ kind: 'weekly_budget', terms: { ...WEEKLY_BUDGET_TERMS } })),
     weeklySelfApprove: (opId, message) => act(() => source.weeklySelfApprove(opId, message)),
+    weeklyPrompts: () => (source.approvalPrompts ? source.approvalPrompts('weekly_budget') : Promise.resolve(true)),
     firstContactSelfOffered: () => {
       const caps = overview()?.capabilities;
       // Remotely over its tunnel; on its own box only where this start of the box takes it locally (node #820).
@@ -3196,6 +3206,8 @@ export function ControlCenter(props: Props) {
                 </Match>
                 <Match when={t().kind === 'new'}>
                   <NewTrack
+                    inviteFor={inviteFor()}
+                    onInviteForTaken={() => setInviteFor(null)}
                     fundGate={fundGate()}
                     nodeRooms={nodeRooms()}
                     moneyBlocked={moneyBlocked()}
@@ -7617,6 +7629,8 @@ function Composer(props: {
   const refusedFor = (peer: string) => props.actions.doorRefusedFor(peer);
   /** The next tap here needs a new contact approval, not an already live grant. */
   const needsTouch = () =>
+    // On a Mac with its own box and no weekly budget, the weekly budget is the one approval (owner decision): never a contact's too.
+    props.actions.weeklyNeeded?.() !== true &&
     touchable() && !budget()?.paused && props.spend?.state !== 'pending' && liveGrantRemaining() === null &&
     // A higher door total after a refusal is never sent on the old approval: a fresh Touch ID.
     (refusedFor(target()) !== null || !(line().open || ((mode() === 'message' || mode() === 'file') && budget()?.autopay.state === 'open')) ||
@@ -7952,6 +7966,31 @@ function Composer(props: {
     return `${satsWhole(whole)} ${whole === 1 ? 'sat' : 'sats'}`;
   };
 
+  /** The first message's all-in ceiling from a fresh quote, in sight by the field; none while a price problem or the reply line says it. */
+  const firstMessageMax = (): { msat: number; text: string } | null => {
+    // Gated: the reason under the field already carries this one price.
+    if (room() || readmit() || gatedFirst() || priceProblem() || !doorWanted()) return null;
+    const q = doorQuote();
+    if (!q || !Number.isSafeInteger(q.total_msat) || q.total_msat <= 0 || doorLapsed(props.now)) return null;
+    return { msat: q.total_msat, text: shownTotal(q.total_msat, [q.admission_msat, q.message_msat, q.max_routing_fee_msat ?? 0]) };
+  };
+  /**
+   * The most this press can cost, in sight by the field, when the header's price does not tell it: a
+   * first contact always; otherwise only when the ceiling is above the price by more than the ordinary
+   * fee ceiling (which stays behind ⓘ). Not while the reply line or a price problem says it.
+   */
+  const pressMax = (): { msat: number; text: string; first: boolean } | null => {
+    const first = firstMessageMax();
+    if (first) return { ...first, first: true };
+    if (room() || readmit() || gatedFirst() || priceProblem() || mode() !== 'message') return null;
+    const cap = messageShown().msat;
+    const c = props.cost;
+    if (cap === null || !c || !props.quote) return null;
+    const fee = props.quote.max_routing_fee_msat ?? 0;
+    const price = Math.max(0, c.msat - fee);
+    if (cap - price <= fee) return null;
+    return { msat: cap, text: fmtAmount(cap, 'up'), first: false };
+  };
   const firstContactCostLine = (): string | null => {
     // Gated: no itemised line and no price problem; the reason carries the one price.
     if (gatedFirst()) return null;
@@ -8663,7 +8702,7 @@ function Composer(props: {
     // never an envelope or a failed send. The words stay; nothing is sent.
     if (!room() && (mode() === 'message' || mode() === 'file') && props.actions.weeklyNeeded?.()) {
       setWeeklyHere(true);
-      setNote(tr('weeklyFirstSend'));
+      // The card below is the one thing said: its heading, the amounts and one button.
       return;
     }
     if (budgetChoice && !needsFirstSpend()) return;
@@ -9774,6 +9813,9 @@ function Composer(props: {
           {/* The rate is the header's chip: this line stays for a screen reader, and in sight only when it asks something of the owner. */}
           <span data-send-price aria-live="polite" classList={{ 'sr-only': !priceNeedsAction() }}>{priceLine()}</span>
           <Show when={firstContactCostLine() && firstContactCostLine() !== priceLine()}><span class="first-contact-cost sr-only" data-first-contact-cost>{firstContactCostLine()}</span></Show>
+          {/* Money, one rule for every message: the header shows the price; a first contact, or a press that can cost more than
+              that price plus the ordinary fee ceiling, shows the most it can cost here, before the press, whatever approves it. */}
+          <Show when={pressMax()}>{(m) => <span class="first-message-max" data-press-max={m().msat} data-first-message-max={m().first ? m().msat : undefined}>{m().first ? tr('firstMessageAtMost', m().text) : tr('pressAtMost', m().text)}</span>}</Show>
           <Show when={refusedHere()}>
             {(r) => (
               <span class="door-try-again" data-door-try-again>
@@ -9817,6 +9859,15 @@ function Composer(props: {
       <Show when={note() && note() !== MONEY_NOT_READY}>
         <p class="err-note" data-composer-note role="status">{note()}</p>
       </Show>
+      {/* Written to by card: their box does not let them answer until they are listed, and no box can be
+          told so by the first message yet (a signed admit-reply line waits on the owner). Said before the
+          press, with the one way that works today. Not for someone this box invited. */}
+      <Show when={mode() === 'message' && !room() && doorWanted() && !readmit() && !invitePending(props.ownId, target()) && !notReachedSinceInvite(props.ownId, target()) && props.actions.openInviteFor ? target() : null}>
+        {(peer) => <p class="hint" data-card-answer-needs-invite>
+          {tr('cardAnswerNeedsInvite', moneyWho())}{' '}
+          <button type="button" class="link" data-card-make-invite onClick={() => props.actions.openInviteFor?.(peer())}>{tr('cardMakeInvite')}</button>
+        </p>}
+      </Show>
       <Show when={!room() && askInviteFor() === target() ? target() : null}>
         {(peer) => <div class="hint" data-reply-not-admitted role="status">
           <p>{tr('replyNotOpened', peerPlainName(peer()))}</p>
@@ -9857,10 +9908,11 @@ function Composer(props: {
           />
         )}
       </Show>
-      {/* A draft of only 1-3 emoji shows large like a reaction, but it is a paid message: say so, with the Send price.
+      {/* A draft of only 1-3 emoji shows large like a reaction, but it is a paid message: say so. Its price is the header's,
+          as for every message (no second figure here).
           On a phone that cannot spend, the reason is the one money line: no price for a send that cannot go. */}
       <Show when={mode() === 'message' && bigEmojiCount(draft()) > 0 && (shown().msat ?? 0) > 0 && !phoneGate()}>
-        <p class="muted" data-emoji-price>{tr('emojiOnlyPrice', `${estimatedSats(shown().msat!, shown().estimate, 'up')} ${satUnit(shown().msat!, 'up')}`)}</p>
+        <p class="muted" data-emoji-price>{tr('emojiOnlyPrice')}</p>
       </Show>
       <Show when={ownerExpired()}>
         <button type="button" class="link" data-contact-requote onClick={() => {
@@ -9993,7 +10045,7 @@ const weeklyCard = (actions: Actions): { offer: WeeklyOffer; actions: WeeklyActi
   const offer = actions.weeklyOffer?.();
   const { weeklyAsk, weeklySelfApprove, weeklyOpen } = actions;
   return offer && weeklyAsk && weeklySelfApprove && weeklyOpen
-    ? { offer, actions: { weeklyAsk, weeklySelfApprove, weeklyOpen, approvalStatus: actions.approvalStatus } }
+    ? { offer, actions: { weeklyAsk, weeklySelfApprove, weeklyOpen, approvalStatus: actions.approvalStatus, weeklyPrompts: actions.weeklyPrompts } }
     : null;
 };
 
@@ -10758,6 +10810,9 @@ export function setShowLegacyRoomsUi(enabled: boolean) {
 const ACCEPT_WAIT_MS = 60_000;
 
 function NewTrack(props: {
+  /** A person to fill in as the invitee (from "Make an invitation" by a card first message); taken once. */
+  inviteFor?: string | null;
+  onInviteForTaken?: () => void;
   /** Recovery words and beta cap for the starter-bitcoin ask, a deposit from the inviter. */
   fundGate?: FundingGate;
   nodeRooms: boolean;
@@ -11080,6 +11135,11 @@ function NewTrack(props: {
   };
   const open = () => spendLine(props.spend, props.now).open;
   const [invitee, setInvitee] = createSignal('');
+  createEffect(() => {
+    const who = props.inviteFor;
+    if (!who) return;
+    untrack(() => { setInvitee(who); props.onInviteForTaken?.(); });
+  });
   const [ownIdCopied, setOwnIdCopied] = createSignal<'ok' | 'fail' | null>(null);
   const [addr, setAddr] = createSignal('');
   // What the person typed is theirs: a start address read later never replaces it.

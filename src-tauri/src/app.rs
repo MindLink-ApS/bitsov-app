@@ -8372,7 +8372,14 @@ async fn do_message_send_inner(
         let text = resume_admission_send(state, &pending.id, &target, is_room, plaintext, max_msat).await?;
         return send_receipt(text, target, is_room);
     }
-    let (auth, plan) = plan_message(state, &target, is_room, max_msat, first_contact_msat)?;
+    let (auth, plan) = match plan_message(state, &target, is_room, max_msat, first_contact_msat) {
+        // The app's own book takes them for a first contact, but over a live
+        // session the box will not: an approval asked here would be refused.
+        Err(e) if e.code == "first_contact" && !is_room && !room_leg => {
+            return Err(answer_not_admitted(state, &target).await.unwrap_or(e));
+        }
+        planned => planned?,
+    };
     no_pending_spend(state)?;
     let caps = require_price_caps(state, is_room).await?;
     if conversation && !is_room && !room_leg {
@@ -33303,13 +33310,12 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     /// Under the limit, or without a session, the one OK is asked as before.
     #[tokio::test]
     async fn an_answer_the_box_would_refuse_after_approval_is_not_offered_one() {
-        // (session, message limit reported, quote total, expected code)
+        // (session, message limit the box reports, quote total, expected code). The
+        // fallback for a box that reports none is pinned in grant.rs.
         for (session, limit, total, want) in [
-            (true, Some(6_000), 12_000, "reply_not_admitted"),
-            // The older box's fallback: min(per call, 6 sats).
-            (true, None, 12_000, "reply_not_admitted"),
-            (true, Some(6_000), 6_000, "grant_readmission"),
-            (false, Some(6_000), 12_000, "grant_readmission"),
+            (true, 7_000, 12_000, "reply_not_admitted"),
+            (true, 7_000, 7_000, "grant_readmission"),
+            (false, 7_000, 12_000, "grant_readmission"),
         ] {
             let sessions: Routes = Arc::new(move |m, p, _| {
                 if m == "GET" && p == "/sessions" {
@@ -33320,24 +33326,49 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             let (node, _dir, g1) = g1_node_with(&["read", "receive"], Some(sessions));
             *g1.first_contact.lock().unwrap() =
                 Some((200, serde_json::json!({"recipient": A, "max_total_msat": 9000, "expires_at": now_unix() + 120})));
-            match limit {
-                Some(l) => g1.grant.lock().unwrap()["message_per_payment_max_msat"] = l.into(),
-                None => { g1.grant.lock().unwrap().as_object_mut().unwrap().remove("message_per_payment_max_msat"); }
-            }
+            g1.grant.lock().unwrap()["message_per_payment_max_msat"] = limit.into();
             g1_approved(&node, 500_000).await;
+            // A contact this app budgets: the refusal comes from the box.
+            with_book(&node.state, true, |b| b.set_limit(A, false, 30_000)).unwrap();
             let fee = 5_000;
             let part = (total - 2 * fee) / 2;
             *g1.quote.lock().unwrap() = Some(serde_json::json!({"recipient": A, "admission_msat": part, "message_msat": part,
                 "max_routing_fee_msat": 2 * fee, "total_msat": total, "expires_at": now_unix() + 60}));
             *g1.compose.lock().unwrap() = Some((409, serde_json::json!({
                 "error": "first contact needs the owner", "code": "budget_exceeded", "reason": "first_contact"})));
-            let e = do_message_send(&node.state, A, false, "thanks", 5000, None).await.unwrap_err();
-            assert_eq!(e.code, want, "{session} {limit:?} {total}: {}", e.message);
+            let e = do_message_send(&node.state, A, false, "thanks", 7000, None).await.unwrap_err();
+            assert_eq!(e.code, want, "{session} {limit} {total}: {}", e.message);
             if want == "reply_not_admitted" {
                 assert_eq!(e.message, "This person has not opened for your answer yet. Ask them to send you an invitation. Nothing was sent.");
             }
             assert!(!node.posts().iter().any(|(p, _)| p == "/pair/first-contact-grant" || p == "/pair/approval-request"), "nothing asked");
             assert_eq!(with_book(&node.state, false, |b| Ok(b.spent(A, false, now_ms()))).unwrap(), 0, "nothing charged");
+        }
+    }
+
+    /// The same answer when this app's own book has no budget for them yet:
+    /// it would ask the first-contact OK before the box is reached. Over a live
+    /// session that the box would refuse, the plain line comes instead; with
+    /// no session the OK is asked as before.
+    #[tokio::test]
+    async fn an_answer_the_app_book_takes_for_a_first_contact_is_not_offered_an_approval() {
+        for (session, want) in [(true, "reply_not_admitted"), (false, "first_contact")] {
+            let sessions: Routes = Arc::new(move |m, p, _| {
+                if m == "GET" && p == "/sessions" {
+                    return (200, serde_json::json!([{"peer_id": A, "active": session}]).to_string());
+                }
+                (0, String::new())
+            });
+            let (node, _dir, g1) = g1_node_with(&["read", "receive"], Some(sessions));
+            *g1.first_contact.lock().unwrap() =
+                Some((200, serde_json::json!({"recipient": A, "max_total_msat": 9000, "expires_at": now_unix() + 120})));
+            g1.grant.lock().unwrap()["message_per_payment_max_msat"] = 7_000.into();
+            g1_approved(&node, 500_000).await;
+            *g1.quote.lock().unwrap() = Some(serde_json::json!({"recipient": A, "admission_msat": 1_000, "message_msat": 1_000,
+                "max_routing_fee_msat": 10_000, "total_msat": 12_000, "expires_at": now_unix() + 60}));
+            let e = do_message_send(&node.state, A, false, "thanks", 7000, None).await.unwrap_err();
+            assert_eq!(e.code, want, "{session}: {}", e.message);
+            assert!(!node.posts().iter().any(|(p, _)| p == "/messages/compose" || p == "/pair/first-contact-grant"), "nothing sent or asked");
         }
     }
 
