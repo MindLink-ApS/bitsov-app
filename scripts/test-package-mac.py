@@ -138,7 +138,7 @@ elif name == "hdiutil":
             (tree / "Read me.txt").write_text("extra")
         elif scenario == "image-link-elsewhere":
             (tree / "Applications").unlink()
-            (tree / "Applications").symlink_to("/Users/Shared")
+            (tree / "Applications").symlink_to("/System/Applications")
         elif scenario == "image-no-layout":
             (tree / ".DS_Store").unlink()
     elif args[0] == "attach":
