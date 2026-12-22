@@ -40,7 +40,6 @@ export const UNTRANSLATED: Readonly<Record<string, string>> = {
   "expected a 66-character Lightning node pubkey": FIELD_CHECKED_FIRST,
   "the amount must be between 1 sat and 1 BTC": FIELD_CHECKED_FIRST,
   "the note is too long or has control characters": FIELD_CHECKED_FIRST,
-  "your address must be host:port, as the invitee will dial it": FIELD_CHECKED_FIRST,
   "an invite can last from 1 hour to 30 days": FIELD_CHECKED_FIRST,
   "that file name cannot be sent": FIELD_CHECKED_FIRST,
   "that file type cannot be sent": FIELD_CHECKED_FIRST,
