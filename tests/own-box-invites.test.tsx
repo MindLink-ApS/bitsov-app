@@ -49,10 +49,12 @@ function setup(caps: string[], registered = true) {
   return source;
 }
 const OWN = [OWNER_DEVICE_APPROVAL, OWNER_DEVICE_LOCAL_SELF, OWNER_DEVICE_LOCAL_INVITES];
-const openNew = async () => {
+const openNew = async (job: 'add' | 'accept' = 'add') => {
   await vi.waitFor(() => expect($('[data-track="new"]')).not.toBeNull());
   $<HTMLButtonElement>('[data-track="new"]')!.click();
-  await vi.waitFor(() => expect($('[data-invite-create]')).not.toBeNull());
+  await vi.waitFor(() => expect($(`[data-meet-job="${job}"]`)).not.toBeNull());
+  $<HTMLButtonElement>(`[data-meet-job="${job}"]`)!.click();
+  await vi.waitFor(() => expect($(job === 'add' ? '[data-invite-create]' : '[data-invite-redeem]')).not.toBeNull());
 };
 
 it('own box: create shows the signed node, address and end, then Touch ID on the next press', async () => {
@@ -92,21 +94,23 @@ it('own box: an edit after the box stated the invite drops it; nothing is signed
   type('[data-addr]', ADDR);
   $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
   await vi.waitFor(() => expect($('[data-invite-own-confirm]')).not.toBeNull());
-  type('[data-addr]', '198.51.100.9:9735');
+  // The fields are folded while the box's statement stands; opening them drops it.
+  $<HTMLButtonElement>('[data-meet-edit]')!.click();
   await vi.waitFor(() => expect($('[data-invite-own-confirm]')).toBeNull());
   expect(source.inviteOwnApprove).not.toHaveBeenCalled();
 });
 
 it('own box: accept shows the inviter and address the box will sign, then accepts on the next press', async () => {
   const source = setup(OWN);
-  await openNew();
+  await openNew('accept');
   const token = $<HTMLTextAreaElement>('[data-invite-token]')!;
   token.value = 'bitsov://invite/tok'; token.dispatchEvent(new Event('input', { bubbles: true }));
   await vi.waitFor(() => expect($<HTMLButtonElement>('[data-invite-accept-submit]')!.disabled).toBe(false));
   $<HTMLButtonElement>('[data-invite-accept-submit]')!.click();
   await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_accept"]')).not.toBeNull());
   expect(text('[data-invite-own-peer]')).toBe(D);
-  type('[data-inviter-name]', 'Anna');
+  // Someone already kept under a name: that name stands, on one line.
+  expect(text('[data-meet-saved-as]')).toBe('Saved as Gamma VM');
   expect(text('[data-invite-own-lines]')).toContain(ADDR);
   $<HTMLButtonElement>('[data-invite-own-approve]')!.click();
   await vi.waitFor(() => expect($('[data-redeemed]')).not.toBeNull());

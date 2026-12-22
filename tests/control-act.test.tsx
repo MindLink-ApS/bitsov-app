@@ -1721,6 +1721,8 @@ describe('acting from the track', () => {
     const host = stubHost();
     await openShell();
     $<HTMLButtonElement>('[data-track="new"]')!.click();
+    await waitFor(() => expect($('[data-meet-job="add"]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-meet-job="add"]')!.click();
     await waitFor(() => expect($('[data-invite-create]')).not.toBeNull());
     expect(text('[data-invite-create-submit]')).toBe('Approve first');
     host.spend.v = openView();

@@ -105,3 +105,10 @@ export function rememberOwnName(box: string, name: string): void {
     localStorage.setItem(OWN_NAME_KEY, JSON.stringify({ ...(all && typeof all === 'object' ? all : {}), [box.toLowerCase()]: name }));
   } catch { /* private mode: they type it again */ }
 }
+
+/** What a pasted text is, so a paste in the wrong place can be taken to the right one. Null for anything else. */
+export function pasteKind(pasted: string): 'invite' | 'request' | null {
+  const text = pasted.toLowerCase();
+  if (text.includes('bitsov://invite/')) return 'invite';
+  return text.includes(MARK) || /^\s*[0-9a-f]{64}\s*$/.test(text) ? 'request' : null;
+}

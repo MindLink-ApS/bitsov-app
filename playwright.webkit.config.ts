@@ -13,7 +13,7 @@ const phonePort = 1445;
 const handset = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1';
 export default defineConfig({
   testDir: 'tests/a11y',
-  testMatch: ['safe-areas*.spec.ts', 'dynamic-type.spec.ts', 'inputs.spec.ts', 'chain-warnings.spec.ts', 'call-self-tile.spec.ts', 'money-notice-desktop.spec.ts', 'rail-labels.spec.ts', 'contact-panel-modal.spec.ts', 'thread-read.spec.ts', 'call-confirm-sheet.spec.ts', 'call-sheet.spec.ts', 'tablet-layout.spec.ts', 'call-panel-composer.spec.ts', 'phone-landscape.spec.ts', 'unknown-payment-card.spec.ts', 'emoji-search-enter.spec.ts'],
+  testMatch: ['safe-areas*.spec.ts', 'dynamic-type.spec.ts', 'inputs.spec.ts', 'chain-warnings.spec.ts', 'call-self-tile.spec.ts', 'money-notice-desktop.spec.ts', 'rail-labels.spec.ts', 'contact-panel-modal.spec.ts', 'thread-read.spec.ts', 'call-confirm-sheet.spec.ts', 'call-sheet.spec.ts', 'tablet-layout.spec.ts', 'call-panel-composer.spec.ts', 'phone-landscape.spec.ts', 'unknown-payment-card.spec.ts', 'emoji-search-enter.spec.ts', 'meeting.spec.ts'],
   projects: [
     { name: 'webkit' },
     {

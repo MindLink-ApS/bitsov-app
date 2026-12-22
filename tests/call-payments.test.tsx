@@ -2562,6 +2562,8 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     };
     const ordinaryApproval = async () => {
       $<HTMLButtonElement>('[data-track="new"]')!.click();
+      await vi.waitFor(() => expect($('[data-meet-job="added"]')).not.toBeNull());
+      $<HTMLButtonElement>('[data-meet-job="added"]')!.click();
       await vi.waitFor(() => expect($('[data-starter-include]')).not.toBeNull());
       $<HTMLButtonElement>('[data-starter-include]')!.click();
     };

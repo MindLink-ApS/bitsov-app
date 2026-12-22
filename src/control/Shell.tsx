@@ -132,10 +132,10 @@ import {
   type ThemePref,
 } from './prefs';
 import { petnameOf, petnameTakenByOther, reconcileKeyChange, setPetname, shortFingerprint, verifyState } from './petnames';
-import { addRequest, inviteText, readAddRequest, readInviteText, readOwnName, rememberOwnName, type AddRequestProblem } from './addRequest';
+import { addRequest, inviteText, pasteKind, readAddRequest, readInviteText, readOwnName, rememberOwnName, type AddRequestProblem } from './addRequest';
 import { ACCEPT_WAIT_MS, meetState } from './meetState';
 import { personCode } from './personCode';
-import { addressNote, addressRefusal, startAddress, usableAddress } from './inviteAddress';
+import { addressKind, addressNote, addressRefusal, startAddress, usableAddress } from './inviteAddress';
 import { recipientOffline, refusalLine, type Reach } from './offlineWords';
 import { markReached, nameInvitedContact, notReachedSinceInvite, rememberAccepted, rememberInvite, takeJoined, type JoinSign } from './inviteJoin';
 import { ownNames, selfNameClash, setOwnNames, setSelfNames, shownSelfName } from './selfName';
@@ -10555,9 +10555,15 @@ export function setShowLegacyRoomsUi(enabled: boolean) {
   showLegacyRoomsUi = enabled;
 }
 
-const PASTE_PROBLEM: Record<AddRequestProblem, CopyKey> = {
-  none: 'meetPasteNone', incomplete: 'meetPasteIncomplete', own: 'meetPasteOwn', several: 'meetPasteSeveral', invite: 'meetPasteInvite',
+/** An invitation is no problem: it is taken to its own place. */
+const PASTE_PROBLEM: Record<Exclude<AddRequestProblem, 'invite'>, CopyKey> = {
+  none: 'meetPasteNone', incomplete: 'meetPasteIncomplete', own: 'meetPasteOwn', several: 'meetPasteSeveral',
 };
+
+type MeetJob = 'added' | 'add' | 'accept';
+const MEET_JOBS: readonly { job: MeetJob; words: CopyKey }[] = [
+  { job: 'added', words: 'meetChooseAdded' }, { job: 'add', words: 'meetChooseAdd' }, { job: 'accept', words: 'meetChooseAccept' },
+];
 
 function NewTrack(props: {
   /** Recovery words and beta cap for the starter-bitcoin ask, a deposit from the inviter. */
@@ -10885,16 +10891,44 @@ function NewTrack(props: {
     );
   };
   const open = () => spendLine(props.spend, props.now).open;
+  // One job at a time: the choice first, then only what that job needs.
+  const chooseId = createUniqueId();
+  const [job, setJob] = createSignal<MeetJob | null>(null);
+  const [moved, setMoved] = createSignal<CopyKey | null>(null);
+  const shows = (which: MeetJob) => showLegacyIntroductionUi || job() === which;
+  let page: HTMLDivElement | undefined;
+  const focusIn = (selector: string) => queueMicrotask(() => { if (active) page?.querySelector<HTMLElement>(selector)?.focus(); });
+  /** Opens a job and puts the reader at its title; going back lands on the row that was chosen. */
+  const go = (to: MeetJob | null, news: CopyKey | null = null) => {
+    const from = job();
+    setMoved(news);
+    setJob(to);
+    focusIn(to ? '[data-meet-title]' : `[data-meet-job="${from ?? 'added'}"]`);
+  };
+  /** A request or an invitation belongs to one job, wherever it was pasted. True when it was taken there. */
+  const route = (text: string): boolean => {
+    if (showLegacyIntroductionUi || props.invitesOnTheBoxOnly) return false;
+    const kind = pasteKind(text);
+    if (kind === 'invite' && job() !== 'accept') {
+      setRequestText(''); setToken(text); setRedeemed(null); go('accept', job() === null ? null : 'meetMovedInvite');
+      return true;
+    }
+    if (kind === 'request' && job() !== 'add') {
+      setToken(''); setMade(null); setRequestText(text); go('add', job() === null ? null : 'meetMovedRequest');
+      return true;
+    }
+    return false;
+  };
   // What the other person sent: the whole message is pasted, and the app finds the id and the name in it.
   const [requestText, setRequestText] = createSignal('');
   const [pasteLeft, setPasteLeft] = createSignal(false);
   const asked = createMemo(() => readAddRequest(requestText(), props.ownId));
-  const invitee = () => { const r = asked(); return r.ok ? r.id : ''; };
+  const invitee = createMemo(() => { const r = asked(); return r.ok ? r.id : ''; });
   const claimed = () => { const r = asked(); return r.ok ? r.name : null; };
   const pasteProblem = (): string | null => {
     const r = asked();
     // Half-typed text is not called wrong before they leave the field.
-    return r.ok || !requestText().trim() || (r.why === 'none' && !pasteLeft()) ? null : tr(PASTE_PROBLEM[r.why]);
+    return r.ok || r.why === 'invite' || !requestText().trim() || (r.why === 'none' && !pasteLeft()) ? null : tr(PASTE_PROBLEM[r.why]);
   };
   // The name this person gives themselves, on the request and the invitation they send.
   const [ownNameTyped, setOwnNameTyped] = createSignal<string | null>(null);
@@ -10910,14 +10944,23 @@ function NewTrack(props: {
   // A refusal waits until they leave the field or press the button.
   const [addrChecked, setAddrChecked] = createSignal(false);
   const addrLineId = createUniqueId();
+  // Why the person has to look at the address: the app has none, or one that only works at home. With a
+  // good one of its own it stays under Details. Decided once, so a field never moves while it is typed in.
+  const [addrWhy, setAddrWhy] = createSignal<CopyKey | null>(null);
+  const [addrOpen, setAddrOpen] = createSignal(false);
   const addrRefused = () => (addrChecked() && addr().trim() ? addressRefusal(addr()) : null);
-  createEffect(on(() => props.ownId, (box) => {
+  // A memo: the app's status is read every few seconds, and the same box again changes nothing here.
+  const ownBox = createMemo(() => props.ownId);
+  createEffect(on(ownBox, (box) => {
     if (addrTyped) return;
     setAddr('');
     if (!box) return;
     const own = <T,>(read: Promise<T>) => read.catch(() => null);
     void Promise.all([own(props.source.introductionMine()), own(props.source.inviteAddressMine())]).then(([mineCard, mac]) => {
-      if (active && !addrTyped && untrack(() => props.ownId) === box) setAddr(startAddress(mineCard?.endpoint ?? null, mac));
+      if (!active || addrTyped || untrack(() => props.ownId) !== box) return;
+      const own = startAddress(mineCard?.endpoint ?? null, mac);
+      setAddr(own);
+      setAddrWhy(own === '' ? 'meetAddressNeeded' : addressKind(own) === 'home' ? 'meetAddressHome' : null);
     });
   }));
   const [hours, setHours] = createSignal(72);
@@ -10952,6 +10995,7 @@ function NewTrack(props: {
   const run = async (which: 'create' | 'redeem', action: () => Promise<void>) => {
     setErrs(which, undefined);
     setStopped(null);
+    setMoved(null);
     setBusy(true);
     try {
       if (props.ownInvites) await action();
@@ -11021,10 +11065,34 @@ function NewTrack(props: {
     </>
   );
   /** A name someone gives themselves, said as a claim; or that it looks like someone already known. */
-  const Claim = (p: { id: string; name: string | null }) => (
-    <p class="hint" data-meet-claim>{p.name === null ? tr('meetNoClaim') : selfNameClash(p.id, p.name) ? tr('meetClaimClash', p.name) : tr('meetClaims', p.name)}</p>
+  const Claim = (p: { id: string; name: string | null; invite?: boolean }) => (
+    <p class="hint" data-meet-claim>{p.name === null ? tr(p.invite ? 'meetNoClaimInvite' : 'meetNoClaim') : selfNameClash(p.id, p.name) ? tr('meetClaimClash', p.name) : tr('meetClaims', p.name)}</p>
   );
   /** The codes differ: what was pasted is dropped, and nothing is approved. */
+  /** Back to the fields of this job; what the box stated is dropped, nothing is approved. */
+  const edit = (which: 'create' | 'redeem') => {
+    setOwnAsk(null);
+    if (which === 'create') setMade(null);
+    focusIn(which === 'create' ? '[data-invitee-name]' : '[data-invite-token]');
+  };
+  /** What is already answered, on one line, once the box has stated the act or the invitation is made. */
+  const Answered = (p: { which: 'create' | 'redeem'; line: string }) => (
+    <p class="meet-answered" data-meet-answered>
+      <span>{p.line}</span>{' '}
+      <button type="button" class="link" data-meet-edit disabled={busy()} onClick={() => edit(p.which)}>{tr('meetChange')}</button>
+    </p>
+  );
+  const AddressField = () => (
+    <>
+      <input data-addr placeholder={tr('caYourNodeSReachableAddressHostPort')} value={addr()} onInput={(e) => { addrTyped = true; setAddrChecked(false); setAddr(e.currentTarget.value); }} onBlur={() => setAddrChecked(true)} aria-label={tr('caYourNodeSAddress')} aria-invalid={addrRefused() ? 'true' : undefined} aria-describedby={addrLineId} />
+      <Show when={addrRefused()} fallback={<Show when={addressNote(addr())}>{(line) => <p class="hint" id={addrLineId} data-addr-note>{line()}</p>}</Show>}>
+        {(line) => <p class="err-note" id={addrLineId} role="alert" data-addr-refused>{line()}</p>}
+      </Show>
+    </>
+  );
+  const daysLine = () => tr(hours() === 24 ? 'ca1Day' : hours() === 72 ? 'ca3Days' : 'ca7Days');
+  const stating = (which: 'create' | 'redeem') => ownAsk()?.which === which && ownAsk()!.ask.kind !== 'invite_cancel';
+  const [renaming, setRenaming] = createSignal(false);
   const differs = (which: 'create' | 'redeem') => {
     setOwnAsk(null);
     if (which === 'create') { setRequestText(''); setInviteeName(''); } else setToken('');
@@ -11044,11 +11112,16 @@ function NewTrack(props: {
         <div class="approval" data-invite-own-confirm={a().kind}>
           <Show when={!cancels()}>
             <Show when={p.which === 'redeem'}>
-              <Claim id={a().peer} name={inviterClaim(a().peer)} />
-              <label class="meet-field">
-                <span class="hint">{tr('meetSavedName')}</span>
-                <input data-inviter-name value={inviterName()} onInput={(e) => setInviterName(e.currentTarget.value)} maxLength={60} />
-              </label>
+              <Claim id={a().peer} name={inviterClaim(a().peer)} invite />
+              <Show when={renaming()} fallback={
+                <p class="meet-answered"><span data-meet-saved-as>{tr('meetSavedAs', inviterName())}</span>{' '}
+                  <button type="button" class="link" data-meet-rename onClick={() => { setRenaming(true); focusIn('[data-inviter-name]'); }}>{tr('meetChange')}</button></p>
+              }>
+                <label class="meet-field">
+                  <span class="hint">{tr('meetSavedName')}</span>
+                  <input data-inviter-name value={inviterName()} onInput={(e) => setInviterName(e.currentTarget.value)} maxLength={60} />
+                </label>
+              </Show>
             </Show>
             <Compare id={a().peer} name={name()} />
           </Show>
@@ -11068,7 +11141,7 @@ function NewTrack(props: {
             <Show when={!cancels()}>
               <button type="button" class="quiet" data-meet-differs disabled={busy()} onClick={() => differs(p.which)}>{tr('meetCodeDiffers')}</button>
             </Show>
-            <button type="button" class="quiet" data-invite-own-back disabled={busy()} onClick={() => setOwnAsk(null)}>{tr('cancel')}</button>
+            <button type="button" class="quiet" data-invite-own-back disabled={busy()} onClick={() => (cancels() ? setOwnAsk(null) : edit(p.which))}>{tr('cancel')}</button>
           </div>
           <details>
             <summary>{tr('uiDetails')}</summary>
@@ -11132,12 +11205,34 @@ function NewTrack(props: {
     <>
       <TrackHead title={tr('caStartSomething')} onContext={props.onContext} />
       <SpendBar spend={props.spend} error={props.spendError} now={props.now} actions={props.actions} />
-      <div class="stream">
+      <div class="stream" ref={page} data-meet-page={job() ?? 'choose'} onPaste={(e) => {
+        const text = e.clipboardData?.getData('text/plain') ?? '';
+        if (route(text)) e.preventDefault();
+      }}>
+        <Show when={!showLegacyIntroductionUi}>
+          <Show when={job()} fallback={
+            <nav class="meet-choice" data-new-track data-meet-choice aria-labelledby={chooseId}>
+              <h2 id={chooseId}>{tr('meetChoose')}</h2>
+              <ul>
+                <For each={props.invitesOnTheBoxOnly ? MEET_JOBS.slice(0, 1) : MEET_JOBS}>
+                  {(row) => <li><button type="button" class="meet-row" data-meet-job={row.job} onClick={() => go(row.job)}>{tr(row.words)}</button></li>}
+                </For>
+              </ul>
+              <Show when={props.invitesOnTheBoxOnly}><p class="hint" data-invite-on-box>{tr('inviteOnTheBoxComputer')}</p></Show>
+            </nav>
+          }>
+            <div class="meet-back">
+              <button type="button" class="link" data-meet-back onClick={() => go(null)}>{tr('meetBack')}</button>
+              <Show when={moved()}>{(k) => <p class="hint" role="status" data-meet-moved>{tr(k())}</p>}</Show>
+            </div>
+          </Show>
+        </Show>
+        <Show when={shows('added')}>
         <Show
           when={mineLive()}
           fallback={
             <div class="empty-track" data-new-track>
-              <h2>{tr('meetGetAddedTitle')}</h2>
+              <h2 data-meet-title={job() === 'added' ? '' : undefined} tabindex={-1}>{tr('meetGetAddedTitle')}</h2>
               <p class="hint" data-own-id-send-to>{tr('meetGetAddedHint')}</p>
               <label class="meet-field">
                 <span class="hint">{tr('meetOwnName')}</span>
@@ -11175,6 +11270,8 @@ function NewTrack(props: {
                 </Show>
               </details>
               <Show when={sponsor()?.enabled}>
+              <details class="meet-fold" data-starter-fold>
+                <summary>{tr('meetStarter')}</summary>
                 <Show
                   when={mine()?.starter}
                   fallback={
@@ -11199,6 +11296,7 @@ function NewTrack(props: {
                 <Show when={kitErr() && kitErr() !== MONEY_NOT_READY}>
                   <p class="err-note" data-starter-error>{kitErr()}</p>
                 </Show>
+              </details>
               </Show>
               <Show when={showLegacyIntroductionUi && mine()}>
                 <p class="hint" data-intro-expired>
@@ -11253,8 +11351,12 @@ function NewTrack(props: {
           )}
         </Show>
 
-        <div class="new-grid" onInput={editForm} onChange={editForm} onSubmit={editForm}>
-          <Show when={sponsor()?.enabled}>
+        </Show>
+
+        <div class="new-grid" classList={{ 'one-job': !showLegacyIntroductionUi }} onInput={editForm} onChange={editForm} onSubmit={editForm}>
+          <Show when={sponsor()?.enabled && (showLegacyIntroductionUi || job() === null)}>
+            <details class="meet-fold" data-starter-fold open={showLegacyIntroductionUi}>
+            <summary>{tr('meetStarter')}</summary>
             <form
               class="panel"
               data-starter-review
@@ -11348,6 +11450,7 @@ function NewTrack(props: {
                 <p class="err-note" data-starter-review-error>{candErr()}</p>
               </Show>
             </form>
+            </details>
           </Show>
           <Show when={showLegacyIntroductionUi}>
           <form
@@ -11478,7 +11581,7 @@ function NewTrack(props: {
           </form>
           </Show>
 
-          <Show when={!props.invitesOnTheBoxOnly} fallback={<p class="hint" data-invite-on-box>{tr('inviteOnTheBoxComputer')}</p>}>
+          <Show when={!props.invitesOnTheBoxOnly && shows('add')}>
           <form
             class="panel"
             data-invite-create
@@ -11486,7 +11589,7 @@ function NewTrack(props: {
               e.preventDefault();
               setAddrChecked(true);
               // Before the approval: an address that cannot work is not worth one.
-              if (addrRefused()) return;
+              if (addrRefused()) { setAddrOpen(true); return; }
               if (props.ownInvites) {
                 void run('create', async () => {
                   setOwnAsk({ which: 'create', ask: await props.source.inviteOwnAsk({ kind: 'create', invitee: invitee(), addr: addr().trim(), hours: hours() }) });
@@ -11504,46 +11607,50 @@ function NewTrack(props: {
               });
             }}
           >
-            <h2>{tr('meetAddTitle')}</h2>
-            <p class="hint">{tr('meetAddHint')}</p>
-            {/* Once read, the long text goes away: nobody has to look at an id. */}
-            <Show when={asked().ok} fallback={
-              <textarea data-invitee rows={3} placeholder={tr('meetAddPlaceholder')} value={requestText()} onInput={(e) => { setPasteLeft(false); setStopped(null); setRequestText(e.currentTarget.value); }} onBlur={() => setPasteLeft(true)} aria-label={tr('meetAddPlaceholder')} />
-            }>
-              <div data-invitee-read>
-                <Claim id={invitee()} name={claimed()} />
-                <button type="button" class="link" data-invitee-change onClick={() => { setRequestText(''); setInviteeName(''); }}>{tr('meetPasteAnother')}</button>
-              </div>
+            <h2 data-meet-title={job() === 'add' ? '' : undefined} tabindex={-1}>{tr('meetAddTitle')}</h2>
+            <Show when={!stating('create') && !made()} fallback={<Show when={stating('create')}><Answered which="create" line={`${who(inviteeName())} · ${daysLine()}`} /></Show>}>
+              {/* Once read, the long text goes away: nobody has to look at an id. */}
+              <Show when={asked().ok} fallback={<>
+                <p class="hint">{tr('meetAddHint')}</p>
+                <textarea data-invitee rows={3} placeholder={tr('meetAddPlaceholder')} value={requestText()} onInput={(e) => { if (route(e.currentTarget.value)) return; setPasteLeft(false); setStopped(null); setRequestText(e.currentTarget.value); }} onBlur={() => setPasteLeft(true)} aria-label={tr('meetAddPlaceholder')} />
+              </>}>
+                <div data-invitee-read>
+                  <Claim id={invitee()} name={claimed()} />
+                  <button type="button" class="link" data-invitee-change onClick={() => { setRequestText(''); setInviteeName(''); }}>{tr('meetPasteAnother')}</button>
+                </div>
+              </Show>
+              <Show when={pasteProblem()}>{(line) => <p class="err-note" role="alert" data-invitee-problem>{line()}</p>}</Show>
+              <Stopped which="create" />
+              <Show when={asked().ok}>
+                <label class="meet-field">
+                  <span class="hint">{tr('meetSavedName')}</span>
+                  <input data-invitee-name value={inviteeName()} onInput={(e) => setInviteeName(e.currentTarget.value)} maxLength={60} />
+                </label>
+              </Show>
+              <Show when={addrWhy()}>{(why) => <><p data-meet-address-why>{tr(why())}</p>{AddressField()}</>}</Show>
+              <details data-invite-details open={addrOpen()} onToggle={(e) => setAddrOpen(e.currentTarget.open)}>
+                <summary>{tr('uiDetails')}</summary>
+                <Show when={!addrWhy()}>{AddressField()}</Show>
+                <label class="row">
+                  <span class="hint">{tr('caValidFor')}</span>
+                  <select value={hours()} onChange={(e) => setHours(Number(e.currentTarget.value))} aria-label={tr('caValidFor')}>
+                    <option value={24}>{tr('ca1Day')}</option>
+                    <option value={72}>{tr('ca3Days')}</option>
+                    <option value={168}>{tr('ca7Days')}</option>
+                  </select>
+                </label>
+              </details>
+              {/* Without the box's own confirm screen the comparison stands here, before the button. */}
+              <Show when={!props.ownInvites && invitee()}><Compare id={invitee()} name={inviteeName()} /></Show>
+              <button type="submit" class="primary" classList={{ money: !ready() }} data-invite-create-submit disabled={props.moneyBlocked || busy() || (ready() ? !invitee() || !addr() : waiting())}>
+                {props.ownInvites ? tr('meetNext') : inviteButton(tr('caCreateInvite'))}
+              </button>
             </Show>
-            <Show when={pasteProblem()}>{(line) => <p class="err-note" role="alert" data-invitee-problem>{line()}</p>}</Show>
-            <Stopped which="create" />
-            <label class="meet-field">
-              <span class="hint">{tr('meetSavedName')}</span>
-              <input data-invitee-name value={inviteeName()} onInput={(e) => setInviteeName(e.currentTarget.value)} maxLength={60} />
-            </label>
-            {/* Without the box's own confirm screen the comparison stands here, before the button. */}
-            <Show when={!props.ownInvites && invitee()}><Compare id={invitee()} name={inviteeName()} /></Show>
-            <input data-addr placeholder={tr('caYourNodeSReachableAddressHostPort')} value={addr()} onInput={(e) => { addrTyped = true; setAddrChecked(false); setAddr(e.currentTarget.value); }} onBlur={() => setAddrChecked(true)} aria-label={tr('caYourNodeSAddress')} aria-invalid={addrRefused() ? 'true' : undefined} aria-describedby={addrLineId} />
-            <Show when={addrRefused()} fallback={<Show when={addressNote(addr())}>{(line) => <p class="hint" id={addrLineId} data-addr-note>{line()}</p>}</Show>}>
-              {(line) => <p class="err-note" id={addrLineId} role="alert" data-addr-refused>{line()}</p>}
-            </Show>
-            <label class="row">
-              <span class="hint">{tr('caValidFor')}</span>
-              <select value={hours()} onChange={(e) => setHours(Number(e.currentTarget.value))} aria-label={tr('caValidFor')}>
-                <option value={24}>{tr('ca1Day')}</option>
-                <option value={72}>{tr('ca3Days')}</option>
-                <option value={168}>{tr('ca7Days')}</option>
-              </select>
-            </label>
-            <button type="submit" class="primary" classList={{ money: !ready() }} data-invite-create-submit disabled={props.moneyBlocked || busy() || (ready() ? !invitee() || !addr() : waiting())}>
-              {props.ownInvites ? tr('meetNext') : inviteButton(tr('caCreateInvite'))}
-            </button>
             <OwnConfirm which="create" />
             <Show when={made()}>
               {(m) => (
                 <div class="artifact" data-invite-link>
-                  <span class="kind">{tr('caInviteUntil')}{' '}{day(m().until)}</span>
-                  <p data-meet-ready>{tr('meetReady', who(m().name))}</p>
+                  <p data-meet-ready role="status">{tr('meetReady', who(m().name))}</p>
                   <span class="row" style={{ gap: 'var(--s-2)' }}>
                     <button type="button" class="primary" data-invite-copy onClick={() => copyInvite(m().link)}>{tr('meetCopyInvite')}</button>
                     <Show when={canShare}><button type="button" class="soft" data-invite-share onClick={() => shareInvite(m().link)}>{tr('meetShare')}</button></Show>
@@ -11553,12 +11660,17 @@ function NewTrack(props: {
                   </Show>
                   <p class="hint">{tr('meetReadYours', who(m().name))}</p>
                   <Code id={props.ownId} own />
+                  <p data-meet-next-news>{tr('meetNextNews', who(m().name))}</p>
                   <details>
                     <summary>{tr('uiDetails')}</summary>
+                    <p class="hint">{tr('caInviteUntil')}{' '}{day(m().until)}</p>
                     <code class="address">{m().link}</code>
+                    <Show when={props.ownInvites && m().id && !ownAsk()}>
+                      <button type="button" class="quiet" data-invite-own-cancel disabled={busy()} onClick={askCancel}>{tr('inviteOwnCancelThis')}</button>
+                    </Show>
                   </details>
-                  <Show when={props.ownInvites && m().id && !ownAsk()}>
-                    <button type="button" class="quiet" data-invite-own-cancel disabled={busy()} onClick={askCancel}>{tr('inviteOwnCancelThis')}</button>
+                  <Show when={!ownAsk()}>
+                    <button type="button" class="link" data-meet-another onClick={() => { setMade(null); setRequestText(''); setInviteeName(''); focusIn('[data-invitee]'); }}>{tr('meetAddAnother')}</button>
                   </Show>
                 </div>
               )}
@@ -11570,7 +11682,9 @@ function NewTrack(props: {
               {(e) => <SoftError message={e()} data="invite-create-error" />}
             </Show>
           </form>
+          </Show>
 
+          <Show when={!props.invitesOnTheBoxOnly && shows('accept')}>
           <form
             class="panel"
             data-invite-redeem
@@ -11581,6 +11695,8 @@ function NewTrack(props: {
                   const ask = await props.source.inviteOwnAsk({ kind: 'accept', invite: invitation().invite });
                   const said = inviterClaim(ask.peer);
                   setInviterName(petnameOf(ask.peer) ?? (said && !selfNameClash(ask.peer, said) ? said : ''));
+                  // With no name to go by the field stands open; else it is one line.
+                  setRenaming(!inviterName());
                   setOwnAsk({ which: 'redeem', ask });
                 });
                 return;
@@ -11598,12 +11714,14 @@ function NewTrack(props: {
               });
             }}
           >
-            <h2>{tr('caAcceptAnInvite')}</h2>
-            <p class="hint">{tr('caPasteABitsovInviteLinkSomeoneSentYouYour')}</p>
-            <textarea data-invite-token rows={3} placeholder={tr('caInviteLink')} value={token()} onInput={(e) => { setStopped(null); setToken(e.currentTarget.value); }} aria-label={tr('caInviteLink')} />
-            <button type="submit" class="primary" classList={{ money: !ready() }} data-invite-accept-submit disabled={props.moneyBlocked || busy() || (ready() ? !token().trim() : waiting())}>
-              {props.ownInvites ? tr('meetNext') : inviteButton(tr('caAcceptInvite'))}
-            </button>
+            <h2 data-meet-title={job() === 'accept' ? '' : undefined} tabindex={-1}>{tr('caAcceptAnInvite')}</h2>
+            <Show when={!stating('redeem') && !redeemed()} fallback={<Show when={stating('redeem')}><Answered which="redeem" line={tr('caInviteLink')} /></Show>}>
+              <p class="hint">{tr('caPasteABitsovInviteLinkSomeoneSentYouYour')}</p>
+              <textarea data-invite-token rows={3} placeholder={tr('caInviteLink')} value={token()} onInput={(e) => { if (route(e.currentTarget.value)) return; setStopped(null); setToken(e.currentTarget.value); }} aria-label={tr('caInviteLink')} />
+              <button type="submit" class="primary" classList={{ money: !ready() }} data-invite-accept-submit disabled={props.moneyBlocked || busy() || (ready() ? !token().trim() : waiting())}>
+                {props.ownInvites ? tr('meetNext') : inviteButton(tr('caAcceptInvite'))}
+              </button>
+            </Show>
             <Stopped which="redeem" />
             <OwnConfirm which="redeem" />
             <Show when={redeemed()}>
@@ -11628,9 +11746,12 @@ function NewTrack(props: {
           </form>
           </Show>
         </div>
-        <p class="send-next">
-          {tr('caInvitesChangeYourNodeSoTheyUseTheSame')}<Show when={!props.nodeRooms}>{' '}{tr('uiThisNodeDoesNotSupportRoomsYet')}</Show>
-        </p>
+        <Show when={!props.ownInvites || !props.nodeRooms}>
+          <p class="send-next">
+            <Show when={!props.ownInvites}>{tr('caInvitesChangeYourNodeSoTheyUseTheSame')}{' '}</Show>
+            <Show when={!props.nodeRooms}>{tr('uiThisNodeDoesNotSupportRoomsYet')}</Show>
+          </p>
+        </Show>
       </div>
     </>
   );

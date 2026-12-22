@@ -161,12 +161,19 @@ describe('accepting and making invites', () => {
     await waitFor(() => expect($(`[data-track="peer:${A}"]`)?.getAttribute('aria-current')).toBe('true'));
   }
 
-  async function openNewTrack(host: ReturnType<typeof stubHost>) {
+  const pick = async (job: 'add' | 'accept') => {
+    $<HTMLButtonElement>('[data-meet-back]')?.click();
+    await waitFor(() => expect($(`[data-meet-job="${job}"]`)).not.toBeNull());
+    $<HTMLButtonElement>(`[data-meet-job="${job}"]`)!.click();
+    await waitFor(() => expect($(job === 'add' ? '[data-invite-create]' : '[data-invite-redeem]')).not.toBeNull());
+  };
+  async function openNewTrack(host: ReturnType<typeof stubHost>, job: 'add' | 'accept' = 'accept') {
     await openShell();
     $<HTMLButtonElement>('[data-track="new"]')!.click();
-    await waitFor(() => expect($('[data-invite-redeem]')).not.toBeNull());
+    await pick('accept');
     host.spend.v = openView();
     await waitFor(() => expect(text('[data-invite-accept-submit]')).toBe('Accept invite'), { timeout: 5000 });
+    if (job === 'add') await pick('add');
   }
 
   async function accept() {
@@ -211,7 +218,7 @@ describe('accepting and making invites', () => {
     setPetname(C, 'Anna');
     await openShell();
     $<HTMLButtonElement>('[data-track="new"]')!.click();
-    await waitFor(() => expect($('[data-invite-redeem]')).not.toBeNull());
+    await pick('accept');
     host.spend.v = openView();
     await waitFor(() => expect(text('[data-invite-accept-submit]')).toBe('Acceptér invitation'), { timeout: 5000 });
     await accept();
@@ -219,7 +226,7 @@ describe('accepting and making invites', () => {
   }, 10_000);
 
   async function invite(host: ReturnType<typeof stubHost>, name: string | null) {
-    await openNewTrack(host);
+    await openNewTrack(host, 'add');
     type('[data-invitee]', B);
     type('[data-addr]', INVITER_ADDR);
     if (name !== null) type('[data-invitee-name]', name);
@@ -251,7 +258,7 @@ describe('accepting and making invites', () => {
     const host = stubHost();
     await openShell();
     $<HTMLButtonElement>('[data-track="new"]')!.click();
-    await waitFor(() => expect($('[data-invite-create]')).not.toBeNull());
+    await pick('add');
     host.spend.v = openView();
     await waitFor(() => expect($<HTMLButtonElement>('[data-invite-create-submit]')!.textContent).toBe('Opret invitation'), { timeout: 5000 });
     type('[data-invitee]', B);
@@ -410,7 +417,7 @@ describe('accepting and making invites', () => {
 
   it('starts the form with this Mac’s private-network address and says who it works for', async () => {
     const host = stubHost({ invite_address_mine: () => MAC_ADDR });
-    await openNewTrack(host);
+    await openNewTrack(host, 'add');
     await waitFor(() => expect(addr().value).toBe(MAC_ADDR));
     expect(text('[data-addr-note]')).toBe('This address only works on the same private network, such as Tailscale.');
     type('[data-invitee]', B);
@@ -424,7 +431,7 @@ describe('accepting and making invites', () => {
       introduction_mine: () => ({ node_id: OWN, endpoint: '203.0.113.7:9736' }),
       invite_address_mine: () => MAC_ADDR,
     });
-    await openNewTrack(host);
+    await openNewTrack(host, 'add');
     await waitFor(() => expect(addr().value).toBe('203.0.113.7:9736'));
     expect(text('[data-addr-note]')).toBe('A public address needs port 9736 open in your router.');
   }, 10_000);
@@ -432,7 +439,7 @@ describe('accepting and making invites', () => {
   it('never replaces what the person typed', async () => {
     let answer: (v: string) => void = () => {};
     const host = stubHost({ invite_address_mine: () => new Promise<string>((done) => { answer = done; }) });
-    await openNewTrack(host);
+    await openNewTrack(host, 'add');
     type('[data-addr]', HOME_ADDR);
     answer(MAC_ADDR);
     await vi.advanceTimersByTimeAsync(50);
@@ -448,7 +455,7 @@ describe('accepting and making invites', () => {
     ['203.0.113.7', 'Write numbers and a port, like 203.0.113.7:9736.'],
   ])('refuses %s in plain words and makes no invite', async (value, words) => {
     const host = stubHost();
-    await openNewTrack(host);
+    await openNewTrack(host, 'add');
     type('[data-invitee]', B);
     type('[data-addr]', value);
     // Not while the person is still typing.
@@ -467,7 +474,7 @@ describe('accepting and making invites', () => {
     const host = stubHost();
     await openShell();
     $<HTMLButtonElement>('[data-track="new"]')!.click();
-    await waitFor(() => expect($('[data-invite-create]')).not.toBeNull());
+    await pick('add');
     type('[data-addr]', '127.0.0.1:9736');
     create();
     await waitFor(() => expect($('[data-addr-refused]')).not.toBeNull());

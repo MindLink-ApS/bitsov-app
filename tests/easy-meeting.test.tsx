@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createSignal } from 'solid-js';
 import { render } from 'solid-js/web';
 import { ControlCenter } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import { setLanguagePref } from '../src/i18n';
 import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_LOCAL_INVITES, OWNER_DEVICE_LOCAL_SELF } from '../src/control/ownerApproval';
-import { addRequest, addRequestToken, inviteText, readAddRequest, readInviteText } from '../src/control/addRequest';
+import { addRequest, addRequestToken, inviteText, readAddRequest, readInviteText, rememberOwnName } from '../src/control/addRequest';
 import { personCode } from '../src/control/personCode';
 import { petnameOf, resetContactsForTests, setPetname } from '../src/control/petnames';
 import { resetSelfNamesForTests } from '../src/control/selfName';
@@ -23,6 +24,8 @@ const EXPIRY = 1_900_000_000;
 let dispose: (() => void) | undefined;
 let mount: HTMLElement;
 let copied: string[];
+/** One more status answer from the same box. */
+let status: () => void = () => {};
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => mount.querySelector<T>(s);
 const text = (s: string) => $(s)?.textContent?.trim() ?? '';
 const press = (s: string) => $<HTMLButtonElement>(s)!.click();
@@ -44,7 +47,13 @@ afterEach(() => {
   delete (navigator as { share?: unknown }).share;
 });
 
-async function open(change: (s: ReturnType<typeof sampleSource>) => void = () => {}) {
+type Job = 'added' | 'add' | 'accept';
+const pick = async (job: Job) => {
+  await vi.waitFor(() => expect($(`[data-meet-job="${job}"]`)).not.toBeNull());
+  press(`[data-meet-job="${job}"]`);
+  await vi.waitFor(() => expect($('[data-meet-title]')).not.toBeNull());
+};
+async function open(job: Job | null = 'add', change: (s: ReturnType<typeof sampleSource>) => void = () => {}) {
   const source = sampleSource({ firstLiveMs: 1e9 });
   const overview = source.nodeOverview.bind(source);
   source.nodeOverview = async () => ({ ...await overview(), capabilities: [OWNER_DEVICE_APPROVAL, OWNER_DEVICE_LOCAL_SELF, OWNER_DEVICE_LOCAL_INVITES] });
@@ -58,19 +67,148 @@ async function open(change: (s: ReturnType<typeof sampleSource>) => void = () =>
     ? { kind: 'invite_create' as const, invite_id: 'i', invite_link: LINK, invitee: asked.terms.invitee_pubkey, expires_at_ms: EXPIRY * 1000 }
     : asked.kind === 'invite_accept' ? { kind: 'invite_accept' as const, inviter_pubkey: ANNA, addr: ADDR } : { kind: 'invite_cancel' as const, invite_id: 'i' });
   change(source);
+  const [read, setRead] = createSignal({ id: SAMPLE_OWN_ID });
+  status = () => { setRead({ id: SAMPLE_OWN_ID }); };
   mount = document.createElement('div'); document.body.appendChild(mount);
-  dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mount);
+  dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={read().id} firstRun={<span />} />, mount);
   await vi.waitFor(() => expect($('[data-track="new"]')).not.toBeNull());
   press('[data-track="new"]');
-  await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toMatch(/^(Next|Videre)$/));
-  await vi.waitFor(() => expect($<HTMLInputElement>('[data-addr]')!.value).toBe(ADDR));
+  await vi.waitFor(() => expect($('[data-meet-choice]')).not.toBeNull());
+  if (job) await pick(job);
+  if (job === 'add') {
+    await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toMatch(/^(Next|Videre)$/));
+    await vi.waitFor(() => expect($<HTMLInputElement>('[data-addr]')!.value).toBe($('[data-meet-address-why]') ? '' : ADDR));
+  }
   return source;
 }
 const ownCode = personCode(SAMPLE_OWN_ID)!;
 
+describe('one job at a time', () => {
+  const fields = () => ['[data-own-request-copy]', '[data-invite-create]', '[data-invite-redeem]'].filter((f) => $(f) !== null);
+
+  it('starts with three rows and nothing else to fill in', async () => {
+    await open(null);
+    const rows = [...mount.querySelectorAll<HTMLButtonElement>('[data-meet-job]')];
+    expect(rows.map((r) => r.textContent)).toEqual(['I want a friend to add me', 'A friend sent me a request', 'A friend sent me an invitation']);
+    expect(fields()).toEqual([]);
+    expect([...mount.querySelectorAll('[data-meet-page] input, [data-meet-page] textarea')].filter((el) => !el.closest('details:not([open])'))).toEqual([]);
+    // Named for a screen reader; each row is a plain button, so Tab and Enter work.
+    const nav = $('[data-meet-choice]')!;
+    expect(document.getElementById(nav.getAttribute('aria-labelledby')!)!.textContent).toBe('What would you like to do?');
+    expect(nav.querySelectorAll('ul > li > button[type="button"]')).toHaveLength(3);
+    expect(rows.every((r) => r.tabIndex === 0)).toBe(true);
+  });
+
+  it.each([['added', '[data-own-request-copy]'], ['add', '[data-invite-create]'], ['accept', '[data-invite-redeem]']] as const)('%s shows only itself, moves the reader there, and goes back to its row', async (job, field) => {
+    await open(null);
+    await pick(job);
+    expect(fields()).toEqual([field]);
+    await vi.waitFor(() => expect(document.activeElement).toBe($('[data-meet-title]')));
+    press('[data-meet-back]');
+    await vi.waitFor(() => expect(document.activeElement).toBe($(`[data-meet-job="${job}"]`)));
+    expect(fields()).toEqual([]);
+  });
+
+  const paste = (at: string, value: string) => {
+    const event = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', { value: { getData: () => value } });
+    $(at)!.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+
+  it('takes a paste to the job it belongs to, from any field', async () => {
+    await open('add');
+    expect(paste('[data-invitee]', inviteText(LINK, ANNA, 'Anna'))).toBe(true);
+    await vi.waitFor(() => expect($<HTMLTextAreaElement>('[data-invite-token]')!.value).toContain(LINK));
+    expect(text('[data-meet-moved]')).toBe('That is an invitation, so we opened the right place for it.');
+    expect(paste('[data-invite-token]', addRequest(BO, 'Bo'))).toBe(true);
+    await vi.waitFor(() => expect(text('[data-meet-claim]')).toContain('Bo'));
+    expect(text('[data-meet-moved]')).toBe('That is a request, so we opened the right place for it.');
+    press('[data-meet-back]');
+    await pick('added');
+    expect(paste('[data-own-name]', addRequest(BO, 'Bo'))).toBe(true);
+    await vi.waitFor(() => expect($('[data-invitee-read]')).not.toBeNull());
+    // Anything else is an ordinary paste.
+    expect(paste('[data-invitee-name]', 'Bo Berg')).toBe(false);
+  });
+
+  it('also when the text arrives without a paste event, and straight from the choice', async () => {
+    await open('add');
+    type('[data-invitee]', inviteText(LINK, ANNA, 'Anna'));
+    await vi.waitFor(() => expect($<HTMLTextAreaElement>('[data-invite-token]')!.value).toContain(LINK));
+    press('[data-meet-back]');
+    await vi.waitFor(() => expect($('[data-meet-choice]')).not.toBeNull());
+    expect(paste('[data-meet-job="added"]', addRequest(BO, 'Bo'))).toBe(true);
+    await vi.waitFor(() => expect(text('[data-meet-claim]')).toContain('Bo'));
+    expect($('[data-meet-moved]')).toBeNull();
+  });
+});
+
+describe('what is shown only when it matters', () => {
+  const shown = (s: string) => { const el = $(s); return !!el && !el.closest('details:not([open])'); };
+
+  it('a good address of the app’s own stays under Details, with how long it lasts and the port', async () => {
+    await open('add');
+    type('[data-invitee]', addRequest(BO, 'Bo'));
+    expect($('[data-meet-address-why]')).toBeNull();
+    expect(shown('[data-addr]')).toBe(false);
+    expect(shown('[data-invite-create] select')).toBe(false);
+    expect(seen($('[data-invite-create]')!)).not.toMatch(/9736|port|Valid for/);
+  });
+
+  it.each([
+    ['none', null, 'The app does not know your box’s address. Type it here.'],
+    ['one for the same home', '10.0.0.5:9736', 'Your friend must be in the same home. Else type another address.'],
+  ])('asks for the address with the reason when the app has %s', async (_which, card, why) => {
+    await open(null, (source) => {
+      source.inviteAddressMine = async () => null;
+      if (card) source.introductionMine = async () => ({ endpoint: card }) as never;
+    });
+    await pick('add');
+    await vi.waitFor(() => expect(text('[data-meet-address-why]')).toBe(why));
+    expect(shown('[data-addr]')).toBe(true);
+    // Typing does not move the field.
+    const field = $<HTMLInputElement>('[data-addr]')!;
+    type('[data-addr]', '203.0.113.9:9736');
+    expect($('[data-addr]')).toBe(field);
+  });
+
+  it('keeps the code up while the box is read again and again: two people take their time on the phone', async () => {
+    const source = await open('add');
+    type('[data-invitee]', addRequest(BO, 'Bo'));
+    press('[data-invite-create-submit]');
+    await vi.waitFor(() => expect($('[data-invite-own-confirm]')).not.toBeNull());
+    const panel = $('[data-invite-own-confirm]');
+    const address = source.inviteAddressMine = vi.fn(async () => ADDR);
+    // The app reads its status every few seconds: a new answer, the same box.
+    for (let i = 0; i < 3; i++) { status(); await new Promise((done) => setTimeout(done, 20)); }
+    expect($('[data-invite-own-confirm]')).toBe(panel);
+    expect(address).not.toHaveBeenCalled();
+  });
+
+  it('folds what is answered to one line while the code is up, and opens it again', async () => {
+    const source = await open('add');
+    type('[data-invitee]', addRequest(BO, 'Bo'));
+    press('[data-invite-create-submit]');
+    await vi.waitFor(() => expect($('[data-invite-own-confirm]')).not.toBeNull());
+    expect(text('[data-meet-answered] span')).toBe('Bo · 3 days');
+    expect($('[data-invite-create-submit]')).toBeNull();
+    expect($('[data-invitee-name]')).toBeNull();
+    press('[data-meet-edit]');
+    expect($('[data-invite-own-confirm]')).toBeNull();
+    expect($<HTMLInputElement>('[data-invitee-name]')!.value).toBe('Bo');
+    expect(source.inviteOwnApprove).not.toHaveBeenCalled();
+  });
+
+  it('the owner’s own Mac has no line about the box’s owner', async () => {
+    await open(null);
+    expect(mount.textContent).not.toContain('Invitations need a yes');
+  });
+});
+
 describe('the one who wants in', () => {
   it('copies one text with their name and id, and sees their own code under it', async () => {
-    await open();
+    await open('added');
     type('[data-own-name]', 'Bo');
     press('[data-own-request-copy]');
     await vi.waitFor(() => expect(text('[data-own-request-copied]')).toBe('Copied. Send it to them now.'));
@@ -81,18 +219,18 @@ describe('the one who wants in', () => {
   });
 
   it('keeps the name on this device for next time', async () => {
-    await open();
+    await open('added');
     type('[data-own-name]', 'Bo');
     dispose!(); mount.remove();
-    await open();
+    await open('added');
     expect($<HTMLInputElement>('[data-own-name]')!.value).toBe('Bo');
   });
 });
 
 describe('the one who invites', () => {
   it('pastes the message, compares the code once, and sends one text', async () => {
+    rememberOwnName(SAMPLE_OWN_ID, 'Anna');
     const source = await open();
-    type('[data-own-name]', 'Anna');
     type('[data-invitee]', `Hej!\n${addRequest(BO, 'Bo')}`);
     expect(text('[data-meet-claim]')).toBe('They call themselves “Bo”. That is not confirmed.');
     expect($<HTMLInputElement>('[data-invitee-name]')!.value).toBe('Bo');
@@ -109,6 +247,9 @@ describe('the one who invites', () => {
     expect(text('[data-invite-own-approve]')).toBe('Same code: invite Bo with Touch ID');
     press('[data-invite-own-approve]');
     await vi.waitFor(() => expect(text('[data-meet-ready]')).toBe('The invitation for Bo is ready.'));
+    // Only what is left to do: the form is gone, and what happens next is said.
+    expect($('[data-invite-create-submit]')).toBeNull();
+    expect(text('[data-meet-next-news]')).toBe('You will be told here when Bo has joined.');
     expect(text('[data-meet-send-only]')).toBe('Send it only to Bo. It works for nobody else.');
     expect(text('[data-invite-link] [data-person-code="own"]')).toBe(ownCode);
     expect(seen($('[data-invite-link]')!)).not.toContain(LINK);
@@ -148,7 +289,6 @@ describe('the one who invites', () => {
   it.each([
     [addRequest(BO, 'Bo').slice(0, -3), 'Part of the request is missing. Copy the whole message again.'],
     [addRequest(SAMPLE_OWN_ID, 'Me'), 'This is your own request. Paste theirs.'],
-    [inviteText(LINK, ANNA, 'Anna'), 'This is an invitation. Paste it under “Accept an invitation”.'],
   ])('says what is wrong with a paste', async (pasted, words) => {
     await open();
     type('[data-invitee]', pasted);
@@ -177,8 +317,8 @@ describe('the one who invites', () => {
 });
 
 describe('the one who accepts', () => {
-  const acceptUpTo = async (pasted: string, change?: Parameters<typeof open>[0]) => {
-    const source = await open(change);
+  const acceptUpTo = async (pasted: string, change?: Parameters<typeof open>[1]) => {
+    const source = await open('accept', change);
     type('[data-invite-token]', pasted);
     press('[data-invite-accept-submit]');
     await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_accept"]')).not.toBeNull());
@@ -189,6 +329,7 @@ describe('the one who accepts', () => {
     const source = await acceptUpTo(inviteText(LINK, ANNA, 'Anna'));
     expect(source.inviteOwnAsk).toHaveBeenCalledWith({ kind: 'accept', invite: LINK });
     expect(text('[data-invite-own-confirm] [data-meet-claim]')).toBe('They call themselves “Anna”. That is not confirmed.');
+    expect(text('[data-meet-saved-as]')).toBe('Saved as Anna');
     expect(text('[data-invite-own-confirm] [data-person-code]')).toBe(personCode(ANNA));
     expect(source.inviteOwnApprove).not.toHaveBeenCalled();
     press('[data-invite-own-approve]');
@@ -199,7 +340,7 @@ describe('the one who accepts', () => {
 
   it('does not use a name the text ties to another id than the one the box states', async () => {
     await acceptUpTo(`${LINK}\n${addRequestToken(BO, 'Anna')}`);
-    expect(text('[data-invite-own-confirm] [data-meet-claim]')).toBe('The request has no name in it.');
+    expect(text('[data-invite-own-confirm] [data-meet-claim]')).toBe('The invitation has no name in it.');
     expect($<HTMLInputElement>('[data-inviter-name]')!.value).toBe('');
     expect(text('[data-invite-own-confirm] [data-person-code]')).toBe(personCode(ANNA));
     expect($<HTMLButtonElement>('[data-invite-own-approve]')!.disabled).toBe(true);

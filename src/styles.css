@@ -212,6 +212,18 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: 
 .err-note { font-size: var(--t-sm); color: var(--err); overflow-wrap: anywhere; }
 /* A code two people read aloud and compare: large, in groups, never broken inside a group. */
 .person-code { display: block; font-family: var(--font-mono); font-size: 1.6em; font-weight: 600; letter-spacing: .06em; word-spacing: .3em; user-select: text; }
+/* Meeting someone: first one choice in large rows, then one job in one column. */
+.meet-choice { margin: auto; width: min(480px, 100%); display: flex; flex-direction: column; gap: var(--s-4); }
+.meet-choice h2 { font-family: var(--font-display); font-weight: 400; font-size: var(--t-3xl); text-align: center; }
+.meet-choice ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s-3); }
+.meet-choice .meet-row { width: 100%; min-height: 72px; padding: var(--s-4); text-align: start; font-size: 1.125rem; background: var(--surface); color: var(--ink); border: 1px solid var(--line-strong); border-radius: var(--r-panel); }
+.meet-choice .meet-row:hover { border-color: var(--muted); background: var(--raised); }
+.meet-back { width: min(480px, 100%); align-self: center; }
+.new-grid.one-job { grid-template-columns: minmax(0, 480px); justify-content: center; margin-top: 0; }
+.new-grid.one-job:empty { display: none; }
+[data-meet-title]:focus { outline: none; }
+.meet-fold > summary { color: var(--muted); font-size: var(--t-sm); }
+.meet-answered { margin: 0; }
 /* One main press on its own line; the two ways out under it. */
 .meet-choices { display: flex; flex-wrap: wrap; gap: var(--s-2); }
 .meet-choices > .primary { flex: 1 0 100%; }

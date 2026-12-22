@@ -201,8 +201,12 @@ describe('welcome home', () => {
     home(emptySource());
     await vi.waitFor(() => expect(mount.querySelector('[data-welcome]')).not.toBeNull());
     mount.querySelector<HTMLButtonElement>('[data-track="new"]')!.click();
-    await vi.waitFor(() => expect(mount.querySelector('[data-invite-create]')).not.toBeNull());
-    expect(mount.querySelector('[data-invite-redeem]')).not.toBeNull();
+    for (const [job, form] of [['add', '[data-invite-create]'], ['accept', '[data-invite-redeem]'], ['added', '[data-own-request-copy]']]) {
+      await vi.waitFor(() => expect(mount.querySelector(`[data-meet-job="${job}"]`)).not.toBeNull());
+      mount.querySelector<HTMLButtonElement>(`[data-meet-job="${job}"]`)!.click();
+      expect(mount.querySelector(form)).not.toBeNull();
+      if (job !== 'added') mount.querySelector<HTMLButtonElement>('[data-meet-back]')!.click();
+    }
     await vi.waitFor(() => expect(mount.querySelector('[data-starter-include]')).not.toBeNull());
     expect(mount.querySelector('[data-welcome]')).toBeNull();
   });
