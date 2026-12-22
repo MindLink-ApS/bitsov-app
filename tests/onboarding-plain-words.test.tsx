@@ -13,7 +13,7 @@ const FIRST_RUN_KEYS: CopyKey[] = [
   'obAddSats', 'caAddSats', 'phoneAddSats',
   'obMacOnlyHint', 'obComputerAtHome', 'obHomeComputerHint', 'obTicketWhere',
   'obSetUpMacExplain', 'obSetUpMacConfirm', 'obSetUpMacShort', 'obSetUpDetails',
-  'obPaymentsShort', 'obMacAwakeShort', 'obHomeComputerShort', 'obChoiceDetails', 'obSetupAdvanced', 'obTouchIdOnce', 'obLocalTrustShort', 'obLocalTrustTitle',
+  'obPaymentsShort', 'obMacAwakeShort', 'obHomeComputerShort', 'obChoiceDetails', 'obSetupAdvanced', 'obBackupTouchIdAsks', 'obCheckWords', 'obWordMissing', 'obWordMisspelt', 'obWordsNotMatching', 'obPhraseGone','obLocalTrustShort', 'obLocalTrustTitle',
   'obCreateIdentityBelow', 'obReadTrust', 'obRestoreOnMac', 'obRestoreAtNode',
   'obRecoveryControlsIdentity',
   'obLocalTrustAwake', 'obLocalTrustPrograms', 'obLocalTrustInSetup', 'obTrustContinue',

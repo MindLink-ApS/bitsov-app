@@ -489,7 +489,7 @@ describe('the AI track', () => {
       return structuredClone(saved);
     } });
     await openAi();
-    expect(text('[data-assistants]')).toContain('Node');
+    expect(text('[data-assistants]')).toContain('Box');
     expect(text('[data-assistants]')).toContain('Wallet');
     expect(text('[data-assistants]')).toContain('Inbox');
     click('[data-track="assistant:wallet"]');
