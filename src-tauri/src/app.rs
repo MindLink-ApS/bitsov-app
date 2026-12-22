@@ -25248,6 +25248,43 @@ mod control_act_tests {
         assert_eq!(paid.lock().unwrap().pays, pays + 1, "paid once");
     }
 
+    /// The link between the two boxes is gone when a minute is due: this node refuses it
+    /// before it asks for an invoice (`Recipient is offline`, 400) and says so with its own
+    /// released row. Proven unpaid, as for a message: no fence, nothing charged, and the
+    /// minute can be tried again once they are back.
+    #[tokio::test]
+    async fn a2_a_minute_with_the_callee_offline_is_proven_unpaid_and_tried_again() {
+        let offline = Arc::new(AtomicBool::new(true));
+        let gone = offline.clone();
+        let (routes, paid) = minutes_routes("live", hold_json(8_000, 2_000, 60));
+        let node = minute_ready(Arc::new(move |m, p, b| {
+            let body: serde_json::Value = serde_json::from_str(b).unwrap_or_default();
+            if p == "/messages/compose" && body["kind"] == 404 && gone.load(Ordering::SeqCst) {
+                return (400, serde_json::json!({"accepted": false, "code": 400,
+                    "error": "Recipient is offline. The message was not sent; try again when they are online.",
+                    "max_routing_fee_msat": 5000, "operation_id": body["operation_id"], "payment_hash": null,
+                    "retry_allowed": true, "state": "released"}).to_string());
+            }
+            routes(m, p, b)
+        })).await;
+        let (spent, pays) = (budget_now(&node.state).spent_msat, paid.lock().unwrap().pays);
+
+        let error = do_call_block(&node.state, A, CALL_ID, 0).await.unwrap_err();
+        assert_eq!((error.code, error.message.as_str()), ("not_dispatched", act::RECIPIENT_OFFLINE));
+        assert!(pending(&node).is_none(), "no fence");
+        assert_eq!(budget_now(&node.state).unsettled_msat, 0);
+        assert_eq!(budget_now(&node.state).spent_msat, spent, "nothing was charged");
+        let first = error.operation_id.clone().unwrap();
+        let record = ledger_record(&node, &first);
+        assert_eq!((record["kind"].as_str(), record["state"].as_str()), (Some("call_block"), Some("unpaid")));
+        assert_eq!(paid.lock().unwrap().pays, pays);
+
+        offline.store(false, Ordering::SeqCst);
+        let receipt = do_call_block(&node.state, A, CALL_ID, 0).await.unwrap();
+        assert_ne!(receipt.operation_id.as_deref(), Some(first.as_str()), "a new operation");
+        assert_eq!(paid.lock().unwrap().pays, pays + 1, "paid once");
+    }
+
     /// The book write that releases the minute's reservation fails. The record of
     /// that reservation stays, so it can still be settled; it is never left held
     /// in the book with nothing pointing at it.

@@ -76,6 +76,8 @@ export const SEAL_NOT_AGREED = 'CallSealNotAgreed';
 /** A host seal failure ends the link with a detail that starts like this. */
 const SEAL_DETAIL = /^seal_/;
 export const SEAL_ENDED = 'seal_ended';
+/** `endDetail`: nothing arrived for the link's whole grace, so this app ended the call. */
+export const NO_SOUND = 'no_sound';
 
 /** The attribute lines of a description. More than one is invalid. */
 function sealLines(sdp: string | null | undefined): string[] {
@@ -160,7 +162,7 @@ export class NodeRoutedConnection {
   onconnectionstatechange: Handler = null;
   oniceconnectionstatechange: Handler = null;
   onicecandidate: Handler = null;
-  /** Why the node link ended for good, when the engine needs to say so (`not_paid`). */
+  /** Why the node link ended for good, when the engine needs to say so (`not_paid`, {@link NO_SOUND}). */
   endDetail: string | null = null;
   /**
    * Display only: the open link has been down for `MEDIA_FROZEN_MS` (`endsAt`: when its grace ends the call),
@@ -478,6 +480,7 @@ export class NodeRoutedConnection {
       this.frozenTimer = undefined;
       clearInterval(this.frameWatch);
       this.frameWatch = undefined;
+      this.endDetail = NO_SOUND;
       this.setState('closed');
       this.endSession();
     }, Math.max(0, endsAt - this.now()));

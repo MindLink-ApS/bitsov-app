@@ -10,7 +10,8 @@ import App from '../src/App';
 import { setLanguagePref } from '../src/i18n';
 import { resetContactsForTests, setPetname } from '../src/control/petnames';
 import { callMediaPath, nodeRoutedAudio } from '../src/control/callFlags';
-import { createCallEngine, type CallDeps } from '../src/control/call';
+import { createCallEngine, IDLE, type CallDeps, type CallView } from '../src/control/call';
+import { CallPanel } from '../src/control/Shell';
 import { nodeRoutedSdp } from '../src/control/nodeRoutedConnection';
 import type { CallQuote, SpendView } from '../src/control/types';
 import type { PairingView as OnboardingPairingView } from '../src/onboarding/pairing';
@@ -601,6 +602,22 @@ describe('the shell with node-routed audio on (M6 build profile)', () => {
     expect($('[data-call-panel="live"]')).not.toBeNull();
     hear(0.001, 1);
     await vi.waitFor(() => expect($('[data-call-mic-silent]')).toBeNull());
+  });
+
+  it.each<[string, Partial<CallView>, boolean]>([
+    ['live', {}, true],
+    ['live, but the sound is interrupted', { interruptedUntil: Date.now() + 20_000 }, false],
+    ['connecting', { phase: 'connecting', state: 'connecting' }, false],
+    ['reconnecting', { phase: 'reconnecting', state: 'reconnecting' }, false],
+    ['live and muted', { muted: true }, false],
+  ])('the line about a silent microphone stands only in a live call: %s', (_name, over, shown) => {
+    mount = document.createElement('div'); document.body.append(mount);
+    const noop = () => {};
+    const view = { ...IDLE, phase: 'live', state: 'live', peer: A, callId: '1'.repeat(32), outgoing: true, liveAt: Date.now(), micSilent: true, ...over } as CallView;
+    dispose = render(() => <CallPanel payment={null} panelRef={noop} approvalOpen={false} approval={null} blocked={false} view={view} routed
+      streams={{ local: null, remote: null }} nameOf={() => 'Robin'} quote={(async () => ({ ok: false, error: { code: 'node', message: 'x' } })) as never}
+      accept={noop} decline={noop} ignore={noop} hangup={noop} mute={noop} camera={noop} dismiss={noop} closeAgain={noop} endStuck={noop} callAgain={noop} />, mount);
+    expect($('[data-call-mic-silent]') !== null).toBe(shown);
   });
 
   it('a short live card: no Pay button or Lightning-address note while the call lasts; the contact can be paid again after it ends', async () => {

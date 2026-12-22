@@ -72,7 +72,8 @@ export function callEndLine(v: CallView, name: string): CallEndLine {
   // Their box refusing a minute, a price or hold change, an unknown result: worded from the stop's code.
   if (stop) return extra(stop.theirBox ? tr('caMinutesTheirBoxStopped') : STOP_MESSAGE[stop.code](), stop.raw);
   // A sealed call that could not stay (or become) sealed: its own plain words, never "connection lost".
-  if (v.errorKey) return extra(tr(v.errorKey));
+  // Likewise a call this app ended because no sound had come for half a minute.
+  if (v.errorKey) return extra(tr(v.errorKey, name));
   // An end without a reason that the engine worded: worded again now, with the host's own words under Details.
   if (v.endWords) return extra(v.endWords(), v.endRaw);
   switch (v.reason) {

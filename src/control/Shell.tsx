@@ -5938,7 +5938,7 @@ export function CallPanel(props: {
         <Show when={v().phase === 'live' || v().phase === 'connecting' || v().phase === 'reconnecting'}>
           <Show when={v().muted}><p class="hint" role="status" data-call-mic-off>{tr('uiMicOffNote')}</p></Show>
           {/* Not a quiet room: ten seconds of exact nothing, as from a wrong or unplugged microphone. */}
-          <Show when={v().micSilent && !v().muted}><p class="hint" role="status" data-call-mic-silent>{tr('callMicSilent')}{isMacOS() ? ` ${tr('callMicSilentMac')}` : ''}</p></Show>
+          <Show when={v().micSilent && !v().muted && shownPhase(v()) === 'live'}><p class="hint" role="status" data-call-mic-silent>{tr('callMicSilent')}{isMacOS() ? ` ${tr('callMicSilentMac')}` : ''}</p></Show>
           <Show when={v().media === 'video' && !v().camera}><p class="hint" role="status" data-call-camera-off>{tr('uiCameraOffNote')}</p></Show>
         </Show>
         <div class="call-actions">

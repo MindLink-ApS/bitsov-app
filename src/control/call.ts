@@ -21,7 +21,7 @@ import { createCallMinutes, paidTimeUsedUp, STATUS_POLL_MS, type CallMinutes, ty
 import { callHoldBounds } from './ringBudget';
 import { NO_MEDIA_DEVICES } from '../capture';
 import { missedOnHide } from './quitGuard';
-import { SEAL_ENDED, SEAL_NOT_AGREED, SEAL_REFUSED } from './nodeRoutedConnection';
+import { NO_SOUND, SEAL_ENDED, SEAL_NOT_AGREED, SEAL_REFUSED } from './nodeRoutedConnection';
 import type { AudioCodecName, CallAudioDiagnostics } from './callAudio';
 import type { ActionError, CallQuote, CallReceipt, CallStatus, Message, MinutesConsent, NodeGrantSummary, OpView } from './types';
 
@@ -96,7 +96,7 @@ const RESTART_DELAY_MS = 2_000;
 const RESTART_REQUEST_MID = 'bitsov-restart-v1';
 const RESTART_ATTRIBUTE = 'a=x-bitsov-restart-of:';
 /** Plain end copy the ended card re-words in the current language (a sealed call that could not stay sealed). */
-export type EndKey = 'caCallSealEnded' | 'caCallSealNotAgreed';
+export type EndKey = 'caCallSealEnded' | 'caCallSealNotAgreed' | 'callEndNoSound';
 /** The phase the card and pill show: a live call whose node-routed media is interrupted reads as Reconnecting. */
 export const shownPhase = (v: Pick<CallView, 'phase' | 'interruptedUntil'>): Phase =>
   v.phase === 'live' && v.interruptedUntil != null ? 'reconnecting' : v.phase;
@@ -1147,6 +1147,8 @@ export function createCallEngine(deps: CallDeps) {
         // M6: the node admits call audio only once the first minute is paid.
         if (deps.routed && (conn as { endDetail?: string | null }).endDetail === NOT_PAID) end('unpaid', tr('caMinutesNotPaidInTime'));
         else if (deps.routed && (conn as { endDetail?: string | null }).endDetail === SEAL_ENDED) end('failed', tr('caCallSealEnded'), { errorKey: 'caCallSealEnded' });
+        // Half a minute without anything from them: said, where a call was running.
+        else if (deps.routed && (conn as { endDetail?: string | null }).endDetail === NO_SOUND && view.liveAt !== null) end('failed', tr('caTheNodeMediaLinkClosed'), { errorKey: 'callEndNoSound' });
         else end('failed', deps.routed ? tr('caTheNodeMediaLinkClosed') : tr('caTheDirectConnectionClosed'));
       }
     };
