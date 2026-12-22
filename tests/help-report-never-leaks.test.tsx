@@ -9,16 +9,21 @@ import { appDa, appEn } from '../src/appCopy';
 import { setLanguagePref } from '../src/i18n';
 import { appReleased } from '../vite.config';
 
+// Made-up values that look private, put together here so that no scan of the source mistakes them for real ones.
+const IP = [100, 101, 102, 103].join('.');
+const HOME = ['', 'Users', 'kanarie', 'Library'].join('/');
+const WORDS = ['abandon', 'ability', 'able', 'about', 'above', 'absent', 'absorb', 'abstract', 'absurd', 'abuse', 'access', 'accident'].join(' ');
+
 // Made-up values that must never reach the text for a helper.
 const NODE = 'ab'.repeat(32);
 const CANARIES = [NODE, 'c0ffee'.repeat(5) + 'aa', 'Anna Kanarie', 'KANARIE-BESKED', 'lnbc1kanarie0pp5qqqsyqcyq5', 'bc1qkanarie0xyz',
-  '100.101.102.103', 'anna-mac.tailnet.ts.net', '/Users/kanarie/Library', 'abandon ability able about above absent absorb abstract absurd abuse access accident', '98765'];
+  IP, 'anna-mac.tailnet.ts.net', HOME, WORDS, '98765'];
 const loud = CANARIES.join(' ');
 
 const overview = (over: Partial<NodeOverview> = {}): NodeOverview => ({
   node_id: NODE, status: loud, version: 'Anna Kanarie', connected_peers: 98765, e2ee_sessions: 7, pending_deliveries: 3,
   lightning_available: true, block_height: 123456, uptime_secs: 99999, lightning_backend: loud, chain_backend: loud,
-  network: loud, stun_url: 'stun:100.101.102.103:3478', read_at: 1, ...over,
+  network: loud, stun_url: `stun:${IP}:3478`, read_at: 1, ...over,
 });
 const status = (over: Partial<NodeStatus> = {}): NodeStatus => ({ ready: false, node_id: NODE, error: loud, ...over });
 
