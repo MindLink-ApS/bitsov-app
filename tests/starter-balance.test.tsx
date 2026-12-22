@@ -48,7 +48,7 @@ it('uses not_requested discovery, free hub-funded copy and plain alias text', as
 it.each([
   [{ state: 'requested' }, 'Requested'],
   [{ state: 'requested', detail: 'hub_unreachable' }, 'Waiting for the hub'],
-  [{ state: 'requested', detail: 'hub_silent_24h' }, 'Waiting for the hub'],
+  [{ state: 'requested', detail: 'hub_silent_24h' }, 'The starter box has not answered yet.'],
   [{ state: 'opening', push_sats: 10000 }, 'Channel opening'],
   [{ state: 'opening', detail: 'verify_mismatch' }, 'Channel opening'],
   [{ state: 'ready', verified: false }, 'Channel opening'],

@@ -660,6 +660,45 @@ describe('the call sheet in the app', () => {
     await escapeKeepsCard(host);
   });
 
+  // The host's words with no Danish never stand on a Danish card: the general line, the words under Details.
+  const RAW = 'Your box has a mood today and will think about it.';
+  const GENERAL_DA = 'Det svar har appen ingen dansk tekst til endnu. Åbn Detaljer for at læse det.';
+  it('a call the box could not end, in Danish: its English refusal goes under Details', async () => {
+    stubHost({ op_end_call: () => { throw { code: 'node', message: RAW }; } });
+    await openShell(); setLanguagePref('da');
+    await ring();
+    await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-call-hangup]')!.click();
+    await vi.waitFor(() => expect($('[data-call-close="refused"]')).not.toBeNull());
+    expect($('[data-call-close="refused"]')!.textContent).toBe(GENERAL_DA);
+    expect($('[data-soft-detail="call-close"]')?.textContent).toContain(RAW);
+    expect($('[data-soft-detail="call-close"]')?.textContent).toContain('Kunne ikke afslutte opkaldet');
+  });
+  it('a call the box could not end, in Danish: a refusal with Danish is shown as it stands', async () => {
+    stubHost({ op_end_call: () => { throw { code: 'node', message: 'this call has ended; start a new call' }; } });
+    await openShell(); setLanguagePref('da');
+    await ring();
+    await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-call-hangup]')!.click();
+    await vi.waitFor(() => expect($('[data-call-close="refused"]')).not.toBeNull());
+    expect($('[data-call-close="refused"]')!.textContent).toBe('Kunne ikke afslutte opkaldet: Opkaldet er slut. Start et nyt opkald.');
+    expect($('[data-soft-detail="call-close"]')).toBeNull();
+  });
+  it('a recovery that could not start, in Danish: the box\'s English goes under Details', async () => {
+    const original = callEngine.createCallEngine;
+    vi.spyOn(callEngine, 'createCallEngine').mockImplementation((deps) => original({
+      ...deps,
+      onView: (next) => deps.onView(next.phase === 'ringing' ? { ...next, phase: 'reconnecting', error: RAW, recoveryError: RAW } : next),
+    }));
+    stubHost();
+    await openShell(); setLanguagePref('da');
+    await ring();
+    await vi.waitFor(() => expect($('[data-call-error]')).not.toBeNull());
+    expect($('[data-call-error]')!.textContent).toBe(GENERAL_DA);
+    expect($('[data-soft-detail="call-error"]')?.textContent).toContain(RAW);
+    expect($('[data-soft-detail="call-error"]')?.textContent).toContain('Genoprettelsen kunne ikke starte');
+  });
+
   it.each([
     ['a minute is still being paid', { paying: true, remaining_msat: 0 }],
     ['a minutes hold still has money in it', { paying: false, remaining_msat: 15_000 }],

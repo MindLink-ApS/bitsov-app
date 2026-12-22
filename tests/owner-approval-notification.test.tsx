@@ -62,11 +62,11 @@ it('opens the clicked request and restores the window, even with multiple arriva
 });
 it('sanitizes localized notification and action text with the approval display rules', async () => {
   const translate = i18n.t;
-  vi.spyOn(i18n, 't').mockImplementation((key, ...args) => {
+  vi.spyOn(i18n, 't').mockImplementation(((key: i18n.CopyKey, ...args: (string | number)[]) => {
     if (key === 'ownerApprovalNotification') return '\u202eAn app\n is asking · Approval： yes';
     if (key === 'ownerApprovalReview') return 'Review\u0000 · Request: now';
     return translate(key, ...args);
-  });
+  }) as typeof i18n.t);
   const n = setup(); n.update(['private-request']); await flush();
   expect(native.sendNotification).toHaveBeenCalledWith(expect.objectContaining({
     body: 'An app is asking / Approval= yes',
