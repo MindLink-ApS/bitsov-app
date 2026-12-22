@@ -3243,7 +3243,8 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     const parts = callHoldParts(quote, minutes, direct)!;
     // The same figure every check uses on this route.
     expect(parts.mostMsat).toBe(callHoldBounds(quote, minutes, direct).most);
-    expect(parts.mostMsat).toBe(direct ? callMinHoldMsat(quote, minutes) : callHoldMsat(quote, minutes));
+    // On a direct channel the minutes carry no routing; the offer and the hangup keep their ceilings (what Ring authorises).
+    expect(parts.mostMsat).toBe(direct ? callHoldMsat(quote, minutes)! - minutes * FEE : callHoldMsat(quote, minutes));
     expect(parts.routingMsat).toBe(direct ? 0 : FEE);
     expect(parts.ringMsat).toBeGreaterThan(0);
     expect(minutes * (parts.minuteMsat + parts.routingMsat) + parts.ringMsat).toBe(parts.mostMsat);

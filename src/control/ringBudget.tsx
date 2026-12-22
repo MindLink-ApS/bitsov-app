@@ -99,9 +99,9 @@ export function callHoldParts(q: CallQuote | null, callLimitMinutes: number | nu
   if (!q || minutes === null || q.block_msat == null || q.offer_msat == null) return null;
   const routed = direct !== true;
   const routingMsat = routed ? q.block_max_routing_fee_msat ?? 0 : 0;
-  const ringMsat = routed
-    ? q.offer_msat + q.offer_max_routing_fee_msat + Math.max(q.signal_msat + q.signal_max_routing_fee_msat, MIN_CLOSING_MSAT)
-    : q.offer_msat + Math.max(q.signal_msat, MIN_CLOSING_MSAT);
+  // The offer and the closing hangup keep their ceilings on any route: that is what Ring authorises
+  // for them (the call engine's consent and signal ceilings), so the card's most is exactly that.
+  const ringMsat = q.offer_msat + q.offer_max_routing_fee_msat + Math.max(q.signal_msat + q.signal_max_routing_fee_msat, MIN_CLOSING_MSAT);
   return { minutes, minuteMsat: q.block_msat, routingMsat, ringMsat, mostMsat: minutes * (q.block_msat + routingMsat) + ringMsat };
 }
 
@@ -142,8 +142,8 @@ export function callHoldBounds(q: CallQuote | null, callLimitMinutes: number | n
     hold,
     checked: direct === true ? least : hold,
     floor: direct === false ? hold : least,
-    /** What may be needed on this route: the routed hold unless the route is known to be direct. */
-    most: direct === true ? least : hold,
+    /** What Ring authorises on this route (`callHoldParts`): the routed hold unless the route is known to be direct. */
+    most: callHoldParts(q, callLimitMinutes, direct)?.mostMsat ?? (direct === true ? least : hold),
   };
 }
 
