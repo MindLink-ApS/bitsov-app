@@ -1,4 +1,5 @@
-import { language } from '../i18n';
+import { copy, language } from '../i18n';
+import { markText, textMark } from '../textMark';
 import { HOST_COPY_MONEY_DA } from './hostMoneyCopy';
 
 /**
@@ -17,6 +18,15 @@ export const RECIPIENT_OFFLINE = 'They’re offline. Nothing was sent or paid.';
 
 export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ...HOST_COPY_MONEY_DA,
+  // What a friend can meet in the first week (unlocking, an invite, the phone's network, a call, a budget).
+  ['Your node accepted unlock and is still starting. Wait for it to reconnect.', 'Boksen er låst op og starter stadig. Vent lidt, så forbinder den igen.'],
+  ['that does not look like a BitSov invite', 'Det ligner ikke en BitSov-invitation. Indsæt hele linket igen.'],
+  ["Local network access is denied or unavailable. Check BitSov's Local Network permission in Settings and your network connection.", 'BitSov har ikke adgang til det lokale netværk, eller netværket er væk. Tjek BitSov under Lokalt netværk i Indstillinger, og tjek din netværksforbindelse.'],
+  ['Could not reach your node to cancel the request; it may still be approved there. {}', 'Boksen kunne ikke nås, så anmodningen er ikke annulleret og kan stadig blive godkendt dér. {0}'],
+  ['Your node did not cancel the request; it may still be approved there. {}', 'Boksen annullerede ikke anmodningen, så den kan stadig blive godkendt dér. {0}'],
+  ['this node does not support a replacement budget request', 'Din boks kan ikke tage imod et nyt budget endnu. Opdatér boksen.'],
+  ['this call already has agreed minutes; start a new call', 'Opkaldet har allerede aftalte minutter. Start et nyt opkald.'],
+  ['this call has ended; start a new call', 'Opkaldet er slut. Start et nyt opkald.'],
   ['A contact approval requires the exact retry price.', 'En godkendelse af kontakten kræver den præcise pris for det nye forsøg.'],
   ['This address cannot be used in an invite. Write numbers and a port, like 203.0.113.7:9736.', 'Adressen kan ikke bruges i en invitation. Skriv tal og en port, fx 203.0.113.7:9736.'],
   ['Too many invoices in one read.', 'For mange fakturaer i én læsning.'],
@@ -52,6 +62,9 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['Your box needs an update before this Mac can make or accept invites.', 'Din boks skal opdateres, før denne Mac kan lave eller acceptere invitationer.'],
   ['That invite is no longer listed. Nothing was changed.', 'Den invitation er ikke længere på listen. Intet blev ændret.'],
   ['Your box returned an unreadable invite.', 'Din boks returnerede en ulæselig invitation.'],
+  ['Your box lists no such invite.', 'Din boks har ikke den invitation på sin liste.'],
+  ['Your box still lists the invite as open.', 'Invitationen står stadig som åben på din boks.'],
+  ['Your box does not list the inviter.', 'Din boks har ikke den, der inviterede dig, på sin liste.'],
   ['Your box accepted a different invite than the one shown.', 'Din boks accepterede en anden invitation end den viste.'],
   ['Your box did not cancel the invite.', 'Din boks annullerede ikke invitationen.'],
   ['This pairing cannot approve its own request.', 'Denne parring kan ikke godkende sin egen anmodning.'],
@@ -127,6 +140,12 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['This Mac could not produce a random nonce.', 'Denne Mac kunne ikke lave et tilfældigt engangstal.'],
   ["Your node can't take device approvals over remote access yet. Nothing was approved. Update your node, or approve at the node.", 'Din boks kan ikke tage imod enhedsgodkendelser over fjernadgang endnu. Intet blev godkendt. Opdater din boks, eller godkend på boksen.'],
   ['This device has no Secure Enclave the app can use. Approve on your box instead.', 'Denne enhed har ingen Secure Enclave, appen kan bruge. Godkend på boksen i stedet.'],
+  // The host's `Display` text read through its constants (remote_access.rs, pairing/mod.rs).
+  ['This Mac has no Secure Enclave, so BitSov cannot store its pairing key safely. Nothing was saved.', 'Denne Mac har ingen Secure Enclave, så BitSov kan ikke gemme sin parringsnøgle sikkert. Intet blev gemt.'],
+  ['Your existing pairing is kept and works again on the Mac it was made on.', 'Den parring, du har, bevares og virker igen på den Mac, den blev lavet på.'],
+  ['This device has no passcode, so Face ID and protected storage are off. Turn on a passcode in Settings, then try again.', 'Enheden har ingen kode, så Face ID og beskyttet lagring er slået fra. Slå en kode til i Indstillinger, og prøv igen.'],
+  ['pairing stopped: your node printed {}, but the challenge file gives {}. Nothing was signed.', 'Parringen stoppede: din boks viste {0}, men udfordringsfilen giver {1}. Intet blev underskrevet.'],
+  ['remote handshake limit or endpoint unavailable', 'Boksen tager ikke imod flere fjernforbindelser lige nu, eller dens adresse svarer ikke.'],
   ['This phone has no hardware-backed Android Keystore key the app can use. Approve on your box instead.', 'Denne telefon har ingen hardwarebeskyttet Android Keystore-nøgle, appen kan bruge. Godkend på boksen i stedet.'],
   ['This box version does not take device approvals. Approve on your box instead.', 'Denne version af boksen tager ikke imod enhedsgodkendelser. Godkend på boksen i stedet.'],
   ['A previous enrollment is pending. Cancel it before starting a new comparison.', 'En tidligere tilmelding venter. Annuller den, før du starter en ny sammenligning.'],
@@ -721,28 +740,70 @@ function danish(message: string, depth: number): string {
 /**
  * Host lines that end in the node's own text (`{}`): what the host says itself, and that text apart.
  * An unknown result keeps its whole warning, unless what follows is only the failed request (`/path failed (503): …`).
+ * The hole of these rows holds the node's or the system's raw text (a timeout, a failed request, an
+ * OS error): it is never shown in the line, only under Details. `money` keeps a payment line whole.
  */
-const NODE_TAILS: readonly (readonly [string, RegExp])[] = [
-  ['Not sent - nothing was paid. Network fee would exceed your limit. ({})', /^\((.+)\)$/s],
-  ['Not sent - nothing was paid. {}', /^(.+)$/s],
-  ['Outcome unknown; another spend is blocked until reconciled. {}', /^(\/\S+ failed \(\d{3}\).*)$/s],
+const NODE_TAILS: readonly (readonly [string, RegExp, boolean])[] = [
+  ['Not sent - nothing was paid. Network fee would exceed your limit. ({})', /^\((.+)\)$/s, true],
+  ['Not sent - nothing was paid. {}', /^(.+)$/s, true],
+  ['Outcome unknown; another spend is blocked until reconciled. {}', /^(\/\S+ failed \(\d{3}\).*)$/s, true],
+  ['Could not reach your node to cancel the request; it may still be approved there. {}', /^(.+)$/s, false],
+  ['Your node did not cancel the request; it may still be approved there. {}', /^(.+)$/s, false],
+  ['Could not access the protected device key: {}', /^(.+)$/s, false],
+  ['Could not save the device key record: {}', /^(.+)$/s, false],
+  ['Node capabilities unavailable: {}', /^(.+)$/s, false],
+  ['Quote unavailable: {}', /^(.+)$/s, false],
+  ['Android encrypted storage refused the home-node item: {}', /^(.+)$/s, false],
+  ['Page-price update failed; your node remains stopped. {}', /^(.+)$/s, false],
 ];
-const tails = NODE_TAILS.flatMap(([en, tail]) => [en, HOST_COPY_DA.find(([row]) => row === en)![1]]
-  .map((line) => ({ lead: line.replace(/ \(?\{0?\}\)?$/, ''), tail })));
+const tails = NODE_TAILS.flatMap(([en, tail, money]) => [en, HOST_COPY_DA.find(([row]) => row === en)![1]]
+  .map((line, i) => {
+    const lead = line.replace(/ \(?\{0?\}\)?$/, '');
+    // Said on its own, a line that led into the node's text ends as a sentence.
+    return { lead, shown: lead.replace(/:$/, '.'), tail, money, da: i === 1 };
+  }));
 const whole = HOST_COPY_DA.filter(([en]) => !NODE_TAILS.some(([row]) => row === en))
   .flatMap(([en, da]) => [en, da].map((line) => new RegExp(`^${escape(line).replace(/\\\{\d*\\\}/g, '.+?')}$`, 's')));
 
 /** The host's own line and the node's text after it, in either language; null when the line is all the host's. */
-export function nodeTail(message: string): { line: string; text: string } | null {
-  for (const { lead, tail } of tails) {
+export function nodeTail(message: string): { line: string; text: string; money: boolean } | null {
+  for (const { lead, shown, tail, money, da } of tails) {
     if (!message.startsWith(`${lead} `)) continue;
     const text = tail.exec(message.slice(lead.length + 1))?.[1];
-    if (text && !whole.some((re) => re.test(message))) return { line: lead, text };
+    if (text && !whole.some((re) => re.test(message))) {
+      // The Danish line is the app's own translation; the node's text stays raw, under Details.
+      if (da) markText(shown, 'made');
+      return { line: shown, text, money };
+    }
   }
   return null;
 }
 
+/**
+ * Text the app made (`textMark`: its copy filled in, a host line translated, a join of
+ * such parts), or a whole Danish line of its copy with no hole: shown as it stands, never
+ * judged. Nothing else counts: a template's hole could swallow a host sentence, so an
+ * unmarked line that only fits a template is judged.
+ */
+export function isAppText(text: string): boolean {
+  const kind = textMark(text);
+  return kind === 'made' || (kind !== 'raw' && isWholeDanishLine(text.trim()));
+}
+/** `joined` is made from `from` and the app's own words: the app's if `from` was, else raw. */
+export function markJoined(from: string, joined: string): string {
+  return markText(joined, isAppText(from) ? 'made' : 'raw');
+}
+
+let wholeDanish: Set<string> | undefined;
+function isWholeDanishLine(text: string): boolean {
+  wholeDanish ??= new Set(Object.values(copy.da).filter((line) => !/\{\d*\}/.test(line)));
+  return wholeDanish.has(text);
+}
+
 /** The refusal in the app's language: Danish where the host's exact text is known, otherwise as the host wrote it. */
 export function hostText(message: string, lang: string = language()): string {
-  return lang === 'da' ? danish(message, 0) : message;
+  const da = danish(message, 0);
+  if (da !== message) markText(da, 'made');
+  else if (textMark(message) !== 'made' && !isWholeDanishLine(message.trim())) markText(message, 'raw');
+  return lang === 'da' ? da : message;
 }

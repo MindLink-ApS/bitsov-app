@@ -113,15 +113,18 @@ it('writes marker and request id before calling request() once when eligible and
   expect(localStorage.getItem('bitsov.starter-auto.node-a')).not.toBeNull();
 });
 
-it('does not request on a second mount (remount) for the same nodeId', async () => {
+it('asks again on a second mount (a restart) for the same nodeId with the same id, never a new one', async () => {
   const first = mountAuto(empty);
   await flush();
   expect(first.request).toHaveBeenCalledTimes(1);
+  const id = first.request.mock.calls[0][0];
   dispose!();
 
+  // The box never stored it (it still says not_requested): the same id is asked again.
   const second = mountAuto(empty);
   await flush();
-  expect(second.request).not.toHaveBeenCalled();
+  expect(second.request).toHaveBeenCalledTimes(1);
+  expect(second.request.mock.calls[0][0]).toBe(id);
   dispose!();
 
   const otherNode = mountAuto(empty, { nodeId: 'node-b' });
@@ -143,11 +146,12 @@ it.each([
   expect(localStorage.getItem('bitsov.starter-auto.node-a')).toBeNull();
 });
 
-it('does not request when a saved id is already present', async () => {
+it('asks with a saved id that the box has not shown, never with a new one', async () => {
   localStorage.setItem('bitsov.starter-request.node-a', ID);
   const api = mountAuto(empty);
   await flush();
-  expect(api.request).not.toHaveBeenCalled();
+  expect(api.request).toHaveBeenCalledTimes(1);
+  expect(api.request).toHaveBeenCalledWith(ID);
   expect(localStorage.getItem('bitsov.starter-request.node-a')).toBe(ID);
 });
 
@@ -444,9 +448,9 @@ it('retries after current() rejects and requests once when eligible on the next 
   expect(api.current).toHaveBeenCalledTimes(2);
   expect(api.request).toHaveBeenCalledTimes(1);
 
+  // The next ask waits a minute, whatever the reads in between say.
   await vi.advanceTimersByTimeAsync(15000);
   await flush();
-  expect(api.current).toHaveBeenCalledTimes(2);
   expect(api.request).toHaveBeenCalledTimes(1);
 });
 
@@ -466,25 +470,24 @@ it('retries while hub_configured is false and requests once when it becomes true
 
   await vi.advanceTimersByTimeAsync(15000);
   await flush();
-  expect(api.current).toHaveBeenCalledTimes(2);
   expect(api.request).toHaveBeenCalledTimes(1);
 });
 
-it('stops reading for good when the first read shows state requested', async () => {
+it('never asks while the box works on a request (state requested), and keeps reading', async () => {
   vi.useFakeTimers();
   const api = mountAuto(pending);
   await flush();
   expect(api.current).toHaveBeenCalledTimes(1);
   expect(api.request).not.toHaveBeenCalled();
 
-  await vi.advanceTimersByTimeAsync(30000);
+  await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
   await flush();
-  expect(api.current).toHaveBeenCalledTimes(1);
+  expect(api.current.mock.calls.length).toBeGreaterThan(1);
   expect(api.request).not.toHaveBeenCalled();
   expect(localStorage.getItem('bitsov.starter-auto.node-a')).toBeNull();
 });
 
-it('stops reading after 10 minutes when always undecided and never requests', async () => {
+it('reads every 30 seconds after the first 10 minutes and never asks while no hub is configured', async () => {
   vi.useFakeTimers();
   const api = mountAuto({ state: 'not_requested', hub_configured: false });
   await flush();
@@ -492,12 +495,13 @@ it('stops reading after 10 minutes when always undecided and never requests', as
 
   await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
   await flush();
-  expect(api.current).toHaveBeenCalledTimes(120);
+  const first = api.current.mock.calls.length;
+  expect(first).toBeGreaterThanOrEqual(119);
   expect(api.request).not.toHaveBeenCalled();
 
   await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
   await flush();
-  expect(api.current).toHaveBeenCalledTimes(120);
+  expect(api.current.mock.calls.length - first).toBeLessThanOrEqual(11);
   expect(api.request).not.toHaveBeenCalled();
   expect(localStorage.getItem('bitsov.starter-auto.node-a')).toBeNull();
 });
@@ -556,17 +560,19 @@ it('never runs two current() reads at the same time when a read spans ticks', as
   expect(api.request).toHaveBeenCalledTimes(1);
 });
 
-it('stops reading for good when a saved id appears between undecided reads', async () => {
+it('asks with a saved id that appears between undecided reads', async () => {
   vi.useFakeTimers();
-  const api = mountAuto({ state: 'not_requested', hub_configured: false });
+  let configured = false;
+  const api = mountAuto(async () => ({ state: 'not_requested', hub_configured: configured }));
   await flush();
   expect(api.current).toHaveBeenCalledTimes(1);
 
   localStorage.setItem('bitsov.starter-request.node-a', ID);
-  await vi.advanceTimersByTimeAsync(15000);
+  configured = true;
+  await vi.advanceTimersByTimeAsync(5000);
   await flush();
-  expect(api.current).toHaveBeenCalledTimes(1);
-  expect(api.request).not.toHaveBeenCalled();
+  expect(api.request).toHaveBeenCalledTimes(1);
+  expect(api.request).toHaveBeenCalledWith(ID);
 });
 
 it('persists an adopted request id so a later StarterStep reaches ready cleanly', async () => {
@@ -624,26 +630,28 @@ it('removes the stored key when POST returns an already-terminal verified ready 
   expect(localStorage.getItem('bitsov.starter-request.node-a')).toBeNull();
 });
 
-it('removes the stored key and keeps the auto marker when POST returns a final refusal', async () => {
+it('removes the stored key, keeps the auto marker and never asks again after a final refusal it cannot word', async () => {
   vi.useFakeTimers();
   const refused: StarterStatus = { ...empty, state: 'refused', request_id: ID, retry_allowed: false };
-  const request = vi.fn(async (_id: string): Promise<StarterStatus> => refused);
-  const first = mountAuto(empty, {}, request);
+  let box: StarterStatus = empty;
+  const request = vi.fn(async (_id: string): Promise<StarterStatus> => { box = refused; return refused; });
+  const first = mountAuto(async () => box, {}, request);
   await flush();
   expect(first.request).toHaveBeenCalledTimes(1);
   expect(localStorage.getItem('bitsov.starter-request.node-a')).toBeNull();
   expect(localStorage.getItem('bitsov.starter-auto.node-a')).not.toBeNull();
 
-  await vi.advanceTimersByTimeAsync(15000);
+  await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
   await flush();
   expect(first.request).toHaveBeenCalledTimes(1);
   dispose!();
 
-  const second = mountAuto(empty);
+  // After a restart (the setup flag gone) the marker brings the step back; the box's answer still ends it.
+  const second = mountAuto(refused, { setupDone: false });
   await flush();
-  await vi.advanceTimersByTimeAsync(15000);
+  await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
   await flush();
-  expect(second.current).not.toHaveBeenCalled();
+  expect(second.current).toHaveBeenCalledTimes(1);
   expect(second.request).not.toHaveBeenCalled();
 });
 
@@ -909,7 +917,8 @@ it('reaches ready cleanly when StarterStep stays mounted across auto POST reques
   await vi.advanceTimersByTimeAsync(5000);
   await flush();
 
-  expect(current).toHaveBeenCalledTimes(2);
+  expect(current.mock.calls.length).toBeGreaterThanOrEqual(2);
+  expect(request).toHaveBeenCalledTimes(1);
   expect(stepHost.textContent).toContain('Ready');
   expect(stepHost.textContent).not.toContain('Could not confirm the request.');
   expect(stepHost.querySelector('.err-note')).toBeNull();
@@ -1017,7 +1026,7 @@ it('shows storage error while localStorage reads fail after auto POST adoption a
     await vi.advanceTimersByTimeAsync(5000);
     await flush();
 
-    expect(current).toHaveBeenCalledTimes(2);
+    expect(current.mock.calls.length).toBeGreaterThanOrEqual(2);
     expect(request).toHaveBeenCalledTimes(1);
     expect(stepHost.textContent).toContain('Ready');
     expect(stepHost.querySelector('.err-note')?.textContent).toBe(
@@ -1032,7 +1041,7 @@ it('shows storage error while localStorage reads fail after auto POST adoption a
   await vi.advanceTimersByTimeAsync(5000);
   await flush();
 
-  expect(current).toHaveBeenCalledTimes(3);
+  expect(current.mock.calls.length).toBeGreaterThanOrEqual(3);
   expect(request).toHaveBeenCalledTimes(1);
   expect(stepHost.textContent).toContain('Ready');
   expect(stepHost.querySelector('.err-note')).toBeNull();
