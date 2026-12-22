@@ -33,6 +33,7 @@ const PROVEN_UNPAID = new Set([
   // A free call reply carries a zero cap: whatever happened to it, nothing could be paid.
   'call_reply_not_free', 'call_reply_not_sent', 'call_reply_unknown',
 ]);
+export const UNPAID_CODES: readonly string[] = [...PROVEN_UNPAID];
 export const provenUnpaid = (code: string) => PROVEN_UNPAID.has(code);
 
 /**
