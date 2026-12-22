@@ -542,6 +542,23 @@ describe('the AI track', () => {
     for (const cmd of ['message_send', 'payment_pay', 'payment_keysend', 'spend_request', 'invoice_create', 'ai_disclose', 'ai_send']) expect(host.used(cmd)).toHaveLength(0);
   });
 
+  it('a message already being written is not replaced by the draft', async () => {
+    stubHost();
+    await openAi();
+    click(`[data-track="peer:${A}"]`);
+    await vi.waitFor(() => expect($('[data-composer] textarea')).not.toBeNull());
+    const area = $<HTMLTextAreaElement>('[data-composer] textarea')!;
+    area.value = 'my own words';
+    area.dispatchEvent(new Event('input', { bubbles: true }));
+    click('[data-track="ai"]');
+    await vi.waitFor(() => expect($('[data-composer]')).toBeNull());
+    ask('Draft a 2-sat message to Robin saying "x"', 'the assistant’s words');
+    await vi.waitFor(() => expect($('[data-ai-prefill]')).not.toBeNull());
+    click('[data-ai-prefill]');
+    await vi.waitFor(() => expect($('[data-composer-note]')?.textContent).toBe('First send or delete what you’re writing now.'));
+    expect($<HTMLTextAreaElement>('[data-composer] textarea')?.value).toBe('my own words');
+  });
+
   it('opens an empty composer for prose-only requests and does not reuse the previous draft', async () => {
     const host = stubHost();
     await openAi();

@@ -97,7 +97,13 @@ export interface Source {
   /** Fresh Mac only: the owner's explicit choice to create a node (recovery phrase and wallet) here. */
   nodeSetupLocal(confirmed: boolean): Promise<void>;
   /** Quit BitSov as Cmd-Q does, box first (a computer only). */
-  appQuit(): Promise<void>;
+  /**
+   * Quit as Cmd-Q does, box first. While something typed is not sent the host asks the page
+   * first (`quit-asked`), unless `anyway`: the owner has answered that question.
+   */
+  appQuit(anyway?: boolean): Promise<void>;
+  /** Tell the host whether quitting would lose typed text. Also this page's answer that it heard `quit-asked`. */
+  quitHold(unsent: boolean): Promise<void>;
   nodeRepairInitialized(confirmed: boolean): Promise<void>;
   nodeRepairPriceFloor(confirmed: boolean): Promise<void>;
   pairingStatus(): Promise<PairingView>;
@@ -339,7 +345,8 @@ export const hostSource: Source = {
   },
   remoteAccessReplace: (link) => invoke<RemoteImportView>('remote_access_connect', { link }),
   nodeSetupLocal: (confirmed) => invoke<void>('node_setup_local', { confirmed }),
-  appQuit: () => invoke<void>('app_quit'),
+  appQuit: (anyway = false) => invoke<void>('app_quit', { anyway }),
+  quitHold: (unsent) => invoke<void>('quit_hold', { unsent }),
   nodeRepairInitialized: (confirmed) => invoke<void>('node_repair_initialized', { confirmed }),
   nodeRepairPriceFloor: (confirmed) => invoke<void>('node_repair_price_floor', { confirmed }),
   identityRestore: (mnemonic) => invoke<RestoreOutcome>('identity_restore', { mnemonic }),

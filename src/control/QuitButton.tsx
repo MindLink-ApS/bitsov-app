@@ -8,7 +8,8 @@ export function QuitButton(props: { onQuit: () => Promise<void>; primary?: boole
   return <>
     <button type="button" class={props.primary ? 'primary' : 'soft'} data-app-quit disabled={busy()} onClick={async () => {
       setBusy(true); setFailed(false);
-      try { await props.onQuit(); } catch { setFailed(true); setBusy(false); }
+      // The host may ask about an unsent message first; the button is there again for whoever stays.
+      try { await props.onQuit(); } catch { setFailed(true); } finally { setBusy(false); }
     }}>{t('quitBitsov')}</button>
     <Show when={failed()}><span class="err-note" role="alert">{t('quitByHand')}</span></Show>
   </>;
