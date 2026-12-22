@@ -35085,7 +35085,10 @@ mod assistant_acl_tests {
         let notification = main_caps.iter().find(|cap| cap["identifier"] == "approval-notification").expect("notification capability");
         assert_eq!(string_list(notification, "platforms"), vec!["macOS".to_string()]);
         let notification_perms = permission_identifiers(notification);
-        assert_eq!(notification_perms.len(), 10, "only local delivery, action/listener and window restoration grants");
+        assert_eq!(notification_perms.len(), 12, "only local delivery, action/listener, window restoration, Dock badge and Dock bounce grants");
+        for dock in ["core:window:allow-set-badge-count", "core:window:allow-request-user-attention"] {
+            assert!(notification_perms.iter().any(|id| id == dock), "the macOS capability grants {dock}");
+        }
         assert!(notification_perms.iter().all(|id| id.starts_with("notification:allow-") || id.starts_with("core:window:allow-")));
         // Windows and Linux get plain message delivery only: no action types, listeners
         // or window restoration, and never the macOS approval capability.

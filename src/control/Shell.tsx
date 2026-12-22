@@ -93,7 +93,8 @@ import { createCallAudio } from './callAudio';
 import { admitRoom, leaveRoom, localRoom, localRooms, newRoom, rememberRoom, ROOM_CAPABILITY, ROOM_PAGE, roomName, roomOf, sameRoom, sendRoom, type LegPlan, type LocalRoom } from './room';
 import { NewRoomPanel, RoomThread, type RoomSend, type ThreadRead } from './RoomPanel';
 import { attachmentOf, type Attachment, blobUrl, duration, FILE_MAX_BYTES, fileNameOf, isVoiceNote, type Recording, startRecording, VOICE_MAX_MS } from './voice';
-import { EMOJIS, bigEmojiCount, insertEmoji, loadRecent, nextRecent, pickerMove, saveRecent } from './emoji';
+import { bigEmojiCount, insertEmoji, loadRecent, nextRecent, pickerMove, saveRecent } from './emoji';
+import { EmojiPicker } from './EmojiPicker';
 import { initials, lastLine } from './trackPreview';
 import { cleanPurpose, hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice } from './bolt11';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
@@ -166,6 +167,7 @@ import {
   spendLine,
   streamItems,
   trackKey,
+  trackOf,
   type BudgetStand as BudgetStandT,
   type Deliveries,
   type Threads,
@@ -919,7 +921,37 @@ export function ControlCenter(props: Props) {
     for (const e of membrane()) if (e.verdict === 'admitted') noticeJoin(e.sender, { at: e.at });
   });
   const openKey = () => (phoneShell() && phoneTab() !== 'chats') ? null : (track() ? trackKey(track()!) : null);
-  createEffect(() => { const key = openKey(); if (key) setThreads('unread', key, 0); });
+  /**
+   * Desktop: someone is looking at the window (shown and in front). While nobody looks, the open
+   * chat counts what arrives as unread, as any other chat does. Phones keep their own rules.
+   */
+  const lookingNow = () => isMobilePlatform() || (document.visibilityState === 'visible' && document.hasFocus());
+  const [looking, setLooking] = createSignal(lookingNow());
+  const lookAgain = () => setLooking(lookingNow());
+  for (const [target, name] of [[window, 'focus'], [window, 'blur'], [document, 'visibilitychange']] as const) {
+    target.addEventListener(name, lookAgain);
+    onCleanup(() => target.removeEventListener(name, lookAgain));
+  }
+  /** The chat that is read as it arrives: the open one, while someone looks. */
+  const readingKey = () => (looking() ? openKey() : null);
+  /** The first message of each chat's current unread run. */
+  const firstUnread = new Map<string, string>();
+  /** The open chat's "N new" line: above the first message that arrived unread. */
+  const [unreadFrom, setUnreadFrom] = createSignal<{ key: string; id: string; count: number } | null>(null);
+  /** Marks a chat read; what was unread in it gets its "N new" line. */
+  const readTrack = (key: string) => untrack(() => {
+    const count = threads.unread[key] ?? 0;
+    const first = firstUnread.get(key);
+    firstUnread.delete(key);
+    if (count > 0 && first) setUnreadFrom({ key, id: first, count });
+    if (count !== 0) setThreads('unread', key, 0);
+  });
+  createEffect(on([openKey, looking], ([key, seen]) => {
+    if (untrack(unreadFrom)?.key !== key) setUnreadFrom(null);
+    if (key && seen) readTrack(key);
+  }));
+  const unreadTotal = createMemo(() => Object.values(threads.unread).reduce((sum, n) => sum + (n > 0 ? n : 0), 0));
+  createEffect(() => notifications?.badge(unreadTotal()));
   const readFocusedMissedCalls = () => {
     const key = openKey();
     if (key?.startsWith('peer:') && !contextOpen() && walletTab() === null) missedCalls.read(key.slice(5));
@@ -949,7 +981,10 @@ export function ControlCenter(props: Props) {
     if (known && JSON.stringify(known) === JSON.stringify(next)) return;
     setThreads(produce((s) => {
       s.t[key] = mergeMessages(before, [next]);
-      if (!known && bump && key !== openKey() && !isOutgoing(m, own)) s.unread[key] = (s.unread[key] ?? 0) + 1;
+      if (!known && bump && key !== readingKey() && !isOutgoing(m, own)) {
+        if (!firstUnread.has(key)) firstUnread.set(key, m.id);
+        s.unread[key] = (s.unread[key] ?? 0) + 1;
+      }
     }));
   };
   const foldRooms = (messages: Message[], bump: boolean) => {
@@ -1443,7 +1478,12 @@ export function ControlCenter(props: Props) {
               );
             }
             if (event.type === 'message') {
-              notifications?.message(event.message, ownId(), nameOf(event.message.sender));
+              const m = event.message;
+              const chat = roomOf(m, ownId());
+              const about = chat ? { kind: 'bound' as const, id: chat.room.id } : trackOf(m, event.room_id, ownId());
+              notifications?.message(m, ownId(), nameOf(m.sender), about ? () => {
+                setWalletTab(null); setContextOpen(false); setPhoneTab('chats'); setTrack(about);
+              } : undefined);
               setEnergyAt(Date.now());
               energyAfterEvent();
             }
@@ -1465,8 +1505,9 @@ export function ControlCenter(props: Props) {
               foldRooms([m], true);
               return;
             }
-            const next = applyLive(threads.t, threads.unread, openKey(), event, ownId());
+            const next = applyLive(threads.t, threads.unread, readingKey(), event, ownId());
             if (!next.key) return;
+            if ((next.unread[next.key] ?? 0) > (threads.unread[next.key] ?? 0) && !firstUnread.has(next.key) && event.type === 'message') firstUnread.set(next.key, event.message.id);
             setThreads(
               produce((s) => {
                 s.t = next.threads;
@@ -1497,7 +1538,7 @@ export function ControlCenter(props: Props) {
   createEffect(
     on(track, (t) => {
       if (!t || !props.active) return;
-      setThreads('unread', trackKey(t), 0);
+      readTrack(trackKey(t));
       quoteRead++;
       setQuote(null);
       setQuoteError(undefined);
@@ -1948,6 +1989,16 @@ export function ControlCenter(props: Props) {
   const [waitingCalls, setWaitingCalls] = createSignal<CallView[]>([]);
   const waitingPanels = new Map<string, HTMLElement>();
   const isIncoming = (peer: string, id: string) => [callView(), ...waitingCalls()].some(v => v.peer === peer && v.callId === id && v.phase === 'incoming' && !v.silenced);
+  /** The most answering costs, as each ringing call's card shows it (none on a free reply or before its price is read). */
+  const shownCeilings = new Map<string, number | null>();
+  /** `undefined`: the card is still reading it; `null`: the card shows no figure (free reply, or no price could be read). */
+  const shownCeiling = (callId: string, msat: number | null | undefined) => { if (msat === undefined) shownCeilings.delete(callId); else shownCeilings.set(callId, msat); };
+  /** For a call's banner: the card's figure at the moment the banner is sent, or nothing. */
+  const shownCeilingOf = (callId: string) => (): string | null | undefined => {
+    if (!shownCeilings.has(callId)) return undefined;
+    const msat = shownCeilings.get(callId);
+    return msat == null ? null : fmtAmount(msat, 'up');
+  };
   const revealIncoming = (id: string, peer: string) => {
     setWalletTab(null); setContextOpen(false); setPhoneTab('chats');
     setTrack({ kind: 'peer', id: peer });
@@ -2151,7 +2202,8 @@ export function ControlCenter(props: Props) {
       // Phones: the countdown for leaving the app is said where the owner now is, once per countdown.
       const stopping = callStoppingId(view);
       if (stopping) notifications?.callStopping(stopping, () => callStoppingLive(callView(), stopping, Date.now()));
-      if (view.phase === 'incoming' && !view.silenced && view.callId && view.peer) notifications?.call(`${view.peer}:${view.callId}`, callNotifyName(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!));
+      notifications?.callSettled();
+      if (view.phase === 'incoming' && !view.silenced && view.callId && view.peer) notifications?.call(`${view.peer}:${view.callId}`, callNotifyName(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!), shownCeilingOf(view.callId));
     },
     onMissed: call => {
       missedCalls.add(call, openKey() === `peer:${call.peer}` && document.hasFocus() && !contextOpen() && walletTab() === null);
@@ -2159,8 +2211,9 @@ export function ControlCenter(props: Props) {
     },
     onWaiting: views => {
       setWaitingCalls(views);
+      notifications?.callSettled();
       for (const view of views) if (view.phase === 'incoming' && !view.silenced && view.callId && view.peer) {
-        notifications?.call(`${view.peer}:${view.callId}`, callNotifyName(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!));
+        notifications?.call(`${view.peer}:${view.callId}`, callNotifyName(view.peer), () => isIncoming(view.peer!, view.callId!), () => revealIncoming(view.callId!, view.peer!), shownCeilingOf(view.callId));
       }
     },
     onStreams: (local, remote) => setCallStreams({ local, remote }),
@@ -2949,8 +3002,8 @@ export function ControlCenter(props: Props) {
               onEnded={() => { void loadBudget(); void loadWallet(); }} />
           </Show>
           <Show when={notifications && props.active && !contextOpen() && walletTab() === null}>
-            {/* Mac: when a call needs the OS. Phones: after the first real incoming message, never at launch. */}
-            <Show when={(notifications!.calls && (callView().phase !== 'idle' || waitingCalls().length > 0)) || notifications!.offerOnPhone()}><NotificationSettings notifications={notifications!} offer /></Show>
+            {/* Mac: once at first run (it can be skipped), and when a call needs the OS. Phones: after the first real incoming message, never at launch. */}
+            <Show when={(notifications!.calls && (callView().phase !== 'idle' || waitingCalls().length > 0)) || notifications!.offerOnMac() || notifications!.offerOnPhone()}><NotificationSettings notifications={notifications!} offer /></Show>
           </Show>
           <Show when={moneyBlocked() && !phoneShell() && streamFrames() === 0}>
             <div class="money-notice-float">{moneyNotice()}</div>
@@ -3148,6 +3201,7 @@ export function ControlCenter(props: Props) {
                     noChannel={wallet()?.channels.length === 0}
                     spendableSats={spendNow(wallet(), moneyBlocked() || !!errors.wallet)}
                     fresh={threads.fresh}
+                    unreadFrom={(() => { const u = unreadFrom(); return u && u.key === trackKey(t()) ? u : null; })()}
                     seenEntrances={seenEntrances}
                     deliveries={deliveries}
                     paid={paid}
@@ -3353,7 +3407,7 @@ export function ControlCenter(props: Props) {
           const view = () => waitingCalls().find(v => `${v.peer}:${v.callId}` === key)!;
           return <CallPanel waiting answerBlocked={!['idle', 'ended'].includes(callView().phase) || meetingOn() || callView().pendingCount > 0 || callView().unknownCount > 0 || (!!callView().close && callView().close!.status !== 'closed')} view={view()} payment={null} approval={null} approvalOpen={false}
             spendingReady={roomCanSpend()} spendBlock={roomSpendBlock()} approveSpending={() => openCallApproval(key)}
-            panelRef={el => { waitingPanels.set(key, el); }}
+            panelRef={el => { waitingPanels.set(key, el); }} shownCeiling={shownCeiling}
             blocked={moneyBlocked()} streams={{ local: null, remote: null }} nameOf={nameOf} quote={actions.callQuote}
             answerGate={answerGate(view().peer)}
             accept={(shown) => { if (moneyBlocked() || roomSpendBlock() === 'paused' || answerGate(view().peer)) return; void calls.acceptWaiting(key, shown); }} decline={(shown) => void calls.declineWaiting(key, shown)} ignore={() => calls.ignoreWaiting(key)} dismiss={() => calls.dismissWaiting(key)}
@@ -3362,6 +3416,7 @@ export function ControlCenter(props: Props) {
       </div>
       <CallPanel
         panelRef={el => { callPanel = el; }}
+        shownCeiling={shownCeiling}
         quietRing={() => { const v = callView(); if (v.phase === 'incoming' && v.callId && v.peer) setQuietRing(`${v.peer}:${v.callId}`); }}
         ringQuiet={(() => { const v = callView(); return !!v.callId && !!v.peer && ringQuiet(`${v.peer}:${v.callId}`); })()}
         spendingReady={roomCanSpend()} spendBlock={roomSpendBlock()} approveSpending={openCallApproval}
@@ -4032,6 +4087,8 @@ function Conversation(props: {
   /** Lightning spendable now, whole sats; null when not known. The pay card checks it before its review. */
   spendableSats?: number | null;
   fresh: Record<string, true>;
+  /** What arrived unread before the chat was looked at: "N new" above the first of it. */
+  unreadFrom?: { id: string; count: number } | null;
   seenEntrances: Set<string>;
   deliveries: Deliveries;
   paid: Record<string, number>;
@@ -4129,12 +4186,39 @@ function Conversation(props: {
     item.type === 'message' ? `message:${item.message.id}` : `artifact:${item.artifact.id}`, item,
   ])));
 
+  /**
+   * Back to a chat with unread messages: it starts at its "N new" line and stays there while
+   * history loads and more arrive, until the person scrolls or sends. Then it follows the bottom.
+   */
+  let holdAt: string | null = null;
+  const release = () => { holdAt = null; };
+  /** The thread's own scroll (never scrollIntoView, which can pan the whole webview). */
+  const toUnread = (id: string): boolean => {
+    const line = stream?.querySelector<HTMLElement>(`[data-unread-divider="${CSS.escape(id)}"]`);
+    if (!stream || !line) return false;
+    stream.scrollTo?.({ top: Math.max(0, line.getBoundingClientRect().top - stream.getBoundingClientRect().top + stream.scrollTop) });
+    return true;
+  };
   createEffect(
     on(
       () => props.messages.length + props.artifacts.length,
-      () => queueMicrotask(() => stream?.scrollTo?.({ top: stream.scrollHeight })),
+      () => queueMicrotask(() => {
+        if (holdAt !== null && toUnread(holdAt)) return;
+        stream?.scrollTo?.({ top: stream.scrollHeight });
+      }),
     ),
   );
+  createEffect(on(() => props.unreadFrom?.id ?? null, (id) => {
+    holdAt = id;
+    if (id) queueMicrotask(() => { if (holdAt === id) toUnread(id); });
+  }));
+  const heldActions = createMemo<Actions>(() => ({
+    ...props.actions,
+    send: (...args) => { release(); return props.actions.send(...args); },
+    file: (...args) => { release(); return props.actions.file(...args); },
+  }));
+  /** Only the person's own scrolling lets go of the line; a press on the scrollbar lands on the stream itself. */
+  const scrolledByPerson = (e: Event) => { if (e.type !== 'pointerdown' || e.target === stream) release(); };
 
   const callGateId = createUniqueId();
   const sub = () =>
@@ -4183,7 +4267,7 @@ function Conversation(props: {
         <p class="hint thread-read-status" role="status" data-thread-not-read>{tr('caChatNotReadYet')}</p>
       </Show>
       <StreamFrame>
-      <div class="stream" ref={stream} data-stream>
+      <div class="stream" ref={stream} data-stream onWheel={scrolledByPerson} onTouchMove={scrolledByPerson} onKeyDown={scrolledByPerson} onPointerDown={scrolledByPerson}>
         <div class="chat-column">
         <Show when={props.track.kind === 'peer' && props.peer && !petnameOf(props.track.id) ? props.peer : null}>
           {(p) => (
@@ -4261,6 +4345,9 @@ function Conversation(props: {
                 <Show when={newDay()}>
                   <p class="day">{day(item().at)}</p>
                 </Show>
+                <Show when={props.unreadFrom && message()?.id === props.unreadFrom.id ? props.unreadFrom : null}>
+                  {(u) => <p class="day" data-unread-divider={u().id}>{tr('uiNew', u().count)}</p>}
+                </Show>
                 <Switch>
                   <Match when={message()}>
                     {(m) => (
@@ -4326,7 +4413,7 @@ function Conversation(props: {
         approvalError={props.approvalError}
         budgetStale={props.budgetStale}
         relationEnvelopeIdCapable={props.relationEnvelopeIdCapable}
-        actions={props.actions}
+        actions={heldActions()}
         nameOf={props.nameOf}
         now={props.now}
         prefill={props.prefill}
@@ -4985,6 +5072,8 @@ export function openPeerKeepingDraft(current: TrackRef | null, peer: string, ope
 
 export function CallPanel(props: {
   waiting?: boolean;
+  /** Reports the most answering costs as this card shows it, so a banner can say the same figure. */
+  shownCeiling?: (callId: string, msat: number | null | undefined) => void;
   answerBlocked?: boolean;
   /** A phone that cannot spend: Answer waits with these words, and Decline only stops the ring here. */
   answerGate?: string | null;
@@ -5096,6 +5185,17 @@ export function CallPanel(props: {
     });
   }));
   const v = () => props.view;
+  /** The most answering costs, as the ringing card says it; null when it says no figure. */
+  const answerCeiling = () => v().phase === 'incoming' && !props.freeReply && shown() ? answerCost(shown()!) : null;
+  /** As above for a banner: the figure, `null` once the card is known to show none, `undefined` while it reads. */
+  const bannerCeiling = (): number | null | undefined => {
+    if (v().phase !== 'incoming') return undefined;
+    if (props.freeReply) return null;
+    const most = answerCeiling();
+    if (most !== null) return most;
+    return noPrice() ? null : undefined;
+  };
+  createEffect(() => { const id = v().callId; const most = bannerCeiling(); if (id) props.shownCeiling?.(id, most); });
   /** The owner's own name for them, or Unknown contact: never a remote claim or an id on the card. */
   const person = () => callPersonName(v().peer);
   const who = () => person().name;
@@ -5439,7 +5539,7 @@ export function CallPanel(props: {
                 Kept one tap away here: the ringing card itself carries no price. */}
             {/* Who this is when they are not a contact: the start of their key, for a deliberate check. */}
             <Show when={!person().known ? v().peer : null}>{(peer) => <p class="hint" data-call-unknown-key>{tr('callUnknownContactKey', shortFingerprint(peer()))}</p>}</Show>
-            <Show when={v().phase === 'incoming' && !props.freeReply && shown() ? answerCost(shown()!) : null}>{(m) => <p class="hint" data-call-answer-cost>{tr('caCallAnswerCostNote', fmtAmount(m(), 'up'))}</p>}</Show>
+            <Show when={answerCeiling()}>{(m) => <p class="hint" data-call-answer-cost>{tr('caCallAnswerCostNote', fmtAmount(m(), 'up'))}</p>}</Show>
             {/* The minutes stay one tap away until the call is answered. */}
             <Show when={props.routed && v().outgoing && v().minutes && preLive() && !holdNeedsConfirm() ? v().minutes : null}>
               {(m) => <CallMinutesLine minutes={m()} ended={false} confirm={props.confirmMinutes} />}
@@ -6735,7 +6835,7 @@ function PaidWaitingNote(props: { waiting: PaidWaiting; waitingName: string; her
   );
 }
 const satsText = (msat: number) => `${sats(msat, 'up')} ${satUnit(msat, 'up')}`;
-/** Emoji per row in the 240px picker. */
+/** Emoji per row in the picker's grid (styles.css .emoji-grid). */
 const EMOJI_COLUMNS = 8;
 
 function Composer(props: {
@@ -6881,7 +6981,7 @@ function Composer(props: {
     // Rows are read from where the buttons are drawn; without layout (or before it), the picker's 8.
     const cells = all.map((b) => {
       const r = b.getBoundingClientRect();
-      return { section: b.hasAttribute('data-emoji-recent') ? 'recent' : 'grid', top: r.top, left: r.left, width: r.width, height: r.height };
+      return { section: b.closest('[data-emoji-section]')?.getAttribute('data-emoji-section') ?? 'grid', top: r.top, left: r.left, width: r.width, height: r.height };
     });
     e.preventDefault();
     all[pickerMove(cells, at, e.key, EMOJI_COLUMNS)].focus();
@@ -9030,27 +9130,7 @@ function Composer(props: {
           <svg class="composer-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M8.5 14.5c.9 1.3 2.1 2 3.5 2s2.6-.7 3.5-2" /><path d="M9 9.5v.01M15 9.5v.01" /></svg>
         </button>
       <Show when={emojiOpen()}>
-        <div ref={(el) => { emojiPicker = el; }} class="emoji-picker" data-emoji-picker role="group" aria-label={tr('uiEmoji')} onKeyDown={movePickerFocus}>
-          <Show when={recentEmoji().length > 0}>
-            <div class="emoji-recent" data-emoji-recent-row role="group" aria-label={tr('uiEmojiRecent')}>
-              <For each={recentEmoji()}>
-                {(e) => <button type="button" class="emoji-pick" data-emoji-recent={e} onClick={() => pickEmoji(e, 'recent')}>{e}</button>}
-              </For>
-            </div>
-          </Show>
-          <For each={[...EMOJIS]}>
-            {(e) => (
-              <button
-                type="button"
-                class="emoji-pick"
-                data-emoji-pick={e}
-                onClick={() => pickEmoji(e, 'grid')}
-              >
-                {e}
-              </button>
-            )}
-          </For>
-        </div>
+        <EmojiPicker ref={(el) => { emojiPicker = el; }} recent={recentEmoji()} onPick={pickEmoji} onKeyDown={movePickerFocus} />
       </Show>
         </div>
         <textarea
