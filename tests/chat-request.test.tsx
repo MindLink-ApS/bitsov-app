@@ -905,7 +905,9 @@ describe('a request in chat', () => {
     expect(host.used('payment_pay')).toHaveLength(0);
     expect(seenBefore).not.toBeNull();
     // Settled: the attempt stays until the box's record says "paid".
-    await vi.waitFor(() => expect(Object.values(tried()[hash] ?? {}).every((a) => typeof (a as { ended?: number }).ended === 'number')).toBe(true));
+    await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(Object.keys(tried()[hash] ?? {})).toHaveLength(1);
   });
 
   it('a refusal proven unpaid takes this attempt away: the card offers Pay again', async () => {

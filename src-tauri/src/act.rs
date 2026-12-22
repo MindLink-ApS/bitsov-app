@@ -1586,7 +1586,9 @@ pub fn invoice_status(status: u16, body: &str) -> InvoiceStatus {
 }
 
 /// What this box's own payment record says about the invoices of request cards.
-/// Only the box's record: nothing a contact wrote is read here.
+/// Only the box's record: nothing a contact wrote is read here. It is the wallet's
+/// own store, written just after a payment leaves (ldk-node `bolt11.rs`): a box
+/// stopped in between never records it, so `none` is not proof of "not paid".
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct PaymentRecord {
     pub payment_hash: String,
@@ -1597,8 +1599,8 @@ pub struct PaymentRecord {
     /// read payments, or the node has no such route).
     pub state: &'static str,
     pub amount_msat: Option<u64>,
-    /// `settled` only: the box's own time for it, Unix ms. Null when only the
-    /// single-payment route answered, which names no time.
+    /// `settled` and `failed`: the box's own time for it, Unix ms. Null when only
+    /// the single-payment route answered, which names no time.
     pub at_ms: Option<u64>,
     /// The box's clock when it answered this read (its server's `Date`), Unix
     /// ms: a request expires by it, not by this computer's. Absent when not given.
@@ -1651,7 +1653,7 @@ impl PaymentRow {
             direction: Some(direction),
             state,
             amount_msat: self.amount_msat,
-            at_ms: (state == "settled").then(|| self.timestamp.filter(|t| *t > 0).and_then(|t| t.checked_mul(1000))).flatten(),
+            at_ms: matches!(state, "settled" | "failed").then(|| self.timestamp.filter(|t| *t > 0).and_then(|t| t.checked_mul(1000))).flatten(),
             box_now_ms: None,
         }
     }

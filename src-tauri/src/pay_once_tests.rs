@@ -615,7 +615,9 @@ async fn a_silent_approval_record_falls_back_to_the_wallets_record_of_the_hash()
         ("used, wallet settled", (409, json!({"error": "x", "reason": "approval_used"})), (200, used.clone()), (200, wallet(&p, "Settled", Some(9))), Some(vec![(p.amount_msat + 9, true)]), "settled"),
         ("used, wallet settled, no fee", (200, used.clone()), (0, json!(null)), (200, wallet(&p, "Settled", None)), Some(vec![(max, true)]), "settled"),
         ("paired again, wallet settled", (409, json!({"error": "x", "reason": "approval_used"})), (404, json!({"error": "unknown"})), (200, wallet(&p, "Settled", Some(3))), Some(vec![(p.amount_msat + 3, true)]), "settled"),
-        ("used, wallet failed after the box answered", (409, json!({"error": "x", "reason": "approval_used"})), (200, used.clone()), (200, wallet(&p, "Failed", None)), Some(vec![]), "failed"),
+        // That route names no time: its "failed" may be an earlier attempt's, never this one's proof.
+        ("used, wallet failed", (409, json!({"error": "x", "reason": "approval_used"})), (200, used.clone()), (200, wallet(&p, "Failed", None)), None, ""),
+        ("used, wallet expired", (409, json!({"error": "x", "reason": "approval_used"})), (200, used.clone()), (200, wallet(&p, "Expired", None)), None, ""),
         ("used, wallet still in flight", (409, json!({"error": "x", "reason": "approval_used"})), (200, used.clone()), (200, wallet(&p, "InFlight", None)), None, ""),
         ("used, wallet cannot tell", (409, json!({"error": "x", "reason": "approval_used"})), (200, used.clone()), (502, json!({"error": "timed out"})), None, ""),
         ("settled over the reviewed cost", (409, json!({"error": "x", "reason": "approval_used"})), (200, used.clone()), (200, wallet(&p, "Settled", Some(max))), None, ""),
@@ -644,12 +646,12 @@ async fn a_silent_approval_record_falls_back_to_the_wallets_record_of_the_hash()
         }
     }
 
-    // After a restart: the same fallback. A wallet `failed` counts only once
-    // the box's pay call must be over.
+    // After a restart: the same fallback. A wallet `failed` without a time
+    // is never proof, however long ago the attempt left.
     for (case, row, aged, cleared) in [
         ("settled", wallet(&p, "Settled", Some(4)), false, true),
         ("failed, just sent", wallet(&p, "Failed", None), false, false),
-        ("failed, long ago", wallet(&p, "Failed", None), true, true),
+        ("failed, long ago", wallet(&p, "Failed", None), true, false),
     ] {
         let mut replies = up_to_signature(&p);
         replies.push((approve(), 502, json!({})));
@@ -662,7 +664,7 @@ async fn a_silent_approval_record_falls_back_to_the_wallets_record_of_the_hash()
         let journal = spend_journal(&state).unwrap();
         let mut open = journal.pending().unwrap().unwrap();
         if aged {
-            open.dispatched_at = Some(now_ms() - PAY_CALL_OVER_MS - 1);
+            open.dispatched_at = Some(now_ms() - 86_400_000);
         }
         let said = settle(&state, &journal, &mut open).await.unwrap();
         server.await.unwrap();
@@ -675,13 +677,14 @@ async fn a_silent_approval_record_falls_back_to_the_wallets_record_of_the_hash()
 fn a_wallet_row_proves_only_this_sent_payment_at_most_its_cost() {
     let p = payment();
     let max = p.amount_msat + p.max_fee_msat;
-    assert_eq!(wallet_row(&wallet(&p, "Settled", Some(2)), &p.payment_hash, max, false), Proven::Settled { msat: p.amount_msat + 2, fee_known: true });
-    assert_eq!(wallet_row(&wallet(&p, "Failed", None), &p.payment_hash, max, false), Proven::Open);
-    assert_eq!(wallet_row(&wallet(&p, "Failed", None), &p.payment_hash, max, true), Proven::Unpaid);
+    assert_eq!(wallet_row(&wallet(&p, "Settled", Some(2)), &p.payment_hash, max), Proven::Settled { msat: p.amount_msat + 2, fee_known: true });
+    // Never "unpaid": the route names no time, so its failure may be an earlier attempt's.
+    assert_eq!(wallet_row(&wallet(&p, "Failed", None), &p.payment_hash, max), Proven::Open);
+    assert_eq!(wallet_row(&wallet(&p, "Expired", None), &p.payment_hash, max), Proven::Open);
     let mut incoming = wallet(&p, "Settled", Some(2));
     incoming["direction"] = json!("Incoming");
-    assert_eq!(wallet_row(&incoming, &p.payment_hash, max, true), Proven::Open);
-    assert_eq!(wallet_row(&wallet(&p, "Settled", Some(2)), &"ff".repeat(32), max, true), Proven::Open);
+    assert_eq!(wallet_row(&incoming, &p.payment_hash, max), Proven::Open);
+    assert_eq!(wallet_row(&wallet(&p, "Settled", Some(2)), &"ff".repeat(32), max), Proven::Open);
     assert!(record_silent(None, Some(404)) && !record_silent(None, Some(500)) && !record_silent(None, None));
 }
 
@@ -757,9 +760,9 @@ async fn the_wallets_silence_is_never_unpaid() {
     approve_and_pay(&state, "requester", KEY, &p, |_, _| std::future::ready(Ok("3045".to_string()))).await.unwrap_err();
     let journal = spend_journal(&state).unwrap();
     let mut open = journal.pending().unwrap().unwrap();
-    open.dispatched_at = Some(now_ms() - PAY_CALL_OVER_MS - 1);
+    open.dispatched_at = Some(now_ms() - 86_400_000);
     assert_eq!(settle(&state, &journal, &mut open).await.unwrap(), None);
     server.await.unwrap();
     assert!(pending(&state).is_some());
-    assert_eq!(wallet_row(&json!({}), &p.payment_hash, max, true), Proven::Open);
+    assert_eq!(wallet_row(&json!({}), &p.payment_hash, max), Proven::Open);
 }

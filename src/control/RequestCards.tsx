@@ -73,6 +73,10 @@ export function RequestCard(props: {
           <span class="request-paid" role="status" data-request-unresolved>{tr('chatPaymentNotResolved')}</span>
           {props.check}
         </Match>
+        <Match when={state() === 'untold'}>
+          <span class="request-paid" role="status" data-request-untold>{tr('chatPaymentCannotTell', props.name)}</span>
+          {props.check}
+        </Match>
         <Match when={state() === 'checking'}><span class="hint" role="status" data-request-checking>{tr('chatRequestChecking')}</span></Match>
         <Match when={state() === 'expired'}><span class="hint" data-request-expired>{tr('chatRequestExpiredAskAgain', props.name)}</span></Match>
         <Match when={state() === 'unread'}>

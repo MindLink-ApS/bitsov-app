@@ -16,16 +16,18 @@ export const POLL_MS = 10_000;
 const AFTER_EXPIRY_MS = 60_000;
 /** This long after expiry, "not paid" is not asked about again. */
 const CLOSED_AFTER_MS = 600_000;
-/** No payment call is still on its way after this: the host stops waiting for the box after two minutes. */
-const ATTEMPT_MAX_MS = 300_000;
 /** The host's limit for one read (`PAYMENT_RECORDS_MAX`). */
 const READ_MAX = 50;
 const KEEP = 300;
 const KEY = 'bitsov.payment-records.v1';
 
 export type Settled = { direction: 'sent' | 'received'; msat: number | null; at: number | null };
-/** One try to pay a request. `ended`: its call answered, without proof that nothing left. */
-type Attempt = { at: number; ended?: number };
+/**
+ * One try to pay a request. `before`: what the box's record last said of it before
+ * the try (`at`: that failure's own time), so a failure written since can be told
+ * from an older one. Absent when it was not known.
+ */
+type Attempt = { at: number; before?: { state: 'none' | 'failed'; at: number | null } };
 /**
  * `tried`: this device's attempts, by attempt id, that may have paid. `closed`: expired, and not paid when last read.
  * `unknown`: the box's final word was "unknown": never offered again as unpaid, until the box says it settled.
@@ -52,7 +54,7 @@ function load(): Record<string, Book> {
       if (isObject(saved.tried)) for (const [hash, attempts] of Object.entries(saved.tried)) {
         if (!isObject(attempts)) continue;
         for (const [id, a] of Object.entries(attempts)) {
-          if (isObject(a) && typeof a.at === 'number') (book.tried[hash] ??= {})[id] = { at: a.at, ...(typeof a.ended === 'number' ? { ended: a.ended } : {}) };
+          if (isObject(a) && typeof a.at === 'number') (book.tried[hash] ??= {})[id] = { at: a.at, ...(isObject(a.before) && (a.before.state === 'none' || a.before.state === 'failed') ? { before: { state: a.before.state, at: typeof a.before.at === 'number' ? a.before.at : null } } : {}) };
         }
       }
       out[box] = book;
@@ -85,14 +87,22 @@ function change(box: string, edit: (book: Book) => void) {
   try { globalThis.localStorage?.setItem(KEY, JSON.stringify(all)); } catch { saves = false; /* kept for this session */ }
 }
 
+/** The last "none" or "failed" read of each request, by box and hash. */
+const seen = new Map<string, NonNullable<Attempt['before']>>();
+const seenKey = (box: string, hash: string) => `${box.toLowerCase()} ${hash}`;
+
 /**
  * Saved before a payment leaves: a restart in the middle still knows not to offer
  * the request again. Every attempt has its own id (an operation id, when the
- * payment has one), and only that attempt's own answer may take it away.
+ * payment has one). Only proof takes it away: its own answer ({@link endAttempt}),
+ * or the box's record of a payment that settled, or failed since it began. Never
+ * silence: the box writes its record just after the payment has left, so a box
+ * stopped in between has no record of a payment it did send.
  */
 export function startAttempt(box: string, hash: string, id: string = crypto.randomUUID()): string {
+  const before = seen.get(seenKey(box, hash));
   change(box, (b) => {
-    (b.tried[hash] ??= {})[id] = { at: Date.now() };
+    (b.tried[hash] ??= {})[id] = { at: Date.now(), ...(before ? { before } : {}) };
     delete b.closed[hash];
   });
   return id;
@@ -104,13 +114,13 @@ export function startAttempt(box: string, hash: string, id: string = crypto.rand
  * so another window never sees the attempt gone before it can see "paid".
  */
 export function endAttempt(box: string, hash: string, id: string, outcome: 'not_paid' | 'open' | 'unknown') {
+  if (outcome === 'open') return;
   change(box, (b) => {
     const attempts = b.tried[hash];
     if (!attempts?.[id]) return;
-    // The box's final "unknown": kept as such, never offered again as unpaid.
-    if (outcome === 'unknown') b.unknown[hash] = Date.now();
-    if (outcome === 'open' || outcome === 'unknown') attempts[id].ended = Date.now();
-    else delete attempts[id];
+    // The box's final "unknown": the attempt stays, and the request is kept as unknown.
+    if (outcome === 'unknown') { b.unknown[hash] = Date.now(); return; }
+    delete attempts[id];
     if (!Object.keys(attempts).length) delete b.tried[hash];
   });
 }
@@ -123,24 +133,18 @@ export function markTriedUnknown(box: string) {
     for (const hash of Object.keys(b.tried)) b.unknown[hash] = Date.now();
   });
 }
-
-/** A check that began at `since` found nothing of this app's pending: the attempts it can speak for are over. */
-function checkedAttempts(box: string, hash: string, since: number) {
-  change(box, (b) => {
-    const attempts = b.tried[hash];
-    // An unknown is never ended by silence: the wallet writes its record only after it sends.
-    if (!attempts || b.unknown[hash]) return;
-    for (const [id, a] of Object.entries(attempts)) {
-      // One whose call may still be on its way (another window's, just started) is not one of them.
-      if (a.ended !== undefined ? a.ended <= since : a.at + ATTEMPT_MAX_MS <= since) delete attempts[id];
-    }
-    if (!Object.keys(attempts).length) delete b.tried[hash];
-  });
+/** This failure is the attempt's own: the only attempt open, and the box wrote it after what it said before. */
+function failedSince(attempts: Record<string, Attempt> | undefined, record: PaymentRecord): boolean {
+  const open = Object.values(attempts ?? {});
+  if (open.length !== 1 || record.state !== 'failed' || record.direction !== 'sent') return false;
+  const before = open[0].before;
+  return before !== undefined && (before.state === 'none' || (before.at !== null && record.at_ms !== null && record.at_ms > before.at));
 }
 /** Tests only. */
 export function resetPaymentRecords() {
   try { globalThis.localStorage?.removeItem(KEY); } catch { /* none */ }
   saves = true;
+  seen.clear();
   store.setBooks({});
 }
 
@@ -169,8 +173,8 @@ export function createPaymentRecords(opts: {
   live: () => boolean;
   /** Changes when a payment made here ended. */
   changed?: () => unknown;
-  /** The latest check of a pending result, a new object each time: when it began, and whether this app has none left. */
-  checked?: () => { fenceCleared: boolean; since: number } | null;
+  /** A new object each time a pending result was checked: the box's record may say more now. */
+  checked?: () => object | null;
 }): PaymentRecords {
   const [records, setRecords] = createSignal<Record<string, PaymentRecord>>({});
   /** The box's clock minus this computer's, from the last read that gave one. */
@@ -205,7 +209,13 @@ export function createPaymentRecords(opts: {
     const now = Date.now() + (untrack(offset) ?? 0);
     const settled = Object.values(got).filter((r) => r.state === 'settled' && r.direction !== null);
     const closed = asked.filter((r) => r.expiresAtMs + CLOSED_AFTER_MS < now && (got[r.hash].state === 'none' || got[r.hash].state === 'failed'));
-    if (settled.length || closed.length) change(box, (b) => {
+    const failed = asked.filter((r) => failedSince(untrack(book).tried[r.hash], got[r.hash]));
+    for (const { hash } of asked) {
+      const { state, at_ms } = got[hash];
+      if (state === 'none' || state === 'failed') seen.set(seenKey(box, hash), { state, at: at_ms });
+    }
+    if (settled.length || closed.length || failed.length) change(box, (b) => {
+      for (const r of failed) if (failedSince(b.tried[r.hash], got[r.hash])) delete b.tried[r.hash];
       for (const r of settled) { b.settled[r.payment_hash] = { direction: r.direction!, msat: r.amount_msat, at: r.at_ms }; delete b.tried[r.payment_hash]; }
       // "Failed" may be an earlier attempt's: it closes nothing while one is not answered for.
       for (const r of closed) if (!b.tried[r.hash]) b.closed[r.hash] = now;
@@ -241,17 +251,7 @@ export function createPaymentRecords(opts: {
   }));
   const ended = createMemo(() => opts.changed?.());
   createEffect(on(ended, () => { void refresh(); }, { defer: true }));
-  createEffect(on(() => opts.checked?.() ?? null, (check) => {
-    void refresh().then(() => {
-      if (!alive || !check?.fenceCleared) return;
-      // Checked: this app has nothing pending, and the box has no such payment, or one that failed.
-      const box = untrack(opts.box);
-      for (const r of untrack(open)) {
-        const state = untrack(records)[r.hash]?.state;
-        if (untrack(book).tried[r.hash] && (state === 'none' || state === 'hidden' || state === 'failed')) checkedAttempts(box, r.hash, check.since);
-      }
-    });
-  }, { defer: true }));
+  createEffect(on(() => opts.checked?.() ?? null, () => { void refresh(); }, { defer: true }));
 
   const shown = () => document.visibilityState !== 'hidden';
   const back = () => { if (shown()) void refresh(); };
@@ -263,7 +263,7 @@ export function createPaymentRecords(opts: {
     // Only those that can change by themselves, not every open request in the chat.
     const waits = untrack(() => open().filter((r) => r.own
       ? now < r.expiresAtMs + AFTER_EXPIRY_MS && records()[r.hash]?.state !== 'hidden'
-      : !!book().tried[r.hash] || (records()[r.hash]?.state === 'open' && records()[r.hash]?.direction === 'sent')).map((r) => r.hash));
+      : (!!book().tried[r.hash] && now < r.expiresAtMs + CLOSED_AFTER_MS) || (records()[r.hash]?.state === 'open' && records()[r.hash]?.direction === 'sent')).map((r) => r.hash));
     if (waits.length) void refresh(waits);
   }, POLL_MS);
   onCleanup(() => {
@@ -283,10 +283,11 @@ export function createPaymentRecords(opts: {
   };
 }
 
-export type PayerState = 'settled' | 'unknown' | 'unresolved' | 'checking' | 'expired' | 'unread' | 'payable';
+export type PayerState = 'settled' | 'unknown' | 'unresolved' | 'untold' | 'checking' | 'expired' | 'unread' | 'payable';
 /**
  * What the card of a request someone sent the owner may say and offer.
  * `session`: the box's reply to a payment made here since the app started.
+ * `untold`: tried, expired, and the box has no word of how it ended.
  * Pay is offered only when the box has no payment for it, or one that failed
  * for good; a session that may not read payments (`hidden`) keeps the box's own
  * refusal of a second payment as its guard.
@@ -297,8 +298,11 @@ export function payerState(o: { settled: Settled | null; record: PaymentRecord |
   // The box's final "unknown": no Pay, whatever the wallet says or does not say.
   if (o.unknown) return 'unknown';
   if (sent === 'open') return 'unresolved';
-  // An attempt without an answer outranks "failed": that may be an earlier attempt's.
-  if (o.tried || (sent !== 'failed' && o.session !== undefined && o.session !== 'failed')) return 'unresolved';
+  // An attempt without an answer outranks "none" (the box may have stopped before it wrote
+  // its record) and "failed" (that may be an earlier attempt's).
+  if (o.tried || (sent !== 'failed' && o.session !== undefined && o.session !== 'failed')) {
+    return o.expired && o.record !== undefined && o.record.state !== 'unread' ? 'untold' : 'unresolved';
+  }
   if (o.record === undefined) return 'checking';
   if (o.expired) return 'expired';
   return o.record.state === 'unread' ? 'unread' : 'payable';

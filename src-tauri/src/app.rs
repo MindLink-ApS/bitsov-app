@@ -34783,7 +34783,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             (200, payment_rows(3, Some(("incoming", "settled"))), (500, String::new()), Some("received"), "settled", true, 1),
             (200, payment_rows(3, Some(("outgoing", "pending"))), (500, String::new()), Some("sent"), "open", false, 1),
             (200, payment_rows(3, Some(("outgoing", "inflight"))), (500, String::new()), Some("sent"), "open", false, 1),
-            (200, payment_rows(3, Some(("outgoing", "failed"))), (500, String::new()), Some("sent"), "failed", false, 1),
+            (200, payment_rows(3, Some(("outgoing", "failed"))), (500, String::new()), Some("sent"), "failed", true, 1),
             (200, payment_rows(3, Some(("outgoing", "novel"))), (500, String::new()), None, "unread", false, 1),
             (200, payment_rows(3, None), (500, String::new()), None, "none", false, 1),
             // A full page proves nothing about an older payment: its hash is asked for.
