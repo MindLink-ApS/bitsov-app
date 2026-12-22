@@ -10476,6 +10476,8 @@ function NewTrack(props: {
   const [ask, setAsk] = createSignal<FundingAsk | null>(null);
   const [arrived, setArrived] = createSignal<FundingStatus | null>(null);
   const [askErr, setAskErr] = createSignal<string | null>(null);
+  // One gift request at a time: a second press while one is in flight asks nothing.
+  const [asking, setAsking] = createSignal(false);
   const askQr = createMemo(() => {
     const a = ask();
     try {
@@ -10488,9 +10490,10 @@ function NewTrack(props: {
   onCleanup(() => poll && clearInterval(poll));
   const requestStarter = () => {
     const c = card();
-    if (props.moneyBlocked || !c?.offer_link) return;
+    if (props.moneyBlocked || !c?.offer_link || asking()) return;
     setAskErr(null);
-    props.source.sponsorRequest(c.offer_link).then(
+    setAsking(true);
+    props.source.sponsorRequest(c.offer_link).finally(() => setAsking(false)).then(
       (a) => {
         setAsk(a);
         setArrived(null);
@@ -10813,7 +10816,7 @@ function NewTrack(props: {
                               <Show when={props.fundGate?.words !== false} fallback={<WordsFirst nodeId={props.fundGate?.nodeId ?? ''} />}>
                                 <span class="hint">
                                   {tr('caRequestingMakesOneInvoiceToYourOwnNodeFor')}</span>
-                                <button type="button" class="quiet" data-door-request-starter disabled={props.moneyBlocked || props.fundGate?.full === true} onClick={requestStarter}>
+                                <button type="button" class="quiet" data-door-request-starter disabled={props.moneyBlocked || props.fundGate?.full === true || asking()} onClick={requestStarter}>
                                   {tr('caRequestStarterBitcoin')}</button>
                               </Show>
                             </>

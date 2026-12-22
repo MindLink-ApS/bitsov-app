@@ -8,7 +8,7 @@ import { render } from 'solid-js/web';
 import { setLanguagePref } from '../src/i18n';
 import { WalletPage } from '../src/control/WalletPage';
 import {
-  assumeWordsSavedForTests, BETA_CAP_REACHED, fundingGate, fundingSource, markWordsSaved, openInvoiceMsat, resetSponsorAsks,
+  assumeWordsSavedForTests, BETA_CAP_REACHED, fundingGate, fundingSource, markWordsSaved, openInvoiceMsat, resetSponsorAsks, reconcileFundingHolds,
 } from '../src/control/fundingGate';
 import type { Source } from '../src/control/source';
 import type { InvoiceView, WalletOverview } from '../src/control/types';
@@ -142,5 +142,102 @@ describe('an on-chain deposit target', () => {
     await expect(guarded.fundStart(10_000)).rejects.toMatchObject({ code: BETA_CAP_REACHED, message: 'Only 5,000 more sats fit under the ceiling.' });
     await guarded.fundStart(5_000);
     expect(started).toEqual([5_000]);
+  });
+});
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const channelWallet = (sats: number): WalletOverview => ({ balance_msat: sats * 1000, lightning_outbound_msat: sats * 1000, onchain_total_sats: 0,
+  channels: [{ channel_id: 'c1', peer_pubkey: '02'.padEnd(66, '1'), capacity_msat: 100_000_000, local_balance_msat: sats * 1000, remote_balance_msat: 0, active: true }] as WalletOverview['channels'] });
+
+describe('a gift that arrives after the person left the screen', () => {
+  it('is found by the ordinary wallet refresh and stops counting', async () => {
+    const { guarded, calls } = sponsorSource(walletOf(20_000), 20_000_000);
+    await guarded.sponsorRequest('bitsov://introduce#x');
+    expect(openInvoiceMsat()).toBe(20_000_000);
+    expect(calls.status).toEqual([]);
+    await guarded.wallet();
+    await vi.waitFor(() => expect(openInvoiceMsat()).toBe(0));
+    expect(calls.status).toHaveLength(1);
+  });
+
+  it('is found on start, by a new session reading saved requests', async () => {
+    const first = sponsorSource(walletOf(20_000), 20_000_000);
+    await first.guarded.sponsorRequest('bitsov://introduce#x');
+    const second = sponsorSource(walletOf(40_000), 20_000_000);
+    await reconcileFundingHolds(second.source);
+    expect(openInvoiceMsat()).toBe(0);
+    expect(second.calls.status).toHaveLength(1);
+  });
+
+  it('a gift still waiting keeps its share', async () => {
+    const { source, guarded } = sponsorSource(walletOf(20_000), 20_000_000);
+    (source as unknown as { sponsorRequestStatus: (h: string) => Promise<unknown> }).sponsorRequestStatus = async (hash: string) => ({ payment_hash: hash, state: 'waiting', amount_msat: 20_000_000 });
+    await guarded.sponsorRequest('bitsov://introduce#x');
+    await reconcileFundingHolds(source);
+    expect(openInvoiceMsat()).toBe(20_000_000);
+  });
+});
+
+describe('requests at the same moment share one room', () => {
+  function slowSource(wallet: WalletOverview, giftMsat: number, fail?: unknown) {
+    let n = 0;
+    const made: { kind: string; msat: number }[] = [];
+    const source = {
+      wallet: async () => wallet,
+      introductionRead: async () => ({ node_id: SPONSOR, starter: { gift_msat: giftMsat, expires_at: 2_000_000_000 } }),
+      sponsorRequest: async () => {
+        await tick(); await tick();
+        if (fail !== undefined) throw fail;
+        n++; made.push({ kind: 'gift', msat: giftMsat });
+        return { request: `bitsov://fund#${n}`, code: '123456', sponsor: SPONSOR, amount_msat: giftMsat, payment_hash: String(n).padStart(64, 'b'), expires_at: Math.floor(Date.now() / 1000) + 3600 };
+      },
+      sponsorRequestStatus: async (hash: string) => ({ payment_hash: hash, state: 'waiting', amount_msat: giftMsat }),
+      invoiceCreate: async (msat: number) => {
+        await tick(); await tick();
+        if (fail !== undefined) throw fail;
+        n++; made.push({ kind: 'invoice', msat });
+        return { bolt11: `lnbc1slow${n}`, amount_msat: msat, note: null, expires_at_ms: Date.now() + 600_000 };
+      },
+      fundStart: async (sats: number) => { await tick(); await tick(); if (fail !== undefined) throw fail; made.push({ kind: 'deposit', msat: sats * 1000 }); return null; },
+    } as unknown as Source;
+    return { source, made, guarded: fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000) };
+  }
+
+  it('two gift presses at once: one is asked for, the other is refused', async () => {
+    const { guarded, made } = slowSource(walletOf(30_000), 15_000_000);
+    const results = await Promise.allSettled([guarded.sponsorRequest('bitsov://introduce#x'), guarded.sponsorRequest('bitsov://introduce#x')]);
+    expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(made).toEqual([{ kind: 'gift', msat: 15_000_000 }]);
+  });
+
+  it('an invoice and a gift at once never ask for more than the room together', async () => {
+    const { guarded, made } = slowSource(channelWallet(30_000), 15_000_000);
+    const results = await Promise.allSettled([guarded.invoiceCreate(15_000_000, 'a'), guarded.sponsorRequest('bitsov://introduce#x')]);
+    expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected']);
+    expect(made.reduce((sum, m) => sum + m.msat, 0)).toBeLessThanOrEqual(20_000_000);
+    expect(made).toEqual([{ kind: 'invoice', msat: 15_000_000 }]);
+  });
+
+  it('two invoices at once: the second is lowered to what the first left', async () => {
+    const { guarded, made } = slowSource(channelWallet(30_000), 1);
+    await Promise.all([guarded.invoiceCreate(15_000_000, 'a'), guarded.invoiceCreate(15_000_000, 'b')]);
+    expect(made).toEqual([{ kind: 'invoice', msat: 15_000_000 }, { kind: 'invoice', msat: 5_000_000 }]);
+  });
+
+  it('a deposit and an invoice at once share the room the same way', async () => {
+    const { guarded, made } = slowSource(channelWallet(30_000), 1);
+    const results = await Promise.allSettled([guarded.fundStart(15_000), guarded.invoiceCreate(15_000_000, 'a')]);
+    expect(results.map((r) => r.status)).toEqual(['fulfilled', 'fulfilled']);
+    expect(made).toEqual([{ kind: 'deposit', msat: 15_000_000 }, { kind: 'invoice', msat: 5_000_000 }]);
+  });
+
+  it('a proven failure gives the room back; an unknown result keeps it', async () => {
+    const refused = slowSource(channelWallet(30_000), 1, 'HTTP 400: refused');
+    await expect(refused.guarded.invoiceCreate(15_000_000, 'a')).rejects.toBeTruthy();
+    expect(openInvoiceMsat()).toBe(0);
+    resetSponsorAsks();
+    const lost = slowSource(channelWallet(30_000), 1, new Error('IPC timeout'));
+    await expect(lost.guarded.invoiceCreate(15_000_000, 'a')).rejects.toBeTruthy();
+    expect(openInvoiceMsat()).toBe(15_000_000);
   });
 });

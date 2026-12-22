@@ -1717,6 +1717,31 @@ describe('invisible payments in the composer and the context panel', () => {
     for (const cmd of ['message_send', 'introduction_open', 'sponsor_approve']) expect(host.used(cmd)).toHaveLength(0);
   });
 
+  it('the gift button asks once while a request is in flight', async () => {
+    let answer: (v: unknown) => void = () => {};
+    const host = stubHost(open([]), {
+      introduction_mine: () => card(OWN, 'public', 10_000),
+      introduction_read: () => ({ ...card(STRANGER, 'public', 3000), starter: { gift_msat: 20_000_000, expires_at: Math.floor(Date.now() / 1000) + 600 }, offer_link: OFFER_LINK }),
+      sponsor_status: () => { throw 'Your node cannot run starter-bitcoin kits yet.'; },
+      sponsor_request: () => new Promise((resolve) => { answer = resolve; }),
+      sponsor_request_status: (args) => ({ payment_hash: args!.payment_hash, state: 'waiting', amount_msat: 20_000_000 }),
+    });
+    setShowLegacyIntroductionUi(true);
+    await openShell();
+    $<HTMLButtonElement>('[data-track="new"]')!.click();
+    type('[data-intro-text]', OFFER_LINK);
+    $<HTMLButtonElement>('[data-intro-open] button[type="submit"]')!.click();
+    await waitFor(() => expect($('[data-door-request-starter]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-door-request-starter]')!.click();
+    $<HTMLButtonElement>('[data-door-request-starter]')!.click();
+    await waitFor(() => expect(host.used('sponsor_request')).toHaveLength(1));
+    expect($<HTMLButtonElement>('[data-door-request-starter]')!.disabled).toBe(true);
+    $<HTMLButtonElement>('[data-door-request-starter]')!.click();
+    expect(host.used('sponsor_request')).toHaveLength(1);
+    answer({ request: 'bitsov://sponsor-request#' + 'R'.repeat(200), code: '482913', sponsor: STRANGER, amount_msat: 20_000_000, payment_hash: 'ef'.repeat(32), expires_at: Math.floor(Date.now() / 1000) + 500 });
+    await waitFor(() => expect($('[data-starter-code]')).not.toBeNull());
+  });
+
   it('an expired card cannot continue', async () => {
     const host = stubHost(open([]), {
       introduction_mine: () => card(OWN, 'public', 10_000),
