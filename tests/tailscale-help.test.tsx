@@ -261,13 +261,69 @@ it('after an accept: off here is said with its button; on, the question is about
   await vi.advanceTimersByTimeAsync(40_000);
   expect(text('[data-redeemed-line]')).toBe('Your Mac cannot reach Anna’s Mac.');
   expect(text('[data-redeemed-next]')).toBe('You must be on the same Tailscale network. Have you accepted the invitation to it?');
-  expect(text('[data-redeemed-also]')).toBe('Is Tailscale on at Anna’s?');
+  expect(text('[data-redeemed-also]')).toBe('Check that Tailscale is on at Anna’s, or sign in to Tailscale again.');
   // Only the person is named; the address is the box's.
   expect(source.contactReach).toHaveBeenCalledWith(ANNA);
   mac.reach = 'no_box';
   await vi.advanceTimersByTimeAsync(21_000);
   expect(text('[data-redeemed-next]')).toBe('Their Mac answers. Is BitSov open at Anna’s?');
   expect($('[data-redeemed-also]')).toBeNull();
+});
+
+const STUCK = 'Their Mac answers, but your boxes do not find each other.';
+const answering = async () => {
+  mac.tailscale = 'on'; mac.reach = 'answers';
+  const source = await accepted();
+  await vi.advanceTimersByTimeAsync(66_000);
+  expect(text('[data-redeemed-next]')).toBe('Their Mac answers. Your box tries again by itself.');
+  return source;
+};
+
+it('their Mac answers and nothing more comes: after three minutes the way to a new invitation stands there', async () => {
+  await answering();
+  await vi.advanceTimersByTimeAsync(150_000);
+  expect(text('[data-redeemed-line]')).not.toBe(STUCK);
+  await vi.advanceTimersByTimeAsync(55_000);
+  expect(text('[data-redeemed-line]')).toBe(STUCK);
+  expect(text('[data-redeemed-next]')).toBe('Ask Anna for a new invitation.');
+  // Asking is the message with the own id; the answer goes in on the same page.
+  press('[data-redeemed-ask]');
+  await vi.waitFor(() => expect($('[data-own-request-copy]')).not.toBeNull());
+  expect($('[data-meet-paste]')).not.toBeNull();
+});
+
+it('and a new invitation can be pasted from there', async () => {
+  const source = await answering();
+  await vi.advanceTimersByTimeAsync(205_000);
+  press('[data-redeemed-paste]');
+  await vi.waitFor(() => expect($('[data-meet-paste]')).not.toBeNull());
+  type('[data-meet-paste]', inviteText('bitsov://invite/new', ANNA, 'Anna'));
+  await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_accept"]')).not.toBeNull());
+  expect(source.inviteOwnAsk).toHaveBeenLastCalledWith({ kind: 'accept', invite: 'bitsov://invite/new' });
+});
+
+it('the three minutes are counted from the answer, and start over when it changes', async () => {
+  await answering();
+  await vi.advanceTimersByTimeAsync(120_000);
+  mac.reach = 'silent';
+  await vi.advanceTimersByTimeAsync(21_000);
+  expect(text('[data-redeemed-line]')).toBe('Your Mac cannot reach Anna’s Mac.');
+  mac.reach = 'answers';
+  await vi.advanceTimersByTimeAsync(160_000);
+  expect(text('[data-redeemed-next]')).toBe('Their Mac answers. Your box tries again by itself.');
+  await vi.advanceTimersByTimeAsync(50_000);
+  expect(text('[data-redeemed-line]')).toBe(STUCK);
+});
+
+it('a Mac that slept did not wait: the time without a look does not count', async () => {
+  await answering();
+  await vi.advanceTimersByTimeAsync(20_000);
+  // Asleep: the clock goes on, and nothing is looked at.
+  vi.setSystemTime(Date.now() + 30 * 60_000);
+  await vi.advanceTimersByTimeAsync(40_000);
+  expect(text('[data-redeemed-next]')).toBe('Their Mac answers. Your box tries again by itself.');
+  await vi.advanceTimersByTimeAsync(200_000);
+  expect(text('[data-redeemed-line]')).toBe(STUCK);
 });
 
 it('after an accept on the same wifi nobody looks for Tailscale', async () => {

@@ -4,6 +4,7 @@ import { createAmountDraft } from './amountDraft';
 import { StarterBalance, type StarterBalanceProps } from './StarterBalance';
 import { activityLabel, onchainMore, spendNow } from './wallet';
 import { t } from '../i18n';
+import { TestMoneyFirst, TestMoneyMark } from './testMoney';
 import { SettledPayment } from './SettledPayment';
 import { NodeText, plainLine, SoftError } from './SoftError';
 import { DelayedSpinner } from './DelayedSpinner';
@@ -237,6 +238,8 @@ export function WalletPage(props: {
         <Show when={!starterOpen()}>
         {props.pendingResult}
         <section class="wallet-hero" data-wallet-balance>
+          <TestMoneyMark />
+          <TestMoneyFirst />
           <Show when={split()} fallback={<Show when={!props.walletError} fallback={<SoftError message={props.walletError!} data="wallet-read" onReconnect={props.onReconnect ?? props.onRefresh} />}><Show when={props.walletWaiting} fallback={<DelayedSpinner />}><p class="hint" role="status" data-money-not-ready>{t('moneyNotReady')}</p></Show></Show>}>
             {(s) => (
               <>
@@ -463,6 +466,7 @@ function ActivityView(props: {
         </div>
       </div>
       <Show when={!loading() && incomplete()}><p class="err-note" role="status" data-activity-incomplete>{t('caActivityNotComplete')}</p></Show>
+      <TestMoneyMark />
       <p class="wallet-totals" data-activity-totals>
         <span>{t('extraReceived')} <strong data-activity-in={totals().in}><AmountWithExact msat={totals().in} round="down" /></strong></span>
         <span>{t('extraSent')} <strong data-activity-out={totals().out}><AmountWithExact msat={totals().out} round="up" /></strong></span>
@@ -527,6 +531,7 @@ function ChannelsView(props: { wallet: WalletOverview | null; nameOf: (id: strin
   return (
     <section class="wallet-panel" data-wallet-channels>
       <Show when={!props.waiting && props.wallet} fallback={<Show when={!props.error} fallback={<SoftError message={props.error!} data="channels-read" onReconnect={props.onReconnect} />}><Show when={props.waiting} fallback={<DelayedSpinner />}><p class="hint" role="status" data-money-not-ready>{t('moneyNotReady')}</p></Show></Show>}>
+        <TestMoneyMark />
         <p class="wallet-totals" data-channels-summary>
           <span>{open().length}{' '}{tr('uiOf')}{' '}{channels().length}{' '}{tr('caOpen867')}</span>
           <span>{tr('caYouCanSend')}{' '}<strong>{fmtAmount(canSend(), 'down')}</strong></span>
@@ -641,6 +646,7 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
 
   return (
     <section class="wallet-panel wallet-receive" data-wallet-receive={how()}>
+      <TestMoneyMark />
       <Show when={props.gate.words} fallback={<WordsFirst nodeId={props.gate.nodeId} />}>
       <CapLines gate={props.gate} />
       <Show when={!props.gate.full}>
@@ -861,6 +867,7 @@ function SendView(props: {
 
   return (
     <section class="wallet-panel wallet-send" data-wallet-send>
+      <TestMoneyMark />
       <Show
         when={review()}
         fallback={
