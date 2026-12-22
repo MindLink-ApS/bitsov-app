@@ -6,7 +6,7 @@ import App from '../src/App';
 import { ControlCenter } from '../src/control/Shell';
 import type { PairingView } from '../src/onboarding/pairing';
 import { petnameOf, resetContactsForTests, setPetname } from '../src/control/petnames';
-import { markReached, notReachedSinceInvite, rememberAccepted, rememberInvite, resetSentInvitesForTests, takeJoined } from '../src/control/inviteJoin';
+import { decideKnownFrom, decideKnownLater, markReached, notReachedSinceInvite, rememberAccepted, rememberInvite, resetSentInvitesForTests, takeJoined } from '../src/control/inviteJoin';
 import { sampleSource, SAMPLE_OWN_ID, SAMPLE_STRANGER } from '../src/control/sample';
 import { HOME_RANGES, PRIVATE_RANGE } from '../src/control/inviteAddress';
 import { edges } from './helpers/ipv4Range';
@@ -836,6 +836,49 @@ describe('accepting and making invites', () => {
       await waitFor(() => expect(mount.textContent).toContain('Your box has not reached Anna yet. Nothing was sent or paid.'));
       expect(mount.textContent).not.toContain('They’re offline');
     }, 20_000);
+  });
+
+  it('contact is a one-way step: once seen, no later invite or list makes them "never reached", in any order', () => {
+    const plain = { node_id: B, connected: false, session: false };
+    let clock = 0;
+    const contact: Record<string, () => void> = {
+      'a message': () => { markReached(OWN, B); takeJoined(OWN, B, {}); },
+      'a connection': () => { markReached(OWN, B); takeJoined(OWN, B, { connected: true }); },
+      'a list with a session': () => { decideKnownLater(OWN, B, 'sent', ++clock); decideKnownFrom(OWN, [{ ...plain, session: true }], ++clock); },
+    };
+    const other: Record<string, () => void> = {
+      'invited, list not read': () => { rememberInvite(OWN, B, 'Bo', 1, { made: 1, present: false }); decideKnownLater(OWN, B, 'sent', ++clock); },
+      'invited as someone new': () => rememberInvite(OWN, B, 'Bo', 1, { made: 1, present: false, known: false }),
+      'accepted, list not read': () => decideKnownLater(OWN, B, 'accepted', ++clock),
+      'accepted as someone new': () => rememberAccepted(OWN, B, { known: false }),
+      'a list without a session': () => decideKnownFrom(OWN, [plain], ++clock),
+    };
+    const orders = (names: string[], length: number): string[][] => (length === 0 ? [[]] : orders(names, length - 1).flatMap((o) => names.map((n) => [...o, n])));
+    const all = { ...contact, ...other };
+    let checked = 0;
+    for (const order of orders(Object.keys(all), 4)) {
+      resetSentInvitesForTests();
+      let seen = false;
+      for (const step of order) {
+        all[step]();
+        seen ||= step in contact;
+        if (seen) expect(notReachedSinceInvite(OWN, B), order.join(' > ')).toBe(false);
+      }
+      checked++;
+    }
+    expect(checked).toBe(8 ** 4);
+    // Without any contact, someone new is still "never reached" once that is known.
+    resetSentInvitesForTests();
+    other['invited, list not read']();
+    expect(notReachedSinceInvite(OWN, B)).toBe(false);
+    other['a list without a session']();
+    expect(notReachedSinceInvite(OWN, B)).toBe(true);
+    // An earlier "already a contact" is not undone by an invite made before the list was read.
+    resetSentInvitesForTests();
+    rememberInvite(OWN, B, 'Bo', 1, { made: 1, present: false, known: true });
+    other['invited, list not read']();
+    other['a list without a session']();
+    expect(notReachedSinceInvite(OWN, B)).toBe(false);
   });
 
   it('remembers an accepted invite until the box has reached the inviter', () => {
