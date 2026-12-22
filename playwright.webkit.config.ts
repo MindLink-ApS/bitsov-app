@@ -26,6 +26,7 @@ export default defineConfig({
     'inputs.spec.ts',
     'meeting.spec.ts',
     'money-notice-desktop.spec.ts',
+    'payment-cards.spec.ts',
     'phone-landscape.spec.ts',
     'rail-labels.spec.ts',
     'safe-areas*.spec.ts',

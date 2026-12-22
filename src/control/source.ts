@@ -46,7 +46,9 @@ import type {
   InvoiceAmount,
   InvoiceStatus,
   InvoiceView,
+  PaymentRecord,
   InviteView,
+  OpenInvite,
   InviteOwnAsk,
   InviteOwnAsked,
   InviteOwnDone,
@@ -293,6 +295,8 @@ export interface Source {
   invoiceAmount(bolt11: string): Promise<InvoiceAmount>;
   /** Read only: whether an invoice we issued was paid to this node. */
   invoiceStatus(bolt11: string): Promise<InvoiceStatus>;
+  /** Read only: the box's own payment record for each of these invoices, in order. */
+  paymentRecords(bolt11: string[]): Promise<PaymentRecord[]>;
   pay(bolt11: string, amountMsat: number, maxMsat: number): Promise<PaymentReceipt>;
   keysend(destPubkey: string, amountMsat: number, memo: string | null, maxMsat: number): Promise<PaymentReceipt>;
   inviteCreate(invitee: string, addr: string, hours: number): Promise<InviteView>;
@@ -301,6 +305,8 @@ export interface Source {
   inviteOwnAsk(request: InviteOwnRequest): Promise<InviteOwnAsk>;
   /** Node #821, second press: Touch ID signs exactly what was shown, and the box carries it out. */
   inviteOwnApprove(opId: string, approvalMessage: string, asked: InviteOwnAsked): Promise<InviteOwnDone>;
+  /** The box's own invites that nobody has used yet, newest first, each with its link. A read. */
+  invitesOpen(): Promise<OpenInvite[]>;
   /** An approved invite act whose answer was lost: what the box lists now settles it (reads only). */
   inviteOwnSettle(asked: InviteOwnAsked, signed: { peer: string; address: string; expiry_unix: number; invite: string }, knownBefore: boolean): Promise<InviteOwnDone>;
   filePrice(): Promise<PaymentQuote>;
@@ -485,6 +491,7 @@ export const hostSource: Source = {
   invoiceCreate: (amountMsat, note) => invoke<InvoiceView>('invoice_create', { amount_msat: amountMsat, note, expiry_secs: null }),
   invoiceAmount: (bolt11) => invoke<InvoiceAmount>('invoice_amount', { bolt11 }),
   invoiceStatus: (bolt11) => invoke<InvoiceStatus>('invoice_status', { bolt11 }),
+  paymentRecords: (bolt11) => invoke<PaymentRecord[]>('payment_records', { bolt11 }),
   pay: (bolt11, amountMsat, maxMsat) => invoke<PaymentReceipt>('payment_pay', { bolt11, amount_msat: amountMsat, max_msat: maxMsat }),
   keysend: (destPubkey, amountMsat, memo, maxMsat) =>
     invoke<PaymentReceipt>('payment_keysend', { dest_pubkey: destPubkey, amount_msat: amountMsat, memo, max_msat: maxMsat }),
@@ -495,6 +502,7 @@ export const hostSource: Source = {
     : request.kind === 'accept' ? { kind: 'accept', invite: request.invite } : { kind: 'cancel', invite_id: request.invite_id }),
   // The page picks only the sheet's fixed wording; its code and date come from the box's signed lines.
   inviteOwnApprove: (opId, approvalMessage, asked) => invoke<InviteOwnDone>('invite_own_approve', { op_id: opId, approval_message: approvalMessage, asked, lang: language() }),
+  invitesOpen: () => invoke<OpenInvite[]>('invites_open'),
   inviteOwnSettle: (asked, signed, knownBefore) => invoke<InviteOwnDone>('invite_own_settle', { asked, signed, known_before: knownBefore }),
   filePrice: () => invoke<PaymentQuote>('file_price'),
   fileSend: (recipient, filename, mimeType, dataB64, maxMsat, firstContactMsat) =>

@@ -1388,6 +1388,8 @@ button.danger { background: var(--err); color: var(--err-ink); border: none; }
 .welcome-cards button { margin-top: auto; align-self: flex-start; }
 .ts-help { display: grid; gap: var(--s-2); justify-items: start; padding: var(--s-3) 0; color: var(--ink); }
 .ts-help .row { gap: var(--s-2); }
+.meet-choice h3 { font-size: var(--t-md); margin-top: var(--s-5); }
+.meet-open { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); }
 .meet-cards { width: min(480px, 100%); margin: var(--s-5) auto 0; }
 .welcome-meet { display: flex; flex-wrap: wrap; gap: var(--s-3); }
 .soft-error .quiet-detail p { white-space: pre-wrap; overflow-wrap: anywhere; }

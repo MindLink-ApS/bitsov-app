@@ -491,6 +491,8 @@ struct NodeState {
     /// This node's call limit (`max_call_minutes`) as last seen on one of its
     /// holds, for the call-window check before a paid offer or answer.
     call_limit_seen: Mutex<Option<(String, u16)>>,
+    /// Invite acts the box stated and may still hold open (`own_invite::Stated`).
+    own_invite_stated: Mutex<Vec<own_invite::Stated>>,
     /// This node's call limit as its latest `/status` reported it (1-240), for
     /// the same check; preferred over `call_limit_seen`, as the app does.
     call_limit_reported: Mutex<Option<(String, u16)>>,
@@ -1102,6 +1104,7 @@ impl NodeState {
             budget_after_pairing: AtomicBool::new(false),
             elevation_create: tokio::sync::Mutex::new(()),
             call_limit_seen: Mutex::new(None),
+            own_invite_stated: Mutex::default(),
             call_limit_reported: Mutex::new(None),
             budget_ask_marker: Mutex::new(None),
             media: Mutex::new(None),
@@ -9014,6 +9017,39 @@ fn do_payment_outcome(state: &NodeState, pending_id: &str) -> Result<act::Paymen
     with_book(state, false, |book| Ok(act::PaymentOutcome { status: budget::payment_outcome(book, pending_id) }))
 }
 
+/// One read of the newest payments answers every card at once. Only when that
+/// page is full is an invoice missing from it asked for by its own hash, which
+/// comes from the host's decode of the invoice. No request at all for no invoice.
+async fn do_payment_records(state: &NodeState, invoices: &[String]) -> Result<Vec<act::PaymentRecord>, ActionError> {
+    if invoices.len() > act::PAYMENT_RECORDS_MAX {
+        return Err(ActionError::invalid("Too many invoices in one read."));
+    }
+    // One body the host cannot read (a contact wrote it) says nothing about the others: it stays unread, unnamed.
+    let hashes: Vec<String> = invoices.iter().map(|text| act::invoice_amount(text).map(|read| read.payment_hash).unwrap_or_default()).collect();
+    if hashes.iter().all(String::is_empty) {
+        return Ok(hashes.iter().map(|hash| act::PaymentRecord::without(hash, "unread")).collect());
+    }
+    let all = |state: &'static str| Ok(hashes.iter().map(|hash| act::PaymentRecord::without(hash, state)).collect());
+    let (status, body) = call_api(state, reqwest::Method::GET, &format!("/payments?limit={}", act::PAYMENT_PAGE), None).await?;
+    if act::payments_hidden(status.as_u16()) { return all("hidden"); }
+    if !status.is_success() { return all("unread"); }
+    let Ok(rows) = serde_json::from_str::<Vec<act::PaymentRow>>(&body) else { return all("unread") };
+    let mut records = Vec::with_capacity(hashes.len());
+    for hash in &hashes {
+        if hash.is_empty() { records.push(act::PaymentRecord::without(hash, "unread")); continue; }
+        let row = rows.iter().find(|row| row.payment_hash.eq_ignore_ascii_case(hash));
+        records.push(if let Some(row) = row {
+            row.record(hash)
+        } else if rows.len() < act::PAYMENT_PAGE {
+            act::PaymentRecord::without(hash, "none")
+        } else {
+            let (status, body) = call_api(state, reqwest::Method::GET, &format!("/payments/{hash}"), None).await?;
+            act::payment_record_by_hash(hash, status.as_u16(), &body)
+        });
+    }
+    Ok(records)
+}
+
 async fn do_payment_pay(state: &NodeState, bolt11: &str, amount_msat: u64, max_msat: u64) -> Result<act::PaymentReceipt, ActionError> {
     let existing_operation = pending_operation_id(state).unwrap_or_default();
     let result = async {
@@ -12223,6 +12259,18 @@ async fn invoice_status(
     Ok(act::invoice_status(status.as_u16(), &body))
 }
 
+/// Read only: what the box's own payment record says about these invoices, in order.
+#[tauri::command(rename_all = "snake_case")]
+async fn payment_records(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+    bolt11: Vec<String>,
+) -> Result<Vec<act::PaymentRecord>, ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    do_payment_records(state.inner(), &bolt11).await
+}
+
 /// `POST /payments/pay`, only for the amount the owner was shown.
 #[tauri::command(rename_all = "snake_case")]
 async fn payment_pay(
@@ -12287,7 +12335,18 @@ async fn invite_own_ask(
         ("cancel", None, None, None, None, Some(invite_id)) => own_invite::Asked::InviteCancel { invite_id },
         _ => return Err(ActionError::invalid("Invalid invite request.")),
     };
-    own_invite::ask(state.inner(), asked).await
+    own_invite::ask(state.inner(), asked, hours).await
+}
+
+/// The box's own invites that nobody has used yet, with the link to send again. A read.
+#[tauri::command]
+async fn invites_open(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+) -> Result<Vec<own_invite::OpenInvite>, ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    own_invite::open_invites(state.inner()).await
 }
 
 /// Node #821: settle an invite act whose answer was lost, by reading what the box lists. Reads only;
@@ -14041,6 +14100,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             invite_own_ask,
             invite_own_approve,
             invite_own_settle,
+            invites_open,
             weekly_budget_open,
             owner_device_keys,
             add_device,
@@ -14066,6 +14126,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             invoice_create,
             invoice_amount,
             invoice_status,
+            payment_records,
             payment_outcome,
             payment_pay,
             payment_keysend,
@@ -32816,6 +32877,217 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert!(node.posts().is_empty());
     }
 
+    /// A box as rc28 answers (node #821), written from its handlers: `ApprovalView` with
+    /// its status by the clock, three open statements per app, `InviteListEntry`, and the
+    /// error bodies. `ttl` is how long each statement in turn lives (the box: 300 s).
+    struct Rc28 {
+        ops: Vec<serde_json::Value>,
+        invites: Vec<serde_json::Value>,
+        ttl: Vec<i64>,
+        /// Statements the box no longer knows at all (it drops dead ones at the next question).
+        forgets: bool,
+        /// What an invite link says when it is read again.
+        inviter_addr: &'static str,
+    }
+
+    fn rc28_message(v: &serde_json::Value) -> String {
+        let t = |x: &serde_json::Value| x.as_str().map(str::to_owned).unwrap_or_else(|| x.to_string());
+        format!("bitsov-owner-approval-v1\nnode:{}\nkind:{}\nclient:{}\nclient_pubkey:{}\nepoch:{}\ngrant_op:-\nrecipient:{}\nmax_total_msat:0\nbudget_msat:-\nper_call_max_msat:-\nwindow_secs:-\nop_id:{}\nnonce:{}\nexpires_at:{}\ninvite_address:{}\ninvite_expiry_unix:{}\ninvite:{}\nself_approval:true",
+            t(&v["node"]), t(&v["request"]["kind"]), t(&v["client_id"]), t(&v["client_pubkey"]), v["epoch"], t(&v["invite"]["peer"]),
+            t(&v["op_id"]), t(&v["nonce"]), v["expires_at"], t(&v["invite"]["address"]), v["invite"]["expiry_unix"], t(&v["invite"]["invite"]))
+    }
+
+    fn rc28_status(v: &serde_json::Value) -> &'static str {
+        if v["consumed"] == true { "consumed" } else if v["expires_at"].as_i64().unwrap() <= now_unix() as i64 { "expired" } else { "pending" }
+    }
+
+    fn rc28_view(v: &serde_json::Value) -> serde_json::Value {
+        let mut view = v.clone();
+        view.as_object_mut().unwrap().remove("consumed");
+        view["approval_message"] = rc28_message(v).into();
+        view["status"] = rc28_status(v).into();
+        view["owner_action"] = "Approve these exact terms on this device, the box's only owner device".into();
+        view
+    }
+
+    fn rc28_invite(id: &str, invitee: &str, addr: &str, expiry: u64, state: &str, created: u64) -> serde_json::Value {
+        serde_json::json!({"id": id, "invitee_pubkey": invitee, "expiry_unix": expiry, "channel_size_hint_sats": null, "addr": addr,
+            "max_fee_rate_sat_per_vb": 50, "channel_open_intent_expiry_unix": expiry, "state": state, "created_at": created, "invite_token_b64": format!("tok-{id}")})
+    }
+
+    fn rc28_node(ttl: &[i64]) -> (Fake, tempfile::TempDir, Arc<Mutex<Rc28>>) {
+        let the_box = Arc::new(Mutex::new(Rc28 { ops: vec![], invites: vec![], ttl: ttl.to_vec(), forgets: false, inviter_addr: INV_ADDR }));
+        let b28 = the_box.clone();
+        let route: Routes = Arc::new(move |m, p, b| {
+            let mut bx = b28.lock().unwrap();
+            let refused = |code: u16, error: &str| (code, serde_json::json!({"error": error, "code": code}).to_string());
+            let now = now_unix();
+            if m == "GET" && p == "/status" {
+                return (200, serde_json::json!({"api_capabilities": ["owner_device_approval_v1", owner_approval::LOCAL_SELF_CAPABILITY, own_invite::CAPABILITY]}).to_string());
+            }
+            if m == "GET" && p == "/invites" { return (200, serde_json::Value::Array(bx.invites.clone()).to_string()); }
+            if m == "POST" && p == "/pair/approval-request" {
+                let asked: serde_json::Value = serde_json::from_str(b).unwrap();
+                let t = &asked["terms"];
+                let (peer, address, expiry, invite) = match asked["kind"].as_str().unwrap() {
+                    "invite_create" => {
+                        if bx.invites.iter().any(|i| i["invitee_pubkey"] == t["invitee_pubkey"] && i["state"] == "pending" && i["expiry_unix"].as_u64().unwrap() > now) {
+                            return refused(409, "pending invite already exists for this invitee; revoke it before re-issuing");
+                        }
+                        (t["invitee_pubkey"].clone(), t["addr"].clone(), t["expiry_unix"].clone(), "-".to_owned())
+                    }
+                    "invite_accept" => (D.into(), bx.inviter_addr.into(), 1_900_000_000u64.into(), blake3::hash(t["token"].as_str().unwrap().as_bytes()).to_hex().to_string()),
+                    _ => match bx.invites.iter().find(|i| i["id"] == t["invite_id"] && i["state"] == "pending") {
+                        Some(i) => (i["invitee_pubkey"].clone(), i["addr"].clone(), i["expiry_unix"].clone(), t["invite_id"].as_str().unwrap().to_owned()),
+                        None => return refused(404, "invite not found or already revoked/accepted"),
+                    },
+                };
+                if bx.ops.iter().filter(|o| rc28_status(o) == "pending").count() >= 3 { return refused(429, "too many pending pairing requests"); }
+                let n = bx.ops.len();
+                let ttl = bx.ttl.get(n).copied().unwrap_or(300);
+                let op = serde_json::json!({"op_id": format!("12345678-1234-1234-1234-{:012x}", n + 1), "node": "fp", "client_id": "c1", "client_pubkey": "ef".repeat(32),
+                    "epoch": 1, "grant_op": null, "invite": {"peer": peer, "address": address, "expiry_unix": expiry, "invite": invite}, "request": asked,
+                    "nonce": format!("{:032x}", n + 1), "expires_at": now as i64 + ttl, "self_approval": true});
+                let view = rc28_view(&op);
+                bx.ops.push(op);
+                return (200, view.to_string());
+            }
+            let Some(rest) = p.strip_prefix("/pair/approval/") else { return (0, String::new()) };
+            let forgets = bx.forgets;
+            let Some(at) = bx.ops.iter().position(|o| rest.starts_with(o["op_id"].as_str().unwrap()) && !(forgets && rc28_status(o) == "expired")) else {
+                return refused(404, "pairing request is unknown, already used, or expired");
+            };
+            if m == "GET" { return (200, rc28_view(&bx.ops[at]).to_string()); }
+            if rc28_status(&bx.ops[at]) != "pending" { return refused(409, "the intent's issued_at is too far from the node's clock; sign it again"); }
+            bx.ops[at]["consumed"] = true.into();
+            let mut view = rc28_view(&bx.ops[at]);
+            let v = &view["invite"];
+            view["result"] = match view["request"]["kind"].as_str().unwrap() {
+                "invite_create" => {
+                    let id = format!("inv-{}", bx.invites.len() + 1);
+                    bx.invites.push(rc28_invite(&id, v["peer"].as_str().unwrap(), v["address"].as_str().unwrap(), v["expiry_unix"].as_u64().unwrap(), "pending", now));
+                    serde_json::json!({"invite_id": id, "invite_token_b64": format!("tok-{id}"), "invite_link": format!("bitsov://invite/tok-{id}")})
+                }
+                "invite_accept" => serde_json::json!({"inviter_pubkey": v["peer"], "channel_size_hint": null, "addr": v["address"], "max_fee_rate_sat_per_vb": 50, "channel_open_intent_expiry_unix": 1_900_000_000}),
+                _ => {
+                    let id = v["invite"].clone();
+                    for i in bx.invites.iter_mut().filter(|i| i["id"] == id) { i["state"] = "revoked".into(); }
+                    serde_json::json!({"revoked": true, "contact_removed": true})
+                }
+            };
+            (200, view.to_string())
+        });
+        let (node, dir, _) = g1_node_with(&["read", "receive"], Some(route));
+        (node, dir, the_box)
+    }
+
+    fn rc28_asks(node: &Fake) -> usize {
+        node.targets().iter().filter(|t| *t == "POST /pair/approval-request").count()
+    }
+
+    /// Signs, and keeps what was signed and what the Touch ID sheet said.
+    type SignedLog = Arc<Mutex<Vec<(String, String)>>>;
+    fn rc28_signer(log: &SignedLog) -> impl FnOnce(String, String) -> std::future::Ready<Result<String, ActionError>> {
+        let log = log.clone();
+        move |message, reason| { log.lock().unwrap().push((message, reason)); std::future::ready(Ok("3045".to_string())) }
+    }
+
+    /// Reading a code aloud outlasts the box's five minutes. The press then goes on, for
+    /// exactly what was shown: the box states it again before Touch ID, once, and what is
+    /// signed is alive. Also when the statement is about to run out, and when the box has
+    /// dropped it.
+    #[tokio::test]
+    async fn an_old_statement_is_renewed_before_touch_id_without_a_word() {
+        for (nearly_over, forgets) in [(false, false), (false, true), (true, false)] {
+            for accept in [false, true] {
+                let (node, _dir, bx) = rc28_node(&[if nearly_over { 30 } else { 300 }]);
+                bx.lock().unwrap().forgets = forgets;
+                let asked = if accept { own_invite::accept_terms("bitsov://invite/abc").unwrap() } else { own_invite::create_terms(C, INV_ADDR, 72).unwrap() };
+                let shown = own_invite::ask_once(&node.state, "c1", asked, (!accept).then_some(72)).await.unwrap();
+                if !nearly_over { bx.lock().unwrap().ops[0]["expires_at"] = (now_unix() as i64 - 1).into(); }
+                let log = SignedLog::default();
+                own_invite::approve_with(&node.state, "c1", FC_KEY, &shown.op_id, &shown.approval_message, shown.asked.clone(), own_invite::Lang::En, rc28_signer(&log)).await.unwrap();
+                let signed = log.lock().unwrap().clone();
+                assert_eq!(signed.len(), 1, "one Touch ID");
+                assert!(signed[0].0.contains("op_id:12345678-1234-1234-1234-000000000002"), "the renewed statement is signed: {}", signed[0].0);
+                assert_eq!((rc28_asks(&node), inv_signed(&node)), (2, 1));
+                assert_eq!(bx.lock().unwrap().ops[0]["consumed"], serde_json::Value::Null, "the old one is never signed");
+            }
+        }
+    }
+
+    /// Only a real difference is a change, and it stops before Touch ID.
+    #[tokio::test]
+    async fn a_renewed_statement_that_says_something_else_is_a_change() {
+        let (node, _dir, bx) = rc28_node(&[300]);
+        let shown = own_invite::ask_once(&node.state, "c1", own_invite::accept_terms("bitsov://invite/abc").unwrap(), None).await.unwrap();
+        {
+            let mut b = bx.lock().unwrap();
+            b.ops[0]["expires_at"] = (now_unix() as i64 - 1).into();
+            b.inviter_addr = "198.51.100.9:9736";
+        }
+        let e = own_invite::approve_with(&node.state, "c1", FC_KEY, &shown.op_id, &shown.approval_message, shown.asked, own_invite::Lang::En,
+            |_, _| -> std::future::Ready<Result<String, ActionError>> { unreachable!("nothing is signed") }).await.unwrap_err();
+        assert_eq!(e.code, "approval_changed");
+        assert_eq!(inv_signed(&node), 0);
+    }
+
+    /// The same person, address and length is the same question: asked once, also after Cancel
+    /// or a refused Touch ID. Another person is another question, and the fourth open one gets
+    /// words; a statement that is nearly over is not handed out again.
+    #[tokio::test]
+    async fn the_same_question_is_asked_once_and_the_fourth_open_one_has_words() {
+        let (node, _dir, bx) = rc28_node(&[]);
+        let ask = |who: String, hours: u64| own_invite::ask_once(&node.state, "c1", own_invite::create_terms(&who, INV_ADDR, hours).unwrap(), Some(hours));
+        let first = ask(C.into(), 72).await.unwrap();
+        for _ in 0..5 { assert_eq!(ask(C.into(), 72).await.unwrap(), first); }
+        assert_eq!(rc28_asks(&node), 1);
+        // Touch ID was cancelled: the statement is still there for the next press.
+        let e = own_invite::approve_with(&node.state, "c1", FC_KEY, &first.op_id, &first.approval_message, first.asked.clone(), own_invite::Lang::En,
+            |_, _| std::future::ready(Err(ActionError::new("device_cancelled", "Cancelled.")))).await.unwrap_err();
+        assert_eq!(e.code, "device_cancelled");
+        assert_eq!(ask(C.into(), 72).await.unwrap(), first);
+        assert_eq!(rc28_asks(&node), 1);
+        // Another length and another person are other questions.
+        ask(C.into(), 24).await.unwrap();
+        ask(D.into(), 72).await.unwrap();
+        let e = ask("ab".repeat(32), 72).await.unwrap_err();
+        assert_eq!((e.code, e.message.as_str()), ("invite_wait", "Your box has too many open questions. Wait up to five minutes, then try again. Nothing was changed."));
+        // The first can still be approved: a full box does not stand in the way of what is open.
+        bx.lock().unwrap().ops[0]["expires_at"] = (now_unix() as i64 + 30).into();
+        let message = rc28_message(&bx.lock().unwrap().ops[0]);
+        let log = SignedLog::default();
+        own_invite::approve_with(&node.state, "c1", FC_KEY, &first.op_id, &message, first.asked.clone(), own_invite::Lang::En, rc28_signer(&log)).await.unwrap();
+        assert!(log.lock().unwrap()[0].0.contains("op_id:12345678-1234-1234-1234-000000000001"));
+        // Used up: the same question is a new one, and the box says there is an open invite.
+        assert_eq!(ask(C.into(), 72).await.unwrap_err().code, "invite_pending");
+    }
+
+    /// The box signs the same invite again when it lists it, so the link can be had again.
+    #[tokio::test]
+    async fn the_open_invites_are_read_with_their_links() {
+        let (node, _dir, bx) = rc28_node(&[]);
+        let later = now_unix() + 3600;
+        bx.lock().unwrap().invites = vec![
+            rc28_invite("a", C, INV_ADDR, later, "pending", 10),
+            rc28_invite("b", D, INV_ADDR, later, "revoked", 11),
+            rc28_invite("c", D, INV_ADDR, now_unix() - 1, "pending", 12),
+            rc28_invite("d", D, "198.51.100.9:9736", later, "pending", 13),
+            rc28_invite("e", "not an id", INV_ADDR, later, "pending", 14),
+        ];
+        let open = own_invite::open_invites(&node.state).await.unwrap();
+        assert_eq!(open.iter().map(|i| (i.invite_id.as_str(), i.invite_link.as_str(), i.invitee.as_str(), i.addr.as_str(), i.expires_at_ms)).collect::<Vec<_>>(), [
+            ("d", "bitsov://invite/tok-d", D, "198.51.100.9:9736", later * 1000),
+            ("a", "bitsov://invite/tok-a", C, INV_ADDR, later * 1000),
+        ]);
+        assert!(node.posts().is_empty());
+        // Cancelled, then a new one for the same person.
+        let cancel = own_invite::ask_once(&node.state, "c1", own_invite::Asked::InviteCancel { invite_id: "a".into() }, None).await.unwrap();
+        let log = SignedLog::default();
+        own_invite::approve_with(&node.state, "c1", FC_KEY, &cancel.op_id, &cancel.approval_message, cancel.asked, own_invite::Lang::Da, rc28_signer(&log)).await.unwrap();
+        assert!(own_invite::ask_once(&node.state, "c1", own_invite::create_terms(C, INV_ADDR, 72).unwrap(), Some(72)).await.is_ok());
+    }
+
     /// Create on a Mac's own box: the box states the invite as signed lines,
     /// the app shows exactly those, Touch ID names the same node, address
     /// and end, and the box's exact bytes are signed once.
@@ -32933,7 +33205,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     async fn own_box_invite_needs_the_capability_and_its_own_device() {
         let (node, _dir) = inv_node(false, D, None, false);
         let before = node.targets().len();
-        let e = own_invite::ask(&node.state, own_invite::create_terms(C, INV_ADDR, 72).unwrap()).await.unwrap_err();
+        let e = own_invite::ask(&node.state, own_invite::create_terms(C, INV_ADDR, 72).unwrap(), Some(72)).await.unwrap_err();
         assert_eq!(e.code, "owner_only");
         assert!(e.message.contains("needs an update"), "{}", e.message);
         assert!(node.targets()[before..].iter().all(|t| t == "GET /status"), "{:?}", &node.targets()[before..]);
@@ -32995,7 +33267,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     async fn own_box_invite_on_a_box_started_without_this_mac_says_start_again() {
         let (node, _dir) = inv_node(true, D, None, false);
         let before = node.targets().len();
-        let e = own_invite::ask(&node.state, own_invite::create_terms(C, INV_ADDR, 72).unwrap()).await.unwrap_err();
+        let e = own_invite::ask(&node.state, own_invite::create_terms(C, INV_ADDR, 72).unwrap(), Some(72)).await.unwrap_err();
         assert_eq!(e.code, "owner_only");
         assert!(e.message.contains("Start your box again from this Mac"), "{}", e.message);
         assert!(node.targets()[before..].iter().all(|t| t == "GET /status" || t == "GET /pair/device-keys"), "{:?}", &node.targets()[before..]);
@@ -35594,6 +35866,143 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert_eq!(with_pending_id(receipt("pending"), &unreserved, true).pending_id, None, "no reservation, no line");
     }
 
+    /// The payment hash of `act::TEST_INVOICE_1000`.
+    fn test_invoice_hash() -> String { act::invoice_amount(act::TEST_INVOICE_1000).unwrap().payment_hash }
+
+    fn payment_rows(others: usize, own: Option<(&str, &str)>) -> String {
+        let row = |hash: String, direction: &str, status: &str| serde_json::json!({"payment_hash": hash, "preimage": "PREIMAGE",
+            "amount_msat": 1000, "status": status, "direction": direction, "timestamp": 1_700_000_000u64, "memo": "secret", "fee_msat": 0});
+        let mut rows: Vec<_> = (0..others).map(|n| row(format!("{n:064x}"), "outgoing", "settled")).collect();
+        if let Some((direction, status)) = own { rows.push(row(test_invoice_hash(), direction, status)); }
+        serde_json::Value::Array(rows).to_string()
+    }
+
+    /// A request card's state comes from the box's record of exactly its hash:
+    /// one read for all cards, and one more only when the page is full.
+    #[tokio::test]
+    async fn payment_records_come_from_the_box_and_never_guess() {
+        let hash = test_invoice_hash();
+        let not_found = serde_json::json!({"error": format!("payment not found: {hash}"), "code": 502}).to_string();
+        let by_hash = |status: &str, direction: &str| serde_json::json!({"payment_hash": hash, "status": status, "direction": direction, "amount_msat": 1000}).to_string();
+        // (list status, list body, by-hash reply, direction, state, has the time, reads)
+        for (code, list, single, direction, state, timed, reads) in [
+            (200, payment_rows(3, Some(("outgoing", "settled"))), (500, String::new()), Some("sent"), "settled", true, 1),
+            (200, payment_rows(3, Some(("incoming", "settled"))), (500, String::new()), Some("received"), "settled", true, 1),
+            (200, payment_rows(3, Some(("outgoing", "pending"))), (500, String::new()), Some("sent"), "open", false, 1),
+            (200, payment_rows(3, Some(("outgoing", "inflight"))), (500, String::new()), Some("sent"), "open", false, 1),
+            (200, payment_rows(3, Some(("outgoing", "failed"))), (500, String::new()), Some("sent"), "failed", true, 1),
+            (200, payment_rows(3, Some(("outgoing", "novel"))), (500, String::new()), None, "unread", false, 1),
+            (200, payment_rows(3, None), (500, String::new()), None, "none", false, 1),
+            // A full page proves nothing about an older payment: its hash is asked for.
+            (200, payment_rows(100, None), (200, by_hash("Settled", "Outgoing")), Some("sent"), "settled", false, 2),
+            (200, payment_rows(100, None), (200, by_hash("InFlight", "Outgoing")), Some("sent"), "open", false, 2),
+            (200, payment_rows(100, None), (502, not_found.clone()), None, "none", false, 2),
+            // Any other failure is not "not paid".
+            (200, payment_rows(100, None), (502, r#"{"error":"lightning error: timed out","code":502}"#.into()), None, "unread", false, 2),
+            (200, payment_rows(100, None), (503, not_found.clone()), None, "unread", false, 2),
+            (200, payment_rows(100, None), (200, serde_json::json!({"payment_hash": "cd".repeat(32), "status": "Settled", "direction": "Outgoing"}).to_string()), None, "unread", false, 2),
+            (503, "{}".into(), (500, String::new()), None, "unread", false, 1),
+            (200, "not json".into(), (500, String::new()), None, "unread", false, 1),
+            (403, r#"{"code":"missing_scope"}"#.into(), (500, String::new()), None, "hidden", false, 1),
+        ] {
+            let node = fake(AuthMode::Local, Arc::new(move |m, p, b| {
+                if p == "/payments?limit=100" { (code, list.clone()) }
+                else if p.starts_with("/payments/") { single.clone() }
+                else { happy()(m, p, b) }
+            }));
+            let got = do_payment_records(&node.state, &[act::TEST_INVOICE_1000.to_string()]).await.unwrap();
+            assert_eq!(got.len(), 1);
+            assert_eq!((got[0].payment_hash.as_str(), got[0].direction, got[0].state), (hash.as_str(), direction, state));
+            assert_eq!(got[0].at_ms, timed.then_some(1_700_000_000_000));
+            assert_eq!(node.targets().iter().filter(|t| t.starts_with("GET /payments")).count(), reads, "{state}");
+            let wire = serde_json::to_string(&got).unwrap();
+            assert!(!wire.contains("PREIMAGE") && !wire.contains("secret"), "{wire}");
+        }
+        let idle = fake(AuthMode::Local, happy());
+        assert!(do_payment_records(&idle.state, &[]).await.unwrap().is_empty());
+        assert!(idle.targets().is_empty(), "no invoice, no read");
+        assert_eq!(do_payment_records(&idle.state, &["lnbc1notaninvoice".to_string()]).await.unwrap(), [act::PaymentRecord::without("", "unread")]);
+        assert!(idle.targets().is_empty(), "an unreadable body is asked about nowhere");
+        assert_eq!(do_payment_records(&idle.state, &vec![act::TEST_INVOICE_1000.to_string(); 51]).await.unwrap_err().code, "invalid");
+        // A contact's broken body never hides the state of the other cards.
+        let rows = payment_rows(0, Some(("outgoing", "settled")));
+        let mixed = fake(AuthMode::Local, Arc::new(move |m, p, b| if p == "/payments?limit=100" { (200, rows.clone()) } else { happy()(m, p, b) }));
+        let got = do_payment_records(&mixed.state, &["lnbc1notaninvoice".to_string(), act::TEST_INVOICE_1000.to_string()]).await.unwrap();
+        assert_eq!((got[0].state, got[1].state), ("unread", "settled"));
+    }
+
+    /// A node that pays each payment hash once, as the real one does. A repeat under a
+    /// grant is refused before the wallet (409 `duplicate_payment`, spend_budget.rs); with
+    /// the owner's key the wallet refuses it (ldk-node `DuplicatePayment`, a 502), and the
+    /// same `request_id` asked again is answered from the payment itself (direct.rs `replay`).
+    fn once_per_hash_node(metered: bool) -> (Routes, Arc<Mutex<Vec<String>>>) {
+        let paid: Arc<Mutex<Vec<String>>> = Arc::default();
+        let refused: Arc<Mutex<Vec<String>>> = Arc::default();
+        let seen = paid.clone();
+        (Arc::new(move |m, p, b| {
+            if p == "/status" {
+                return (200, serde_json::json!({"api_capabilities": ["paid_send_caps_v1", "direct_payment_operations_v1"]}).to_string());
+            }
+            if p != "/payments/pay" { return happy()(m, p, b); }
+            let body: serde_json::Value = serde_json::from_str(b).unwrap();
+            let id = body["request_id"].as_str().unwrap().to_string();
+            let mut paid = seen.lock().unwrap();
+            let mut refused = refused.lock().unwrap();
+            if !paid.is_empty() && !paid.contains(&id) && !refused.contains(&id) {
+                if metered {
+                    return (409, r#"{"code":"budget_exceeded","reason":"duplicate_payment","error":"payment hash already used"}"#.into());
+                }
+                refused.push(id);
+                return (502, r#"{"error":"payment failed: An invoice must not be paid twice.","code":502}"#.into());
+            }
+            if paid.is_empty() { paid.push(id.clone()); }
+            (200, serde_json::json!({"status": "settled", "request_id": id, "operation_id": format!("pay:owner:{id}"), "max_routing_fee_msat": 5000,
+                "fee_paid_msat": 0, "payment_hash": test_invoice_hash(), "amount_msat": 1000, "preimage": "PREIMAGE"}).to_string())
+        }), paid)
+    }
+
+    /// The same request paid again: from a second window at the same moment, and after a
+    /// restart. The box pays it once, and the book counts it once.
+    #[tokio::test]
+    async fn the_same_request_is_paid_once_from_two_windows_and_after_a_restart() {
+        for metered in [true, false] {
+            let (routes, paid) = once_per_hash_node(metered);
+            let node = fake(AuthMode::Local, routes);
+            spend_advance(&node.state, true).await.unwrap();
+            // Two windows of one app share this state: the money lock orders them.
+            let (one, two) = tokio::join!(
+                do_payment_pay(&node.state, act::TEST_INVOICE_1000, 1000, 6000),
+                do_payment_pay(&node.state, act::TEST_INVOICE_1000, 1000, 6000),
+            );
+            let settled = [&one, &two].into_iter().filter(|r| r.as_ref().is_ok_and(|r| r.status == "settled")).count();
+            assert_eq!(settled, 1, "metered {metered}: {one:?} {two:?}");
+            let refused = if let Err(e) = one { e } else { two.unwrap_err() };
+            assert_eq!(paid.lock().unwrap().len(), 1);
+            if metered {
+                // Refused before the wallet: nothing new was paid, and nothing is locked.
+                assert_eq!(refused.code, "grant_refused");
+                assert!(refused.message.contains("Nothing new was paid"), "{}", refused.message);
+                assert!(pending(&node).is_none());
+            } else {
+                // The wallet's refusal is not proof for the app: unknown and locked until checked.
+                assert_eq!(refused.code, "spend_unknown", "{}", refused.message);
+                assert!(pending(&node).is_some());
+                assert!(do_spend_reconcile(&node.state).await.unwrap().contains("settled"));
+                assert!(pending(&node).is_none());
+            }
+            assert_eq!(budget_now(&node.state).spent_msat, 1000, "metered {metered}: counted once");
+
+            // After a restart: the box still has the payment, so the answer is the same.
+            let again = reopen(&node);
+            spend_advance(&again, true).await.unwrap();
+            let refused = do_payment_pay(&again, act::TEST_INVOICE_1000, 1000, 6000).await.unwrap_err();
+            assert_eq!(refused.code, if metered { "grant_refused" } else { "spend_unknown" }, "{}", refused.message);
+            if !metered { assert!(do_spend_reconcile(&again).await.unwrap().contains("settled")); }
+            assert_eq!(paid.lock().unwrap().len(), 1, "metered {metered}: still paid once");
+            assert_eq!(budget_now(&again).spent_msat, 1000);
+        }
+    }
+
     /// A receipt whose result is not final names its ledger id, and the read-only
     /// `payment_outcome` follows that line: open while held, settled once the
     /// check accounts it. The read saves nothing to the book or the journal.
@@ -36384,6 +36793,7 @@ mod assistant_acl_tests {
                 "invite_own_ask",
                 "invite_own_approve",
                 "invite_own_settle",
+                "invites_open",
                 "weekly_budget_open",
                 "owner_device_keys",
                 "add_device",
@@ -36409,6 +36819,7 @@ mod assistant_acl_tests {
                 "invoice_create",
                 "invoice_amount",
                 "invoice_status",
+                "payment_records",
                 "payment_outcome",
                 "payment_pay",
                 "payment_keysend",

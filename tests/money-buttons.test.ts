@@ -37,7 +37,7 @@ const tagWith = (file: string, hook: string) => {
 
 const MONEY: [string, string][] = [
   ['control/Shell.tsx', 'data-send'], ['control/Shell.tsx', 'data-send-in-chat'], ['control/Shell.tsx', 'data-pay-confirm'],
-  ['control/Shell.tsx', 'data-request-pay'], ['control/Shell.tsx', 'data-call-accept'], ['control/Shell.tsx', 'data-meeting-invite'],
+  ['control/RequestCards.tsx', 'data-request-pay'], ['control/Shell.tsx', 'data-call-accept'], ['control/Shell.tsx', 'data-meeting-invite'],
   ['control/Shell.tsx', 'data-meeting-join'], ['control/Shell.tsx', 'data-budget-raise'], ['control/Shell.tsx', 'data-budget-raise-total'],
   ['control/Shell.tsx', 'data-resume'], ['control/Shell.tsx', 'data-starter-approve'],
   ['control/Porch.tsx', 'data-porch-confirm'], ['control/RoomPanel.tsx', 'data-room-confirm'], ['control/RoomPanel.tsx', 'data-send'],

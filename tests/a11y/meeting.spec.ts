@@ -35,7 +35,8 @@ const host = (me: { own: string; other: string; name: string; caps: string[]; sh
     invite_address_mine: () => ('__tailscale' in w ? (w.__tailscale === 'on' ? SHARED : null) : ADDR), introduction_mine: () => { if (!w.__card) throw new Error('none'); return { endpoint: w.__card }; },
     tailscale_state: () => w.__tailscale ?? null, contact_reach: () => 'silent', tailscale_open_app: () => null, tailscale_open_download: () => null, device_key_status: () => ({ state: 'registered', fingerprint: 'AB' }),
     owner_device_keys: () => ({ device_approvals: 'enabled', owner_device_count: 1, owner_device_root: true, owner_key_cooldown_until: null, local_owner_device: true, device_keys: [{ key_id: 'k1', fingerprint: 'AB', name: null, registered_at: 1 }] }),
-    invite_own_ask: (a) => { const kind = a.kind === 'create' ? 'invite_create' : 'invite_accept'; return { op_id: 'o', approval_message: 'm', kind, asked: { kind, terms: {} }, peer: me.other, address: '__tailscale' in w ? SHARED : ADDR, expiry_unix: 1798200000 }; },
+    invites_open: () => (w.__open ? [{ invite_id: 'i', invite_link: 'bitsov://invite/eyJ2IjoyfQ', invitee: me.other, addr: ADDR, expires_at_ms: Date.now() + 86400000 }] : []),
+    invite_own_ask: (a) => { const kind = a.kind === 'create' ? 'invite_create' : a.kind === 'cancel' ? 'invite_cancel' : 'invite_accept'; return { op_id: 'o', approval_message: 'm', kind, asked: { kind, terms: {} }, peer: me.other, address: '__tailscale' in w ? SHARED : ADDR, expiry_unix: 1798200000 }; },
     invite_own_approve: (a) => (a.asked as { kind: string }).kind === 'invite_create'
       ? { kind: 'invite_create', invite_id: 'i', invite_link: `bitsov://invite/${'eyJ2Ijoy'.repeat(80)}`, invitee: me.other, expires_at_ms: 1798200000000 }
       : { kind: 'invite_accept', inviter_pubkey: me.other, addr: '__tailscale' in w ? SHARED : ADDR },
@@ -203,6 +204,22 @@ test('Tailscale: the same wifi needs none of it, and after a minute the two thin
   await expect(page.locator('[data-redeemed-line]')).toHaveText('Din Mac kan ikke nå Annas Mac.');
   await expect(page.locator('[data-redeemed-next]')).toHaveText('I skal være på samme Tailscale-netværk. Har du taget imod invitationen til det?');
   if (shots) await page.screenshot({ path: `${shots}/ts-5-efter-et-minut.png`, animations: 'disabled' });
+  await page.context().close();
+});
+
+test('an invitation made before a restart is listed, can be copied, and can be replaced', async ({ browser, baseURL }) => {
+  const page = await (await browser.newContext({ baseURL, viewport })).newPage();
+  await page.addInitScript(() => { (window as unknown as { __open: boolean }).__open = true; });
+  await open(page, ANNA, BO);
+  await expect(page.locator('[data-meet-open]')).toHaveCount(1);
+  await inView(page, '[data-meet-open-show]', '[data-meet-job="paste"]');
+  if (shots) await page.screenshot({ path: `${shots}/meet-aabne-1-liste.png`, animations: 'disabled' });
+  await page.locator('[data-meet-open-show]').click();
+  await inView(page, '[data-meet-ready]', '[data-invite-copy]', '[data-meet-remake]');
+  if (shots) await page.screenshot({ path: `${shots}/meet-aabne-2-send-igen.png`, animations: 'disabled' });
+  await page.locator('[data-meet-remake]').click();
+  await inView(page, '[data-meet-remake-next]', '[data-invite-own-approve]');
+  if (shots) await page.screenshot({ path: `${shots}/meet-aabne-3-ny.png`, animations: 'disabled' });
   await page.context().close();
 });
 

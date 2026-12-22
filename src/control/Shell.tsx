@@ -103,9 +103,12 @@ import { attachmentOf, type Attachment, blobUrl, duration, FILE_MAX_BYTES, fileN
 import { bigEmojiCount, insertEmoji, loadRecent, nextRecent, pickerMove, saveRecent } from './emoji';
 import { EmojiPicker } from './EmojiPicker';
 import { initials, lastLine } from './trackPreview';
-import { cleanPurpose, hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice } from './bolt11';
+import { hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice, requestIn } from './bolt11';
+import { CopyInvoice, OwnRequestCard, OwnText, RequestCard } from './RequestCards';
+import { type ChatRequest, createPaymentRecords, endAttempt, startAttempt, type PaymentRecords } from './paymentRecords';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
-import type { InviteOwnAsk, InviteOwnDone, InviteOwnRequest, PaymentReceipt, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
+import { personCode } from './personCode';
+import type { OpenInvite, InviteOwnAsk, InviteOwnDone, InviteOwnRequest, PaymentReceipt, PaymentRecord, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
 import {
   doorCard,
   gateWords,
@@ -145,7 +148,7 @@ import { addressKind, addressNote, addressRefusal, startAddress, usableAddress }
 import { recipientOffline, refusalLine, type Reach } from './offlineWords';
 import { createTailscaleWatch, TailscaleHelp } from './TailscaleHelp';
 import type { ContactReach } from './source';
-import { decideKnownFrom, decideKnownLater, invitePending, knownUndecided, markReached, nameInvitedContact, notReachedSinceInvite, rememberAccepted, rememberInvite, takeJoined, type JoinSign } from './inviteJoin';
+import { decideKnownFrom, decideKnownLater, invitePending, knownUndecided, markReached, nameInvitedContact, notReachedSinceInvite, rememberAccepted, rememberInvite, sentInviteName, takeJoined, type JoinSign } from './inviteJoin';
 import { ownNames, selfNameClash, setOwnNames, setSelfNames, shownSelfName } from './selfName';
 import { isPersonMuted } from './mutedPeople';
 import {
@@ -464,6 +467,10 @@ export type Actions = {
   invoice: (t: TrackRef, msat: number, note: string) => Promise<Outcome<unknown>>;
   /** The host's read-only decode of an invoice: the only payee and amount shown. */
   readInvoice: (bolt11: string) => Promise<Outcome<InvoiceAmount>>;
+  /** A new object each time a pending result was checked. */
+  lastCheck: () => object | null;
+  /** Read only: the box's own payment record for each of these invoices. */
+  paymentRecords: (bolt11: string[]) => Promise<PaymentRecord[]>;
   /** `maxMsat`: the cap a review already showed, sent as is; without one, the all-in cap. */
   pay: (t: TrackRef, bolt11: string, msat: number, maxMsat?: number) => Promise<Outcome<PaymentReceipt>>;
   keysend: (t: TrackRef, pubkey: string, msat: number, memo: string, maxMsat?: number) => Promise<Outcome<PaymentReceipt>>;
@@ -787,6 +794,7 @@ export function ControlCenter(props: Props) {
   // A check or dismissal, from any card, that settled what a payment is. `pendingId`:
   // the record the host still holds for it, which only stopping retries or End releases.
   const [lastReconciliation, setLastReconciliation] = createSignal<Reconciliation | null>(null);
+  const [lastCheck, setLastCheck] = createSignal<object | null>(null);
   // The host's one current paid-undelivered record, as its own last answer named it. Only a card for
   // this record holds new sends in the app; anything else lets Send reach the host, which decides.
   const [hostPending, setHostPending] = createSignal<string | null>(null);
@@ -2635,6 +2643,7 @@ export function ControlCenter(props: Props) {
         return { ok: false, error: { code: 'spend_unknown', message: tr('caANewerPaymentStartedCheckPendingResultAgain') } };
       }
       const facts = checkFacts(r);
+      setLastCheck({});
       if (facts.paymentKnown) {
         if (facts.fenceCleared) setReconciled((v) => v + 1);
         setLastReconciliation({ ...facts, text: r.ok ? r.value : r.error.message, pendingId: r.ok ? null : r.error.pending_id ?? null });
@@ -2955,9 +2964,17 @@ export function ControlCenter(props: Props) {
       return r;
     },
     readInvoice: (bolt11) => act(() => source.invoiceAmount(bolt11)),
+    lastCheck,
+    paymentRecords: (bolt11) => source.paymentRecords(bolt11),
     pay: async (t, bolt11, msat, maxMsat) => {
       paymentGeneration++;
+      const box = props.ownId;
+      const hash = invoicePaymentHash(bolt11);
+      // Before it leaves: a restart in the middle never offers this request again as unpaid.
+      const attempt = hash && box ? startAttempt(box, hash) : null;
       const r = await act(() => source.pay(bolt11, msat, maxMsat ?? allIn(msat)));
+      // Proof about this attempt only: another window's try at the same request keeps its own mark.
+      if (hash && box && attempt) endAttempt(box, hash, attempt, (r.ok ? r.value.status === 'failed' : provenUnpaid(r.error.code)) ? 'not_paid' : 'open');
       void loadBudget();
       if (r.ok) {
         addArtifact(t, { type: 'payment', receipt: r.value, invoice: bolt11, at: r.value.paid_at_ms });
@@ -4438,14 +4455,33 @@ function Conversation(props: {
     const st = verifyState(props.track.id);
     return { verified: st === 'verified', keyChanged: st === 'key-changed' };
   };
-  // Invoice payments made in this thread, by payment hash: a card they paid shows it.
-  // Only this session's records; after a restart the node's duplicate refusal remains.
+  // The payment requests in this chat, both ways, and what the box's own record says of each.
+  const requests = createMemo((): ChatRequest[] => {
+    if (props.track.kind !== 'peer') return [];
+    const out = new Map<string, ChatRequest>();
+    const add = (text: string | null, own: boolean) => {
+      const read = readChatInvoice(text, 0, props.homeNetwork);
+      if (read?.ok) out.set(read.invoice.paymentHash, { bolt11: read.invoice.bolt11, hash: read.invoice.paymentHash, own, expiresAtMs: read.invoice.expiresAtMs });
+    };
+    for (const m of props.messages) if (m.kind !== 200) add(m.plaintext, isOutgoing(m, props.ownId));
+    for (const a of props.artifacts) if (a.type === 'invoice') add(a.invoice.bolt11, true);
+    return [...out.values()];
+  });
+  const records = createPaymentRecords({
+    box: () => props.ownId,
+    requests,
+    read: (bolt11) => props.actions.paymentRecords(bolt11),
+    live: () => !props.moneyBlocked,
+    changed: () => props.artifacts.filter((a) => a.type === 'payment' || (a.type === 'failed' && a.payment)).length,
+    checked: () => props.actions.lastCheck(),
+  });
+  // Invoice payments made in this thread since the app started: the box's own replies, by payment hash.
   const paidInvoices = createMemo(() => {
-    const out = new Map<string, PaymentStatus>();
+    const out = new Map<string, { status: PaymentStatus; at: number }>();
     for (const a of props.artifacts) {
       if (a.type !== 'payment' || !a.invoice) continue;
       const hash = invoicePaymentHash(a.invoice);
-      if (hash && out.get(hash) !== 'settled') out.set(hash, a.receipt.status);
+      if (hash && out.get(hash)?.status !== 'settled') out.set(hash, { status: a.receipt.status, at: a.receipt.paid_at_ms });
     }
     return out;
   });
@@ -4461,7 +4497,10 @@ function Conversation(props: {
     const own = props.messages.filter((m) => !isPorchKind(m.kind) && !(props.track.kind === 'peer' && roomOf(m, props.ownId)));
     const missed = new Set(props.artifacts.flatMap((a) => a.type === 'missed-call' ? [a.id.slice(a.id.lastIndexOf(':') + 1)] : []));
     const lines = props.track.kind === 'peer' ? callLines(own, (callId) => missed.has(callId)) : [];
-    return streamItems(own.filter((m) => !isCallControlMessage(m)), [...props.artifacts, ...lines]);
+    // Sent as a message, a request is that message's card: the one it was made on gives way.
+    const sent = new Set(own.flatMap((m) => (isOutgoing(m, props.ownId) ? [invoicePaymentHash(m.plaintext ?? '')] : [])).filter((h) => h !== null));
+    const artifacts = props.artifacts.filter((a) => a.type !== 'invoice' || !sent.has(invoicePaymentHash(a.invoice.bolt11) ?? ''));
+    return streamItems(own.filter((m) => !isCallControlMessage(m)), [...artifacts, ...lines]);
   });
   // Solid's For keys by identity. Primitive ids keep rows mounted when reads replace objects.
   const keyedItems = createMemo(() => new Map(items().map((item) => [
@@ -4647,6 +4686,8 @@ function Conversation(props: {
                         onPay={props.track.kind === 'peer' ? (bolt11) => setPayRequest({ seq: ++payRequestSeq, bolt11 }) : undefined}
                         readInvoice={props.track.kind === 'peer' ? props.actions.readInvoice : undefined}
                         paidInvoices={paidInvoices()}
+                        records={records}
+                        callActions={props.actions}
                         voiceUrl={props.actions.voiceUrl}
                         fileFetch={props.actions.fileFetch}
                         fileSave={props.actions.fileSave}
@@ -4654,7 +4695,7 @@ function Conversation(props: {
                     )}
                   </Match>
                   <Match when={artifact()}>
-                    {(a) => <ArtifactView callActions={props.actions} moneyBlocked={props.moneyBlocked} a={a()} peer={props.track.kind === 'peer' ? props.track.id : null} nameOf={props.nameOf} offlineOf={(id) => props.peer?.node_id === id && props.peer.connected === false} delivery={a().type === 'file' ? props.deliveries[(a() as { receipt: { message_id: string } }).receipt.message_id] : undefined} onRetry={(id, approved) => props.actions.retryDelivery(props.track, id, approved)} onStop={(pendingId) => props.actions.stopRetrying(props.track, pendingId)} onRestore={(id) => props.actions.restoreUnsent(props.track, id)} onDiscard={(id) => props.actions.discardUnsent(props.track, id)} />}
+                    {(a) => <ArtifactView records={records} now={props.now} to={props.track.kind === 'peer' ? props.track.id : null} callActions={props.actions} moneyBlocked={props.moneyBlocked} a={a()} peer={props.track.kind === 'peer' ? props.track.id : null} nameOf={props.nameOf} offlineOf={(id) => props.peer?.node_id === id && props.peer.connected === false} delivery={a().type === 'file' ? props.deliveries[(a() as { receipt: { message_id: string } }).receipt.message_id] : undefined} onRetry={(id, approved) => props.actions.retryDelivery(props.track, id, approved)} onStop={(pendingId) => props.actions.stopRetrying(props.track, pendingId)} onRestore={(id) => props.actions.restoreUnsent(props.track, id)} onDiscard={(id) => props.actions.discardUnsent(props.track, id)} />}
                   </Match>
                 </Switch>
               </>
@@ -4732,44 +4773,7 @@ function PayeeLine(props: { payee: string; peer: string; name: string }) {
   );
 }
 
-/**
- * A received message whose whole body is a payable invoice. Display only:
- * Pay opens the composer's amount-first review, and only its confirm pays.
- */
 type PaymentStatus = Extract<Artifact, { type: 'payment' }>['receipt']['status'];
-
-function RequestCard(props: { inv: InvoiceAmount; peer: string; name: string; blocked: boolean; paid?: PaymentStatus; onPay: (bolt11: string) => void }) {
-  // A failed attempt may be tried again; a settled or unresolved one may not.
-  const done = () => (props.paid && props.paid !== 'failed' ? props.paid : null);
-  const purpose = () => (props.inv.description === null ? null : cleanPurpose(props.inv.description));
-  return (
-    <div class="request-card" data-request-card data-request-msat={props.inv.amount_msat} data-request-status={done() ?? 'open'}>
-      <span class="kind">{tr('chatPaymentRequestFrom')} {props.name}</span>
-      <span class="sats big">{sats(props.inv.amount_msat, 'up', true)} <span class="unit">{satUnit(props.inv.amount_msat, 'up')}</span></span>
-      <Show when={purpose()} fallback={<span class="hint">{tr('chatNoPurposeGiven')}</span>}>
-        <span class="purpose" data-request-purpose>{tr('chatFor')} {purpose()}</span>
-      </Show>
-      <PayeeLine payee={props.inv.payee} peer={props.peer} name={props.name} />
-      <Show
-        when={done()}
-        fallback={
-          <>
-            <span class="hint">{tr('chatExpiresAt')} {clock(props.inv.expires_at_ms)}{tr('chatNothingIsPaidUntilYouConfirm')}</span>
-            <button type="button" class="primary money" data-request-pay disabled={props.blocked} onClick={() => props.onPay(props.inv.bolt11)}>
-              {tr('uiPay')}
-            </button>
-          </>
-        }
-      >
-        {(status) => (
-          <span class="request-paid" data-request-paid={status()}>
-            {status() === 'settled' ? tr('chatPaidYouPaidThisInvoice') : tr('chatPaymentInProgressCheckItsReceiptBelowBefore')}
-          </span>
-        )}
-      </Show>
-    </div>
-  );
-}
 
 function MessageView(props: {
   m: Message;
@@ -4788,8 +4792,11 @@ function MessageView(props: {
   onPay?: (bolt11: string) => void;
   /** The host's decode; a card shows only what it returns. */
   readInvoice?: (bolt11: string) => Promise<Outcome<InvoiceAmount>>;
-  /** This thread's invoice payments by payment hash. */
-  paidInvoices?: Map<string, PaymentStatus>;
+  /** This thread's invoice payments since the app started, by payment hash. */
+  paidInvoices?: Map<string, { status: string; at: number }>;
+  /** The box's own payment record for the requests in this thread. */
+  records?: PaymentRecords;
+  callActions?: Actions;
   voiceUrl?: (messageId: string) => Promise<string>;
   fileFetch?: (messageId: string) => Promise<VoiceBlob>;
   fileSave?: (messageId: string) => Promise<FileSaveResult>;
@@ -4808,8 +4815,11 @@ function MessageView(props: {
   const request = createMemo(() =>
     props.out || props.room || !props.onPay || props.m.kind === 200
       ? null
-      : readChatInvoice(props.m.plaintext, props.now ?? Date.now(), props.homeNetwork ?? null),
+      // Expiry aside (`0`): an expired request keeps its card, which says so or that it was paid.
+      : readChatInvoice(props.m.plaintext, 0, props.homeNetwork ?? null),
   );
+  // A request the owner sent: its own card, whatever became of it; never its text.
+  const ownRequest = createMemo(() => (props.out && !props.room && props.m.kind !== 200 ? requestIn(props.m.plaintext) : null));
   // The shape filter passed: ask the host. Nothing is shown as payable until it answers.
   const [hostRead] = createResource(
     () => {
@@ -4824,7 +4834,7 @@ function MessageView(props: {
     const read = hostRead.loading ? undefined : hostRead();
     if (read === undefined) return null;
     if (!read.ok) return { ok: false, reason: 'invalid' };
-    const problem = hostReadProblem(read.value, props.now ?? Date.now(), props.homeNetwork ?? null);
+    const problem = hostReadProblem(read.value, 0, props.homeNetwork ?? null);
     return problem ? { ok: false, reason: problem } : { ok: true, inv: read.value };
   };
   const payable = () => {
@@ -4846,10 +4856,10 @@ function MessageView(props: {
       </Show>
       <Show
         when={payable()}
-        fallback={
+        fallback={<Show when={ownRequest()} fallback={
           <div class="bubble" classList={{ file: props.m.kind === 200, 'big-emoji': bigEmoji() > 0 }} data-kind={props.m.kind} data-big-emoji={bigEmoji() || undefined}>
             <Show when={props.m.kind === 200} fallback={
-              <Show when={attachmentOf(props.m.plaintext)} fallback={props.m.plaintext ?? tr('extraEncryptedContentNotAvailableOnThisDevice')}>
+              <Show when={attachmentOf(props.m.plaintext)} fallback={request()?.ok && hostVerdict() === null ? tr('chatRequestPreview') : props.m.plaintext ?? tr('extraEncryptedContentNotAvailableOnThisDevice')}>
                 {(a) => <AttachmentCard attachment={a()} />}
               </Show>
             }>
@@ -4872,9 +4882,14 @@ function MessageView(props: {
               </Show>
             </Show>
           </div>
-        }
+        }>
+          {(r) => <OwnRequestCard msat={r().msat} purpose={r().purpose} expiresAtMs={r().expiresAtMs} hash={r().paymentHash} to={props.m.recipient} now={props.now ?? Date.now()} records={props.records} />}
+        </Show>}
       >
-        {(inv) => <RequestCard inv={inv()} peer={props.m.sender} name={moneyName(props.nameOf, props.m.sender)} blocked={!!props.moneyBlocked} paid={props.paidInvoices?.get(inv().payment_hash)} onPay={props.onPay!} />}
+        {(inv) => <RequestCard inv={inv()} name={moneyName(props.nameOf, props.m.sender)} now={props.now ?? Date.now()} blocked={!!props.moneyBlocked}
+          records={props.records} session={props.paidInvoices?.get(inv().payment_hash)} onPay={props.onPay!}
+          payee={<PayeeLine payee={inv().payee} peer={props.m.sender} name={moneyName(props.nameOf, props.m.sender)} />}
+          check={<Show when={props.callActions}>{(acts) => <Reconcile actions={acts()} hasPending />}</Show>} />}
       </Show>
       <Show when={notPayable()}>
         {(reason) => <p class="hint request-note" data-request-plain={reason()}>{NOT_PAYABLE_NOTE[reason()]}</p>}
@@ -6411,7 +6426,7 @@ function DoorView(props: { card: DoorCard; at: number; nameOf: (id: string) => s
   );
 }
 
-function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: Artifact; /** The person this thread is with; null in a room. */ peer?: string | null; delivery?: Delivery; nameOf: (id: string) => string; /** The same offline signal the header call buttons get, so Call back re-reads the price when they are back. */ offlineOf?: (id: string) => boolean; onRetry?: (id: string, approvedMsat?: number) => Promise<unknown>; onStop?: (pendingId: string | null) => Promise<unknown>; onRestore?: (id: string) => void; onDiscard?: (id: string) => void }) {
+function ArtifactView(props: { records?: PaymentRecords; now?: number; /** The contact a request made here is for, by id. */ to?: string | null; callActions?: Actions; moneyBlocked: boolean; a: Artifact; /** The person this thread is with; null in a room. */ peer?: string | null; delivery?: Delivery; nameOf: (id: string) => string; /** The same offline signal the header call buttons get, so Call back re-reads the price when they are back. */ offlineOf?: (id: string) => boolean; onRetry?: (id: string, approvedMsat?: number) => Promise<unknown>; onStop?: (pendingId: string | null) => Promise<unknown>; onRestore?: (id: string) => void; onDiscard?: (id: string) => void }) {
   const words = (error: ActionError) => {
     const now = reachNow();
     return now ? refusalLine(error, now, peerPlainName(props.peer!)) : error.message;
@@ -6447,7 +6462,7 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
           const u = () => a() as Extract<Artifact, { type: 'unsent' }>;
           return (
             <article class="msg out unsent" data-unsent={u().why}>
-              <div class="bubble">{u().text}</div>
+              <div class="bubble"><OwnText text={u().text} /></div>
               <div class="stamp">
                 <span class="sats" data-unsent-reason>{/* An offline refusal says itself that nothing was sent or paid. */}
                   {u().why === 'held' ? tr('chatWaitingForPaymentCheck') : u().error?.recipient_offline ? '' : tr('chatNotSentNothingPaid')}{plainLine(u().error ? words(u().error!) : u().reason)}</span>
@@ -6478,7 +6493,7 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
           }));
           return (
             <article class="msg out sending" data-sending={m().waiting ? 'waiting' : ''} aria-busy="true">
-              <div class="bubble">{m().text}</div>
+              <div class="bubble"><OwnText text={m().text} /></div>
               <div class="stamp">
                 <span class="sats" data-sending-cap={m().capMsat}>{m().waiting ? (m().waitWord === 'allowed' ? tr('chatSendsWhenAllowed') : tr('chatSendsWhenApproved')) : tr('chatSending')} {tr('chatUpTo')} {fmtAmount(m().capMsat, 'up', true)}</span>
               </div>
@@ -6499,19 +6514,15 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
           });
           return (
             <div class="artifact out" data-artifact="invoice">
-              <span class="kind">{tr('chatInvoiceYouReceive')}</span>
-              <span class="sats big"><AmountWithExact msat={inv().amount_msat} round="down" nowrap /></span>
-              <Show when={inv().note}>
-                <span class="hint">{inv().note}</span>
-              </Show>
+              <OwnRequestCard msat={inv().amount_msat} purpose={inv().note} expiresAtMs={inv().expires_at_ms} hash={invoicePaymentHash(inv().bolt11)} to={props.to ?? null} now={props.now ?? Date.now()} records={props.records}>
               <Show when={qr()}>
                 <svg class="qr" viewBox={`0 0 ${qr()!.extent} ${qr()!.extent}`} shape-rendering="crispEdges" role="img" aria-label={tr('chatInvoiceAsAQRCode')}>
                   <rect width={qr()!.extent} height={qr()!.extent} fill="#ffffff" />
                   <path d={qr()!.path} fill="#000000" />
                 </svg>
               </Show>
-              <code class="address" data-bolt11>{inv().bolt11}</code>
-              <span class="hint">{tr('chatExpiresAt')} {clock(inv().expires_at_ms)}{tr('chatPayingItSendsSatsToYourNode')}</span>
+              <CopyInvoice bolt11={inv().bolt11} />
+              </OwnRequestCard>
             </div>
           );
         }}
@@ -6590,7 +6601,7 @@ function ArtifactView(props: { callActions?: Actions; moneyBlocked: boolean; a: 
               </Show>
               <Show when={f().text !== undefined}>
                 {/* The whole message stays readable here; no resend while the payment result is open. */}
-                <blockquote class="failed-text" data-failed-text>{f().text}</blockquote>
+                <blockquote class="failed-text" data-failed-text><OwnText text={f().text!} /></blockquote>
                 <Show when={unknown()}>
                   <span class="hint" data-failed-check>{tr('chatCheckPendingResultBeforeSendingItAgain')}</span>
                 </Show>
@@ -11464,7 +11475,7 @@ function NewTrack(props: {
     setAddrWhy(own === '' ? 'meetAddressNeeded' : addressKind(own) === 'home' ? 'meetAddressHome' : null);
   });
   const [hours, setHours] = createSignal(72);
-  const [made, setMade] = createSignal<{ link: string; until: number; id?: string; invitee?: string; name: string; /** The address only works on one shared private network. */ sharedNet: boolean } | null>(null);
+  const [made, setMade] = createSignal<{ link: string; until: number; id?: string; invitee?: string; name: string; /** The address only works on one shared private network. */ sharedNet: boolean; /** Made earlier, and read again from the box. */ again?: boolean } | null>(null);
   // An invite act the box stated and the owner has not yet approved. Any edit
   // or leaving the panel drops it; only the next press signs it.
   const [ownAsk, setOwnAsk] = createSignal<{ which: 'create' | 'redeem'; ask: InviteOwnAsk } | null>(null);
@@ -11575,8 +11586,12 @@ function NewTrack(props: {
         props.onAccepted();
         if (form === askRevision) setToken('');
       } else {
-        setMade(null);
-        setCancelled(true);
+        const again = remaking();
+        batch(() => { setMade(null); setRemaking(false); setCancelled(!again); });
+        setOpenInvites((list) => list.filter((i) => i.invite_id !== done.invite_id));
+        // A new question about the same person, as after a paste; its approval is a press of its own.
+        askedFor = again ? null : pasteRead();
+        if (again) queueMicrotask(askOnce);
       }
     }
   };
@@ -11602,7 +11617,8 @@ function NewTrack(props: {
     });
   };
   /** Cancelling the invite just made: asked and shown like creating it. */
-  const askCancel = () => {
+  const askCancel = (again = false) => {
+    setRemaking(again);
     const m = made();
     if (!m?.id) return;
     const id = m.id;
@@ -11613,12 +11629,44 @@ function NewTrack(props: {
   };
   /** Asks the box to state the invitation. Nothing is made or approved: that is the next press. */
   const askCreate = () => run('create', async () => {
-    const ask = await askOwn({ kind: 'create', invitee: invitee(), addr: addr().trim(), hours: hours() });
+    const [id, form] = [invitee(), askRevision];
+    const ask = await askOwn({ kind: 'create', invitee: id, addr: addr().trim(), hours: hours() }).catch(async (e: unknown) => {
+      // The box takes one open invite for each person. That one can be sent again: never a wall.
+      if (asActionError(e).code !== 'invite_pending') throw e;
+      const open = (await loadOpen())?.find((i) => i.invitee === id.toLowerCase());
+      if (!open) throw e;
+      if (active && form === askRevision) showOpen(open);
+      return null;
+    });
     if (!ask) return;
     // With no name to go by the field stands open; else it is one line.
     setRenaming(!inviteeName());
     setOwnAsk({ which: 'create', ask });
   });
+  /** Invites of this box that nobody has used yet. They are the box's, so they are here after a restart too. */
+  const [openInvites, setOpenInvites] = createSignal<OpenInvite[]>([]);
+  const loadOpen = async (): Promise<OpenInvite[] | null> => {
+    const list = await props.source.invitesOpen().catch(() => null);
+    if (list && active) setOpenInvites(list);
+    return list;
+  };
+  createEffect(on(() => props.ownInvites === true && job() === null, (yes) => { if (yes) void loadOpen(); }));
+  /** Someone the box has a session with has joined: their invite is only waiting to run out. */
+  const waitingInvites = () => openInvites().filter((i) => i.expires_at_ms > props.now && props.contacts()?.get(i.invitee)?.session !== true);
+  const openName = (i: OpenInvite) => petnameOf(i.invitee) ?? sentInviteName(props.ownId, i.invitee) ?? '';
+  const showOpen = (i: OpenInvite) => {
+    batch(() => {
+      setErrs('create', undefined); setCancelled(false); setInviteCopied(null); setOwnAsk(null);
+      setMade({ link: i.invite_link, until: i.expires_at_ms, id: i.invite_id, invitee: i.invitee, name: openName(i), sharedNet: addressKind(i.addr) === 'private', again: true });
+      // Kept as who the next question is about, should they want a new one.
+      if (invitee() !== i.invitee) setRequestText(i.invitee);
+    });
+    if (openName(i)) setInviteeName(openName(i));
+    if (job() !== 'add') go('add');
+  };
+  /** The old one is cancelled, with its own approval; then the app asks about the new one. */
+  const [remaking, setRemaking] = createSignal(false);
+  const remake = () => askCancel(true);
   const askRedeem = () => run('redeem', async () => {
     const ask = await askOwn({ kind: 'accept', invite: invitation().invite });
     if (!ask) return;
@@ -11647,6 +11695,8 @@ function NewTrack(props: {
   // After every other effect of the same paste: an edit's own effect withdraws what was asked before it.
   createEffect(on([pasteRead, canAsk], () => queueMicrotask(askOnce)));
   const who = (name: string) => name.trim() || tr('meetThem');
+  /** "the other person" at the start of a sentence. */
+  const starts = (line: string) => line.charAt(0).toLocaleUpperCase() + line.slice(1);
   // Two Macs that are not on one wifi find each other through Tailscale. Whether this Mac has it is seen, never
   // asked, and only while the meeting waits for it: an invitation with no address, or one for the same home; or
   // an accepted invitation whose address is on such a network. On the same wifi nothing here is needed.
@@ -11812,6 +11862,7 @@ function NewTrack(props: {
                 ? tr('inviteOwnAcceptLines', a().address, day(a().expiry_unix * 1000))
                 : tr('inviteOwnCancelLines', who(name()))}
           </p>
+          <Show when={cancels() && remaking()}><p class="hint" data-meet-remake-next>{tr('meetRemakeNext')}</p></Show>
           {/* The sheet names the person by this code, for a cancel too. */}
           <Show when={cancels()}><PersonCode id={a().peer} /></Show>
           <Show when={taken()}><p class="err-note" role="note" data-meet-name-taken>{tr('contactNameClash')}</p></Show>
@@ -11823,7 +11874,7 @@ function NewTrack(props: {
             <Show when={!cancels()}>
               <button type="button" class="quiet" data-meet-differs disabled={busy()} onClick={() => differs(p.which)}>{tr('meetCodeDiffers')}</button>
             </Show>
-            <button type="button" class="quiet" data-invite-own-back disabled={busy()} onClick={() => (cancels() ? setOwnAsk(null) : edit(p.which))}>{tr('cancel')}</button>
+            <button type="button" class="quiet" data-invite-own-back disabled={busy()} onClick={() => { if (cancels()) { setRemaking(false); setOwnAsk(null); } else edit(p.which); }}>{tr('cancel')}</button>
           </div>
           <details data-invite-own-full>
             <summary>{tr('uiDetails')}</summary>
@@ -11910,6 +11961,19 @@ function NewTrack(props: {
                 </For>
               </ul>
               <Show when={props.invitesOnTheBoxOnly}><p class="hint" data-invite-on-box>{tr('inviteOnTheBoxComputer')}</p></Show>
+              <Show when={props.ownInvites && waitingInvites().length > 0}>
+                <h3>{tr('meetOpenTitle')}</h3>
+                <ul data-meet-open-list>
+                  <For each={waitingInvites()}>
+                    {(i) => (
+                      <li class="meet-open" data-meet-open={i.invite_id}>
+                        <span>{openName(i) || personCode(i.invitee)}{' · '}{tr('meetOpenUntil', day(i.expires_at_ms))}</span>{' '}
+                        <button type="button" class="soft" data-meet-open-show onClick={() => showOpen(i)}>{tr('meetOpenShow')}</button>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
             </nav>
           }>
             <div class="meet-back">
@@ -12355,7 +12419,7 @@ function NewTrack(props: {
             <Show when={losing('create') ? null : made()}>
               {(m) => (
                 <div class="artifact" data-invite-link>
-                  <p data-meet-ready role="status">{tr('meetReady', who(m().name))}</p>
+                  <p data-meet-ready role="status">{m().again ? (m().name.trim() ? tr('meetAlready', m().name.trim()) : tr('meetAlreadyNoName')) : tr('meetReady', who(m().name))}</p>
                   <Show when={!old()}><OwnName /></Show>
                   <span class="row" style={{ gap: 'var(--s-2)' }}>
                     <button type="button" class="primary" data-invite-copy onClick={() => copyInvite(m().link)}>{tr('meetCopyInvite')}</button>
@@ -12365,7 +12429,7 @@ function NewTrack(props: {
                     {(c) => <p class="hint" role="status" data-invite-copied>{c() === 'ok' ? tr('meetInviteCopied', who(m().name)) : tr(c() === 'share' ? 'meetShareFailed' : 'meetInviteCopyFailed')}</p>}
                   </Show>
                   <Show when={m().sharedNet}><p data-meet-same-net>{tr('meetSameNetwork', who(m().name))}</p></Show>
-                  <p class="hint">{tr('meetReadYours', who(m().name))}</p>
+                  <p class="hint">{starts(tr('meetReadYours', who(m().name)))}</p>
                   <PersonCode id={props.ownId} own />
                   <p data-meet-next-news>{tr('meetNextNews', who(m().name))}</p>
                   <details>
@@ -12373,9 +12437,12 @@ function NewTrack(props: {
                     <p class="hint">{tr('caInviteUntil')}{' '}{day(m().until)}</p>
                     <code class="address">{m().link}</code>
                     <Show when={props.ownInvites && m().id && !ownAsk()}>
-                      <button type="button" class="quiet" data-invite-own-cancel disabled={busy()} onClick={askCancel}>{tr('inviteOwnCancelThis')}</button>
+                      <button type="button" class="quiet" data-invite-own-cancel disabled={busy()} onClick={() => askCancel()}>{tr('inviteOwnCancelThis')}</button>
                     </Show>
                   </details>
+                  <Show when={m().again && props.ownInvites && !ownAsk()}>
+                    <button type="button" class="soft" data-meet-remake disabled={busy()} onClick={remake}>{tr('meetRemake')}</button>
+                  </Show>
                   <Show when={!ownAsk()}>
                     <button type="button" class="link" data-meet-another onClick={() => { setMade(null); setRequestText(''); setInviteeName(''); focusIn('[data-invitee]'); }}>{tr('meetAddAnother')}</button>
                   </Show>
