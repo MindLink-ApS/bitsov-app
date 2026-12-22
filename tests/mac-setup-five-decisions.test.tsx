@@ -48,6 +48,10 @@ it('a fresh Mac create reaches identity saved in at most five decisions', async 
   // This Mac is already the default. The only choice on this screen is create or restore,
   // taken before the ceremony mounts. The ceremony then shows the phrase.
   decisions.push('choice: Create my box on this Mac, or restore');
+  expect(mount.textContent).not.toContain('abandon');
+  decisions.push('confirmation: nobody can see my screen');
+  mount.querySelector<HTMLButtonElement>('[data-words-show]')!.click();
+  await tick();
   expect(mount.textContent).toContain('abandon');
   expect(mount.querySelector('[data-backup-word]')).toBeNull();
 
@@ -77,6 +81,7 @@ it('a fresh Mac create reaches identity saved in at most five decisions', async 
   expect(decisions.length).toBeLessThanOrEqual(5);
   expect(decisions).toEqual([
     'choice: Create my box on this Mac, or restore',
+    'confirmation: nobody can see my screen',
     'confirmation: I wrote it down',
     'entry: three check words',
     'confirmation: Touch ID',
@@ -108,6 +113,7 @@ it.each(['en', 'da'] as const)('the word check shows the typed words and the tru
   const copy = lang === 'da' ? onboardingDa : onboardingEn;
   [...mount.querySelectorAll('button')].find(b => b.textContent === copy.obCreateIdentity)!.click();
   await tick();
+  mount.querySelector<HTMLButtonElement>('[data-words-show]')?.click();
   [...mount.querySelectorAll('button')].find(b => b.textContent === copy.obWroteItDown)!.click();
   await tick();
   const inputs = typeWords(mount, ['abandon', 'above', 'abuse']);
@@ -132,6 +138,7 @@ it('the one Touch ID button confirms the words once and records the trust text i
   const { api, mount } = mountCeremony({}, { touchId: true, onTrustReadInSetup });
   [...mount.querySelectorAll('button')].find(b => b.textContent === 'Create identity')!.click();
   await tick();
+  mount.querySelector<HTMLButtonElement>('[data-words-show]')?.click();
   [...mount.querySelectorAll('button')].find(b => b.textContent === 'I wrote it down')!.click();
   await tick();
   expect(mount.querySelectorAll('[data-touch-id-offer]')).toHaveLength(1);
