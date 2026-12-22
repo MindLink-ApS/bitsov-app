@@ -101,6 +101,8 @@ export interface Source {
   nodeUnlockRemember(remember: boolean): Promise<void>;
   /** Fresh Mac only: the owner's explicit choice to create a node (recovery phrase and wallet) here. */
   nodeSetupLocal(confirmed: boolean): Promise<void>;
+  /** Quit BitSov as Cmd-Q does, box first (a computer only). */
+  appQuit(): Promise<void>;
   nodeRepairInitialized(confirmed: boolean): Promise<void>;
   nodeRepairPriceFloor(confirmed: boolean): Promise<void>;
   pairingStatus(): Promise<PairingView>;
@@ -357,6 +359,7 @@ export const hostSource: Source = {
   },
   remoteAccessReplace: (link) => invoke<RemoteImportView>('remote_access_connect', { link }),
   nodeSetupLocal: (confirmed) => invoke<void>('node_setup_local', { confirmed }),
+  appQuit: () => invoke<void>('app_quit'),
   nodeRepairInitialized: (confirmed) => invoke<void>('node_repair_initialized', { confirmed }),
   nodeRepairPriceFloor: (confirmed) => invoke<void>('node_repair_price_floor', { confirmed }),
   identityRestore: (mnemonic) => invoke<RestoreOutcome>('identity_restore', { mnemonic }),

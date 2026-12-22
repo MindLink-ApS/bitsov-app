@@ -41,6 +41,12 @@ pub fn acknowledged(store: &Path, node_id: &str, remote: bool) -> Result<bool, S
         .is_some_and(|ack| ack.remote == remote && ack.node_id.eq_ignore_ascii_case(node_id)))
 }
 
+/// Whether the terms of any box of this kind (`remote`) were accepted here. Display only:
+/// it opens nothing, and an unreadable record counts as none.
+pub fn any(store: &Path, remote: bool) -> bool {
+    load(store).ok().flatten().is_some_and(|ack| ack.remote == remote)
+}
+
 /// Legacy webview flags may seed an absent record, but never replace a durable
 /// acknowledgement for another trust boundary. Callers serialize writes.
 pub fn acknowledge(

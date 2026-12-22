@@ -243,7 +243,6 @@ export const NODE_WORDS: Record<string, number> = {
   'en:firstSpendCostLoading': 1,
   'en:firstSpendGrantRemaining': 1,
   'en:firstSpendGrantTooLow': 2,
-  'en:firstSpendOffline': 1,
   'en:hubCannotRead': 3,
   'en:hubReadOnce': 1,
   'en:obAttemptsLeft': 1,
@@ -334,7 +333,6 @@ export const NODE_WORDS: Record<string, number> = {
   'en:uiYourNodeReportsOneTotalButDoesNot': 1,
   'en:uiYourNodeSOwnerGrantIsInEffect': 1,
   'en:uiYourNodeSSpendGrantCannotCoverThis': 1,
-  'en:waitingConnection': 1,
   'en:walletPaidDirect': 1,
   'da:admissionEstimatedDetail': 1,
   'da:approvalRefusalBudget': 1,
@@ -581,7 +579,6 @@ export const NODE_WORDS: Record<string, number> = {
   'da:firstSpendCostLoading': 1,
   'da:firstSpendGrantRemaining': 1,
   'da:firstSpendGrantTooLow': 2,
-  'da:firstSpendOffline': 1,
   'da:hubCannotRead': 2,
   'da:hubReadOnce': 1,
   'da:obAttemptsLeft': 1,
@@ -670,7 +667,6 @@ export const NODE_WORDS: Record<string, number> = {
   'da:uiYourNodeReportsOneTotalButDoesNot': 1,
   'da:uiYourNodeSOwnerGrantIsInEffect': 1,
   'da:uiYourNodeSSpendGrantCannotCoverThis': 1,
-  'da:waitingConnection': 1,
   'da:walletPaidDirect': 1,
 };
 
