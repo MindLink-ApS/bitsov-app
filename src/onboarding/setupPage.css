@@ -12,7 +12,7 @@
 .setup-page > .err-note, .setup-page .word-fields .err-note { margin: 0; color: var(--err); font-size: var(--t-sm); }
 .setup-page button.primary { min-height: 44px; }
 
-/* Twelve words in two columns, read downwards, big enough to copy by hand. */
+/* Twelve or twenty-four words in two columns, read downwards, big enough to copy by hand. */
 .setup-page .recovery-phrase {
   display: grid; grid-auto-flow: column; grid-template: repeat(var(--rows, 6), auto) / 1fr 1fr; column-gap: var(--s-8);
   margin: 0; padding: var(--s-2) var(--s-5); list-style: none;
@@ -21,7 +21,10 @@
   -webkit-user-select: none; user-select: none;
 }
 .setup-page .recovery-phrase li { padding: var(--s-2) 0; overflow-wrap: anywhere; }
-.setup-page .recovery-phrase li:not(:nth-child(6n)) { border-bottom: 1px solid var(--line); }
+.setup-page .recovery-phrase li:not(:nth-child(6n)), .setup-page .recovery-phrase.long li:not(:nth-child(12n)) { border-bottom: 1px solid var(--line); }
+/* Twenty-four, as the box makes them: closer, so the button under them is still in the window. */
+.setup-page .recovery-phrase.long { font-size: 1.125rem; }
+.setup-page .recovery-phrase.long li { padding: 3px 0; }
 .setup-page .recovery-phrase .nr { display: inline-block; min-width: 2.2em; color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
 
 .setup-page .word-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--s-3); align-items: start; }

@@ -1128,6 +1128,11 @@ header > .money-notice { position: fixed; top: max(var(--s-2), env(safe-area-ins
 /* A phone that cannot spend: the reason sits under the header, the full width, never in its one-line row. */
 .call-gate-line { margin: 0; padding: var(--s-2) var(--s-6); border-bottom: 1px solid var(--line); flex-shrink: 0; }
 .track-head:has(.call-confirm) { position: relative; }
+/* A missed call's Call back opens its confirm in the thread, beside the row, not below the window (phones keep the sheet). */
+@media (min-width: 481px) {
+  .msg[data-missed-call] .call-buttons { align-items: flex-start; }
+  .msg[data-missed-call] .call-confirm { position: static; }
+}
 /* Call / Video call ask first: a small confirm under the header buttons, with the price. */
 /* Above the stream and composer (2), below every menu, sheet and modal (avatar 6+, settings 20/21, wallet 18). */
 .call-confirm { position: absolute; top: calc(100% - 4px); right: var(--s-4); z-index: 4; width: max-content; max-width: min(320px, calc(100vw - 2 * var(--s-4))); display: grid; gap: var(--s-2); padding: var(--s-3); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-panel); box-shadow: 0 8px 24px rgb(0 0 0 / 0.18); }
@@ -2477,3 +2482,9 @@ html[data-platform='ios'] .call-confirm {
 /* The emoji picker's eight columns and nine tabs share its width on a phone or touch screen:
    each control keeps the 44 px height and is as wide as fits (about 42 px at 390 px). */
 .emoji-grid .emoji-pick, .emoji-tabs .emoji-tab, .emoji-tones .emoji-tone { min-width: 0; }
+
+/* Test money: one quiet, permanent mark where money is shown as money (never on message prices). */
+.test-money-mark { display: inline-block; align-self: center; font-size: var(--t-xs); font-weight: 500; letter-spacing: 0.02em; color: var(--muted); border: 1px dashed var(--line, currentColor); border-radius: 999px; padding: 0 var(--s-2); line-height: 1.6; white-space: nowrap; }
+.request-card > .test-money-mark, .artifact > .test-money-mark, .wallet-receive > .test-money-mark { align-self: flex-start; }
+.payment-line .test-money-mark { margin: 0 var(--s-1); }
+.test-money-first { max-width: 32ch; }

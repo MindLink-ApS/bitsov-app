@@ -9,6 +9,7 @@ import {
 import { setLanguagePref } from '../src/i18n';
 import { wordsRecorded } from '../src/control/fundingGate';
 import { INITIAL_PAIRING } from '../src/onboarding/pairing';
+import { showWords } from './helpers/showWords';
 
 const PHRASE = 'abandon ability able about above absent absorb abstract absurd abuse access accident';
 const NODE_A = 'AaBbCcDd' + '1'.repeat(56);
@@ -134,7 +135,7 @@ const press = async (find: () => HTMLButtonElement | null) => {
 
 async function finishLocalOwnerCreate() {
   await press(() => mount!.querySelector<HTMLButtonElement>('[data-local-setup-confirm]'));
-  await vi.waitFor(() => expect(mount!.textContent).toContain('abandon'));
+  await vi.waitFor(() => expect(showWords(mount!)).toContain('abandon'));
   await press(() => mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)'));
   await vi.waitFor(() => expect(mount!.querySelectorAll('[data-local-owner] input')).toHaveLength(3));
   const inputs = [...mount!.querySelectorAll<HTMLInputElement>('[data-local-owner] input')];
@@ -167,6 +168,7 @@ describe('App local owner ceremony marks setupSession', () => {
     await vi.advanceTimersByTimeAsync(1);
     mount!.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
     await vi.advanceTimersByTimeAsync(1);
+    showWords(mount);
     mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await vi.advanceTimersByTimeAsync(1);
     const inputs = [...mount!.querySelectorAll<HTMLInputElement>('[data-local-owner] input')];
@@ -196,7 +198,7 @@ describe('App local owner ceremony marks setupSession', () => {
     await vi.advanceTimersByTimeAsync(1);
     mount!.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
     await vi.advanceTimersByTimeAsync(1);
-    expect(mount!.textContent).toContain('abandon');
+    expect(showWords(mount!)).toContain('abandon');
     mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await vi.advanceTimersByTimeAsync(1);
     const inputs = [...mount!.querySelectorAll<HTMLInputElement>('[data-local-owner] input')];
@@ -237,6 +239,7 @@ describe('App local owner ceremony marks setupSession', () => {
     await vi.advanceTimersByTimeAsync(1);
     mount!.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
     await vi.advanceTimersByTimeAsync(1);
+    showWords(mount);
     mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await vi.advanceTimersByTimeAsync(1);
     const inputs = [...mount!.querySelectorAll<HTMLInputElement>('[data-local-owner] input')];
@@ -268,6 +271,7 @@ describe('App local owner ceremony marks setupSession', () => {
     await vi.advanceTimersByTimeAsync(1);
     mount!.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
     await vi.advanceTimersByTimeAsync(1);
+    showWords(mount);
     mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await vi.advanceTimersByTimeAsync(1);
     const inputs = [...mount!.querySelectorAll<HTMLInputElement>('[data-local-owner] input')];
@@ -322,6 +326,7 @@ describe('App local owner ceremony marks setupSession', () => {
     await vi.advanceTimersByTimeAsync(1);
     mount!.querySelector<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
     await vi.advanceTimersByTimeAsync(1);
+    showWords(mount);
     mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await vi.advanceTimersByTimeAsync(1);
     const inputs = [...mount!.querySelectorAll<HTMLInputElement>('[data-local-owner] input')];
