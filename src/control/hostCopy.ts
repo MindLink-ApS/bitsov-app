@@ -600,6 +600,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['Missing operation identity.', 'Handlingens id mangler.'],
   ['Missing paid call operation.', 'Den betalte opkaldshandling mangler.'],
   ['No matching terminal record. Missing history does not prove failure.', 'Ingen matchende endelig post. Manglende historik beviser ikke, at det mislykkedes.'],
+  ['Your box has not said yet how this payment ended. Only its record of this approval can settle it; check again later. Nothing was dispatched again.', 'Din boks har ikke sagt endnu, hvordan betalingen endte. Kun dens post om denne godkendelse kan afgøre det; tjek igen senere. Intet blev sendt igen.'],
   ['No node-issued receipt ID was returned. Automatic reconciliation is unavailable; inspect the owner node. The app will not retry.', 'Boksen gav intet kvitterings-id. Automatisk afklaring er ikke mulig; undersøg ejerens boks. Appen prøver ikke igen.'],
   ['Only the same message and cap can resume its paid admission.', 'Kun samme besked og loft kan fortsætte den betalte adgang.'],
   ['Only the same message and request can resume its paid admission.', 'Kun samme besked og anmodning kan fortsætte den betalte adgang.'],

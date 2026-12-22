@@ -7095,11 +7095,16 @@ async fn do_spend_reconcile(state: &NodeState) -> Result<String, ActionError> {
     if finish_unpaid_release(state, &journal, &pending)? {
         return Ok(UNPAID_RELEASE_FINISHED.into());
     }
-    // A request paid by one approval: the box's record of that approval
-    // settles it, also one that never reached the wallet; else the list below.
+    // A request paid by one approval: only the box's record of that approval
+    // settles it, also one that never reached the wallet. Never the payment
+    // list below: an earlier failed try at the same invoice is there too, and
+    // would read as proof while this approval may still go through.
     if pending.approval_op.is_some() {
         if let Some(done) = pay_once::settle(state, &journal, &mut pending).await? {
             return Ok(done);
+        }
+        if pending.accounting_msat.is_none() {
+            return Err(spend_journal::unknown("Your box has not said yet how this payment ended. Only its record of this approval can settle it; check again later. Nothing was dispatched again."));
         }
     }
     if pending.evidence_reservation_msat.is_some() {
