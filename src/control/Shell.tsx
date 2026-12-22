@@ -11346,8 +11346,9 @@ function NewTrack(props: {
     // As they stood at the press: what is typed or pasted while Touch ID is up is about someone else.
     const [invited, form] = [inviteeName(), askRevision];
     void run(which, async () => {
-      const known = a.kind === 'invite_create' ? props.contacts()?.has(a.peer.toLowerCase()) ?? true : true;
+      // Contacts not read yet are not a yes: the next list decides, as for any invite.
       const before = props.contacts();
+      const known = a.kind === 'invite_create' ? before?.has(a.peer.toLowerCase()) : true;
       // The box uses up the stated act when it is approved: whatever happens, the
       // next press asks anew. Nothing is asked or signed again by itself.
       let done;
@@ -11355,22 +11356,25 @@ function NewTrack(props: {
       try { done = await props.source.inviteOwnApprove(a.op_id, a.approval_message, a.asked); }
       catch (e) {
         // The answer was lost: the act may have happened. Kept, to be settled by reading the box.
-        if (asActionError(e).code === 'invite_unknown') setLost({ which, ask: a, invited, form, known, knownBefore: before?.has(a.peer.toLowerCase()) ?? true });
+        if (asActionError(e).code === 'invite_unknown') setLost({ which, ask: a, invited, form, known, before });
         throw e;
       } finally { setOwnAsk(null); }
       applyDone(done, { invited, form, known, before });
     });
   };
   /** What an approved invite act did, kept and shown. */
-  const applyDone = (done: InviteOwnDone, at: { invited: string; form: number; known: boolean; before: ReadonlyMap<string, unknown> | null | undefined }) => {
+  const applyDone = (done: InviteOwnDone, at: { invited: string; form: number; known: boolean | undefined; before: ReadonlyMap<string, unknown> | null | undefined }) => {
     const { invited, form, known, before } = at;
     {
       if (done.kind === 'invite_create') {
         rememberInvite(props.ownId, done.invitee, invited, done.expires_at_ms, { made: Date.now(), present: props.connectedNow(done.invitee), known });
+        if (known === undefined) decideKnownLater(props.ownId, done.invitee, 'sent', props.askNow());
         setCancelled(false);
         setMade({ link: done.invite_link, until: done.expires_at_ms, id: done.invite_id, invitee: done.invitee });
       } else if (done.kind === 'invite_accept') {
-        rememberAccepted(props.ownId, done.inviter_pubkey, { known: before?.has(done.inviter_pubkey.toLowerCase()) ?? true });
+        const had = before?.has(done.inviter_pubkey.toLowerCase());
+        if (had === undefined) decideKnownLater(props.ownId, done.inviter_pubkey, 'accepted', props.askNow());
+        else rememberAccepted(props.ownId, done.inviter_pubkey, { known: had });
         setRedeemed({ inviter: done.inviter_pubkey, addr: done.addr, name: nameInvitedContact(done.inviter_pubkey), at: Date.now() });
         props.onAccepted();
         if (form === askRevision) setToken('');
@@ -11381,16 +11385,18 @@ function NewTrack(props: {
     }
   };
   /** An approved act whose answer was lost, until reading the box settles it. */
-  const [lost, setLost] = createSignal<{ which: 'create' | 'redeem'; ask: InviteOwnAsk; invited: string; form: number; known: boolean; knownBefore: boolean } | null>(null);
+  const [lost, setLost] = createSignal<{ which: 'create' | 'redeem'; ask: InviteOwnAsk; invited: string; form: number; known: boolean | undefined; before: ReadonlyMap<string, unknown> | null | undefined } | null>(null);
   /** Read what the box lists now: the act was done (shown as if answered), or it was not (said so). */
   const checkLost = () => {
     const l = lost();
     if (!l) return;
     void run(l.which, async () => {
       const signed = { peer: l.ask.peer, address: l.ask.address, expiry_unix: l.ask.expiry_unix, invite: '-' };
-      const done = await props.source.inviteOwnSettle(l.ask.asked, signed, l.knownBefore);
+      // The box may count an accept only by a newly listed inviter: unread contacts cannot show that.
+      const knownBefore = l.before?.has(l.ask.peer.toLowerCase()) ?? true;
+      const done = await props.source.inviteOwnSettle(l.ask.asked, signed, knownBefore);
       setLost(null);
-      applyDone(done, { invited: l.invited, form: l.form, known: l.known, before: null });
+      applyDone(done, { invited: l.invited, form: l.form, known: l.known, before: l.before });
     });
   };
   /** Cancelling the invite just made: asked and shown like creating it. */
