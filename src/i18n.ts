@@ -6,7 +6,7 @@ import { phoneCopy } from './onboarding/phoneCopy';
 import { assistantQuestionsEn, assistantQuestionsDa } from './assistantQuestionsCopy';
 import { controlDa, controlEn } from './controlCopy';
 import { appDa, appEn } from './appCopy';
-import { markFill, type HostLine, type HostPart } from './textMark';
+import { markFill, markFilled, type HostLine, type HostPart } from './textMark';
 
 export const copy = {
   en: { ...phoneCopy.en, ...appEn, ...controlEn, ...assistantQuestionsEn, ...onboardingEn },
@@ -55,7 +55,8 @@ export function t(key: CopyKey, ...values: (string | number | HostPart)[]): Host
 export function t(key: CopyKey, ...values: (string | number | HostPart)[]): string | HostLine {
   const line = copy[language()][key].replace(/\{(\d+)\}/g, (slot, index: string) => String(values[Number(index)] ?? slot));
   // A filled line is the app's own unless a value is the host's text (`hostPart`) that the app did not make.
-  return values.length ? markFill(line, values) : line;
+  // Every line is marked where the app makes it, so it is never taken for the host's later.
+  return values.length ? markFill(line, values) : markFilled(line);
 }
 
 /** Names are inflected before insertion; the rest of the sentence stays translated. */

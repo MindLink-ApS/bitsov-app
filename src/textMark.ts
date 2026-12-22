@@ -22,8 +22,12 @@ export function markText(text: string, kind: TextMark): string {
   return text;
 }
 
-/** The app's own copy filled with the app's own values: kept until read, then for good. */
-function markFilled(text: string): string {
+/**
+ * A line the app made (`t()`, whole or filled with the app's own values): kept until read, then
+ * for good. Marked where it is made, so it stays the app's through any variable it passes,
+ * a `hostPart` included: only text that really came from the host is judged as the host's.
+ */
+export function markFilled(text: string): string {
   const key = text.trim();
   if (kept.has(key)) return text;
   unread.delete(key);

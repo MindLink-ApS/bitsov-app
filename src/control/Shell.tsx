@@ -96,7 +96,7 @@ import { plainDialFailure } from './dialFailure';
 import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, settleCard, spendNow, updatePayment, type LoggedActivity } from './wallet';
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
-import { answerCost, callCost, callPerPaymentMax, CALL_ANSWER, CALL_OFFER, createCallEngine, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
+import { answerCost, callCost, callErrorLine, callPerPaymentMax, CALL_ANSWER, CALL_OFFER, createCallEngine, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
 import { CallReportCopy } from './CallReportCopy';
 import { createMeetingEngine, declineCost, inviteCost, joinCost, MAX_PARTICIPANTS, MEETING_IDLE, type LegState, type MeetingView, type ShownQuotes } from './meeting';
 import { nodeRoutedAudio, nodeRoutedVideo, sealedAudio } from './callFlags';
@@ -6843,13 +6843,6 @@ function ArtifactView(props: { records?: PaymentRecords; now?: number; /** The c
  * Why an action failed, in plain words. Raw host text sits behind Details;
  * money text (paid, refused, an amount in sats) always shows whole.
  */
-/** A live call's error line: a recovery that could not start is framed as one; any other error as it is. */
-function callErrorLine(v: { recoveryError: string | null; phase: string; error: string | null }): string | HostLine {
-  if (v.recoveryError === RECOVERY_CLOSING) return tr('caRecoveryClosing');
-  if (v.phase === 'reconnecting' && v.recoveryError !== null) return tr('uiRecoveryCouldNotStartStillWaitingForThe', hostPart(v.recoveryError));
-  return v.error ?? '';
-}
-
 function FailedReason(props: { message: string }) {
   const soft = () => {
     const m = props.message;

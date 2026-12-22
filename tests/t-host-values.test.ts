@@ -13,8 +13,8 @@ const HOST_VALUES = [
   'src/control/CallRepairs.tsx caCouldnTRepairTheCall',
   'src/control/Shell.tsx uiPaymentNotSent',
   'src/control/Shell.tsx uiPaymentOutcomeUnknownCheckPendingResultBeforePaying',
-  'src/control/Shell.tsx uiRecoveryCouldNotStartStillWaitingForThe',
   'src/control/call.ts caCallRecoveryFailed',
+  'src/control/call.ts uiRecoveryCouldNotStartStillWaitingForThe',
   'src/control/call.ts caCouldnTEndTheCall',
   'src/control/call.ts caMinutesGrantRefused',
 ];

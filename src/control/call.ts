@@ -16,7 +16,7 @@ import { appPlatform, type AppPlatform } from '../platform';
 import { MESSAGE_PAYMENT_CAP_MSAT } from './ownerApproval';
 import { provenUnpaid } from './paymentOutcome';
 import { asActionError, messagePerPaymentMax, peerPlainName, velocityShort } from './state';
-import { engineText, hostPart } from '../textMark';
+import { engineText, hostPart, type HostLine } from '../textMark';
 import { amount } from './format';
 import { createCallMinutes, paidTimeUsedUp, STATUS_POLL_MS, type CallMinutes, type MinutesDeps, type MinutesView } from './callMinutes';
 import { callHoldBounds } from './ringBudget';
@@ -382,6 +382,12 @@ const CLOSE_RANK = { closed: 0, closing: 1, refused: 2, unknown: 3 } as const;
 const peerEnd = (confirmed: string) => ({ record: false, confirmed }) as const;
 
 export const RECOVERY_CLOSING = 'Your last call is still closing. End it, then call again.';
+/** A live call's error line: a recovery that could not start is framed as one; any other error as it is. */
+export function callErrorLine(v: { recoveryError: string | null; phase: string; error: string | null }): string | HostLine {
+  if (v.recoveryError === RECOVERY_CLOSING) return tr('caRecoveryClosing');
+  if (v.phase === 'reconnecting' && v.recoveryError !== null) return tr('uiRecoveryCouldNotStartStillWaitingForThe', hostPart(v.recoveryError));
+  return v.error ?? '';
+}
 /** A failed call recovery: the app's line around the host's, judged as the host's part was. */
 export function recoveryFailed(error: unknown): string {
   return engineText(tr('caCallRecoveryFailed', hostPart(asActionError(error).message)));
