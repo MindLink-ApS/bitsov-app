@@ -2852,7 +2852,9 @@ export function ControlCenter(props: Props) {
       // Before it leaves: a restart in the middle never offers this request again as unpaid.
       const attempt = hash && box ? startAttempt(box, hash) : null;
       const payOnce = source.payOnce;
-      const r = await act(() => path === 'one_approval' && payOnce ? payOnce(bolt11, msat, maxMsat ?? allIn(msat)) : source.pay(bolt11, msat, maxMsat ?? allIn(msat)));
+      let r = await act(() => path === 'one_approval' && payOnce ? payOnce(bolt11, msat, maxMsat ?? allIn(msat)) : source.pay(bolt11, msat, maxMsat ?? allIn(msat)));
+      // The box's key was replaced recently: the app's own words, with when paying opens again if the box says.
+      if (!r.ok && r.error.code === 'approval_key_cooldown') r = { ok: false, error: { ...r.error, message: await keyChangedText(() => source.deviceKeys()) } };
       // Proof about this attempt only: another window's try at the same request keeps its own mark.
       if (hash && box && attempt) endAttempt(box, hash, attempt, !r.ok && r.error.code === PAYMENT_UNKNOWN_FINAL ? 'unknown' : (r.ok ? r.value.status === 'failed' : provenUnpaid(r.error.code)) ? 'not_paid' : 'open');
       void loadBudget();
@@ -6087,6 +6089,14 @@ function VoiceNote(props: { id: string; name: string; load: (messageId: string) 
  * "not sent" only when the code proves nothing was dispatched. A room's partial
  * send keeps its own heading; it names what happened to each part.
  */
+/** A payment refused after a recent key change, with the end of the pause when the box gives it; never a guessed time. */
+export async function keyChangedText(read: () => Promise<DeviceKeysView>): Promise<string> {
+  const until = await read().then((k) => k?.self_approval_cooldown_until, () => null);
+  return typeof until === 'number' && Number.isFinite(until) && until > 0
+    ? tr('payKeyChanged', pausedUntilText(until * 1000))
+    : tr('payKeyChangedNoDate');
+}
+
 export function failureHeading(code: ActionError['code'], notSent: string, unsure: string): string {
   if (code === 'room_partial' || provenUnpaid(code)) return notSent;
   if (code === 'failed_paid') return FAILURE_LABEL.failed_paid!;

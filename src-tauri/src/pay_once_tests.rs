@@ -473,6 +473,32 @@ async fn a_payment_the_box_could_not_make_is_refused_in_plain_words_before_any_t
     assert_eq!(err.message, "Your box can't make this payment now. Nothing was paid.");
 }
 
+/// The box's approval key was replaced recently: it refuses to open the
+/// approval (409 `approval_key_cooldown`) before anybody signs. The app's own
+/// words, never the box's; no Touch ID; nothing held. The same when the app
+/// sees the pause itself in the device list.
+#[tokio::test]
+async fn a_recent_key_change_refuses_before_touch_id_in_the_apps_own_words() {
+    let (state, seen, server) = scripted(vec![
+        caps(),
+        (line("GET", "/pair/device-keys"), 200, keys(1, &[KEY], None)),
+        (line("POST", "/pair/approval-request"), 409, json!({"error": "raw box text", "reason": "approval_key_cooldown"})),
+    ])
+    .await;
+    let _dir = with_journal(&state);
+    let err = approve_and_pay(&state, "requester", KEY, &payment(), no_prompt).await.unwrap_err();
+    server.await.unwrap();
+    assert_eq!((err.code, err.message.as_str(), err.reason.as_deref()), ("approval_key_cooldown", KEY_CHANGED, Some("approval_key_cooldown")));
+    assert_eq!(seen.lock().unwrap().len(), 3);
+    assert!(pending(&state).is_none() && book(&state).is_empty());
+
+    let later = (now_ms() / 1000) as i64 + 3 * 86_400;
+    let (state, _seen, server) = scripted(vec![caps(), (line("GET", "/pair/device-keys"), 200, keys(1, &[KEY], Some(later)))]).await;
+    let err = approve_and_pay(&state, "requester", KEY, &payment(), no_prompt).await.unwrap_err();
+    server.await.unwrap();
+    assert_eq!((err.code, err.message.as_str()), ("approval_key_cooldown", KEY_CHANGED));
+}
+
 #[tokio::test]
 async fn a_second_owner_device_or_a_changed_statement_never_reaches_touch_id() {
     let (state, _seen, server) = scripted(vec![caps(), (line("GET", "/pair/device-keys"), 200, keys(2, &[KEY, "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"], None))]).await;
@@ -536,7 +562,7 @@ async fn a_box_refusal_of_the_approval_itself_ends_cleared_unless_the_approval_w
     let cases: Vec<(&str, (u16, Value), (u16, Value), &str, Option<&str>)> = vec![
         ("ran out during Touch ID", (409, json!({"error": "expired"})), (200, unused("expired")), "pay_refused", Some(RAN_OUT)),
         ("ran out and pruned", (404, json!({"error": "unknown operation"})), (404, json!({"error": "unknown operation"})), "pay_refused", Some(RAN_OUT)),
-        ("key-change pause", (409, json!({"error": "paused", "reason": "approval_key_cooldown"})), (200, unused("pending")), "approval_key_cooldown", None),
+        ("key-change pause", (409, json!({"error": "paused", "reason": "approval_key_cooldown"})), (200, unused("pending")), "approval_key_cooldown", Some(KEY_CHANGED)),
         ("too many attempts", (429, json!({"error": "too many"})), (200, unused("pending")), "pay_refused", Some(TOO_MANY)),
         ("revoked key", (403, json!({"error": "unknown key"})), (200, unused("pending")), "pay_refused", Some(NOT_THIS_DEVICE)),
         ("removed pairing", (401, json!({"error": "unauthorized"})), (401, json!({"error": "unauthorized"})), "pay_refused", Some(NOT_THIS_DEVICE)),

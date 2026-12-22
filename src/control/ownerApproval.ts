@@ -197,6 +197,8 @@ export type DeviceKeysView = {
   owner_device_root?: boolean;
   /** Node #696: device approvals pause until then (unix seconds) after an owner device was added or removed; null without a pause. */
   owner_key_cooldown_until?: number | null;
+  /** When this Mac, the box's only owner device, may approve its own payments again after a key change (unix seconds); null without a pause. */
+  self_approval_cooldown_until?: number | null;
 };
 
 /**

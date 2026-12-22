@@ -1,3 +1,4 @@
+import { pausedUntilText } from '../src/control/WeeklyBudget';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import App from '../src/App';
@@ -925,6 +926,41 @@ describe('a request in chat', () => {
     await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
     await vi.waitFor(() => expect(tried()[hash]).toBeUndefined());
     await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-card]')!.getAttribute('data-request-status')).toBe('payable'));
+  });
+
+  it.each([
+    ['en', true, 'Your box’s key was changed recently. For safety you can pay requests again from {0}. You can still write and call if your budget is open.'],
+    ['da', true, 'Boksens nøgle er skiftet for nylig. Af sikkerhedsgrunde kan du først betale regninger igen {0}. Du kan stadig skrive og ringe, hvis dit budget er åbent.'],
+    ['en', false, 'Your box’s key was changed recently. For safety you can pay requests again later. You can still write and call if your budget is open.'],
+    ['da', false, 'Boksens nøgle er skiftet for nylig. Af sikkerhedsgrunde kan du først betale regninger igen senere. Du kan stadig skrive og ringe, hvis dit budget er åbent.'],
+  ] as const)('a recent key change (%s, end time read: %s): the app’s own words, with the end time when the box gives it, and no attempt left', async (lang, readable, words) => {
+    const bolt11 = invoice({ purpose: 'tacos' });
+    const hash = hostDecode(bolt11).payment_hash;
+    const until = Math.floor(Date.now() / 1000) + 3 * 86_400;
+    const host = stubHost(oneMac(['owner_device_approval_v1', PAY_CAP], {
+      messages_list: () => [msg('in-1', bolt11)],
+      payment_pay_once: () => { throw { code: 'approval_key_cooldown', message: 'raw box words', reason: 'approval_key_cooldown' }; },
+      owner_device_keys: () => {
+        if (!readable) throw { code: 'node', message: 'connection lost' };
+        return { device_approvals: 'enabled', owner_device_count: 1, device_keys: [], owner_key_cooldown_until: null, self_approval_cooldown_until: until };
+      },
+    }));
+    await openShell();
+    setLanguagePref(lang);
+    try {
+      await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-pay]')).not.toBeNull());
+      $<HTMLButtonElement>('[data-message="in-1"] [data-request-pay]')!.click();
+      await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
+      $<HTMLButtonElement>('[data-pay-confirm]')!.click();
+      await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
+      const expected = words.replace('{0}', pausedUntilText(until * 1000));
+      await vi.waitFor(() => expect(mount.textContent!.replace(/\u202f|\u00a0/g, ' ')).toContain(expected.replace(/\u202f|\u00a0/g, ' ')));
+      expect(mount.textContent).not.toContain('raw box words');
+      // Proven unpaid: no attempt is left, and Pay is offered again later.
+      await vi.waitFor(() => expect(tried()[hash]).toBeUndefined());
+    } finally {
+      setLanguagePref('en');
+    }
   });
 
   it('the box’s final “unknown”: the card never offers Pay again, also after a check finds nothing in the wallet', async () => {

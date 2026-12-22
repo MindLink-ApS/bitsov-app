@@ -31,6 +31,7 @@ export const HOST_COPY_MONEY_DA: readonly (readonly [string, string])[] = [
   ['This invoice names no amount. The app pays only invoices whose cost it can show first.', 'Denne faktura nævner intet beløb. Appen betaler kun fakturaer, hvis pris den kan vise først.'],
   ["Your box can't pay requests yet. Nothing was paid.", 'Din boks kan ikke betale anmodninger endnu. Intet blev betalt.'],
   ["Your box can't make this payment now. Nothing was paid.", 'Din boks kan ikke foretage denne betaling lige nu. Intet blev betalt.'],
+  ["Your box's key was changed recently. For safety you can pay requests again later. You can still write and call if your budget is open. Nothing was paid.", 'Boksens nøgle er skiftet for nylig. Af sikkerhedsgrunde kan du først betale regninger igen senere. Du kan stadig skrive og ringe, hvis dit budget er åbent. Intet blev betalt.'],
   ["Your box can't tell whether the payment went through. Ask the recipient before you pay again.", 'Boksen kan ikke se, om betalingen gik igennem. Spørg modtageren, før du betaler igen.'],
   ['The approval ran out before your box took it. Nothing was paid. You can pay again.', 'Godkendelsen udløb, før din boks tog imod den. Intet blev betalt. Du kan betale igen.'],
   ['Your box has taken too many approvals this hour. Nothing was paid. Try again later.', 'Din boks har taget imod for mange godkendelser i denne time. Intet blev betalt. Prøv igen senere.'],

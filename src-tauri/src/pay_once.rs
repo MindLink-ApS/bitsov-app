@@ -203,6 +203,16 @@ pub(crate) fn refusal_words(reason: &str) -> Option<&'static str> {
 }
 
 const CANT_NOW: &str = "Your box can't make this payment now. Nothing was paid.";
+/// The box's approval key was replaced recently. The renderer adds when the
+/// pause ends (`self_approval_cooldown_until` in the device list).
+pub(crate) const KEY_CHANGED: &str = "Your box's key was changed recently. For safety you can pay requests again later. You can still write and call if your budget is open. Nothing was paid.";
+
+/// A key-change pause, in this app's words; never the box's.
+fn key_changed() -> ActionError {
+    let mut error = ActionError::new(owner_approval::KEY_COOLDOWN, KEY_CHANGED);
+    error.reason = Some(owner_approval::KEY_COOLDOWN.into());
+    error
+}
 
 /// A box refusal before the payment: the reason's own words, else a plain
 /// line (an owner-approval refusal such as "device approvals are off" keeps its own).
@@ -213,7 +223,10 @@ fn refusal(status: u16, body: &str) -> ActionError {
         Some(words) => ActionError::new("pay_refused", words),
         None => {
             let e = owner_approval::refusal(status, body);
-            if matches!(e.code, "approval_off" | "approval_key_cooldown") {
+            if e.code == owner_approval::KEY_COOLDOWN {
+                return key_changed();
+            }
+            if e.code == "approval_off" {
                 return e;
             }
             ActionError::new("pay_refused", CANT_NOW)
@@ -244,7 +257,9 @@ pub(crate) async fn prepare(state: &NodeState, client: &str, key_id: &str, payme
     if !node_offers(state, CAPABILITY).await {
         return Err(unavailable());
     }
-    weekly_budget::check_single_owner(state, key_id, (now_ms() / 1000) as i64).await?;
+    weekly_budget::check_single_owner(state, key_id, (now_ms() / 1000) as i64)
+        .await
+        .map_err(|e| if e.code == owner_approval::KEY_COOLDOWN { key_changed() } else { e })?;
     let asked = match exchange(state, reqwest::Method::POST, "/pair/approval-request", Some(payment.request())).await {
         Some((s, text)) if (200..300).contains(&s) => serde_json::from_str::<Value>(&text).map_err(|_| changed())?,
         Some((s, text)) => return Err(refusal(s, &text)),
@@ -539,7 +554,8 @@ pub(crate) fn not_taken(
     };
     let general = owner_approval::refusal(*status, body);
     let mut error = match *status {
-        _ if matches!(general.code, "approval_off" | "approval_key_cooldown") => return Some(general),
+        _ if general.code == owner_approval::KEY_COOLDOWN => return Some(key_changed()),
+        _ if general.code == "approval_off" => return Some(general),
         _ if ran_out => ActionError::new("pay_refused", RAN_OUT),
         409 if general.code == "approval_expired" => ActionError::new("pay_refused", RAN_OUT),
         404 => ActionError::new("pay_refused", RAN_OUT),

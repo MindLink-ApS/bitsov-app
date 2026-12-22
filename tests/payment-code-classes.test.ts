@@ -64,5 +64,5 @@ it('the classes name no code the host cannot send (PROVEN_UNPAID also holds olde
 
 it('the codes the one-approval payment added are where they belong', () => {
   expect(classOf('payment_unknown_final')).toEqual(['unknownFinal']);
-  for (const code of ['pay_refused', 'pay_once_unavailable', 'approval_changed', 'grant_box_limit']) expect(classOf(code), code).toEqual(['unpaid']);
+  for (const code of ['pay_refused', 'pay_once_unavailable', 'approval_changed', 'grant_box_limit', 'approval_key_cooldown']) expect(classOf(code), code).toEqual(['unpaid']);
 });
