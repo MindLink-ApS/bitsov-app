@@ -68,6 +68,7 @@ fn main() {
             "local_owner_finalize",
             "local_owner_reconcile",
             "app_quit",
+            "app_language",
             "box_start_again",
             "node_setup_local",
             "node_repair_initialized",

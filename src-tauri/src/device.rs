@@ -267,10 +267,25 @@ pub fn contact_key(peer: &str) -> String {
     format!("node {}…{}", &peer[..8.min(peer.len())], &peer[peer.len().saturating_sub(8)..])
 }
 
+/// `intent_reason` in the app's language. The Danish sheet names the contact by
+/// the same short key, as "kontakten …" (`sendPrompt.ts` shows it before the press).
+pub(crate) fn intent_reason_in(lang: super::system_words::Lang, peer: &str, budget_msat: u64, per_act_max_msat: u64) -> String {
+    match lang {
+        super::system_words::Lang::En => intent_reason(&contact_key(peer), budget_msat, per_act_max_msat),
+        super::system_words::Lang::Da => format!(
+            "godkende at betale op til {} i alt i op til 24 timer, højst {} pr. besked, til kontakten {}…{}",
+            grouped_amount(budget_msat),
+            grouped_amount(per_act_max_msat),
+            &peer[..8.min(peer.len())],
+            &peer[peer.len().saturating_sub(8)..]
+        ),
+    }
+}
+
 /// The dialog text for one signed intent, from the intent alone: the amounts
 /// and key the owner reads are exactly the ones signed.
 pub fn contact_intent_reason(intent: &Intent) -> String {
-    intent_reason(&contact_key(&intent.peer), intent.budget_msat, intent.per_act_max_msat)
+    intent_reason_in(super::system_words::Lang::now(), &intent.peer, intent.budget_msat, intent.per_act_max_msat)
 }
 
 /// The per-message maximum for a contact: its quoted price, at least 1 sat
@@ -619,6 +634,11 @@ mod tests {
         assert_eq!(contact_intent_reason(&intent), "approve paying up to 200 sats in total for up to 24 hours, at most 2 sats per message, to node ab12cd34…ef56ab78");
         let large = Intent::contact("k1", &peer, 1_234_567_000, 1_000_001, 5).unwrap();
         assert_eq!(contact_intent_reason(&large), "approve paying up to 1\u{202f}234\u{202f}567 sats in total for up to 24 hours, at most 1\u{202f}000\u{202f}001 msat per message, to node ab12cd34…ef56ab78");
+        // In Danish the same amounts first and the same short key, as the screen says it.
+        use super::super::system_words::Lang;
+        assert_eq!(intent_reason_in(Lang::Da, &intent.peer, 200_000, 2_000), "godkende at betale op til 200 sats i alt i op til 24 timer, højst 2 sats pr. besked, til kontakten ab12cd34…ef56ab78");
+        assert_eq!(intent_reason_in(Lang::Da, &large.peer, 1_234_567_000, 1_000_001), "godkende at betale op til 1\u{202f}234\u{202f}567 sats i alt i op til 24 timer, højst 1\u{202f}000\u{202f}001 msat pr. besked, til kontakten ab12cd34…ef56ab78");
+        assert_eq!(intent_reason_in(Lang::En, &intent.peer, 200_000, 2_000), contact_intent_reason(&intent));
         assert_eq!(default_per_act(Some(2_000), 200_000), 2_000);
         assert_eq!(default_per_act(None, 200_000), 10_000);
         assert_eq!(default_per_act(Some(500_000), 200_000), 200_000);

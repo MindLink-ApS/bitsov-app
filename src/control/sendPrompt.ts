@@ -1,3 +1,5 @@
+import { language, type Language } from '../i18n';
+
 /**
  * What the Touch ID dialog says when a contact's spending is approved, built
  * the way the host builds it (src-tauri/src/device.rs `intent_reason`,
@@ -25,7 +27,14 @@ export function hostContactKey(peer: string): string {
   return `node ${p.slice(0, 8)}…${p.slice(-8)}`;
 }
 
-/** device.rs `intent_reason` for a contact. */
-export function sendPromptReason(peer: string, budgetMsat: number, perActMaxMsat: number): string {
+/**
+ * device.rs `intent_reason_in` for a contact, in the app's language: the host draws the
+ * sheet in the language this page tells it (`src/hostLanguage.ts`).
+ */
+export function sendPromptReason(peer: string, budgetMsat: number, perActMaxMsat: number, lang: Language = language()): string {
+  if (lang === 'da') {
+    const p = peer.toLowerCase();
+    return `godkende at betale op til ${hostGroupedAmount(budgetMsat)} i alt i op til 24 timer, højst ${hostGroupedAmount(perActMaxMsat)} pr. besked, til kontakten ${p.slice(0, 8)}…${p.slice(-8)}`;
+  }
   return `approve paying up to ${hostGroupedAmount(budgetMsat)} in total for up to 24 hours, at most ${hostGroupedAmount(perActMaxMsat)} per message, to ${hostContactKey(peer)}`;
 }

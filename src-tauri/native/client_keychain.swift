@@ -30,6 +30,13 @@ public func bitsov_client_data_protection_available() -> Int32 {
     #endif
 }
 
+/// The Touch ID reason when the app reads its own pairing as it starts ("BitSov is trying
+/// to open BitSov on this device"). The page has said no language yet, so it is in the
+/// language this device speaks.
+func openAppReason() -> String {
+    (Locale.preferredLanguages.first ?? "").lowercased().hasPrefix("da") ? "åbne BitSov på denne enhed" : "open BitSov on this device"
+}
+
 @_cdecl("bitsov_auth_context_create")
 public func bitsov_auth_context_create(_ reason: UnsafePointer<CChar>?, _ setupFinish: Int32) -> UnsafeMutableRawPointer? {
     guard let reason = reason, let text = String(validatingUTF8: reason), !text.isEmpty else { return nil }
@@ -113,7 +120,7 @@ struct ClientKeychain {
 
     func readData(_ account: String, context supplied: LAContext? = nil) -> (OSStatus, Data?) {
         let context = supplied ?? LAContext()
-        if supplied == nil { context.localizedReason = "Access your BitSov device identity" }
+        if supplied == nil { context.localizedReason = openAppReason() }
         defer { if supplied == nil { context.invalidate() } }
         clientKeychainLock.lock()
         defer { clientKeychainLock.unlock() }

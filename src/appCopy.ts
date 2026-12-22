@@ -1407,7 +1407,7 @@ export const appDa: Record<keyof typeof appEn, string> = {
   "doorYoursExplained": "Din dør: det, hver besked til dig koster afsenderen. Du bestemmer beløbet.",
   "touchDoorItemised": "Denne første besked: adgangsgebyr {0} + besked {1} + netværksgebyr højst {2} = højst {3}, det beløb Touch ID underskriver pr. besked.",
   "touchDoorAfterwards": "Bagefter, indtil godkendelsen udløber, op til {0} pr. besked til {1}.",
-  "touchSheetAsks": "Touch ID beder derefter på engelsk om at »{0}«.",
+  "touchSheetAsks": "Touch ID beder derefter om at {0}.",
   "firstSpendCostLoading": "Henter adgangsgebyr, beskedpris og routinggebyr fra din node.",
 
   "starterTitle": "Få din startsaldo",

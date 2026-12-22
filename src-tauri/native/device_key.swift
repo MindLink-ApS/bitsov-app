@@ -307,7 +307,7 @@ private func readItem(_ service: String, _ account: String, _ dp: Bool,
         query[kSecMatchLimit] = kSecMatchLimitOne
         if dp {
             let context = LAContext()
-            context.localizedReason = "Unlock your BitSov home node"
+            context.localizedReason = unlockBoxReason()
             query[kSecUseAuthenticationContext] = context
         }
         var result: CFTypeRef?
@@ -490,7 +490,7 @@ private func unwrapPassword(_ envelope: Data, node: String) throws -> Data {
         throw CryptoKitError.incorrectParameterSize
     }
     let context = LAContext()
-    context.localizedReason = "Unlock your BitSov home node"
+    context.localizedReason = unlockBoxReason()
     let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(
         dataRepresentation: wrapped.enclaveKey, authenticationContext: context)
     let ephemeral = try P256.KeyAgreement.PublicKey(x963Representation: wrapped.ephemeralPublicKey)
@@ -522,6 +522,13 @@ public func bitsov_home_store(_ service: UnsafePointer<CChar>?, _ bytes: UnsafeP
         guard passwordNode(name) == nil else { return errBadArgument }
         return storeItem(name, "BitSov", plaintext)
     }
+}
+
+/// The Touch ID reason for opening the box at start ("BitSov is trying to unlock your box").
+/// It is read before the app's page has said a language, so it is in the language this Mac
+/// speaks. The host's `system_words` has the same two lines (`Sheet::UnlockBox`).
+func unlockBoxReason() -> String {
+    (Locale.preferredLanguages.first ?? "").lowercased().hasPrefix("da") ? "låse din boks op" : "unlock your box"
 }
 
 @_cdecl("bitsov_home_read")

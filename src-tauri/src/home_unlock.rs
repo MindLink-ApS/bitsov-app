@@ -308,7 +308,7 @@ async fn unlock_with(
         return Err("This device is not approved to unlock this node. Unlock at the box or from another approved owner device first.".into());
     }
     let message = challenge.message(&binding, &key_id, &connection.pin.public_key, now_unix())?;
-    let signature = device_sign(blob.clone(), message, "Unlock your BitSov home node".into())
+    let signature = device_sign(blob.clone(), message, system_words::Sheet::UnlockBox.now())
         .await
         .map_err(|e| {
             if forget_invalid_signing_key(&ctx.store, &e) {

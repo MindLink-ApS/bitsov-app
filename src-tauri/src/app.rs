@@ -124,6 +124,9 @@ mod weekly_budget;
 mod first_contact_self;
 #[path = "owner_contact.rs"]
 mod owner_contact;
+// The words macOS shows for this app: Touch ID reasons and the app menu, in the app's language.
+#[path = "system_words.rs"]
+mod system_words;
 
 /// Node API bind — konsensus ApiConfig `default_api_addr()` = 127.0.0.1:3141.
 /// Loopback ONLY (Gate G2): never point this at a non-loopback host until a
@@ -3710,6 +3713,25 @@ fn app_quit(window: WebviewWindow<impl tauri::Runtime>, app: AppHandle<impl taur
 fn app_quit(window: WebviewWindow<impl tauri::Runtime>) -> Result<(), String> {
     reject_sealed_window(&window)?;
     Err("A phone app is closed from the phone.".into())
+}
+
+/// The page's language, so the Touch ID sheets and the app menu say what the screen says.
+/// Only "en" or "da": the host picks its own fixed words for either.
+#[tauri::command]
+fn app_language(window: WebviewWindow<impl tauri::Runtime>, lang: String) -> Result<(), String> {
+    reject_sealed_window(&window)?;
+    let lang = system_words::tell(&lang)?;
+    #[cfg(all(target_os = "macos", not(feature = "mobile")))]
+    {
+        // The dev-only Assistant item lives in the menu Tauri made; leave that menu as it is.
+        if !(assistant_dev_enabled() || assistant_node_enabled()) {
+            let app = window.app_handle();
+            app.set_menu(system_words::app_menu(app, lang).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        }
+    }
+    #[cfg(not(all(target_os = "macos", not(feature = "mobile"))))]
+    let _ = lang;
+    Ok(())
 }
 
 /// The owner's press when a stopped box is not started again by itself. Only claims the start:
@@ -11272,11 +11294,11 @@ async fn do_device_key_register(state: &NodeState) -> Result<device::DeviceView,
     let message = device::registration_message(&binding.node, &binding.client_id, &record.public_key);
     let name = device::registration_name(std::env::consts::OS);
     let reason = if cfg!(target_os = "macos") {
-        "register this Mac with your BitSov node, so it can approve payments with Touch ID"
+        system_words::Sheet::RegisterThisMac
     } else {
-        "register this device with your BitSov node, so it can approve payments with biometrics"
+        system_words::Sheet::RegisterThisDevice
     };
-    let proof = device_sign(blob, message, reason.into()).await?;
+    let proof = device_sign(blob, message, reason.now()).await?;
     let body = serde_json::json!({"public_key": record.public_key, "name": name, "proof": proof});
     let (status, text) = call_api(state, reqwest::Method::POST, "/pair/device-key", Some(body)).await.map_err(ActionError::node)?;
     if !status.is_success() {
@@ -13644,6 +13666,9 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
     let builder = tauri::Builder::default().plugin(navigation_guard::init());
     #[cfg(all(any(target_os = "macos", target_os = "windows", target_os = "linux"), not(feature = "mobile")))]
     let builder = builder.plugin(tauri_plugin_notification::init());
+    // The app menu in this Mac's language from the start; `app_language` redraws it in the app's.
+    #[cfg(all(target_os = "macos", not(feature = "mobile")))]
+    let builder = builder.menu(|app| system_words::app_menu(app, system_words::Lang::now()));
     #[cfg(all(desktop, not(feature = "mobile")))]
     let builder = builder
         // Voice notes and calls: let the webview use the mic/camera without a
@@ -13683,6 +13708,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             local_owner_finalize,
             local_owner_reconcile,
             app_quit,
+            app_language,
             box_start_again,
             node_setup_local,
             node_repair_initialized,
@@ -35474,6 +35500,7 @@ mod assistant_acl_tests {
                 "local_owner_finalize",
                 "local_owner_reconcile",
                 "app_quit",
+                "app_language",
                 "box_start_again",
                 "node_setup_local",
                 "node_repair_initialized",

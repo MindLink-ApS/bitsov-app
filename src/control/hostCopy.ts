@@ -263,6 +263,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['Your node cannot open front doors yet.', 'Din boks kan ikke åbne kort endnu.'],
   ['Your node only connects to peers you added yourself, and a front door does not add one. Nothing was sent.', 'Din boks forbinder kun til kontakter, du selv har tilføjet, og et kort tilføjer ikke nogen. Intet blev sendt.'],
   ['Unknown request.', 'Ukendt anmodning.'],
+  ['Unknown language.', 'Ukendt sprog.'],
   ['Could not read starter balance status.', 'Kunne ikke læse status for startbeløbet.'],
   ['Starter balance is disabled in this build.', 'Startbeløbet er slået fra i denne version.'],
   ['Starter balance is unavailable for this node.', 'Startbeløbet er ikke tilgængeligt for denne boks.'],
