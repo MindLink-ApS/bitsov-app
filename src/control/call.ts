@@ -22,7 +22,7 @@ import { createCallMinutes, paidTimeUsedUp, STATUS_POLL_MS, type CallMinutes, ty
 import { callHoldBounds } from './ringBudget';
 import { NO_MEDIA_DEVICES } from '../capture';
 import { missedOnHide } from './quitGuard';
-import { SEAL_ENDED, SEAL_NOT_AGREED, SEAL_REFUSED } from './nodeRoutedConnection';
+import { NO_SOUND, SEAL_ENDED, SEAL_NOT_AGREED, SEAL_REFUSED } from './nodeRoutedConnection';
 import type { AudioCodecName, CallAudioDiagnostics } from './callAudio';
 import type { ActionError, CallQuote, CallReceipt, CallStatus, Message, MinutesConsent, NodeGrantSummary, OpView } from './types';
 
@@ -97,7 +97,7 @@ const RESTART_DELAY_MS = 2_000;
 const RESTART_REQUEST_MID = 'bitsov-restart-v1';
 const RESTART_ATTRIBUTE = 'a=x-bitsov-restart-of:';
 /** Plain end copy the ended card re-words in the current language (a sealed call that could not stay sealed). */
-export type EndKey = 'caCallSealEnded' | 'caCallSealNotAgreed';
+export type EndKey = 'caCallSealEnded' | 'caCallSealNotAgreed' | 'callEndNoSound';
 /** The phase the card and pill show: a live call whose node-routed media is interrupted reads as Reconnecting. */
 export const shownPhase = (v: Pick<CallView, 'phase' | 'interruptedUntil'>): Phase =>
   v.phase === 'live' && v.interruptedUntil != null ? 'reconnecting' : v.phase;
@@ -326,6 +326,8 @@ export type CallView = {
    * (`endsAt` set: it ends then unless that clears), or it ended for that.
    */
   stopped: CallStop | null;
+  /** Computers: our microphone has given exactly nothing for ten seconds (never while the owner muted it). Said, no more. */
+  micSilent: boolean;
   /**
    * The owner refused the microphone (or camera) for this call. Asked on the
    * tap of Call or Accept, before anything is sent or paid, so nothing was.
@@ -439,7 +441,7 @@ export const IDLE: CallView = {
   phase: 'idle', state: 'idle', peer: null, callId: null, media: 'audio', outgoing: false,
   liveAt: null, muted: false, camera: false, paidMsat: 0, unknownCount: 0, unknownMsat: 0, pendingCount: 0, pendingMsat: 0, connection: null, audio: null, reason: null, error: null, interruptedUntil: null, errorKey: null, endWords: null, endRaw: null, timeUsedUp: null, offline: false,
   close: null, stuck: null, dropAt: null, recoveryUsed: false, recoveryUsedBefore: false, recoveryError: null, minutes: null,
-  stopped: null, mediaDenied: false, micWait: false, freeDecline: null, budgetEnded: false, hangupUnsent: false, paidFloorMsat: 0, hangupMaxMsat: null,
+  stopped: null, micSilent: false, mediaDenied: false, micWait: false, freeDecline: null, budgetEnded: false, hangupUnsent: false, paidFloorMsat: 0, hangupMaxMsat: null,
 };
 
 type Outcome<T> = { ok: true; value: T } | { ok: false; error: ActionError };
@@ -449,6 +451,8 @@ export type CallDeps = {
   nameOf?: (peer: string) => string;
   /** Display a replacement-budget request after a total-budget refusal. */
   onBudgetNeeded?: (amountMsat: number | null) => void;
+  /** The box's money is there and its channel is only waiting for its connection. */
+  moneyConnecting?: () => boolean;
   /** M6: media goes through the node link (`nodeRoutedConnection.ts`), not a direct connection. Copy only. */
   routed?: boolean;
   /** Node-routed video is on (flag `VITE_CALL_VIDEO`): a routed call may carry the camera. */
@@ -1001,7 +1005,7 @@ export function createCallEngine(deps: CallDeps) {
     // that arrives meanwhile is End's to answer, so the card says it is closing.
     const closingNow = endAtHost && !!deps.endCall && ids.some((id) => !closing.has(id));
     // A stop that already ended the call stays said; one still in its grace does not.
-    set({ phase: 'ended', reason, error, errorKey: opts.errorKey ?? null, endWords: opts.words ?? null, endRaw: opts.raw ?? null, timeUsedUp: view.minutes ? paidTimeUsedUp(view.minutes, deps.now()) : null, interruptedUntil: null, camera: false, muted: false, offline: false, dropAt: null, recoveryError: null,
+    set({ phase: 'ended', reason, error, errorKey: opts.errorKey ?? null, endWords: opts.words ?? null, endRaw: opts.raw ?? null, timeUsedUp: view.minutes ? paidTimeUsedUp(view.minutes, deps.now()) : null, interruptedUntil: null, camera: false, muted: false, micSilent: false, offline: false, dropAt: null, recoveryError: null,
       stopped: view.stopped?.endsAt === null ? view.stopped : null,
       ...(closingNow ? { close: { status: 'closing' as const, message: null } } : {}) });
     if (session) { if (view.outgoing) session.finish(); else session.dispose(); }
@@ -1156,6 +1160,8 @@ export function createCallEngine(deps: CallDeps) {
         // M6: the node admits call audio only once the first minute is paid.
         if (deps.routed && (conn as { endDetail?: string | null }).endDetail === NOT_PAID) end('unpaid', tr('caMinutesNotPaidInTime'));
         else if (deps.routed && (conn as { endDetail?: string | null }).endDetail === SEAL_ENDED) end('failed', tr('caCallSealEnded'), { errorKey: 'caCallSealEnded' });
+        // Half a minute without anything from them: said, where a call was running.
+        else if (deps.routed && (conn as { endDetail?: string | null }).endDetail === NO_SOUND && view.liveAt !== null) end('failed', tr('caTheNodeMediaLinkClosed'), { errorKey: 'callEndNoSound' });
         else end('failed', deps.routed ? tr('caTheNodeMediaLinkClosed') : tr('caTheDirectConnectionClosed'));
       }
     };
@@ -1552,7 +1558,8 @@ export function createCallEngine(deps: CallDeps) {
       try { r = await deps.minutes.status(peer, callId); } catch (error) { r = { ok: false, error: asActionError(error) }; }
       if (!still()) return;
       if (r.ok) gone = r.value === null || r.value.state === 'ended' ? gone + 1 : 0;
-      if (gone >= 2) { endSaying(() => tr('caMinutesNodeEnded')); return; }
+      // Nobody answered, and the box says no more than that: most often no device of theirs was there to ring.
+      if (gone >= 2) { endSaying(() => tr('callEndedUnanswered', peerPlainName(peer))); return; }
       ringWatch = setTimeout(() => void poll(), RING_WATCH_MS);
     };
     ringWatch = setTimeout(() => void poll(), RING_WATCH_MS);
@@ -1929,7 +1936,9 @@ export function createCallEngine(deps: CallDeps) {
         if (r.error.code === 'grant_exhausted') deps.onBudgetNeeded?.(needed);
         // A refusal the app words itself stays the line; the node's own text goes under Details.
         const plain = session ? refusalWords(r.error) : null;
-        if (plain) endSaying(plain, r.error.message, callRefusal(r.error));
+        // Its own channel is away: that is why nothing could be held, not that there is too little in it.
+        if (r.error.code === 'call_liquidity_insufficient' && deps.moneyConnecting?.()) endSaying(() => tr('callMoneyConnecting'), r.error.message);
+        else if (plain) endSaying(plain, r.error.message, callRefusal(r.error));
         // No minutes session, but the code is proven unpaid: the app's words, the host's text under Details.
         else if (r.error.code === 'call_liquidity_insufficient') endSaying(() => tr('caCallLiquidityRefused'), r.error.message);
         // Refused under the grant before anything was reserved or paid: the same words with or without minutes.
@@ -2178,6 +2187,7 @@ export function createCallEngine(deps: CallDeps) {
     micSilent: (silent: boolean) => {
       if (micQuiet === silent) return;
       micQuiet = silent;
+      if (!deps.stopWhenSilenced) { if (active() && !view.muted && view.micSilent !== silent) set({ micSilent: silent }); return; }
       checkStop();
     },
 
@@ -2189,7 +2199,7 @@ export function createCallEngine(deps: CallDeps) {
       if (!muted) micQuiet = false;
       // Node-routed audio: the capture path must know, so unmuting starts a fresh silence observation.
       (pc as { setMuted?: (muted: boolean) => void } | null)?.setMuted?.(muted);
-      set({ muted });
+      if (!muted) set({ muted }); else set({ muted, micSilent: false });
     },
 
     /**

@@ -96,7 +96,7 @@ import { CopyButton, NO_CHANNELS, OPEN_MARK, WalletPage, type WalletActions, typ
 import { StarterAutoRequest, starterReadFor } from './StarterBalance';
 import { starterChannels, starterWaitLine } from './starterWait';
 import { plainDialFailure } from './dialFailure';
-import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, settleCard, spendNow, updatePayment, type LoggedActivity } from './wallet';
+import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, rememberUsable, sameBox, settleCard, spendNow, updatePayment, type LoggedActivity, type SpendNow } from './wallet';
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
 import { answerCost, callCost, callErrorLine, callPerPaymentMax, CALL_ANSWER, CALL_OFFER, createCallEngine, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
@@ -1245,10 +1245,11 @@ export function ControlCenter(props: Props) {
   const loadWallet = () => {
     const revision = ++walletRevision;
     const current = () => revision === walletRevision;
+    const box = ownId();
     return attempt('wallet', () => source.wallet().catch((e: unknown) => {
       if (current() && asActionError(e).code === 'not_ready') setWallet(null);
       throw e;
-    }), value => { watchWalletAt = Date.now(); setWallet(value); setWalletKnown(true); },
+    }), value => { watchWalletAt = Date.now(); if (sameBox(box, ownId())) rememberUsable(value, box); setWallet(value); setWalletKnown(true); },
       () => setWalletKnown(false), current);
   };
   // A weekly budget open replaces the waiting request: a spending read that overlaps it can show the
@@ -2369,6 +2370,7 @@ export function ControlCenter(props: Props) {
     // Called only once a call ends, after the shell has mounted and nameOf exists.
     nameOf: (id) => nameOf(id),
     onBudgetNeeded: showCallBudgetRequest,
+    moneyConnecting: () => spendNow(wallet(), moneyBlocked() || !!errors.wallet, ownId()) === 'connecting',
     routed: routedCalls,
     routedVideo,
     minutes: callMinutes,
@@ -2431,8 +2433,8 @@ export function ControlCenter(props: Props) {
           peer: () => callView().peer,
           bridge: isTauri() ? hostMediaBridge() : unavailableMediaBridge(),
           audio: (stream, transport, onFatal) => createCallAudio({ stream, transport, onError: onFatal,
-            // Phones: a microphone the OS silenced counts towards ending the call.
-            ...(isMobilePlatform() ? { onSilence: (silent: boolean) => calls.micSilent(silent) } : {}) }),
+            // Phones: a microphone the OS silenced counts towards ending the call. A computer only says it.
+            onSilence: (silent: boolean) => calls.micSilent(silent) }),
           video: routedVideo ? {
             build: (transport, track) => {
               if (callView().media !== 'video') return null;
@@ -3172,14 +3174,10 @@ export function ControlCenter(props: Props) {
   const quitGuard = createCallQuitGuard(
     () => {
       const v = callView();
-      if (keepRunning) {
-        const meeting = meetingWith();
-        if (meeting !== null) return meeting;
-        const peer = callToEndOnHide(v, waitingCalls());
-        return peer ? callNameOf(peer) : null;
-      }
-      if (meetingView().phase === 'active') return meetingWith();
-      return (v.phase === 'live' || v.phase === 'reconnecting') && v.peer ? callNameOf(v.peer) : null;
+      const meeting = keepRunning || meetingView().phase === 'active' ? meetingWith() : null;
+      if (meeting !== null) return { key: `meeting:${meetingView().id}`, name: meeting };
+      const call = keepRunning ? callToEndOnHide(v, waitingCalls()) : v.phase === 'live' || v.phase === 'reconnecting' ? v : null;
+      return call?.peer ? { key: `${call.peer}:${call.callId}`, name: callNameOf(call.peer) } : null;
     },
     () => (isTauri() && !isMobilePlatform() ? getCurrentWindow() : null),
     () => (keepRunning ? { hide: () => closeNotice.hide(), endCall: async () => {
@@ -3341,7 +3339,7 @@ export function ControlCenter(props: Props) {
           setContextOpen(true);
         }}
         onWallet={() => openWallet()}
-        spendableSats={menuSpendNow(wallet() ?? null, moneyBlocked() || !!errors.wallet, !!queue.blocked())}
+        spendableSats={menuSpendNow(wallet() ?? null, moneyBlocked() || !!errors.wallet, !!queue.blocked(), ownId())}
         approvalsWaiting={approvalsWaiting()}
         onApprovals={() => { setTab('node'); setContextOpen(true); }}
         behind={walletTab() !== null || contextOpen()}
@@ -3604,7 +3602,7 @@ export function ControlCenter(props: Props) {
                     artifacts={[...(artifacts[trackKey(t())] ?? []), ...foldMissed(missedCalls.records().filter(r => t().kind === 'peer' && `peer:${r.peer}` === trackKey(t())))]}
                     paidWaiting={paidWaitingOf(artifacts, hostPending())}
                     noChannel={wallet()?.channels.length === 0}
-                    spendableSats={spendNow(wallet(), moneyBlocked() || !!errors.wallet)}
+                    spendableSats={spendNow(wallet(), moneyBlocked() || !!errors.wallet, ownId())}
                     fresh={threads.fresh}
                     unreadFrom={(() => { const u = unreadFrom(); return u && u.key === trackKey(t()) ? u : null; })()}
                     seenEntrances={seenEntrances}
@@ -3790,7 +3788,7 @@ export function ControlCenter(props: Props) {
           </Match>
           <Match when={tab() === 'wallet'}>
             <button type="button" class="primary soft" data-open-wallet-page onClick={() => openWallet()}>{tr('caOpenWallet')}</button>
-            <WalletPanel moneyBlocked={moneyBlocked()} wallet={wallet()} error={errors.wallet} waiting={waiting.wallet} onReconnect={async () => { await reconnect(); await loadWallet(); }} fund={props.fund?.(source, moneyBlocked, fundGate)} />
+            <WalletPanel ownId={ownId()} moneyBlocked={moneyBlocked()} wallet={wallet()} error={errors.wallet} waiting={waiting.wallet} onReconnect={async () => { await reconnect(); await loadWallet(); }} fund={props.fund?.(source, moneyBlocked, fundGate)} />
           </Match>
           <Match when={tab() === 'budget'}>
             <BudgetPanel
@@ -4165,7 +4163,7 @@ function Rail(props: {
   onProfile: () => void;
   onWallet: () => void;
   /** The Wallet page headline's spendable sats, or null: never the node's legacy total. */
-  spendableSats: number | null;
+  spendableSats: SpendNow;
   /** A contact row's newest text line and its time (text only, never an amount). */
   lastOf?: (key: string) => { text: string; at: number } | null;
   /** Owner approvals this device may give, waiting now (0 hides the badge and the menu entry). */
@@ -4384,10 +4382,11 @@ function Rail(props: {
             <div class="avatar-menu" role="menu" aria-label={tr('uiYou')} data-avatar-menu>
               <button type="button" role="menuitem" class="avatar-menu-item wallet" data-open-wallet onClick={() => choose(props.onWallet)}>
                 <span class="name">{tr('uiWallet')}</span>
-                <Show when={props.spendableSats !== null}>
+                <Show when={typeof props.spendableSats === 'number'}>
                   <TestMoneyMark />
-                  <span class="meta sats" data-avatar-balance>{fmtAmount(props.spendableSats! * 1000, 'down', true)}</span>
+                  <span class="meta sats" data-avatar-balance>{fmtAmount((props.spendableSats as number) * 1000, 'down', true)}</span>
                 </Show>
+                <Show when={props.spendableSats === 'connecting'}><span class="meta" data-avatar-connecting>{tr('walletConnectingShort')}</span></Show>
               </button>
               <Show when={(props.approvalsWaiting ?? 0) > 0 && props.onApprovals}>
                 <button type="button" role="menuitem" class="avatar-menu-item" data-open-approvals onClick={() => choose(props.onApprovals!)}>
@@ -4533,7 +4532,7 @@ function Conversation(props: {
   /** The wallet was read and has no channel: nobody could pay an invoice made now. */
   noChannel?: boolean;
   /** Lightning spendable now, whole sats; null when not known. The pay card checks it before its review. */
-  spendableSats?: number | null;
+  spendableSats?: SpendNow;
   fresh: Record<string, true>;
   /** What arrived unread before the chat was looked at: "N new" above the first of it. */
   unreadFrom?: { id: string; count: number } | null;
@@ -6103,6 +6102,8 @@ export function CallPanel(props: {
         {/* Said in words, not only by the pressed look: what the other person gets while the microphone or camera is off. */}
         <Show when={v().phase === 'live' || v().phase === 'connecting' || v().phase === 'reconnecting'}>
           <Show when={v().muted}><p class="hint" role="status" data-call-mic-off>{tr('uiMicOffNote')}</p></Show>
+          {/* Not a quiet room: ten seconds of exact nothing, as from a wrong or unplugged microphone. */}
+          <Show when={v().micSilent && !v().muted && shownPhase(v()) === 'live'}><p class="hint" role="status" data-call-mic-silent>{tr('callMicSilent')}{isMacOS() ? ` ${tr('callMicSilentMac')}` : ''}</p></Show>
           <Show when={v().media === 'video' && !v().camera}><p class="hint" role="status" data-call-camera-off>{tr('uiCameraOffNote')}</p></Show>
         </Show>
         <div class="call-actions">
@@ -6154,7 +6155,7 @@ export function CallPanel(props: {
             </Match>
             <Match when={v().phase !== 'idle'}>
               <Show when={v().phase === 'live' || v().phase === 'connecting' || v().phase === 'reconnecting'}>
-                <button type="button" class="soft" data-call-mute aria-pressed={v().muted} onClick={() => props.mute()}>{tr('uiMute')}</button>
+                <button type="button" class="soft" data-call-mute data-muted={v().muted ? '' : undefined} onClick={() => props.mute()}>{tr(v().muted ? 'uiUnmute' : 'uiMute')}</button>
                 <Show when={v().media === 'video'}>
                   <button type="button" class="soft" data-call-camera aria-pressed={v().camera} onClick={() => props.camera()}>{tr('uiCamera')}</button>
                 </Show>
@@ -6394,7 +6395,7 @@ function MeetingPanel(props: {
                 </button>
               </Match>
               <Match when={v().phase === 'active'}>
-                <button type="button" class="soft" data-meeting-mute aria-pressed={v().muted} onClick={() => props.mute()}>{tr('uiMute')}</button>
+                <button type="button" class="soft" data-meeting-mute data-muted={v().muted ? '' : undefined} onClick={() => props.mute()}>{tr(v().muted ? 'uiUnmute' : 'uiMute')}</button>
                 <Show when={v().media === 'video'}>
                   <button type="button" class="soft" data-meeting-camera aria-pressed={v().camera} onClick={() => props.camera()}>{tr('uiCamera')}</button>
                 </Show>
@@ -7582,7 +7583,7 @@ function Composer(props: {
   /** The wallet was read and has no channel: nobody could pay an invoice made now. */
   noChannel?: boolean;
   /** Lightning spendable now, whole sats; null when not known. The pay card checks it before its review. */
-  spendableSats?: number | null;
+  spendableSats?: SpendNow;
 }) {
   const [mode, setMode] = createSignal<Mode>('message');
   // UX-RT 27 item 1: the host refuses a new paid send while a paid message has not arrived.
@@ -13269,7 +13270,7 @@ function NodePanel(props: { stuck?: 'remote' | 'local' | 'stopped' | null; onQui
   );
 }
 
-function WalletPanel(props: { moneyBlocked: boolean; wallet: WalletOverview | null; error?: string; waiting?: boolean; onReconnect: () => Promise<void>; fund?: JSX.Element }) {
+function WalletPanel(props: { ownId: string; moneyBlocked: boolean; wallet: WalletOverview | null; error?: string; waiting?: boolean; onReconnect: () => Promise<void>; fund?: JSX.Element }) {
   const active = () => props.wallet?.channels.filter((c) => c.active).length ?? 0;
   return (
     <>
@@ -13289,7 +13290,7 @@ function WalletPanel(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
               </div>
               <dl class="facts">
                 <dt>{props.moneyBlocked ? tr('caLightningOutboundCapacityMoneyNotReady') : tr('caLightningOutboundCapacity')}</dt>
-                <dd class="sats">{fmtAmount(w().lightning_spendable_sats == null ? w().lightning_outbound_msat : w().lightning_spendable_sats! * 1000, 'down', true)}</dd>
+                <dd class="sats">{spendNow(w(), props.moneyBlocked, props.ownId) === 'connecting' ? tr('walletConnectingShort') : fmtAmount(w().lightning_spendable_sats == null ? w().lightning_outbound_msat : w().lightning_spendable_sats! * 1000, 'down', true)}</dd>
                 <dt>{tr('caOpenChannels')}</dt>
                 <dd class="sats">
                   {active()}{' '}{tr('uiOf')}{' '}{w().channels.length}{' '}{tr('caActive')}</dd>
