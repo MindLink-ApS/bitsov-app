@@ -19,6 +19,7 @@ import { asActionError, messagePerPaymentMax, peerPlainName, velocityShort } fro
 import { amount } from './format';
 import { createCallMinutes, paidTimeUsedUp, STATUS_POLL_MS, type CallMinutes, type MinutesDeps, type MinutesView } from './callMinutes';
 import { callHoldBounds } from './ringBudget';
+import { NO_MEDIA_DEVICES } from '../capture';
 import { missedOnHide } from './callsOnHide';
 import { SEAL_ENDED, SEAL_NOT_AGREED, SEAL_REFUSED } from './nodeRoutedConnection';
 import type { AudioCodecName, CallAudioDiagnostics } from './callAudio';
@@ -46,8 +47,8 @@ export const MEDIA_TIMEOUT_MS = 15_000;
 /** After Answer, how long the microphone may take before the card says it waits for it. */
 export const MIC_WAIT_SHOWN_MS = 700;
 const MEDIA_ERROR = () => tr('caCameraMicrophoneNotAvailableCheckSystemSettingsPrivacy');
-/** The webview exposes no navigator.mediaDevices at all (e.g. a build without media access). */
-export const NO_MEDIA_DEVICES = 'MediaDevicesUnavailable';
+/** The webview has no microphone or camera to ask for at all (e.g. a build without media access). */
+export { NO_MEDIA_DEVICES };
 
 /** Where this platform's owner allows the microphone and camera. */
 export const permissionPlace = (platform: AppPlatform = appPlatform()) =>
@@ -2085,11 +2086,20 @@ export function createCallEngine(deps: CallDeps) {
     },
 
     /**
-     * Cancel an answer or ring that still waits for its approval: no microphone,
-     * no signal, no payment, whatever the approval says later. A ringing call
-     * keeps ringing. A call already under way is ended by its own End.
+     * The box stopped, or another one was chosen: whatever is still being set up
+     * ends here, from the press until the call really runs. An open microphone
+     * is closed, one that opens late is stopped at once, and nothing more is
+     * sent or paid, whatever an approval or the system's dialog says later. A
+     * call that rings keeps ringing; one that runs is ended by its own End.
      */
-    cancelSetup: () => { if (!active() || view.phase === 'incoming') cancelSetup(); },
+    cancelSetup: () => {
+      if (!active() || view.phase === 'incoming') { cancelSetup(); return; }
+      if (view.liveAt !== null) return;
+      const words: CopyKey = setup && !setup.sent ? 'caSetupStoppedNothingPaid' : 'caSetupStopped';
+      cancelled = view.callId;
+      cancelSetup();
+      end(null, tr(words), { endAtHost: false, words: () => tr(words) });
+    },
 
     /**
      * The owner closed the window (the Mac hides it while the box runs on,
@@ -2101,9 +2111,10 @@ export function createCallEngine(deps: CallDeps) {
      * there, the mic and media close). A ringing call, or one whose answer has
      * not gone out, gets the free refusal where the contact's node takes one,
      * else Ignore: never a paid decline whose price the owner has not seen.
+     * `meeting`: the question named a meeting, so every ringing call here is missed.
      */
-    endForClose: async () => {
-      const missed = new Set(missedOnHide(view, [...waiting.values()].map((c) => c.view())));
+    endForClose: async (meeting = false) => {
+      const missed = new Set(missedOnHide(view, [...waiting.values()].map((c) => c.view()), meeting));
       for (const call of [...waiting.values()]) if (missed.has(call.view())) call.miss(); else call.ignore();
       const unanswered = answerUnsent();
       cancelSetup();

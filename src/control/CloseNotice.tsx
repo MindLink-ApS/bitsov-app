@@ -1,3 +1,4 @@
+import { releaseCaptures } from '../capture';
 import { createSignal, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { t as tr } from '../i18n';
@@ -18,6 +19,7 @@ export function createCloseNotice(noticesAllowed: () => boolean) {
   return {
     due,
     hide: async () => {
+      releaseCaptures(); // Nothing listens or films behind a hidden window, whoever opened it.
       const told = await invoke<boolean>('window_hide', { noticesAllowed: noticesAllowed() && !read() });
       setDue(told === false && !read());
     },

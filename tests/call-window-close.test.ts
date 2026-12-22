@@ -209,6 +209,16 @@ describe('the other calls that ring when the window closes', () => {
     expect(e.signals).toEqual([]);
   });
 
+  it('during a meeting the question names the meeting, so every call waiting is missed', async () => {
+    const m = missedBy();
+    const e = engine({ onMissed: m.onMissed, busy: () => true });
+    await e.calls.receive(offer(C, 'c'.repeat(32)), OWN);
+    await e.calls.receive(offer(D, 'd'.repeat(32)), OWN);
+    await e.calls.endForClose(true);
+    expect(m.missed).toEqual(['c'.repeat(32), 'd'.repeat(32)]);
+    expect(e.signals).toEqual([]);
+  });
+
   it('one the owner turned down already is not missed', async () => {
     const m = missedBy();
     const e = engine({ onMissed: m.onMissed });
@@ -388,6 +398,62 @@ describe('a microphone dialog left open for most of the ring', () => {
     mic.asks[1].resolve(s);
     await second;
     expect(e.signals).toEqual([401]);
+    e.calls.endLocal();
+  });
+});
+
+describe('the box stops, or another one is chosen, under a call', () => {
+  const stream = (stop: () => void) => {
+    const track = { kind: 'audio', enabled: true, stop };
+    return { getTracks: () => [track], getAudioTracks: () => [track], getVideoTracks: () => [] } as unknown as MediaStream;
+  };
+
+  it('an answer waiting for the microphone ends at once: the late one is closed, nothing is sent, and the call is missed', async () => {
+    const mic = later<MediaStream>();
+    const missed: string[] = [];
+    const e = engine({ getUserMedia: mic.ask, onMissed: (c) => { missed.push(c.callId); } });
+    await e.calls.receive(offer(), OWN);
+    const accepting = e.calls.accept(QUOTE);
+    await vi.waitFor(() => expect(mic.asks).toHaveLength(1));
+    e.calls.cancelSetup();
+    expect(e.calls.view()).toMatchObject({ phase: 'ended', error: 'The connection to your box ended before the call began. Nothing was paid.' });
+    const stop = vi.fn();
+    mic.asks[0].resolve(stream(stop));
+    await accepting;
+    await vi.waitFor(() => expect(stop).toHaveBeenCalledTimes(1));
+    expect(e.signals).toEqual([]);
+    expect(e.endCall).not.toHaveBeenCalled();
+    expect(missed).toEqual([ID]);
+  });
+
+  it('a ring that already went out is closed too, and does not say that nothing was paid', async () => {
+    const e = engine();
+    await e.calls.place(A, 'audio', QUOTE);
+    expect(e.calls.view().phase).toBe('ringing');
+    e.calls.cancelSetup();
+    expect(e.calls.view()).toMatchObject({ phase: 'ended', error: 'The connection to your box ended, so the call did too.' });
+    expect(e.mic.stop).toHaveBeenCalled();
+    expect(e.signals).toEqual([400]);
+  });
+
+  it('a call that still rings here keeps ringing', async () => {
+    const e = engine();
+    await e.calls.receive(offer(), OWN);
+    e.calls.cancelSetup();
+    expect(e.calls.view().phase).toBe('incoming');
+  });
+
+  it('a call that runs goes on: its own End ends it', async () => {
+    const made: (RTCPeerConnection & { connectionState: string })[] = [];
+    const e = engine({ peerConnection: () => { const c = Object.assign({ connectionState: 'new', iceConnectionState: 'connected', iceGatheringState: 'complete', onconnectionstatechange: null, localDescription: { sdp: 'x' },
+      addTrack: () => ({}), createOffer: async () => ({ type: 'offer', sdp: 'x' }), createAnswer: async () => ({ type: 'answer', sdp: 'x' }), setLocalDescription: async () => {}, setRemoteDescription: async () => {}, addIceCandidate: async () => {}, getStats: async () => new Map(), close: () => {}, restartIce: () => {}, addEventListener: () => {}, removeEventListener: () => {} }) as unknown as (typeof made)[number]; made.push(c); return c; } });
+    await e.calls.receive(offer(), OWN);
+    await e.calls.accept(QUOTE);
+    Object.assign(made[0], { connectionState: 'connected' });
+    made[0].onconnectionstatechange?.(new Event('x'));
+    expect(e.calls.view().phase).toBe('live');
+    e.calls.cancelSetup();
+    expect(e.calls.view().phase).toBe('live');
     e.calls.endLocal();
   });
 });

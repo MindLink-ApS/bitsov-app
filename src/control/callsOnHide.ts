@@ -7,7 +7,7 @@ export function callToEndOnHide(view: CallView, waiting: CallView[]): string | n
 const onCard = (view: CallView) => !!view.peer && (view.state === 'ringing' || view.state === 'connecting' || view.state === 'live' || view.state === 'reconnecting');
 const stillRinging = (waiting: CallView[]) => waiting.filter((v) => v.phase === 'incoming' && !v.silenced && !!v.peer);
 
-/** The calls still ringing beside the one the question names: nobody turned them down, so hiding the window makes them missed calls. */
-export function missedOnHide(view: CallView, waiting: CallView[]): CallView[] {
-  return onCard(view) ? stillRinging(waiting) : stillRinging(waiting).slice(1);
+/** The calls still ringing beside the one the question names: nobody turned them down, so hiding the window makes them missed calls. `meeting`: the question names a meeting. */
+export function missedOnHide(view: CallView, waiting: CallView[], meeting = false): CallView[] {
+  return meeting || onCard(view) ? stillRinging(waiting) : stillRinging(waiting).slice(1);
 }

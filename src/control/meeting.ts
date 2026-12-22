@@ -437,7 +437,7 @@ export function createMeetingEngine(deps: MeetingDeps) {
     let conn: RTCPeerConnection;
     try {
       const stream = await capture();
-      if (e !== epoch) return;
+      if (e !== epoch || l.state !== 'placing') return;
       conn = connect(l, stream);
       await conn.setLocalDescription(await conn.createOffer());
       await gathered(conn, GATHER_MS);
@@ -494,7 +494,7 @@ export function createMeetingEngine(deps: MeetingDeps) {
     let conn: RTCPeerConnection;
     try {
       const stream = await capture();
-      if (e !== epoch) return;
+      if (e !== epoch || l.state !== 'connecting') return;
       conn = connect(l, stream);
       await conn.setRemoteDescription({ type: 'offer', sdp: l.offerSdp! });
       await conn.setLocalDescription(await conn.createAnswer());
@@ -658,6 +658,18 @@ export function createMeetingEngine(deps: MeetingDeps) {
     /** End without paying anything (the window is closing). Their legs time out. */
     endLocal: () => {
       if (active()) finish();
+    },
+
+    /**
+     * The box stopped, or another one was chosen: every leg still being set up
+     * ends here. Nothing more is sent or paid, and with no leg that runs the
+     * meeting is over and its microphone and camera are off. An invite that
+     * still rings keeps ringing; legs that run go on.
+     */
+    cancelSetup: () => {
+      if (view.phase !== 'active') return;
+      for (const l of legs) if (!terminal(l) && l.state !== 'live' && l.state !== 'reconnecting') closeLeg(l, 'nolink', tr('caSetupStopped'));
+      settle();
     },
 
     /** Closing the ended card waits until nothing is still settling: the tally is never dropped unseen. */
