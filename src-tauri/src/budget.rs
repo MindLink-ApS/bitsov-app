@@ -252,6 +252,27 @@ impl Book {
         lines.saturating_add(pruned)
     }
 
+    /// When the rolling week first has room for `max_msat`: each settled or pruned
+    /// line leaves seven days after it was counted; an unsettled reservation stays.
+    /// None without a week, or when no amount of waiting makes room.
+    pub fn week_opens_at(&self, max_msat: u64, now_ms: u64) -> Option<u64> {
+        let week = self.week_msat?;
+        let in_week = |at: u64| at.saturating_add(WEEK_MS) > now_ms;
+        let mut leaving: Vec<(u64, u64)> = self.ledger.iter().filter(|e| e.settled && in_week(e.at_ms)).map(|e| (e.at_ms, e.msat))
+            .chain(self.week_tally.iter().copied().filter(|(at, _)| in_week(*at)))
+            .map(|(at, msat)| (at.saturating_add(WEEK_MS), msat))
+            .collect();
+        leaving.sort_unstable();
+        let mut spent = self.spent_week(now_ms);
+        for (at, msat) in leaving {
+            spent = spent.saturating_sub(msat);
+            if spent.saturating_add(max_msat) <= week {
+                return Some(at);
+            }
+        }
+        None
+    }
+
     fn map(&self, room: bool) -> &BTreeMap<String, u64> {
         if room { &self.rooms } else { &self.contacts }
     }
@@ -613,13 +634,16 @@ pub fn plan(book: &Book, ask: Ask<'_>) -> Result<Plan, ActionError> {
     if let Some(week) = book.week_msat {
         let spent = book.spent_week(ask.now_ms);
         if spent.saturating_add(ask.max_msat) > week {
-            return Err(ActionError::new(
-                "week_exhausted",
-                format!(
-                    "You have used {} of your {} weekly limit (rolling 7 days), and this costs {}. Nothing was sent.",
-                    amount(spent), amount(week), amount(ask.max_msat)
-                ),
-            ));
+            return Err(ActionError {
+                opens_at_ms: book.week_opens_at(ask.max_msat, ask.now_ms),
+                ..ActionError::new(
+                    "week_exhausted",
+                    format!(
+                        "You have used {} of your {} weekly limit (rolling 7 days), and this costs {}. Nothing was sent.",
+                        amount(spent), amount(week), amount(ask.max_msat)
+                    ),
+                )
+            });
         }
     }
     if ask.autopay.is_some() {
@@ -1096,6 +1120,37 @@ mod tests {
         assert!(saved.get("week_msat").is_none() && saved.get("week_tally").is_none());
         let shown = serde_json::to_value(view(&plain, Autopay::default().view(1), false, 1)).unwrap();
         assert!(shown.get("week_msat").is_none() && shown.get("week_accounted_msat").is_none());
+    }
+
+    /// The week refusal names when enough of the week rolls off for this send:
+    /// pruned and settled lines leave seven days after they were counted, an
+    /// unsettled reservation never does, so then no time is known.
+    #[test]
+    fn beta_week_refusal_says_when_the_week_opens_again() {
+        const D: u64 = DAY_MS;
+        let t0 = 10 * D;
+        let mut b = Book::new_for(ME, true);
+        for (i, msat) in [(0u64, 6_000_000u64), (1, 6_000_000), (2, 6_000_000), (3, 6_000_000)] {
+            let id = format!("p{i}");
+            b.reserve(&id, INVOICE_PAYMENTS, false, msat, t0 + i * D);
+            b.settle(&id, msat, t0 + i * D);
+            b.prune(t0 + i * D);
+        }
+        let ask = |b: &Book, max_msat: u64, now_ms: u64| plan(b, Ask {
+            target: INVOICE_PAYMENTS, room: false, max_msat, first_contact_msat: None,
+            autopay: None, window: Ok(()), now_ms,
+        });
+        let now = t0 + 3 * D + 1;
+        // 24,000 used: 2,000 fits once the first 6,000 leaves; 8,000 once the second does.
+        assert_eq!(ask(&b, 2_000_000, now).unwrap_err().opens_at_ms, Some(t0 + 7 * D));
+        assert_eq!(ask(&b, 8_000_000, now).unwrap_err().opens_at_ms, Some(t0 + D + 7 * D));
+        assert!(ask(&b, 2_000_000, t0 + 7 * D).is_ok(), "open at the time it named");
+        // More than the whole week, or held by a reservation that never rolls off: no time.
+        assert_eq!(ask(&b, BETA_WEEK_MSAT + 1, now).unwrap_err().opens_at_ms, None);
+        b.reserve("open", INVOICE_PAYMENTS, false, 20_000_000, now);
+        assert_eq!(ask(&b, 6_000_000, now).unwrap_err().opens_at_ms, None);
+        // Other refusals carry none.
+        assert_eq!(serde_json::to_value(ActionError::new("ceiling_exhausted", "x")).unwrap().get("opens_at_ms"), None);
     }
 
     /// The beta flag adds the week to a book saved before; it never raises a

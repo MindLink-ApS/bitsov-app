@@ -7,7 +7,7 @@ import { createPhoneLayout, createPhoneNavigationGuard, PhoneTabs, type PhoneTab
 import { MediaView } from './CallMedia';
 import { CallVideoStage } from './CallVideoStage';
 import { MicAccessNote } from './MicAccessNote';
-import { currentCallLimit, directChannelTo, knownCallLimit, ringBlockedByContactBudget, RingBudgetNote, ringVelocityShort } from './ringBudget';
+import { currentCallLimit, directChannelTo, knownCallLimit, ringBlockedByContactBudget, ringBudgetShort, ringBudgetText, RingBudgetNote, ringVelocityShort } from './ringBudget';
 import { callContinuity, callReadiness, freeReplies, holdRenewal } from './callCapabilities';
 import { createMessageNotifications, NotificationSettings } from './messageNotifications';
 import { isTauri, invoke } from '@tauri-apps/api/core';
@@ -1997,6 +1997,30 @@ export function ControlCenter(props: Props) {
   const callLimitMinutes = () => currentCallLimit(ownId(), overview(), seenCallLimit());
   // One route reading for the call engine, the Ring gate and the note: true on a known direct channel, false routed, null unknown.
   const callDirect = (peer: string, q: CallQuote) => directChannelTo(peerById().get(peer.toLowerCase()), wallet()?.channels ?? null, q);
+  /** The node grant as the call confirm shows it; null when unknown or stale. */
+  const shownCallGrant = () => grantUnknown() || (budget() !== null && (!budgetConfirmed() || !!errors.budgetPoll)) ? null : budget()?.node_grant ?? null;
+  /**
+   * Why Ring would be refused before anything is reserved, or null. Every way of placing
+   * a call (the header's confirm, Call again, a missed call, a banner) goes through
+   * `ringCall`, which asks this first: the contact's budget (beta builds), then the
+   * node's 10-minute spending window. The confirm shows the same words.
+   */
+  const ringRefusal = (peer: string, q: CallQuote): string | null => {
+    const grant = shownCallGrant();
+    const limit = callLimitMinutes();
+    const now = Date.now();
+    const direct = callDirect(peer, q);
+    if (nodeRoutedAudio() && ringBlockedByContactBudget(grant, peer, q, limit, now, direct)) {
+      const short = ringBudgetShort(grant, peer, q, limit, now, direct);
+      return short ? ringBudgetText(nameOf(peer), short) : tr('caCallVelocityBeforeRing');
+    }
+    return ringVelocityShort(grant, q, limit, now) ? tr('caCallVelocityBeforeRing') : null;
+  };
+  /** The one place a call is placed by Ring. */
+  const ringCall = (peer: string, media: CallMedia, q: CallQuote) => {
+    if (moneyBlocked() || ringRefusal(peer, q) !== null) return;
+    void calls.place(peer, media, q, true);
+  };
   const [waitingCalls, setWaitingCalls] = createSignal<CallView[]>([]);
   const waitingPanels = new Map<string, HTMLElement>();
   const isIncoming = (peer: string, id: string) => [callView(), ...waitingCalls()].some(v => v.peer === peer && v.callId === id && v.phase === 'incoming' && !v.silenced);
@@ -2324,13 +2348,13 @@ export function ControlCenter(props: Props) {
     moneyBlocked,
     linkDown: () => !live(),
     callQuote: (peer) => act(() => source.callQuote(peer)),
-    placeCallByRing: (peer, media, quote) => { if (!moneyBlocked()) void calls.place(peer, media, quote, true); },
+    placeCallByRing: (peer, media, quote) => ringCall(peer, media, quote),
     callView,
     callActive: () => !['idle', 'ended'].includes(callView().phase) || meetingOn(),
     callLimitMinutes,
     callDirect: (peer, q) => callDirect(peer, q),
     callContinuity: () => callContinuity(overview()?.capabilities),
-    callGrant: () => grantUnknown() || (budget() !== null && (!budgetConfirmed() || !!errors.budgetPoll)) ? null : budget()?.node_grant ?? null,
+    callGrant: shownCallGrant,
     // Opens the planner; the contact is pre-picked only if their node takes meetings.
     planMeeting: (peer) => {
       if (meetingOn() || routedCalls) return;
@@ -3489,8 +3513,8 @@ export function ControlCenter(props: Props) {
         dismiss={() => { closeCallApproval(); calls.dismiss(); }}
         closeAgain={() => void calls.closeAgain()}
         endStuck={() => void calls.endStuck()}
-        callAgain={(peer, media, quote) => { if (!moneyBlocked() && callGate() === null) void calls.place(peer, media, quote, true); }}
-        ringShort={(quote) => ringVelocityShort(actions.callGrant?.() ?? null, quote, actions.callLimitMinutes?.() ?? null, Date.now()) ? tr('caCallVelocityBeforeRing') : null}
+        callAgain={(peer, media, quote) => { if (callGate() === null) ringCall(peer, media, quote); }}
+        ringShort={(peer, quote) => ringRefusal(peer, quote)}
         writeInstead={(peer) => { closeCallApproval(); calls.dismiss(); setWalletTab(null); setContextOpen(false); if (phoneShell()) setPhoneTab('chats'); openPeerKeepingDraft(track(), peer, setTrack); setWriteSeq((n) => n + 1); queueMicrotask(() => document.querySelector<HTMLTextAreaElement>('[data-message-draft]:not(:disabled)')?.focus()); }}
         callGate={callGate()}
         confirmMinutes={() => { if (!moneyBlocked()) void calls.confirmMinutes(); }}
@@ -5135,7 +5159,7 @@ export function CallPanel(props: {
   endStuck: () => void;
   callAgain: (peer: string, media: CallMedia, quote: CallQuote) => void;
   /** Why "Call again" cannot ring with this price right now (the 10-minute spending window), or null. */
-  ringShort?: (quote: CallQuote) => string | null;
+  ringShort?: (peer: string, quote: CallQuote) => string | null;
   /** Close this ended card and go to that chat's text field. Sends nothing. */
   writeInstead?: (peer: string) => void;
   /** A phone that cannot spend: Call again and Ring wait with this sentence (placing would be refused). */
@@ -5170,7 +5194,7 @@ export function CallPanel(props: {
     else if (q.ok && callCost(q.value) !== null && props.routed && q.value.minutes_payable !== true) setAgainError(tr('caMinutesOwnerSession'));
     else if (q.ok && callCost(q.value) !== null) {
       // Said before Ring, which would be refused for spending speed; never a looser check.
-      const short = props.ringShort?.(q.value) ?? null;
+      const short = props.ringShort?.(peer, q.value) ?? null;
       if (short !== null) setAgainError(short);
       else setAgain(q.value);
     }
@@ -5413,6 +5437,7 @@ export function CallPanel(props: {
               {hostText(limit().message)}{' '}
               {limit().code === 'budget_exhausted' ? tr('caCallContactBudgetSettings')
                 : limit().code === 'ceiling_exhausted' ? tr('caCallTotalBudgetSettings')
+                : limit().code === 'week_exhausted' ? tr('caCallWeekLimitWait')
                 : limit().code === 'grant_exhausted' ? tr('caCallNodeGrantApproval') : ''}
             </p>}
           </Show>
