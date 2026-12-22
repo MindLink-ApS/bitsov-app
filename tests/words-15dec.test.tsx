@@ -9,8 +9,8 @@ const readiness = (state: string): NodeReadiness => ({ money_ready: false, state
 afterEach(() => setLanguagePref('en'));
 
 describe.each([
-  ['en', 'Waiting for next block', 'Payments paused'],
-  ['da', 'Venter på næste blok', 'Betalinger på pause'],
+  ['en', 'Getting ready to pay', 'Payments paused'],
+  ['da', 'Gør klar til betaling', 'Betalinger på pause'],
 ] as const)('status pill (%s)', (lang, block, paused) => {
   const pill = (state: string) => {
     setLanguagePref(lang);
