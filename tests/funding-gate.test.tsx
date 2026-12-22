@@ -243,13 +243,13 @@ describe('beta funding cap', () => {
     mountReceive(gate, wallet);
     await flush();
     expect(host!.querySelector('[data-fund-cap-reached]')).toBeNull();
-    expect(host!.querySelector('[data-fund-cap-open]')!.textContent).toBe('Fakturaer, gaver og indbetalinger, der venter, fylder loftet. Fakturaer og gaver frigiver det, når de er betalt eller udløbet, indbetalinger kun når de er betalt.');
+    expect(host!.querySelector('[data-fund-cap-open]')!.textContent).toBe('Fakturaer, gaver og indbetalinger, der venter, fylder loftet. Fakturaer og gaver frigiver det, når de er betalt eller udløbet, indbetalinger, når de er betalt, erstattet eller aldrig lavet.');
     expect(host!.querySelector('[data-receive-create]')).toBeNull();
     // The guarded call refuses with the same reason.
     logActivity([{ id: 'i:open', at: Date.now(), kind: 'invoice', direction: 'in', msat: 20_000_000, who: null, status: 'waiting', bolt11: 'lnbc1open', expiresAt: Date.now() + 600_000 } as LoggedActivity]);
     const { source, calls } = stubSource(wallet);
     const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000);
-    await expect(guarded.fundingAddress()).rejects.toMatchObject({ code: BETA_CAP_REACHED, message: 'Fakturaer, gaver og indbetalinger, der venter, fylder loftet. Fakturaer og gaver frigiver det, når de er betalt eller udløbet, indbetalinger kun når de er betalt.' });
+    await expect(guarded.fundingAddress()).rejects.toMatchObject({ code: BETA_CAP_REACHED, message: 'Fakturaer, gaver og indbetalinger, der venter, fylder loftet. Fakturaer og gaver frigiver det, når de er betalt eller udløbet, indbetalinger, når de er betalt, erstattet eller aldrig lavet.' });
     expect(calls.fundingAddress).toBeUndefined();
     resetActivityLog();
   });

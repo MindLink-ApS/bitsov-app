@@ -11,7 +11,7 @@ import { setDenom } from '../src/control/prefs';
 import { WalletPage } from '../src/control/WalletPage';
 import { Fund } from '../src/App';
 import {
-  assumeWordsSavedForTests, BETA_CAP_REACHED, fundingGate, fundingSource, markWordsSaved, openInvoiceMsat, resetSponsorAsks, reconcileFundingHolds, readWallet,
+  addressShown, assumeWordsSavedForTests, BETA_CAP_REACHED, fundingGate, fundingSource, markWordsSaved, openInvoiceMsat, resetSponsorAsks, reconcileFundingHolds, readWallet,
 } from '../src/control/fundingGate';
 import type { Source } from '../src/control/source';
 import type { InvoiceView, WalletOverview } from '../src/control/types';
@@ -702,7 +702,7 @@ describe('two deposit starts', () => {
     expect(invoice.amount_msat).toBe(10_000_000);
   });
 
-  it('a start with no answer is never retired by a later one: the box may have worked on it last', async () => {
+  it.each([[5_000, 10_000, 10_000_000], [10_000, 5_000, 5_000_000]] as const)('a start with no answer (%i sats), then an answered one (%i): held %i msat; the first, if written last, is never shown', async (first, then, held) => {
     let n = 0;
     const source = {
       wallet: async () => walletOf(0),
@@ -710,10 +710,12 @@ describe('two deposit starts', () => {
       fundState: async () => null,
     } as unknown as Source;
     const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 20_000);
-    await expect(guarded.fundStart(5_000)).rejects.toBeTruthy();
-    await guarded.fundStart(10_000);
+    await expect(guarded.fundStart(first)).rejects.toBeTruthy();
+    await guarded.fundStart(then);
     await guarded.wallet();
-    expect(openInvoiceMsat()).toBe(15_000_000);
+    // The later one is the box's target; the first, if the box writes it after, has an address no hold carries.
+    expect(openInvoiceMsat()).toBe(held);
+    expect(addressShown(NODE, 'bc1qwrittenlate', first)).toBe(false);
   });
 });
 
@@ -757,9 +759,80 @@ describe('an invoice that has expired', () => {
 describe('the line when waiting requests fill the ceiling', () => {
   it('names invoices, gifts and deposits, and says a deposit never expires, in both languages', () => {
     try {
-      expect(t('fundCapOpen')).toBe('Invoices, gifts and deposits still waiting fill the ceiling. Invoices and gifts free it when paid or expired, deposits only when paid.');
+      expect(t('fundCapOpen')).toBe('Invoices, gifts and deposits still waiting fill the ceiling. Invoices and gifts free it when paid or expired, deposits when paid, replaced or never made.');
       setLanguagePref('da');
-      expect(t('fundCapOpen')).toBe('Fakturaer, gaver og indbetalinger, der venter, fylder loftet. Fakturaer og gaver frigiver det, når de er betalt eller udløbet, indbetalinger kun når de er betalt.');
+      expect(t('fundCapOpen')).toBe('Fakturaer, gaver og indbetalinger, der venter, fylder loftet. Fakturaer og gaver frigiver det, når de er betalt eller udløbet, indbetalinger, når de er betalt, erstattet eller aldrig lavet.');
     } finally { setLanguagePref('en'); }
+  });
+});
+
+describe('a deposit start the box did not answer', () => {
+  it('an address the box gives later for a start it let go is never shown; the page offers to try again', async () => {
+    let state: unknown = null;
+    let n = 0;
+    const source = {
+      wallet: async () => walletOf(0),
+      fundState: async () => state,
+      fundStart: async (sats: number) => {
+        n += 1;
+        if (n === 1) throw { code: 'node', message: '/onboarding/start request failed: operation timed out' };
+        return { current_step: 'funding', tier: 'full', funding_address: `bc1qanswered${sats}`, funding_amount_sats_required: sats, funding_amount_sats_received: 0, funding_evidence: null, funded: false };
+      },
+      fundingAddress: async () => ({ address: 'bc1qfallback', network: null, note: null }),
+    } as unknown as Source;
+    const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000);
+    await expect(guarded.fundStart(5_000)).rejects.toBeTruthy();
+    await guarded.fundStart(10_000);
+    // The box writes the first start last: its address is the target now, and no room is kept for it.
+    state = { current_step: 'funding', tier: 'full', funding_address: 'bc1qwrittenlate', funding_amount_sats_required: 5_000, funding_amount_sats_received: 0, funding_evidence: null, funded: false };
+    host = document.createElement('div'); document.body.append(host);
+    dispose = render(() => <Fund source={guarded} ready={() => true} gate={() => fundingGate(NODE, walletOf(0), false, 50_000)} />, host);
+    await vi.waitFor(() => expect(host!.querySelector('[data-fund-unanswered]')).not.toBeNull());
+    expect(host.textContent).not.toContain('bc1qwrittenlate');
+    expect(host.textContent).not.toContain('bc1qfallback');
+    expect(host.querySelector('code.address')).toBeNull();
+    expect(host.querySelector('[data-fund-again]')!.textContent).toBe('Try again');
+  });
+
+  it('says so and offers one press to try again: it lets that start go, and the answer ends the wait', async () => {
+    const ADDR = 'bc1qagainxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx';
+    let answer = false;
+    let state: unknown = null;
+    const asked: number[] = [];
+    const source = {
+      wallet: async () => walletOf(40_000),
+      fundState: async () => state,
+      fundStart: async (sats: number) => {
+        asked.push(sats);
+        if (!answer) throw { code: 'node', message: '/onboarding/start request failed: operation timed out' };
+        state = { current_step: 'funding', tier: 'full', funding_address: ADDR, funding_amount_sats_required: sats, funding_amount_sats_received: 0, funding_evidence: null, funded: false };
+        return state;
+      },
+      fundingAddress: async () => ({ address: ADDR, network: null, note: null }),
+    } as unknown as Source;
+    const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000);
+    host = document.createElement('div'); document.body.append(host);
+    dispose = render(() => <Fund source={guarded} ready={() => true} gate={() => fundingGate(NODE, walletOf(40_000), false, 50_000)} />, host);
+    await flush();
+    const amount = host.querySelector<HTMLInputElement>('#amount')!;
+    amount.value = '10000';
+    amount.dispatchEvent(new Event('input', { bubbles: true }));
+    host.querySelector<HTMLFormElement>('form.panel')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(host!.querySelector('[data-fund-unanswered]')).not.toBeNull());
+    expect(host.querySelector('[data-fund-unanswered] [role="status"]')!.textContent).toBe('The box did not answer. Try again, so the app knows whether an address was made.');
+    expect(host.querySelector('[data-fund-again]')!.textContent).toBe('Try again');
+    setLanguagePref('da');
+    await flush();
+    expect(host.querySelector('[data-fund-unanswered] [role="status"]')!.textContent).toBe('Boksen svarede ikke. Prøv igen, så ved appen, om der blev lavet en adresse.');
+    expect(host.querySelector('[data-fund-again]')!.textContent).toBe('Prøv igen');
+    // Its room stays taken until the press: the press lets it go and asks again with the same amount.
+    expect(fundingGate(NODE, walletOf(40_000), false, 50_000).full).toBe(true);
+    answer = true;
+    host.querySelector<HTMLButtonElement>('[data-fund-again]')!.click();
+    await vi.waitFor(() => expect(asked).toEqual([10_000, 10_000]));
+    await vi.waitFor(() => expect(host!.querySelector('[data-fund-unanswered]')).toBeNull());
+    await vi.waitFor(() => expect(host!.querySelector('code.address')?.textContent).toBe(ADDR));
+    await guarded.wallet();
+    expect(openInvoiceMsat(Date.now(), undefined, NODE)).toBe(10_000_000);
   });
 });
