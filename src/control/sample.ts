@@ -1080,6 +1080,7 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
     weeklySelfApprove: () => refuse('approval_off', tr('caApprovalsFromYourDevicesAreNotAvailableInSample')),
     weeklyOpen: () => refuse('approval_off', tr('caApprovalsFromYourDevicesAreNotAvailableInSample')),
     firstContactSelfApprove: () => refuse('approval_off', tr('caApprovalsFromYourDevicesAreNotAvailableInSample')),
+    firstContactSelfWithdraw: async () => undefined,
     joinDevice: () => ok({state:'idle'} as const),
     deviceKeyStatus: () => {
       if (device.state === 'pending' && ++devicePolls >= GRANT_AFTER_POLLS) {

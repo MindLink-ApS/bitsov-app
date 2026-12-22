@@ -424,6 +424,8 @@ export type Actions = {
   firstContactSelfLikely?: () => boolean;
   /** Called only from the composer's Send, with exactly the pressed contact and cap. */
   firstContactSelfApprove?: (opId: string, approvalMessage: string, recipient: string, maxMsat: number, budgetMsat?: number) => Promise<Outcome<OwnerContactApproval>>;
+  /** The press behind a self approval in progress no longer stands (left, edited): the host posts nothing after this. */
+  firstContactSelfWithdraw?: () => void;
   /** After weeklyOpen: the console request it withdrew (`from`) and the request it made inside the budget (`to`). */
   weeklyHandoff?: () => { from: string; to: string } | null;
   /** The node offers device-approved breaker resets (sub-flag) on this remote pairing. */
@@ -2502,6 +2504,7 @@ export function ControlCenter(props: Props) {
       return keys?.device_approvals === 'enabled' && keys.owner_device_count === 1 && device()?.state === 'registered';
     },
     firstContactSelfApprove: (opId, message, recipient, maxMsat, budgetMsat) => act(() => source.firstContactSelfApprove(opId, message, recipient, maxMsat, budgetMsat)),
+    firstContactSelfWithdraw: () => { void source.firstContactSelfWithdraw().catch(() => undefined); },
     weeklyHandoff,
     weeklyOpen: async () => {
       setErrors('spend', undefined);
@@ -6865,7 +6868,7 @@ function Composer(props: {
     const start = pendingCaret ?? el?.selectionStart ?? draft().length;
     const end = pendingCaret ?? el?.selectionEnd ?? start;
     const { next, caret } = insertEmoji(draft(), e, start, end);
-    composerRevision++;
+    composerRevision++; withdrawSelf();
     setDraft(next);
     pendingCaret = caret;
     const recent = nextRecent(recentEmoji(), e);
@@ -6967,7 +6970,7 @@ function Composer(props: {
     setRecording(null);
     const clip = await r.rec.stop();
     if (generation !== voiceGeneration || edit !== attachmentEdit) return;
-    composerRevision++;
+    composerRevision++; withdrawSelf();
     if (!clip) {
       setNote(tr('uiNothingWasRecorded'));
       return;
@@ -7033,9 +7036,21 @@ function Composer(props: {
   let requesting: { track: TrackRef; text: string } | null = null;
   /** Bumped when the owner leaves: every approval continuation checks it after each await and stops. */
   let leaveGeneration = 0;
+  /** A self approval (node #818) is being made for the press in progress. */
+  let selfInFlight = false;
+  /** Anything that ends that press (leave, edit, a money stop) tells the host at once, so it posts nothing. */
+  const withdrawSelf = () => {
+    if (!selfInFlight) return;
+    selfInFlight = false;
+    props.actions.firstContactSelfWithdraw?.();
+  };
+  /** Armed by this device after its press had already ended: the next Send of a message to the same
+   *  contact with the same limits uses it (no second approval); nothing sends by itself. */
+  let selfArmed: { peer: string; cap: number; budget: number | undefined; until: number } | null = null;
   /** `leaving`: the owner moved away (another chat, another page); the waiting text is kept on its chat. */
   const cancelOwner = (leaving = false) => {
     if (leaving) leaveGeneration++;
+    withdrawSelf();
     const pending = untrack(ownerWait);
     const device = untrack(deviceWait);
     const asking = requesting;
@@ -7091,7 +7106,7 @@ function Composer(props: {
     onCleanup(() => { stopped = true; window.clearInterval(timer); });
   });
   onCleanup(() => cancelOwner(true));
-  createEffect(() => { if (props.moneyBlocked) { approvalRevision++; cancelOwner(); } });
+  createEffect(() => { if (props.moneyBlocked) { approvalRevision++; withdrawSelf(); cancelOwner(); } });
   const [ownerCountdown, setOwnerCountdown] = createSignal(0);
   const [ownerExpired, setOwnerExpired] = createSignal(false);
   createEffect(() => {
@@ -7144,7 +7159,7 @@ function Composer(props: {
   // Budget refreshes replace the object every three seconds. Only an actual
   // authority/mode change invalidates a pending owner request.
   const ownerContext = createMemo(() => `${mode()}:${props.budget?.paused ?? false}`);
-  createEffect(on(ownerContext, () => { composerRevision++; cancelOwner(); }, { defer: true }));
+  createEffect(on(ownerContext, () => { composerRevision++; withdrawSelf(); cancelOwner(); }, { defer: true }));
 
   const room = () => props.track.kind === 'room';
   const modes = (): Mode[] => (room() ? ['message'] : ['message', 'pay', 'request', 'file']);
@@ -7156,7 +7171,7 @@ function Composer(props: {
         cancelOwner(true);
         setOwnerExpired(false);
         setBreakerFromSend(null);
-        composerRevision++;
+        composerRevision++; withdrawSelf();
         setMode('message');
         setNote(null);
         // The paid-waiting words answered a Send in the chat that was left.
@@ -7198,7 +7213,7 @@ function Composer(props: {
         }
         cancelOwner();
         setOwnerExpired(false);
-        composerRevision++;
+        composerRevision++; withdrawSelf();
         setMode(p.mode);
         // Put back from a card: say where the words went, and that Send asks for the price again.
         setNote(p.unsentId ? tr('chatBackInTheMessageField') : null);
@@ -7227,7 +7242,7 @@ function Composer(props: {
       () => props.writeSeq,
       () => {
         if (mode() === 'message') return;
-        composerRevision++;
+        composerRevision++; withdrawSelf();
         setMode('message');
         setNote(null);
       },
@@ -7245,7 +7260,7 @@ function Composer(props: {
         if (!p || room()) return;
         cancelOwner();
         setOwnerExpired(false);
-        composerRevision++;
+        composerRevision++; withdrawSelf();
         setNote(null);
         setMode('pay');
         setPayKind('invoice');
@@ -7804,7 +7819,7 @@ function Composer(props: {
   };
   const closePanel = () => {
     attachmentEdit++;
-    composerRevision++;
+    composerRevision++; withdrawSelf();
     if (mode() === 'file') {
       setFile(null);
       if (fileInput) fileInput.value = '';
@@ -8493,8 +8508,9 @@ function Composer(props: {
       // is remote-only and happens on another owner device).
       // Node #818: the box's only owner device approves its own first contact
       // when the owner presses Send. Only this press does; nothing else calls it.
-      const selfFirst = props.actions.ownerDeviceApproval?.() === true && props.actions.firstContactSelfOffered?.() === true
-        && props.actions.firstContactSelfApprove !== undefined;
+      // A message only: a file keeps the wait for an approval made elsewhere.
+      const selfFirst = submittedMode === 'message' && props.actions.ownerDeviceApproval?.() === true
+        && props.actions.firstContactSelfOffered?.() === true && props.actions.firstContactSelfApprove !== undefined;
       if (pressed && first !== undefined && !room() && !admitted) {
         // A first contact needs its own approval: an Approve & send does not chain into a second one.
         // Where this device approves it itself, the next press of Send is that approval.
@@ -8503,6 +8519,16 @@ function Composer(props: {
         return;
       }
       if (first !== undefined && !room() && !admitted && props.actions.ownerDeviceApproval?.()) {
+        // This device already armed exactly this contact and these limits for a press that then
+        // ended (left, edited): this press sends under it, with no second approval.
+        const kept = selfArmed;
+        if (kept && kept.until <= Date.now()) selfArmed = null;
+        if (selfFirst && kept && kept.until > Date.now() && kept.peer === submittedPeer && kept.cap === cap && kept.budget === (first || undefined)) {
+          selfArmed = null;
+          setBusy(false);
+          await approvedSend();
+          return;
+        }
         // Owner approval v1: the owner approves on their other device instead of at the node.
         // Captured before the await: leaving while the request is out keeps the text on its chat.
         requesting = waitingText.message ?? null;
@@ -8525,10 +8551,16 @@ function Composer(props: {
           // press of Send is the owner's yes. The host signs exactly these
           // terms, arms the node's one-use grant, and the message goes now.
           requesting = waitingText.message ?? null;
+          selfInFlight = true;
           const approved = await props.actions.firstContactSelfApprove!(request.value.op_id, request.value.approval_message, submittedPeer, cap, first || undefined);
+          selfInFlight = false;
           requesting = null;
-          if (asked !== leaveGeneration) { setBusy(false); return; }
-          if (composerRevision !== submittedRevision || approvalRevision !== submittedApprovalRevision || props.moneyBlocked) {
+          if (asked !== leaveGeneration || composerRevision !== submittedRevision || approvalRevision !== submittedApprovalRevision || props.moneyBlocked) {
+            // The press ended while the approval was made. Usually the host heard it first and armed
+            // nothing; if the post was already out, the armed grant waits for the next Send.
+            if (approved.ok && approved.value.ready) {
+              selfArmed = { peer: submittedPeer, cap, budget: first || undefined, until: approved.value.expires_at_ms };
+            }
             setBusy(false);
             return;
           }
@@ -8817,7 +8849,7 @@ function Composer(props: {
 
   // The budget a pending owner request carries moved: that request no longer stands.
   createEffect(on(firstDefault, (now, before) => {
-    if (now !== null && before !== null && before !== undefined && now !== before) { composerRevision++; cancelOwner(); }
+    if (now !== null && before !== null && before !== undefined && now !== before) { composerRevision++; withdrawSelf(); cancelOwner(); }
   }, { defer: true }));
 
   return (
@@ -8826,7 +8858,7 @@ function Composer(props: {
       data-composer
       data-swipe-approval={!!consent() || !!contactWaiting()}
       data-mode={mode()}
-      onInput={() => { cancelOwner(); composerRevision++; setPaidLine(null); setWaitShown(false); }}
+      onInput={() => { cancelOwner(); composerRevision++; withdrawSelf(); setPaidLine(null); setWaitShown(false); }}
       onKeyDown={(e) => {
         if (e.key === 'Enter' && e.repeat && !e.shiftKey && !e.isComposing) e.preventDefault();
       }}
@@ -8843,7 +8875,7 @@ function Composer(props: {
         data-file-input
         onChange={(e) => {
           attachmentEdit++;
-          composerRevision++;
+          composerRevision++; withdrawSelf();
           const picked = e.currentTarget.files?.[0] ?? null;
           // Said at once, before any price or Send: this file can never go.
           if (picked && picked.size > FILE_MAX_BYTES) {
@@ -8910,8 +8942,8 @@ function Composer(props: {
               <button type="button" class="link" data-composer-close aria-label={tr('uiDone')} onClick={closePanel}>{tr('uiDone')}</button>
             </div>
             <div class="modes soft small" role="tablist" aria-label={tr('uiHowToPay')}>
-              <button type="button" role="tab" aria-selected={payKind() === 'invoice'} onClick={() => { if (payKind() === 'invoice') return; composerRevision++; setPayKind('invoice'); }}>{tr('uiInvoice')}</button>
-              <button type="button" role="tab" aria-selected={payKind() === 'keysend'} onClick={() => { if (payKind() === 'keysend') return; composerRevision++; setPayKind('keysend'); }}>{tr('uiDirect')}</button>
+              <button type="button" role="tab" aria-selected={payKind() === 'invoice'} onClick={() => { if (payKind() === 'invoice') return; composerRevision++; withdrawSelf(); setPayKind('invoice'); }}>{tr('uiInvoice')}</button>
+              <button type="button" role="tab" aria-selected={payKind() === 'keysend'} onClick={() => { if (payKind() === 'keysend') return; composerRevision++; withdrawSelf(); setPayKind('keysend'); }}>{tr('uiDirect')}</button>
             </div>
             <Show
               when={payKind() === 'invoice'}
@@ -9117,7 +9149,7 @@ function Composer(props: {
                       // Reselecting the active mode is not an edit: it must not
                       // detach an in-flight send from the draft it will clear.
                       if (mode() === m) return;
-                      composerRevision++;
+                      composerRevision++; withdrawSelf();
                       setMode(m);
                       setNote(null);
                     }}

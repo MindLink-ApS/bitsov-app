@@ -26,20 +26,55 @@ pub const SELF_CAPABILITY: &str = "owner_device_approval_first_contact_self_v1";
 const FIRST_CONTACT_MAX_MSAT: u64 = 100_000;
 
 /// The owner pressed Send in the main window. Its field is private: only
-/// `from_caller` (and this module's tests) can make one.
-pub(crate) struct SendPress(());
+/// `from_caller` (and this module's tests) can make one. It carries the press
+/// generation it was made under: a withdrawal (`withdraw`) after it ends it.
+pub(crate) struct SendPress(u64);
 
 impl SendPress {
     /// The `first_contact_self_approve` command's caller. `label` is the Tauri
-    /// window the call came from, never a name the renderer supplied.
-    pub(crate) fn from_caller(label: &str) -> Option<Self> {
-        window_may_run_privileged_command(label).then_some(SendPress(()))
+    /// window the call came from, never a name the renderer supplied. Taken
+    /// first, before any lock or read.
+    pub(crate) fn from_caller(state: &NodeState, label: &str) -> Option<Self> {
+        window_may_run_privileged_command(label).then(|| SendPress(press_generation(state)))
     }
 
     #[cfg(test)]
-    pub(crate) fn for_test() -> Self {
-        SendPress(())
+    pub(crate) fn for_test(state: &NodeState) -> Self {
+        SendPress(press_generation(state))
     }
+}
+
+fn press_generation(state: &NodeState) -> u64 {
+    state.first_contact_self_press.load(Ordering::SeqCst)
+}
+
+/// The main window withdrew its press: the owner left the chat or changed the
+/// draft while the approval was being made. A self approval still in progress
+/// then posts nothing, so nothing is armed.
+pub(crate) fn withdraw(state: &NodeState) {
+    state.first_contact_self_press.fetch_add(1, Ordering::SeqCst);
+}
+
+fn withdrawn() -> ActionError {
+    ActionError::new(
+        "approval_withdrawn",
+        "The message changed or you left it before it was approved. Nothing was approved or sent.",
+    )
+}
+
+/// A file never spends an authority this device armed for a message's Send
+/// press: it is refused before anything is paid, and the authority stays for
+/// the message.
+pub(crate) fn refuse_file(state: &NodeState, recipient: &str) -> Result<(), ActionError> {
+    let armed = state.owner_contact.lock().unwrap().as_ref()
+        .is_some_and(|p| p.self_armed && p.view.request.recipient.eq_ignore_ascii_case(recipient));
+    if armed {
+        return Err(ActionError::new(
+            "owner_only",
+            "This first-contact approval is for your message. Send the message first, then the file. Nothing was sent.",
+        ));
+    }
+    Ok(())
 }
 
 /// What the owner's Send asked for: the contact, the first message's cap, and
@@ -245,7 +280,17 @@ where
     // Taken before any await: a Lock, Pause all or Cancel while the host reads
     // ends it before the signature or the post.
     let fence = approval_fence(state);
-    let live = || if approval_fence(state) == fence { Ok(()) } else { Err(fence_broken()) };
+    let press_at = press.map(|p| p.0);
+    // A withdrawn press (left or edited during the prompt) ends it the same way.
+    let live = || {
+        if Some(press_generation(state)) != press_at {
+            Err(withdrawn())
+        } else if approval_fence(state) == fence {
+            Ok(())
+        } else {
+            Err(fence_broken())
+        }
+    };
     // Only a node that says it takes this self approval is ever asked for one.
     let offered = node_offers(state, SELF_CAPABILITY).await;
     live()?;
@@ -289,6 +334,13 @@ where
     let armed = do_first_contact_status_for(state, "", Some(&asked.recipient), Some(asked.max_total_msat)).await?;
     if !armed.ready {
         return Err(ActionError::new("owner_only", "Your node has not confirmed the approval yet. Nothing was sent."));
+    }
+    // Armed for this message: a file never spends it (`refuse_file`). If the
+    // press was withdrawn after the post, it stays for the next Send of a
+    // message to this contact with these limits; nothing sends by itself.
+    if let Some(p) = state.owner_contact.lock().unwrap().as_mut().filter(|p| p.view.request.grant_op_id == armed.request.grant_op_id && p.view.request.recipient == asked.recipient
+        && p.view.request.max_total_msat == armed.request.max_total_msat) {
+        p.self_armed = true;
     }
     Ok(armed)
 }

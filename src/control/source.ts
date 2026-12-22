@@ -222,6 +222,8 @@ export interface Source {
    * contact, cap and contact budget; resolves with the node's armed one-use grant.
    */
   firstContactSelfApprove(opId: string, approvalMessage: string, recipient: string, maxMsat: number, budgetMsat?: number): Promise<OwnerContactApproval>;
+  /** The owner left the chat or changed the draft while that approval was being made: the host posts nothing after this. */
+  firstContactSelfWithdraw(): Promise<void>;
   /** One contact's envelope, signed with Touch ID; null takes the host default. */
   /** The host names the contact in the Touch ID dialog from the node's own peer list. */
   relationApprove(peer: string, budgetMsat: number | null, perActMaxMsat: number | null): Promise<SpendView>;
@@ -414,6 +416,7 @@ export const hostSource: Source = {
   weeklyOpen: () => invoke<SpendView>('weekly_budget_open'),
   firstContactSelfApprove: (opId, approvalMessage, recipient, maxMsat, budgetMsat) =>
     invoke<OwnerContactApproval>('first_contact_self_approve', { opId, approvalMessage, recipient, maxMsat, budgetMsat: budgetMsat ?? null }),
+  firstContactSelfWithdraw: () => invoke<void>('first_contact_self_withdraw'),
   deviceKeyCancel: () => invoke<DeviceView>('device_key_cancel'),
   relationApprove: (peer, budgetMsat, perActMaxMsat) =>
     invoke<SpendView>('relation_approve', { peer, budget_msat: budgetMsat, per_act_max_msat: perActMaxMsat }),

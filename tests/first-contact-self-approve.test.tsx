@@ -115,3 +115,62 @@ it('two owner devices (the node does not mark it): the other device approves, as
   expect(source.firstContactSelfApprove).not.toHaveBeenCalled();
   expect(source.send).not.toHaveBeenCalled();
 });
+
+it('a first FILE to a new contact never self-approves: it keeps the wait for an approval', async () => {
+  const source = setup(SELF, true);
+  source.fileSend = vi.fn(async () => { throw new Error('no file may be sent'); }) as never;
+  await vi.waitFor(() => expect(element('[data-door-quote]')?.getAttribute('data-door-quote')).toBe('14000'));
+  element<HTMLButtonElement>('[data-composer-mode="file"]').click();
+  const input = element<HTMLInputElement>('[data-composer] input[type="file"]');
+  Object.defineProperty(input, 'files', { value: [new File(['x'], 'a.txt', { type: 'text/plain' })] });
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+  await vi.waitFor(() => expect(element<HTMLButtonElement>('[data-send]').disabled).toBe(false));
+  element<HTMLButtonElement>('[data-send]').click();
+  await vi.waitFor(() => expect(source.approvalRequest).toHaveBeenCalledTimes(1));
+  await new Promise((r) => setTimeout(r, 300));
+  expect(source.firstContactSelfApprove).not.toHaveBeenCalled();
+  expect(source.fileSend).not.toHaveBeenCalled();
+});
+
+/** A self approval held open (the Touch ID prompt) until `release` is called with its answer. */
+function heldSelf(source: ReturnType<typeof setup>) {
+  let release!: (answer: () => unknown) => void;
+  const answered = new Promise<() => unknown>((r) => { release = r; });
+  source.firstContactSelfApprove = vi.fn(async () => (await answered)() as never);
+  source.firstContactSelfWithdraw = vi.fn(async () => undefined);
+  return (answer: () => unknown) => release(answer);
+}
+
+it('editing the draft during the prompt withdraws the press: the host is told, nothing is sent', async () => {
+  const source = setup(SELF, true);
+  const release = heldSelf(source);
+  await press('first words');
+  await vi.waitFor(() => expect(source.firstContactSelfApprove).toHaveBeenCalledTimes(1));
+  type('first words, edited');
+  await vi.waitFor(() => expect(source.firstContactSelfWithdraw).toHaveBeenCalled());
+  // The host saw the withdrawal before its post: nothing was signed off or armed.
+  release(() => { throw { code: 'approval_withdrawn', message: 'withdrawn' }; });
+  await new Promise((r) => setTimeout(r, 300));
+  expect(source.send).not.toHaveBeenCalled();
+  expect(element<HTMLTextAreaElement>('[data-composer] textarea').value).toBe('first words, edited');
+  expect(mount.textContent).not.toContain(copy.en.uiFirstContactSelfRefused);
+});
+
+it('armed after the draft changed: the next Send to the same contact and limits uses it, no second approval', async () => {
+  const source = setup(SELF, true);
+  const release = heldSelf(source);
+  await press('first words');
+  await vi.waitFor(() => expect(source.firstContactSelfApprove).toHaveBeenCalledTimes(1));
+  type('second words');
+  // The post was already out when the edit came: the node's one-use grant is armed.
+  release(() => armed);
+  await new Promise((r) => setTimeout(r, 300));
+  expect(source.send).not.toHaveBeenCalled();
+  element<HTMLButtonElement>('[data-send]').click();
+  await vi.waitFor(() => expect(source.send).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(source.send).mock.calls[0][2]).toBe('second words');
+  expect(source.approvalRequest).toHaveBeenCalledTimes(1);
+  expect(source.firstContactSelfApprove).toHaveBeenCalledTimes(1);
+  await new Promise((r) => setTimeout(r, 600));
+  expect(source.send).toHaveBeenCalledTimes(1);
+});
