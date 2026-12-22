@@ -31,24 +31,29 @@ export function softenError(raw: unknown, fallback?: string): SoftenedError {
   const m = String(raw ?? '').trim();
   if (!m) return { summary: tr('caSomethingWentWrong'), detail: null };
 
+  // The order: money first, then whether the line is the host's with no Danish on a Danish
+  // screen, and only then the split of a host line from the node's own text after it.
   const split = splitNodeText(m);
-  if (split) return split;
   // In Danish a host sentence with no translation is never shown as it came: one honest
   // general line, the sentence under Details. Text the app made or translated carries a
-  // mark (`isAppText`) and is shown; only the rest is judged. English is unchanged.
-  const untranslated = language() === 'da' && !isAppText(m);
+  // mark (`isAppText`) and is shown; only the rest is judged. For a host line that ends in
+  // the node's text, the line is what is judged. English is unchanged.
+  const untranslated = language() === 'da' && !isAppText(split?.summary ?? m);
 
   // Preserve the entire money warning. In particular, transport/address text
   // inside an unknown or settled outcome must not turn it into a connection error.
   // The same in Danish: the host's refusals arrive translated (`hostCopy`).
-  if (/(?:^|[^\p{L}])(?:betalt|betales|betale|betalte|afregnet|afregnes)(?![\p{L}])|(?:^|[^\p{L}])betaling(?:en)? ukendt(?![\p{L}])/iu.test(m)) {
-    return { summary: m, detail: null, money: true };
-  }
-  if (/\b(?:payment|spend)_[a-z_]+\b|\b(?:failed_paid|undelivered_pending|price_cap_exceeded|budget_exceeded|budget_exhausted|ceiling_exhausted|week_exhausted|box_day_used|box_week_used)\b|\b(?:paid|charged|settled)\b|\b(?:payment|spend)(?: status| outcome)? (?:is )?(?:unknown|refused|failed|uncertain)\b/i.test(m)) {
+  const money = !!split?.money
+    || /(?:^|[^\p{L}])(?:betalt|betales|betale|betalte|afregnet|afregnes)(?![\p{L}])|(?:^|[^\p{L}])betaling(?:en)? ukendt(?![\p{L}])/iu.test(m)
+    || /\b(?:payment|spend)_[a-z_]+\b|\b(?:failed_paid|undelivered_pending|price_cap_exceeded|budget_exceeded|budget_exhausted|ceiling_exhausted|week_exhausted|box_day_used|box_week_used)\b|\b(?:paid|charged|settled)\b|\b(?:payment|spend)(?: status| outcome)? (?:is )?(?:unknown|refused|failed|uncertain)\b/i.test(m);
+  if (money) {
     // About money, the general line claims neither paid nor unpaid.
     if (untranslated) return { summary: tr('caHostUntranslatedMoney'), detail: m, money: true };
+    // The host's line, and the node's own text after it under Details.
+    if (split) return split;
     return { summary: m.replace(/\b(payment_refused|spend_unknown|payment_unknown|payment_settled_undelivered)\b/g, code => code.replace(/_/g, ' ')), detail: null, money: true };
   }
+  if (split) return untranslated ? { summary: fallback ?? tr('caHostUntranslated'), detail: m } : split;
 
   // Text the app made or translated (`isAppText`) is shown as it stands: none of the rules
   // below (connection, technical, a context's fallback) is for words the app wrote itself.

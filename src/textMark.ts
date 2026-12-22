@@ -52,9 +52,23 @@ export class HostPart {
 }
 export const hostPart = (text: string): HostPart => new HostPart(text);
 
+/**
+ * A line of the app's copy with a host part in a hole. It is not a string on purpose: a
+ * page cannot render it as it is, only through `softenError` (`SoftLine`, `SoftDetail`,
+ * `SoftError`), so the host's words with no Danish never stand on a Danish screen.
+ * The call engine, which keeps strings in its views, takes the text through `engineText`;
+ * `tests/t-host-values.test.ts` names each such place and where it is shown.
+ */
+export class HostLine {
+  constructor(readonly text: string) {}
+  toString() { return this.text; }
+}
+/** A host line kept as a string by the call engine; shown only where it is softened (see the test). */
+export const engineText = (line: HostLine): string => line.text;
+
 /** Marks a line `t()` filled: by its host parts, if any; otherwise the app's own. */
-export function markFill(line: string, values: readonly unknown[]): string {
+export function markFill(line: string, values: readonly unknown[]): string | HostLine {
   const host = values.filter((v): v is HostPart => v instanceof HostPart);
   if (!host.length) return markFilled(line);
-  return markText(line, host.every((part) => textMark(part.text) === 'made') ? 'made' : 'raw');
+  return new HostLine(markText(line, host.every((part) => textMark(part.text) === 'made') ? 'made' : 'raw'));
 }

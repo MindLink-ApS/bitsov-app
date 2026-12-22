@@ -172,9 +172,9 @@ describe('what the app wrote is shown as it stands; the host\'s raw pieces stay 
   it('a host part is judged as the host\'s text was: translated, shown; raw, under Details', () => {
     setLanguagePref('da');
     const made = t('caCouldnTEndTheCall', hostPart(asActionError({ code: 'x', message: 'this call has ended; start a new call' }).message));
-    expect(softenError(made).summary).toBe(made);
+    expect(softenError(made).summary).toBe(made.text);
     const raw = t('caCouldnTEndTheCall', hostPart(UNKNOWN));
-    expect(softenError(raw)).toEqual({ summary: 'Det svar har appen ingen dansk tekst til endnu. Åbn Detaljer for at læse det.', detail: raw });
+    expect(softenError(raw)).toEqual({ summary: 'Det svar har appen ingen dansk tekst til endnu. Åbn Detaljer for at læse det.', detail: raw.text });
   });
   it('a failed action with a figure in sats: whole in English and when the app made it; judged when it is raw host text in Danish', () => {
     const line = 'You have used 20,000 sats of your 25,000 sats weekly limit (rolling 7 days), and this costs 6,000 sats. Nothing was sent.';

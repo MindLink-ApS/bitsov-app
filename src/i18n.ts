@@ -6,7 +6,7 @@ import { phoneCopy } from './onboarding/phoneCopy';
 import { assistantQuestionsEn, assistantQuestionsDa } from './assistantQuestionsCopy';
 import { controlDa, controlEn } from './controlCopy';
 import { appDa, appEn } from './appCopy';
-import { markFill, type HostPart } from './textMark';
+import { markFill, type HostLine, type HostPart } from './textMark';
 
 export const copy = {
   en: { ...phoneCopy.en, ...appEn, ...controlEn, ...assistantQuestionsEn, ...onboardingEn },
@@ -49,7 +49,10 @@ export function watchSystemLanguage() {
   window.addEventListener('languagechange', sync);
   return () => window.removeEventListener('languagechange', sync);
 }
-export function t(key: CopyKey, ...values: (string | number | HostPart)[]): string {
+/** A line of the app's copy. With a host part (`hostPart`) in a hole it is a `HostLine`, shown only through `softenError`. */
+export function t(key: CopyKey, ...values: (string | number)[]): string;
+export function t(key: CopyKey, ...values: (string | number | HostPart)[]): HostLine;
+export function t(key: CopyKey, ...values: (string | number | HostPart)[]): string | HostLine {
   const line = copy[language()][key].replace(/\{(\d+)\}/g, (slot, index: string) => String(values[Number(index)] ?? slot));
   // A filled line is the app's own unless a value is the host's text (`hostPart`) that the app did not make.
   return values.length ? markFill(line, values) : line;

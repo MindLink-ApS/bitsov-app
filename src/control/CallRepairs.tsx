@@ -3,7 +3,8 @@ import { createEffect, createSignal, For, Show } from 'solid-js';
 import type { Source } from './source';
 import type { UnresolvedCall } from './types';
 import { closeOutcome } from './call';
-import { hostPart } from '../textMark';
+import { hostPart, type HostLine } from '../textMark';
+import { SoftDetail, SoftLine } from './SoftError';
 import { amount as fmtAmount } from './format';
 import { asActionError } from './state';
 
@@ -11,7 +12,7 @@ import { asActionError } from './state';
 export function CallRepairs(props: { source: Source; refreshKey: string | null; blocked: boolean; onEnded: () => void }) {
   const [rows, setRows] = createSignal<UnresolvedCall[]>([]);
   const [busy, setBusy] = createSignal<string | null>(null);
-  const [result, setResult] = createSignal<string | null>(null);
+  const [result, setResult] = createSignal<string | HostLine | null>(null);
   let generation = 0;
   const refresh = async () => {
     const current = ++generation;
@@ -55,7 +56,7 @@ export function CallRepairs(props: { source: Source; refreshKey: string | null; 
           </button>
         </div>}</For>
       </Show>
-      <Show when={result()}><p class="hint" role="status" data-call-repair-result>{result()}</p></Show>
+      <Show when={result()}><p class="hint" role="status" data-call-repair-result><SoftLine text={result()} /></p><SoftDetail message={result()} data="call-repair" /></Show>
     </section>
   </Show>;
 }

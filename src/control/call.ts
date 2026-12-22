@@ -16,7 +16,7 @@ import { appPlatform, type AppPlatform } from '../platform';
 import { MESSAGE_PAYMENT_CAP_MSAT } from './ownerApproval';
 import { provenUnpaid } from './paymentOutcome';
 import { asActionError, messagePerPaymentMax, peerPlainName, velocityShort } from './state';
-import { hostPart } from '../textMark';
+import { engineText, hostPart } from '../textMark';
 import { amount } from './format';
 import { createCallMinutes, paidTimeUsedUp, STATUS_POLL_MS, type CallMinutes, type MinutesDeps, type MinutesView } from './callMinutes';
 import { callHoldBounds } from './ringBudget';
@@ -361,7 +361,7 @@ export function closeOutcome(r: Outcome<OpView>): CallClose {
     case 'spend_unknown': case 'payment_unknown': return { status: 'unknown', message: CLOSE_UNKNOWN() };
     case 'price_changed': case 'price_cap_exceeded':
       return { status: 'refused', message: tr('caCouldnTEndTheCallTheirNodeNowAsks') };
-    default: return { status: 'refused', message: tr('caCouldnTEndTheCall', hostPart(r.error.message)) };
+    default: return { status: 'refused', message: engineText(tr('caCouldnTEndTheCall', hostPart(r.error.message))) };
   }
 }
 const CLOSE_RANK = { closed: 0, closing: 1, refused: 2, unknown: 3 } as const;
@@ -375,7 +375,7 @@ const peerEnd = (confirmed: string) => ({ record: false, confirmed }) as const;
 export const RECOVERY_CLOSING = 'Your last call is still closing. End it, then call again.';
 /** A failed call recovery: the app's line around the host's, judged as the host's part was. */
 export function recoveryFailed(error: unknown): string {
-  return tr('caCallRecoveryFailed', hostPart(asActionError(error).message));
+  return engineText(tr('caCallRecoveryFailed', hostPart(asActionError(error).message)));
 }
 
 /** The node-routed adapter's end detail when the node never admitted audio because the first minute was not paid. */
@@ -397,7 +397,7 @@ export function callRefusal(error: ActionError): string {
   if (error.code === 'grant_velocity') return tr('caCallVelocity');
   // The grant refusals name a per-payment limit; for a call it is the reservation that did not fit.
   return ['grant_per_call', 'grant_exhausted'].includes(error.code)
-    ? tr('caMinutesGrantRefused', hostPart(error.message)) : error.message;
+    ? engineText(tr('caMinutesGrantRefused', hostPart(error.message))) : error.message;
 }
 
 /** `callRefusal`'s plain line, worded on each read, when the app has its own words for the refusal; else null. */
