@@ -155,8 +155,13 @@ export function createPaymentRecords(opts: {
 }): PaymentRecords {
   const [records, setRecords] = createSignal<Record<string, PaymentRecord>>({});
   const book = createMemo(() => bookOf(opts.box()));
+  /** Settled as kept, or as the box just said: the device keeps only the newest, and an older one is no less paid. */
+  const settledOf = (hash: string): Settled | null => {
+    const read = records()[hash];
+    return book().settled[hash] ?? (read?.state === 'settled' && read.direction !== null ? { direction: read.direction, msat: read.amount_msat, at: read.at_ms } : null);
+  };
   /** Newest first: what is on screen is answered first. */
-  const open = () => opts.requests().filter((r) => !book().settled[r.hash] && !book().closed[r.hash]).reverse();
+  const open = () => opts.requests().filter((r) => !settledOf(r.hash) && !book().closed[r.hash]).reverse();
   let running: Promise<void> | null = null;
   /** Asked for since the running read began: some hashes, or everything open. */
   let queued: Set<string> | 'all' | null = null;
@@ -243,7 +248,7 @@ export function createPaymentRecords(opts: {
   });
 
   return {
-    settled: (hash) => book().settled[hash] ?? null,
+    settled: settledOf,
     tried: (hash) => book().tried[hash] !== undefined,
     record: (hash) => records()[hash]
       ?? (book().closed[hash] ? { payment_hash: hash, direction: null, state: 'none', amount_msat: null, at_ms: null } : undefined),
