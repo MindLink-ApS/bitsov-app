@@ -8035,7 +8035,15 @@ async fn post_elevation_request(state: &NodeState, want: Want, budget_msat: Opti
     if let Some(amount) = budget_msat {
         ask["budget"] = grant::proposal(amount, grant::MAX_TTL_SECS, &Default::default());
     } else if node_has_g1(state).await.unwrap_or(false) {
-        if let Some(budget) = budget_proposal(state, want, minimum) {
+        // A call asks for exactly its true most, the figure on its card and
+        // in the Touch ID text, never the day's message ceiling above it; an
+        // ordinary window keeps that ceiling as its floor.
+        let call = hold.and(minimum).filter(|_| matches!(want, Want::Window));
+        let proposal = match call {
+            Some(most) => Some(grant::proposal(most, grant::MAX_TTL_SECS, &Default::default())),
+            None => budget_proposal(state, want, minimum),
+        };
+        if let Some(budget) = proposal {
             // Inside a live weekly budget the node opens it by itself, unless
             // a call's hold is more than one payment there may be.
             let amount = budget["budget_msat"].as_u64().unwrap_or(0);
@@ -34629,7 +34637,8 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             (1_000, 500_000, 1_461_000),
             (10_000, 500_000, 3_621_000),
             (20_000, 500_000, 6_021_000),
-            (10_000, 8_000_000, 8_000_000),
+            // The day's message ceiling never lifts a call's request above its most.
+            (10_000, 8_000_000, 3_621_000),
         ] {
             let (node, _dir, _g1) = call_budget_node(Some(block));
             with_book(&node.state, true, |b| { b.ceiling_msat = ceiling; Ok(()) }).unwrap();
