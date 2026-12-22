@@ -366,7 +366,8 @@ export function LocalOwnerCeremony(props: {
     <Show when={step() === 'phrase' && !creating() ? wordsCover.cover() : null}>{why =>
       <><WordsCovered page why={why()} count={phrase().split(/\s+/).filter(Boolean).length} busy={busy()} onShow={wordsCover.show} />{timeLeft()}</>}</Show>
     <Show when={step() === 'phrase' && !creating() && wordsCover.cover() === null}>
-      {head(t('obWriteRecovery'), t('obRecoveryShownOnce'))}
+      {/* "24 ord" once beside the word the app uses: the count is this phrase's own. */}
+      {head(t('obWriteRecoveryWords', phrase().split(/\s+/).filter(Boolean).length), t('obRecoveryShownOnce'))}
       {/* In two columns, read downwards; the numbers are the ones the next page asks for. */}
       <ol class="recovery-phrase" classList={{ long: phrase().split(/\s+/).length > 12 }} role="list" style={{ '--rows': Math.ceil(phrase().split(/\s+/).length / 2) }}>
         <For each={phrase().split(/\s+/).filter(Boolean)}>{(word, i) => <li><span class="nr">{i() + 1}.</span> {word}</li>}</For>

@@ -33,6 +33,11 @@ const WORDS = {
   // The middle of "Not extended: … " after a press to go on, when this device's spending is closed or paused.
   callGoOnWhyPaused: ['spending from this device is closed or paused.', 'betalinger fra dette apparat er lukket eller sat på pause.'],
   caNothingMoreIsPaidUntilItIsReset: ['Nothing more is paid from it until the pause is reset.', 'Der betales ikke mere fra det, før pausen nulstilles.'],
+  // Beside the pause button, on a box this Mac runs alone: what stops, and what brings it back.
+  uiPauseWhatStops: [
+    'Stops new payments from this device, also messages and calls that cost money. Resume payments turns them on again.',
+    'Stopper nye betalinger fra dette apparat, også beskeder og opkald, der koster penge. Genoptag betalinger slår dem til igen.',
+  ],
 } as const;
 
 const EN: Record<string, string> = { ...appEn, ...controlEn };

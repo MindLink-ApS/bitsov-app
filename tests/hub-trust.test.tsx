@@ -47,9 +47,10 @@ describe('hub trust disclosure', () => {
     expect(HUB_TRUST_CARDS.flatMap((c) => c.lines.map(key => t(key)))).toEqual(COPY);
   });
 
+  // A box elsewhere: the locked-box card. A box on this Mac has its own words (help-for-a-friend.test.tsx).
   it('is always reachable from the settings Node panel as an ⓘ card, and can be hidden again', async () => {
     const source = sampleSource({ firstLiveMs: 1e9 });
-    dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mountIn());
+    dispose = render(() => <ControlCenter source={source} active ready remote error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mountIn());
     await vi.waitFor(() => expect(mount.querySelector('[data-tab="node"]')).not.toBeNull());
     (mount.querySelector('[data-tab="node"]') as HTMLButtonElement).click();
     const panel = () => mount.querySelector('[data-panel="node"]')!;

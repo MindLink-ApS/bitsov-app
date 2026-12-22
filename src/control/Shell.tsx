@@ -1023,6 +1023,8 @@ export function ControlCenter(props: Props) {
     setTrack({ kind: 'peer', id: card.node_id.toLowerCase() });
   };
   const [tab, setTab] = createSignal<'general' | 'body' | 'node' | 'devices' | 'wallet' | 'budget' | 'frontdoor' | 'help'>('body');
+  /** A box this Mac runs and only this Mac can use (the host adds devices only to a remote box): words for that friend. */
+  const ownMac = () => props.remote !== true && !isMobilePlatform() && isMacOS();
   // Help's lost-device cap: read when Help opens, on a phone or iPad only (see the Help match). A failed read is null: no sentence, never a guess.
   const [weeklyRead] = createResource(() => tab() === 'help' && isMobilePlatform(), () => source.weeklyFigure().catch(() => null));
   const weeklyFigure = () => (weeklyRead.error ? null : weeklyRead() ?? null);
@@ -4071,7 +4073,7 @@ export function ControlCenter(props: Props) {
         <Switch>
           {/* The weekly figure is this pairing's own: on a phone or iPad it is what that device could spend if lost. On a
               computer it is not the phone's, so no cap sentence shows there. */}
-          <Match when={tab() === 'help'}><HelpPage onDevices={() => { setTab('devices'); setContextOpen(true); }} weeklyMsat={weeklyFigure()} localBox={props.remote !== true && !isMobilePlatform()} liveStoreBackup={isMacOS() ? props.liveStoreBackup ?? null : null} /></Match>
+          <Match when={tab() === 'help'}><HelpPage onDevices={() => { setTab('devices'); setContextOpen(true); }} weeklyMsat={weeklyFigure()} localBox={props.remote !== true && !isMobilePlatform()} liveStoreBackup={isMacOS() ? props.liveStoreBackup ?? null : null} ownMac={ownMac()} /></Match>
           <Match when={tab() === 'general'}>
             <SettingsDisplay own={ownStun()} />
             <Show when={notifications}>{n => <NotificationSettings notifications={n()} />}</Show>
@@ -4102,6 +4104,7 @@ export function ControlCenter(props: Props) {
               nameOf={moneyNameOf}
               onSetpoints={() => setTab('budget')}
               onPauseAll={() => void actions.pauseAll()}
+              pauseLine={ownMac()}
               resumeBlocked={moneyBlocked()}
               onResume={() => void actions.resume()}
               ownMacOff={actions.ownMacOff?.() ?? null}
@@ -4137,7 +4140,7 @@ export function ControlCenter(props: Props) {
                 onRegister={async () => { const r = await act(() => source.deviceKeyRegister()); if (r.ok) setDevice(r.value); else throw r.error.message; }}
                 onCancel={async () => { const r = await act(() => source.deviceKeyCancel()); if (r.ok) setDevice(r.value); else throw r.error.message; }}
               />
-            </>} onForgetRemote={props.remote ? () => source.remoteAccessForget() : undefined} pairAnother={props.remote ? <PairAnotherNode
+            </>} ownMac={ownMac()} onForgetRemote={props.remote ? () => source.remoteAccessForget() : undefined} pairAnother={props.remote ? <PairAnotherNode
               currentNodeId={() => overview()?.node_id ?? props.ownId}
               currentHostedBy={() => props.hostedBy}
               onPreview={link => source.remoteAccessPreview(link)}
@@ -4167,6 +4170,7 @@ export function ControlCenter(props: Props) {
               now={now()}
               nameOf={(id, room) => (room ? rooms().find((r) => r.id.toLowerCase() === id)?.name ?? tr('caRoom') : nameOf(id))}
               actions={actions}
+              pauseLine={ownMac()}
             />
           </Match>
           <Match when={tab() === 'frontdoor'}>
@@ -12264,6 +12268,8 @@ function BudgetPanel(props: {
   now: number;
   nameOf: (id: string, room: boolean) => string;
   actions: Actions;
+  /** Beside the pause button: what it stops, and what brings it back. */
+  pauseLine?: boolean;
 }) {
   const [editing, setEditing] = createSignal<string | null>(null);
   const [value, setValue, amountCleared] = createAmountDraft({ unit: () => 'sats', allowZero: true });
@@ -12361,8 +12367,9 @@ function BudgetPanel(props: {
             <Show
               when={b().paused}
               fallback={
-                <button type="button" class="pause-all" data-pause-all onClick={() => void props.actions.pauseAll()}>
+                <><button type="button" class="pause-all" data-pause-all onClick={() => void props.actions.pauseAll()}>
                   {tr('uiPauseAppPayments')}</button>
+                <Show when={props.pauseLine}><p class="hint" data-pause-what>{tr('uiPauseWhatStops')}</p></Show></>
               }
             >
               <button type="button" class="primary money" data-resume disabled={props.actions.moneyBlocked()} onClick={() => void props.actions.resume()}>
@@ -14149,7 +14156,7 @@ function DoorAddContact(props: { id: string }) {
 
 // ---- context panels ---------------------------------------------------------
 
-function NodePanel(props: { stuck?: 'remote' | 'local' | 'stopped' | null; boxEnd?: BoxEnd | null; onStartBox?: () => Promise<void>; onQuit?: () => Promise<void>; peersKnown?: boolean; connection?: JSX.Element; deviceApprovals?: JSX.Element; onForgetRemote?: () => Promise<void>; pairAnother?: JSX.Element; overview: NodeOverview | null; link: LinkState | null; peers: Peer[]; now: number; error?: string; waiting?: boolean; onReconnect: () => Promise<void> }) {
+function NodePanel(props: { ownMac?: boolean; stuck?: 'remote' | 'local' | 'stopped' | null; boxEnd?: BoxEnd | null; onStartBox?: () => Promise<void>; onQuit?: () => Promise<void>; peersKnown?: boolean; connection?: JSX.Element; deviceApprovals?: JSX.Element; onForgetRemote?: () => Promise<void>; pairAnother?: JSX.Element; overview: NodeOverview | null; link: LinkState | null; peers: Peer[]; now: number; error?: string; waiting?: boolean; onReconnect: () => Promise<void> }) {
   const fresh = () => freshness(props.overview?.read_at ?? null, props.now);
   const linkText = () =>
     props.link === 'open' ? tr('callLive') : props.link === 'connecting' ? tr('callConnecting') : props.link === 'closed' ? tr('caReconnecting') : tr('caWaiting');
@@ -14177,7 +14184,7 @@ function NodePanel(props: { stuck?: 'remote' | 'local' | 'stopped' | null; boxEn
       {props.deviceApprovals}
       <Show when={props.onForgetRemote}><LocalNodeSwitch onForget={() => props.onForgetRemote!()} /></Show>
       {props.pairAnother}
-      <HubTrustInfo level={3} />
+      <HubTrustInfo level={3} ownMac={props.ownMac} />
       {props.connection}
       <ChainNotice overview={props.overview} />
       {/* Still getting ready: plain words instead of a spinner, and no figures from an older read. */}
