@@ -1,6 +1,7 @@
 import { CallCues, IncomingCallAlerts, OutgoingRingback } from './IncomingCallAlerts';
 import { copyPlainText } from '../assistant/copy';
 import { HelpLink, HelpPage } from './HelpPage';
+import { noteHelpOverview } from './helpFacts';
 import brandMark from '../assets/bitsov-mark.png';
 import { createMissedCalls } from './missedCalls';
 import { BACK_KEEP_MS, BACK_PER_FRIEND, backState, createBackWatch, refusedAsOffline, type BackState } from './sendWhenBack';
@@ -94,7 +95,7 @@ import { plainDialFailure } from './dialFailure';
 import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, settleCard, spendNow, updatePayment, type LoggedActivity } from './wallet';
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
-import { answerCost, callCost, callPerPaymentMax, createCallEngine, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
+import { answerCost, callCost, callPerPaymentMax, CALL_ANSWER, CALL_OFFER, createCallEngine, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
 import { CallReportCopy } from './CallReportCopy';
 import { createMeetingEngine, declineCost, inviteCost, joinCost, MAX_PARTICIPANTS, MEETING_IDLE, type LegState, type MeetingView, type ShownQuotes } from './meeting';
 import { nodeRoutedAudio, nodeRoutedVideo, sealedAudio } from './callFlags';
@@ -1203,6 +1204,7 @@ export function ControlCenter(props: Props) {
       const recovering = (readinessRefused() || overview()?.money_ready === false) && value.money_ready !== false;
       watchOverviewAt = Date.now();
       setOverview(value);
+      noteHelpOverview(value);
       setReadinessRefused(false);
       if (recovering) {
         void loadWallet(); void loadDoor(); void loadBudget();
@@ -2332,7 +2334,7 @@ export function ControlCenter(props: Props) {
   // A replacement can finish while the original spend window remains open.
   createEffect(on(() => [spendLine(spend(), now()).open, spend()?.pending?.op_id] as const, ([open, pending], previous) => {
     if (open && !pending && previous && (!previous[0] || !!previous[1])) closeCallApproval();
-  }, { defer: true }));
+  }));
   const showCallBudgetRequest = (amountMsat: number | null) => {
     callApprovalFrom = null;
     clearCallApprovalPeer();
@@ -2379,6 +2381,11 @@ export function ControlCenter(props: Props) {
       return r;
     },
   } : undefined;
+  /** The box this shell last knew; a moment with none (a new sign-in) does not change it. */
+  const lastBox = createMemo((last: string) => ownId().toLowerCase() || last, '');
+  /** An offer or an answer never leaves while no box is known: the app may be on its way to another one. */
+  const noBoxNow = (kind: number): ActionError | null => ((kind === CALL_OFFER || kind === CALL_ANSWER) && lastBox() !== '' && ownId() === ''
+    ? { code: 'not_dispatched', message: tr('caSetupStoppedNothingPaid') } : null);
   const calls = createCallEngine({
     // Called only once a call ends, after the shell has mounted and nameOf exists.
     nameOf: (id) => nameOf(id),
@@ -2421,9 +2428,14 @@ export function ControlCenter(props: Props) {
     callContinuity: () => callContinuity(overview()?.capabilities),
     holdRenew: () => holdRenewal(overview()?.capabilities),
     freeReply: (peer) => freeReplies(overview()?.capabilities, peerById().get(peer.toLowerCase())),
-    sendFree: (peer, kind, plaintext) => act(() => source.callFreeReply(peer, kind, plaintext)),
+    sendFree: async (peer, kind, plaintext) => {
+      const none = noBoxNow(kind);
+      return none ? { ok: false, error: none } : act(() => source.callFreeReply(peer, kind, plaintext));
+    },
     quote: (peer) => act(() => source.callQuote(peer), { kind: 'peer', id: peer }),
     signal: async (peer, kind, plaintext, maxMsat, minutes, maxHangupMsat) => {
+      const none = noBoxNow(kind);
+      if (none) return { ok: false, error: none };
       const r = await act(() => source.callSignal(peer, kind, plaintext, maxMsat, minutes, maxHangupMsat));
       // Their box has not opened for a call from this one: said with their name, in the call's own words.
       if (!r.ok && r.error.code === 'call_not_admitted') return { ok: false, error: { ...r.error, message: tr('callNotOpened', peerPlainName(peer)) } };
@@ -2538,6 +2550,8 @@ export function ControlCenter(props: Props) {
   const meetings = createMeetingEngine({
     quote: (peer) => act(() => source.callQuote(peer), { kind: 'peer', id: peer }),
     signal: async (peer, kind, plaintext, maxMsat, minutes, maxHangupMsat) => {
+      const none = noBoxNow(kind);
+      if (none) return { ok: false, error: none };
       const r = await act(() => source.callSignal(peer, kind, plaintext, maxMsat, minutes, maxHangupMsat));
       if (!r.ok && r.error.code === 'call_not_admitted') return { ok: false, error: { ...r.error, message: tr('callNotOpened', peerPlainName(peer)) } };
       void loadBudget();
@@ -2562,7 +2576,8 @@ export function ControlCenter(props: Props) {
   // state until it runs. No microphone opens, a late one is stopped, and nothing more is sent or paid.
   const cancelSetups = () => { calls.cancelSetup(); meetings.cancelSetup(); };
   createEffect(() => { if (props.boxStopped) untrack(cancelSetups); });
-  createEffect(on(ownId, (now, before) => { if (before && now && now !== before) cancelSetups(); return now || before; }));
+  // While no box is known the last one stands: back on the same one, what was being set up is still its own.
+  createEffect(on(lastBox, (_box, before) => { if (before) cancelSetups(); }));
   /** Who the meeting that is on (or rings) is with, for the question before it ends. */
   const meetingWith = () => (meetingOn() ? roomName(meetingView().roster.filter((id) => id !== ownId().toLowerCase()).map(callNameOf)) : null);
 
@@ -10006,7 +10021,7 @@ function Composer(props: {
   // The budget a pending owner request carries moved: that request no longer stands.
   createEffect(on(firstDefault, (now, before) => {
     if (now !== null && before !== null && before !== undefined && now !== before) { composerRevision++; withdrawSelf(); cancelOwner(); }
-  }, { defer: true }));
+  }));
 
   return (
     <form
