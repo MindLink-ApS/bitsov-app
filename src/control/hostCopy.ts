@@ -2,6 +2,9 @@ import { copy, language } from '../i18n';
 import { markText, textMark } from '../textMark';
 import { HOST_COPY_MONEY_DA } from './hostMoneyCopy';
 
+/** The host's refusal for a contact the box has not let in (app.rs `confirm_first_contact`). */
+export const HOST_APPROVE_CONTACT_FIRST = 'Approve this contact at your node first. Nothing was sent.';
+
 /**
  * Danish for the host's refusals, matched on the host's exact English text.
  * `{}` stands for a value the host filled in. Danish `{0}`, `{1}` take them in
@@ -194,7 +197,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['Contact approval expired. Get a fresh quote and request approval again. Nothing was sent.', 'Godkendelsen af kontakten er udløbet. Hent en ny pris, og bed om godkendelse igen. Intet blev sendt.'],
   ['Remote contact approval status is not available: this may be an older node, owner control may be off, or the budget operation may have ended. Check the node and request approval again. Nothing was sent.', 'Status for godkendelsen af kontakten er ikke tilgængelig: boksen kan være ældre, ejerkontrol kan være slået fra, eller budgethandlingen kan være afsluttet. Tjek boksen, og bed om godkendelse igen. Intet blev sendt.'],
   ['This contact approval was already used. Check the pending message result. Nothing was sent.', 'Denne godkendelse af kontakten er allerede brugt. Kontrollér beskedens afventende resultat. Intet blev sendt.'],
-  ['Approve this contact at your node first. Nothing was sent.', 'Godkend først denne kontakt på din boks. Intet blev sendt.'],
+  [HOST_APPROVE_CONTACT_FIRST, 'Godkend først denne kontakt på din boks. Intet blev sendt.'],
   ['Approve this contact at your node. Nothing was sent.', 'Godkend denne kontakt på din boks. Intet blev sendt.'],
   ['The owner approval receipt is expired or does not match this contact and cap. Request approval again.', 'Ejerens godkendelse er udløbet eller passer ikke til denne kontakt og dette loft. Bed om godkendelse igen.'],
   ['This contact approval was cancelled.', 'Denne godkendelse af kontakten blev annulleret.'],

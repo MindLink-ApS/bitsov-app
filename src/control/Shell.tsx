@@ -25,7 +25,7 @@ import { createAmountDraft } from './amountDraft';
 import { t as tr, possessive, type CopyKey, languagePref, setLanguagePref, type LanguagePref } from '../i18n';
 import { CallRepairs } from './CallRepairs';
 import { checkFacts, type PaymentFacts, provenUnpaid, sendFacts } from './paymentOutcome';
-import { hostText, UPGRADE_FOR_ALL_IN } from './hostCopy';
+import { HOST_APPROVE_CONTACT_FIRST, hostText, UPGRADE_FOR_ALL_IN } from './hostCopy';
 import { AddDevice } from '../onboarding/AddDevice';
 import { PairWords } from '../onboarding/PairWords';
 import { CALL_STATE_WORD, OnCallPill } from './OnCallPill';
@@ -472,6 +472,8 @@ export type Actions = {
   firstContactSelfApprove?: (opId: string, approvalMessage: string, recipient: string, maxMsat: number, budgetMsat?: number) => Promise<Outcome<OwnerContactApproval>>;
   /** The press behind a self approval in progress no longer stands (left, edited): the host posts nothing after this. */
   firstContactSelfWithdraw?: () => void;
+  /** This Mac's own box lets a contact in with one Touch ID on a first message: the step for a file or a call is that message. */
+  ownMacContactFirst?: () => boolean;
   /** After weeklyOpen: the console request it withdrew (`from`) and the request it made inside the budget (`to`). */
   weeklyHandoff?: () => { from: string; to: string } | null;
   /** The node offers device-approved breaker resets (sub-flag) on this remote pairing. */
@@ -539,6 +541,9 @@ export const quoteRetryAfterMs = (error: unknown): number | null => {
   const secs = /retry in (\d+) s/.exec(text);
   return Math.min(30, secs ? Number(secs[1]) : 10) * 1000;
 };
+
+/** How long "Later" on the weekly card holds at most: one week. */
+const WEEKLY_LATER_MS = 7 * 86_400_000;
 
 export function ControlCenter(props: Props) {
   /** "Ring ikke" on this device, and the limit on repeated calls from one person (UX-RT 467). */
@@ -1971,13 +1976,24 @@ export function ControlCenter(props: Props) {
     return tr('phoneSendNeedsSpendApproval');
   };
   /** Run one action (`about`: the person it goes to). An approval error re-reads the window; the caller shows the rest. */
+  /**
+   * On this Mac's own box, where a first message to a contact asks this Mac's Touch ID once
+   * (`firstContactSelfOffered`), a file, a Retry delivery or a call to a contact the box has not
+   * let in yet is not "for the node's owner, at the node": that is this person, and the step
+   * that works is a message to them first. A box at home keeps its words.
+   */
+  const ownMacContactFirst = () => props.remote !== true && props.phone !== true && actions.firstContactSelfOffered?.() === true;
+  const ownMacContactWords = (error: ActionError): ActionError =>
+    error.code === 'owner_only' && error.message === HOST_APPROVE_CONTACT_FIRST && ownMacContactFirst()
+      ? { ...error, message: tr('ownMacContactMessageFirst') }
+      : error;
   const act = async <T,>(run: () => Promise<T>, about?: TrackRef): Promise<Outcome<T>> => {
     const asked = askNow();
     setPairingBlockingActions(n => n + 1);
     try {
       return { ok: true, value: await run() };
     } catch (e) {
-      const error = asActionError(e);
+      const error = ownMacContactWords(asActionError(e));
       // Sent to them, so it is news about them whatever chat is open now: a card about it stays in theirs.
       if (about && recipientOffline(error)) sawOffline(about, asked);
       if (needsApproval(error) || error.code === 'spend_refused' || error.code === 'grant_ended') void loadSpend();
@@ -2094,14 +2110,34 @@ export function ControlCenter(props: Props) {
     const g = budget()?.node_grant;
     return !(g && g.expires_at_ms > now() && g.remaining_msat > 0);
   };
+  // "Later" holds for the week it was pressed in: it ends with the next approval the box reports,
+  // and after seven days at most. An older app's mark ("1") had no week: the card is offered once more.
   const weeklyLaterKey = () => `bitsov.weeklyLater.${(props.ownId ?? '').toLowerCase()}`;
-  const [weeklyLater, setWeeklyLater] = createSignal(false);
+  const [weeklyLaterAt, setWeeklyLaterAt] = createSignal<number | null>(null);
   createEffect(on(() => props.ownId, () => {
-    try { setWeeklyLater(localStorage.getItem(weeklyLaterKey()) === '1'); } catch { setWeeklyLater(false); }
+    try {
+      const v = JSON.parse(localStorage.getItem(weeklyLaterKey()) ?? 'null') as { at?: unknown } | null;
+      setWeeklyLaterAt(v && typeof v === 'object' && Number.isSafeInteger(v.at) ? v.at as number : null);
+    } catch { setWeeklyLaterAt(null); }
   }));
+  const weeklyLater = () => {
+    const at = weeklyLaterAt();
+    // `now` ticks behind the press by up to a second: a press just made counts as now.
+    return at !== null && now() - at < WEEKLY_LATER_MS;
+  };
+  const dropWeeklyLater = () => {
+    try { localStorage.removeItem(weeklyLaterKey()); } catch { /* the signal still ends it here */ }
+    setWeeklyLaterAt(null);
+  };
+  createEffect(() => {
+    const g = budget()?.node_grant;
+    // A week was approved since: the next week's card is offered again.
+    if (weeklyLaterAt() !== null && g && g.expires_at_ms > now()) untrack(dropWeeklyLater);
+  });
   const putWeeklyOff = () => {
-    try { localStorage.setItem(weeklyLaterKey(), '1'); } catch { /* kept for this session only */ }
-    setWeeklyLater(true);
+    const at = Date.now();
+    try { localStorage.setItem(weeklyLaterKey(), JSON.stringify({ at })); } catch { /* kept for this session only */ }
+    setWeeklyLaterAt(at);
   };
   /** Why the app may not pay now: never set up, paused, or set up but its approval is not open. */
   const roomSpendBlock = (): 'unset' | 'paused' | 'closed' | null => {
@@ -2811,6 +2847,7 @@ export function ControlCenter(props: Props) {
     },
     firstContactSelfApprove: (opId, message, recipient, maxMsat, budgetMsat) => act(() => source.firstContactSelfApprove(opId, message, recipient, maxMsat, budgetMsat)),
     firstContactSelfWithdraw: () => { void source.firstContactSelfWithdraw().catch(() => undefined); },
+    ownMacContactFirst: () => ownMacContactFirst(),
     weeklyHandoff,
     weeklyOpen: async () => {
       setErrors('spend', undefined);
@@ -10642,15 +10679,19 @@ function Composer(props: {
             {tr('uiThisMessageSendsAutomaticallyOnceYourNodeS')}{' '}
             <button type="button" class="link" data-contact-cancel-visible onClick={() => cancelOwner()}>{tr('uiCancel')}</button> {tr('uiStopsIt')}
           </p>}><div class="approval" data-contact-approval="pending" data-contact-request={JSON.stringify(pending().approval.request)}>
-          <p><strong>{tr('uiApproveThisContactAtYourNode')}</strong> {tr('uiRunThisCommandOnceInTheOwnerS')}<HelpLink /></p>
-          <p>{tr('uiTheCommandApprovesThisContactSBudgetAnd')}</p>
+          <Show when={props.actions.ownMacContactFirst?.()} fallback={<>
+            <p><strong>{tr('uiApproveThisContactAtYourNode')}</strong> {tr('uiRunThisCommandOnceInTheOwnerS')}<HelpLink /></p>
+            <p>{tr('uiTheCommandApprovesThisContactSBudgetAnd')}</p>
+          </>}>
+            <p data-own-mac-contact><strong>{tr('ownMacContactMessageFirst')}</strong></p>
+          </Show>
           <Show when={pending().approval.approval_window_secs !== undefined}>
             <p role="status" data-contact-countdown>{tr('uiWaitingForRemoteApproval')} {Math.floor(ownerCountdown() / 60)}:{String(ownerCountdown() % 60).padStart(2, '0')} {tr('uiRemaining')}</p>
           </Show>
-          <OperatorDetails>
+          <Show when={!props.actions.ownMacContactFirst?.()}><OperatorDetails>
             <textarea readonly aria-label={tr('uiOwnerApprovalCommand')} data-contact-owner-command data-command={pending().approval.owner_command} value={pending().approval.owner_command} />
             <button type="button" class="link" onClick={async () => { try { await navigator.clipboard.writeText(pending().approval.owner_command); } catch { setNote(tr('uiSelectAndCopyTheCommandAbove')); } }}>{tr('uiCopyCommand')}</button>
-          </OperatorDetails>
+          </OperatorDetails></Show>
           <button type="button" class="link" data-contact-cancel onClick={() => cancelOwner()}>{tr('uiCancel')}</button>
           <p class="hint">{tr('uiCancelDoesNotRevokeAnApprovalAlreadyIssued')} {pending().approval.approval_window_secs !== undefined ? tr('caFive') : tr('caTwo')} {tr('uiMinutes')}</p>
         </div></TouchIdFirst>}

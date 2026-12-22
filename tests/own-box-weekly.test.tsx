@@ -188,3 +188,42 @@ it('after the weekly budget is approved, Send sends: no contact Touch ID for som
   await vi.waitFor(() => expect(source.send).toHaveBeenCalledTimes(1));
   expect(touch).not.toHaveBeenCalled();
 });
+
+// "Later" belongs to the week it was pressed in: never to every week after it.
+const laterKey = () => `bitsov.weeklyLater.${SAMPLE_OWN_ID.toLowerCase()}`;
+
+it.each<[string, () => string, boolean]>([
+  ['pressed an hour ago', () => JSON.stringify({ at: Date.now() - 3_600_000 }), false],
+  ['pressed eight days ago', () => JSON.stringify({ at: Date.now() - 8 * 86_400_000 }), true],
+  ['an older app\'s mark, with no week', () => '1', true],
+  ['a mark that is not ours', () => JSON.stringify({ at: 'soon' }), true],
+])('"Later" %s: the home card is offered again only after its week', async (_, stored, shown) => {
+  localStorage.setItem(laterKey(), stored());
+  setup();
+  await vi.waitFor(() => expect($('[data-tab="budget"]')).not.toBeNull());
+  if (shown) await vi.waitFor(() => expect($('[data-weekly-home]')).not.toBeNull());
+  else {
+    await new Promise((r) => setTimeout(r, 300));
+    expect($('[data-weekly-home]')).toBeNull();
+  }
+});
+
+it('"Later" ends with the next approved week: when that week ends, the card is offered again', async () => {
+  const source = setup();
+  let grant: { expires_at_ms: number } | null = null;
+  source.budgetStatus = async () => ({ ...budget(), node_grant: grant
+    ? { expires_at_ms: grant.expires_at_ms, budget_msat: 17_500_000, remaining_msat: 17_500_000, per_call_max_msat: 700_000, message_per_payment_max_msat: 6_000 } as never
+    : null });
+  await vi.waitFor(() => expect($('[data-weekly-later]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-weekly-later]')!.click();
+  await vi.waitFor(() => expect($('[data-weekly-home]')).toBeNull());
+  expect(JSON.parse(localStorage.getItem(laterKey())!).at).toBeGreaterThan(0);
+  // The week is approved (through the composer, say): the box reports a live grant.
+  grant = { expires_at_ms: Date.now() + 2_000 };
+  $<HTMLButtonElement>('[data-tab="budget"]')!.click();
+  await vi.waitFor(() => expect(localStorage.getItem(laterKey())).toBeNull(), { timeout: 8000 });
+  // That week ends: its card comes back on the home view.
+  grant = null;
+  $<HTMLButtonElement>('[data-tab="budget"]')!.click();
+  await vi.waitFor(() => expect($('[data-weekly-home]')).not.toBeNull(), { timeout: 8000 });
+});

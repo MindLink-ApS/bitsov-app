@@ -274,3 +274,30 @@ it('with an empty field neither the most it can cost nor the invitation line is 
   type('');
   await vi.waitFor(() => expect(mount.querySelector('[data-press-max]')).toBeNull());
 });
+
+// A file, a Retry delivery or a call to someone the box has not let in makes no Send press of its
+// own, and the host refuses it "at your node". On this Mac's own box that is this person, here:
+// the step that works is a first message (one Touch ID), then files and calls go.
+const HOST_REFUSAL = 'Approve this contact at your node first. Nothing was sent.';
+const OWN_MAC_STEP = 'Your box has not let this contact in yet. Send them a message first: it asks for your Touch ID once, and then files and calls to them work. Nothing was sent.';
+
+it.each([
+  ['own box that lets a contact in with Touch ID', LOCAL, undefined, true],
+  ['a box at home', LOCAL, true, false],
+  ['own box without the local capability', [OWNER_DEVICE_APPROVAL], undefined, false],
+] as const)('a refusal "at your node" for a contact not let in: %s', async (_, caps, remote, ownWords) => {
+  const source = setup([...caps], true, true, remote);
+  source.send = vi.fn(async () => { throw { code: 'owner_only', message: HOST_REFUSAL }; }) as never;
+  await vi.waitFor(() => expect(mount.querySelector('[data-composer] textarea')).not.toBeNull());
+  type('hello');
+  await vi.waitFor(() => expect(element<HTMLButtonElement>('[data-send]').disabled).toBe(false));
+  element<HTMLButtonElement>('[data-send]').click();
+  if (ownWords) {
+    await vi.waitFor(() => expect(source.send).toHaveBeenCalled());
+    await vi.waitFor(() => expect(mount.textContent).toContain(OWN_MAC_STEP));
+    expect(mount.textContent).not.toContain(HOST_REFUSAL);
+  } else {
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(mount.textContent).not.toContain(OWN_MAC_STEP);
+  }
+});
