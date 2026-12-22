@@ -3,7 +3,7 @@
  * emoji first, an optional skin tone. Everything it shows ships with the app; it
  * never fetches, sends or pays anything. Picking only hands the emoji to onPick.
  */
-import { createMemo, createSignal, For, Show, type JSX } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, on, Show, type JSX } from 'solid-js';
 import { t as tr, language, type CopyKey } from '../i18n';
 import { EMOJI_CATEGORIES, emojiName, loadTone, saveTone, searchEmoji, TONE_COUNT, withTone, type EmojiCategoryId } from './emoji';
 
@@ -70,10 +70,36 @@ export function EmojiPicker(props: {
     }
     setActive(at);
   };
+  let toneToggle: HTMLButtonElement | undefined;
+  // The tone row closes as a tone is chosen; focus goes back to the toggle, which now shows
+  // that tone, instead of falling out of the picker with the row.
   const chooseTone = (n: number) => {
     setTone(n);
     saveTone(n);
     setToneOpen(false);
+    toneToggle?.focus({ preventScroll: true });
+  };
+
+  // The emoji are one tab stop (a roving tabindex): Tab reaches the emoji last focused, or the
+  // first one shown, and the arrow keys move inside. Every emoji button starts at -1.
+  let stop: HTMLButtonElement | undefined;
+  const EMOJI_BUTTON = '[data-emoji-recent], [data-emoji-pick]';
+  const setStop = (b: HTMLButtonElement | null | undefined) => {
+    if (!b || b === stop) return;
+    if (stop) stop.tabIndex = -1;
+    stop = b;
+    b.tabIndex = 0;
+  };
+  const firstShown = () => scroller?.querySelector<HTMLButtonElement>(EMOJI_BUTTON);
+  // A new search starts at its first result; otherwise the stop stays where it was, unless
+  // the list it was in is gone.
+  createEffect(on([results, () => props.recent.length], (_now, before) => {
+    const inGrid = !!scroller?.contains(document.activeElement);
+    if (!stop || !stop.isConnected || (before !== undefined && !inGrid)) setStop(firstShown());
+  }));
+  const onFocusIn = (e: FocusEvent) => {
+    const b = (e.target as Element | null)?.closest?.<HTMLButtonElement>(EMOJI_BUTTON);
+    if (b) setStop(b);
   };
   // From the search field, Down goes to the first emoji shown (a recent one when the search
   // is empty) and Enter picks the first result.
@@ -88,14 +114,14 @@ export function EmojiPicker(props: {
       return;
     }
     // Handled here: the picker's own grid keys must not move it a second time.
-    const firstShown = scroller?.querySelector<HTMLButtonElement>('[data-emoji-recent], [data-emoji-pick]');
-    if (e.key === 'ArrowDown' && firstShown) { e.preventDefault(); e.stopPropagation(); firstShown.focus(); }
+    const shown = firstShown();
+    if (e.key === 'ArrowDown' && shown) { e.preventDefault(); e.stopPropagation(); shown.focus(); }
   };
 
   const Pick = (p: { emoji: string }) => {
     const shown = () => withTone(p.emoji, tone());
     return (
-      <button type="button" class="emoji-pick" data-emoji-pick={shown()} aria-label={label(p.emoji)} title={label(p.emoji)} onClick={() => props.onPick(shown(), 'grid')}>
+      <button type="button" class="emoji-pick" data-emoji-pick={shown()} tabIndex={-1} aria-label={label(p.emoji)} title={label(p.emoji)} onClick={() => props.onPick(shown(), 'grid')}>
         {shown()}
       </button>
     );
@@ -121,6 +147,7 @@ export function EmojiPicker(props: {
         />
         <button
           type="button"
+          ref={toneToggle}
           class="emoji-tone-toggle"
           data-emoji-tone-toggle
           aria-label={`${tr('uiEmojiTone')}: ${tr(`uiEmojiTone${tone()}` as CopyKey)}`}
@@ -153,7 +180,7 @@ export function EmojiPicker(props: {
           </For>
         </div>
       </Show>
-      <div ref={scroller} class="emoji-scroll" onScroll={spy}>
+      <div ref={scroller} class="emoji-scroll" onScroll={spy} onFocusIn={onFocusIn}>
         <Show
           when={!searching()}
           fallback={
@@ -168,7 +195,7 @@ export function EmojiPicker(props: {
             <section class="emoji-section" data-emoji-section="recent" aria-label={tr('uiEmojiRecent')}>
               <div class="emoji-grid emoji-recent" data-emoji-recent-row role="group" aria-label={tr('uiEmojiRecent')}>
                 <For each={props.recent}>
-                  {(e) => <button type="button" class="emoji-pick" data-emoji-recent={e} aria-label={label(e)} title={label(e)} onClick={() => props.onPick(e, 'recent')}>{e}</button>}
+                  {(e) => <button type="button" class="emoji-pick" data-emoji-recent={e} tabIndex={-1} aria-label={label(e)} title={label(e)} onClick={() => props.onPick(e, 'recent')}>{e}</button>}
                 </For>
               </div>
             </section>
