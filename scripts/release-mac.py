@@ -140,6 +140,10 @@ def expected_flags(env):
     }
 
 
+def version_key(version):
+    return tuple(int(part) for part in version.split("."))
+
+
 TEAM_ID = re.compile(r"[A-Z0-9]{10}")
 
 
@@ -180,7 +184,7 @@ def signing_problems(env, version):
         before = rows.get("app_version", "")
         if not VERSION.match(before):
             out.append("the previous release manifest names no app version")
-        elif VERSION.match(version) and tuple(map(int, version.split("."))) <= tuple(map(int, before.split("."))):
+        elif VERSION.match(version) and version_key(version) <= version_key(before):
             out.append(f"BITSOV_APP_VERSION {version} must be higher than the previous release {before}")
         if not HEX64.match(rows.get("signing_team_sha256", "")):
             out.append("the previous release manifest names no signing team")
@@ -235,6 +239,8 @@ def cmd_inputs(args):
         problems.append("BITSOV_APP_VERSION must be the version of this beta drop, as X.Y.Z")
     elif version == args.base_version:
         problems.append(f"BITSOV_APP_VERSION is still {version}, the version in the repository; bump it for this drop")
+    elif VERSION.match(args.base_version) and version_key(version) < version_key(args.base_version):
+        problems.append(f"BITSOV_APP_VERSION {version} is lower than {args.base_version}, the version in the repository")
     expect = env.get("BITSOV_EXPECT_NODE_TAG", "")
     if not expect:
         problems.append(f"BITSOV_EXPECT_NODE_TAG is not set; this checkout bundles box {args.tag}")
