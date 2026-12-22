@@ -94,7 +94,7 @@ import { StarterAutoRequest, starterReadFor } from './StarterBalance';
 import { plainDialFailure } from './dialFailure';
 import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, settleCard, spendNow, updatePayment, type LoggedActivity } from './wallet';
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
-import { bookRemaining, firstContactWanted, gatedPay, liveGrantLeft, meetMessageCost, messageCostMsat, messageSendPath, sendsViaBudget } from './sendPath';
+import { bookRemaining, doorQuoteProblem, firstContactWanted, gatedPay, liveGrantLeft, meetMessageCost, messageCostMsat, messageSendPath, sendsViaBudget } from './sendPath';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
 import { answerCost, callCost, callPerPaymentMax, CALL_ANSWER, CALL_OFFER, createCallEngine, RECOVERY_CLOSING, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
 import { CallReportCopy } from './CallReportCopy';
@@ -8254,8 +8254,9 @@ function Composer(props: {
     if (doorWanted() && door()) {
       const d = door()!;
       if (d.loading) return tr('uiPriceLoading');
-      if (!d.quote) return quoteProblemMessage(d.error, moneyWho(), reachNow()) ?? tr('uiPriceUnavailableFirstContactQuoteUnavailable');
-      if (!Number.isSafeInteger(d.quote.total_msat) || d.quote.total_msat <= 0) return tr('uiPriceUnavailableInvalidPrice');
+      // The page after an accept says the very same (`doorQuoteProblem`).
+      const unread = doorQuoteProblem(d, moneyWho(), reachNow());
+      if (unread || !d.quote) return unread ?? tr('uiPriceUnavailableFirstContactQuoteUnavailable');
       // An expired quote is read again when Send is pressed (doorLapsed), with no
       // line of its own; a read card's own quote cannot be read again.
       if (d.quote.expires_at * 1000 <= props.now && cardPriced()) return tr('uiTheirCardHasExpired');
@@ -12235,11 +12236,18 @@ function NewTrack(props: {
   // Their price, read once the secure session is up (a read: it pays and sends nothing), every 10 s while it is up.
   // The plain price, and for a first contact their door quote: the figure is Send's (`meetMessageCost`).
   const [meetPrice, setMeetPrice] = createSignal<number | null>(null);
-  const [meetDoor, setMeetDoor] = createSignal<FirstContactQuote | null>(null);
+  // Their door quote as last read: null until the first answer; a failed read or no quote keeps its reason.
+  const [meetDoor, setMeetDoor] = createSignal<{ quote: FirstContactQuote | null; error?: unknown } | null>(null);
+  const meetDoorWanted = (peer: string) => props.payNow().firstContact?.(peer) ?? false;
   const meetCost = (): number | null => {
     const r = redeemed();
     if (!r) return null;
-    return meetMessageCost({ doorWanted: props.payNow().firstContact?.(r.inviter) ?? false, doorQuote: meetDoor(), plainMsat: meetPrice(), nowMs: props.now });
+    return meetMessageCost({ doorWanted: meetDoorWanted(r.inviter), doorQuote: meetDoor()?.quote ?? null, plainMsat: meetPrice(), nowMs: props.now });
+  };
+  /** Why there is no figure, in Send's words, once their box answered without one (`doorQuoteProblem`). */
+  const meetPriceProblem = (peer: string): string | null => {
+    const d = meetDoor();
+    return d && meetDoorWanted(peer) ? doorQuoteProblem(d, peerPlainName(peer), props.actions.reach?.(peer)) : null;
   };
   const redeemedPeer = createMemo(() => { const r = redeemed(); return r ? props.contacts()?.get(r.inviter.toLowerCase()) : undefined; });
   const sessionUp = createMemo(() => (inviterConnected() && redeemedPeer()?.session === true ? redeemed()!.inviter : null));
@@ -12253,9 +12261,9 @@ function NewTrack(props: {
     // one such request per 10 s; asking approves and pays nothing).
     const read = () => {
       void props.source.priceQuote(id).then((q) => { if (live) setMeetPrice(quoteCost(q)); }, () => {});
-      const held = untrack(meetDoor);
-      if (untrack(() => props.payNow().firstContact?.(id)) && (!held || held.expires_at * 1000 <= Date.now())) {
-        void props.actions.doorQuote(id).then((q) => { if (live) setMeetDoor(q); }, () => { if (live) setMeetDoor(null); });
+      const held = untrack(meetDoor)?.quote;
+      if (untrack(() => meetDoorWanted(id)) && (!held || held.expires_at * 1000 <= Date.now())) {
+        void props.actions.doorQuote(id).then((quote) => { if (live) setMeetDoor({ quote }); }, (error) => { if (live) setMeetDoor({ quote: null, error }); });
       }
     };
     const timer = setInterval(read, 10_000);
@@ -12279,6 +12287,7 @@ function NewTrack(props: {
     waited: props.now - r.at,
     session: redeemedPeer()?.session === true,
     cost: meetCost(),
+    priceProblem: meetPriceProblem(r.inviter),
     // Approved and what is left come from the way Send would pay (`gatedPay`); without it, the plain yes.
     ...(({ pay, ...rest }) => (pay ? { ...rest, ...pay(r.inviter, meetCost()) } : rest))(props.payNow()),
     keepsDialing: props.ownInvites === true,

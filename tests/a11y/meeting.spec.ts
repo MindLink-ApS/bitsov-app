@@ -24,6 +24,8 @@ const host = (me: { own: string; other: string; name: string; caps: string[]; sh
     peers_list: () => [...(w.__linked ? [{ node_id: me.other, addr: null, label: null, connected: true, fingerprint: null, session: true }] : [])],
     rooms_list: () => [], messages_list: () => [], room_thread: () => [],
     price_quote: () => ({ kind: 0, own_msat: 1000, peer_msat: 1000, peer_age_secs: 30, max_routing_fee_msat: 5000, peer_stale: false }),
+    // Their box's signed first-contact quote, as a real box gives it: admission, the message and the fee ceiling.
+    first_contact_quote: (a) => ({ recipient: a.peer, admission_msat: 1000, message_msat: 1000, max_routing_fee_msat: 5000, total_msat: 7000, expires_at: Math.floor(Date.now() / 1000) + 60 }),
     payments_overview: () => ({ balance_msat: 100000000, lightning_outbound_msat: 50000000, channels: [{ channel_id: 'c1', peer_pubkey: `02${'c1'.repeat(32)}`, capacity_msat: 100000000, local_balance_msat: 50000000, remote_balance_msat: 40000000, active: true }] }),
     fund_state: () => null, file_price: () => ({ principal_msat: 1000, max_routing_fee_msat: 5000, total_msat: 6000 }),
     spend_status: () => (paid() ? { state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 600000, pending: null, window_ms: 600000 } : { state: 'locked', basis: null, open_until_ms: null, pending: null, window_ms: 600000 }),

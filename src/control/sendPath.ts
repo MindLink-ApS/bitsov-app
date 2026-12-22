@@ -9,7 +9,9 @@
  *   which does not go through the book at all.
  */
 
-import { budgetStand, firstContactSend, grantPaymentMax, type BudgetStand } from './state';
+import { t } from '../i18n';
+import type { Reach } from './offlineWords';
+import { budgetStand, firstContactSend, grantPaymentMax, quoteProblemMessage, type BudgetStand } from './state';
 import type { BudgetView, FirstContactQuote } from './types';
 
 /** What the book still allows a target today: the day's total and its own row (null: no row limit). */
@@ -137,4 +139,14 @@ export function meetMessageCost(i: { doorWanted: boolean; doorQuote: FirstContac
   const fresh = q && Number.isSafeInteger(q.total_msat) && q.total_msat > 0 && q.expires_at * 1000 > i.nowMs ? q : null;
   if (i.doorWanted && !fresh) return null;
   return messageCostMsat({ resumeCapMsat: null, problem: false, readmitTotalMsat: null, doorWanted: i.doorWanted, doorQuote: fresh, plainMsat: i.plainMsat });
+}
+
+/**
+ * A first contact's door quote read that gives no figure, in Send's own words (the composer and the page
+ * after an accept both say this): the read failed, their box gave none, or its total is not a price.
+ */
+export function doorQuoteProblem(d: { quote: FirstContactQuote | null; error?: unknown }, name: string, reach?: Reach): string | null {
+  if (!d.quote) return quoteProblemMessage(d.error, name, reach) ?? t('uiPriceUnavailableFirstContactQuoteUnavailable');
+  if (!Number.isSafeInteger(d.quote.total_msat) || d.quote.total_msat <= 0) return t('uiPriceUnavailableInvalidPrice');
+  return null;
 }

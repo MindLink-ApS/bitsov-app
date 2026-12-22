@@ -40,7 +40,9 @@ export type MeetFacts = {
   funds: number | null;
   /** The owner has said yes to an amount for messages. */
   approved: boolean;
-  /** What is left of that amount for this contact, msat (`budgetLeftFor`); null or absent when not known. */
+  /** Why no figure can be read for a message (Send's own words, e.g. `doorQuoteProblem`); null while it is read. */
+  priceProblem?: string | null;
+  /** What is left of that amount for this contact, msat, on the way Send would pay; null or absent when not known. */
   left?: number | null;
   /** This Mac's own box, which keeps dialing by itself; else reopening the app or asking them is what helps. */
   keepsDialing: boolean;
@@ -67,7 +69,10 @@ export function meetState(f: MeetFacts, name: string): { line: string; next?: st
   if (f.known && f.connected) {
     const line = tr('inviteConnectedWith', name);
     if (!f.session) return say(line, tr('meetWaitSession'));
-    if (f.cost === null) return say(line, tr('meetWaitPrice'));
+    // As Send: nothing approved is offered first, whatever the price; then a price that cannot be read is said
+    // in Send's words, and only one still being read is waited for.
+    if (f.cost === null && !f.approved) return { ...say(line, tr('meetNoBudget')), needsBudget: true };
+    if (f.cost === null) return say(line, f.priceProblem ?? tr('meetWaitPrice'));
     if (f.cost > 0 && (f.funds === null || f.funds < f.cost)) return say(line, tr('meetNoFunds'));
     // The page puts the approval right under this line, whatever was pressed on the home screen.
     if (f.cost > 0 && !f.approved) return { ...say(line, tr('meetNoBudget')), needsBudget: true };

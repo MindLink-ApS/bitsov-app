@@ -1,6 +1,6 @@
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { meetState, type MeetFacts } from '../src/control/meetState';
-import { firstContactWanted, gatedPay, meetMessageCost, messageSendPath } from '../src/control/sendPath';
+import { doorQuoteProblem, firstContactWanted, gatedPay, meetMessageCost, messageSendPath } from '../src/control/sendPath';
 import { costToSend } from '../src/control/state';
 import { setLanguagePref } from '../src/i18n';
 import type { BudgetView, FirstContactQuote, PriceQuote } from '../src/control/types';
@@ -28,7 +28,7 @@ const view = (left: number): BudgetView => ({
   node_grant: { expires_at_ms: NOW + 86_400_000, budget_msat: 50_000, remaining_msat: left, per_call_max_msat: 6_000, message_per_payment_max_msat: 6_000 },
 } as unknown as BudgetView);
 
-function page(b: BudgetView, quote: FirstContactQuote | null): { next?: string; canWrite: boolean; cost: number | null } {
+function page(b: BudgetView, quote: FirstContactQuote | null): { next?: string; canWrite: boolean; needsBudget?: true; cost: number | null } {
   const doorWanted = firstContactWanted(b, PEER, false, false, false, true);
   const cost = meetMessageCost({ doorWanted, doorQuote: quote, plainMsat: PLAIN, nowMs: NOW });
   const facts: MeetFacts = {
@@ -86,4 +86,40 @@ it('a contact the book already has a line for is priced as Send prices them: the
   expect(firstContactWanted(b, PEER, false, false, false, true)).toBe(false);
   expect(page(b, null).cost).toBe(PLAIN);
   expect(page(b, null).next).toBe(WRITE);
+});
+
+describe('as Send does it, at the same moment', () => {
+  const offView = (): BudgetView => {
+    const b = view(50_000);
+    (b as { autopay: unknown }).autopay = { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null };
+    (b as { node_grant: unknown }).node_grant = null;
+    return b;
+  };
+
+  it('nothing approved yet: the approval comes first, before any price is read, as Send offers it first', () => {
+    const s = page(offView(), null);
+    expect(s.cost).toBe(null);
+    expect(s.next).toBe('Approve an amount for messages first.');
+    expect(s.needsBudget).toBe(true);
+  });
+
+  it('approved, and their box gives no quote or the read fails: Send\'s own line, never a wait for ever', () => {
+    const b = view(50_000);
+    const facts = (problem: string | null): MeetFacts => ({
+      known: true, usable: true, net: 'public', onThisMac: true, tailscale: null, reach: null, connected: true, reached: true, waited: 0, answering: 0,
+      session: true, cost: null, funds: 100_000, keepsDialing: true, remote: false, approved: true, left: null, priceProblem: problem,
+    });
+    void b;
+    const none = doorQuoteProblem({ quote: null }, 'Anna');
+    expect(none).toBe('Price unavailable · first-contact quote unavailable');
+    expect(meetState(facts(none), 'Anna').next).toBe(none);
+    expect(meetState(facts(none), 'Anna').canWrite).toBe(false);
+    const offline = doorQuoteProblem({ quote: null, error: { code: 'node', message: 'recipient offline' } }, 'Anna');
+    expect(offline).toBeTruthy();
+    expect(meetState(facts(offline), 'Anna').next).toBe(offline);
+    expect(doorQuoteProblem({ quote: door(0) }, 'Anna')).toBe(null);
+    expect(doorQuoteProblem({ quote: { ...door(0), total_msat: 0 } }, 'Anna')).toBe('price unavailable · invalid price');
+    // Still being read: the wait it was.
+    expect(meetState(facts(null), 'Anna').next).toBe(WAIT);
+  });
 });
