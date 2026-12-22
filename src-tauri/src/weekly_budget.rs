@@ -171,36 +171,59 @@ pub(crate) const STANDARD: Terms = Terms {
 pub(crate) const NODE_WEEKLY_MAX_DAILY_MSAT: u64 = 2_500_000;
 pub(crate) const NODE_WEEKLY_MAX_DAYS: u32 = 7;
 
-/// With VITE_BETA_SPEND_LIMITS (ownerApproval.ts `WEEKLY_BUDGET_TERMS_BETA`).
-/// The requested beta figures (`budget::BETA_PER_PAYMENT_MSAT`,
-/// `budget::BETA_WEEK_MSAT`) are above what the node signs, so the card asks
-/// for the node's own ceiling, and its lines state that number: what is
-/// signed is what is shown.
-pub(crate) const BETA: Terms = Terms {
-    weekly_msat: NODE_WEEKLY_MAX_DAILY_MSAT * NODE_WEEKLY_MAX_DAYS as u64,
-    daily_msat: NODE_WEEKLY_MAX_DAILY_MSAT,
-    per_call_max_msat: NODE_WEEKLY_MAX_DAILY_MSAT,
+/// With VITE_BETA_SPEND_LIMITS: the owner's beta figures (6,000 sats a
+/// payment, 12,500 a day, 25,000 in a week). The card asks for these as far
+/// as the box allows (`asked`), never more.
+pub(crate) const BETA_FIGURES: Terms = Terms {
+    weekly_msat: crate::budget::BETA_WEEK_MSAT,
+    daily_msat: crate::budget::BETA_DAY_MSAT,
+    per_call_max_msat: crate::budget::BETA_PER_PAYMENT_MSAT,
     days: NODE_WEEKLY_MAX_DAYS,
 };
 
-pub(crate) const fn asked(beta: bool) -> Terms {
-    if beta { BETA } else { STANDARD }
+const fn least(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
 }
 
-/// What this build's card asks for. A budget already approved keeps its own
-/// numbers: a new card is a new Touch ID approval.
-pub(crate) const ASKED: Terms = asked(crate::budget::beta_spend_limits());
+/// What the card asks for on a box with these bounds (`spend_bounds_v1`, or
+/// the defaults): this build's figures, each at most what the box allows, a
+/// daily cap within the box's, a per-payment cap within the daily cap, and a
+/// week within the daily cap times the days. Mirrored in ownerApproval.ts
+/// `weeklyBudgetTerms`.
+pub(crate) const fn asked(beta: bool, bounds: grant::SpendBounds) -> Terms {
+    let want = if beta { BETA_FIGURES } else { STANDARD };
+    let daily = least(want.daily_msat, bounds.daily_max_msat);
+    Terms {
+        weekly_msat: least(least(want.weekly_msat, bounds.weekly_max_msat), daily * want.days as u64),
+        daily_msat: daily,
+        per_call_max_msat: least(least(want.per_call_max_msat, bounds.per_payment_max_msat), daily),
+        days: want.days,
+    }
+}
+
+/// The beta card on a box that reports no bounds (ownerApproval.ts
+/// `WEEKLY_BUDGET_TERMS_BETA`): the defaults' own ceiling.
+pub(crate) const BETA: Terms = asked(true, grant::SpendBounds::DEFAULT);
+
+/// What this build's card asks for on a box that reports no bounds. A budget
+/// already approved keeps its own numbers: a new card is a new approval.
+pub(crate) const ASKED: Terms = asked(crate::budget::beta_spend_limits(), grant::SpendBounds::DEFAULT);
+
+/// What this build's card asks for on this box now.
+pub(crate) fn asked_now(state: &NodeState) -> Terms {
+    asked(crate::budget::beta_spend_limits(), spend_bounds(state))
+}
 
 /// Every check before a self-approval prompt: the node's view is this
 /// pairing's own self-approval request, pending, for exactly the terms this
 /// app asked for, its bytes exactly its fields and exactly what the owner was
 /// shown.
-fn checked_self(value: &Value, client: &str, displayed: &str) -> Result<View, ActionError> {
+fn checked_self(value: &Value, client: &str, displayed: &str, asked: &Terms) -> Result<View, ActionError> {
     let view = checked_view(value)?;
     if !view.self_approval
         || view.client_id != client
         || view.status != "pending"
-        || *view.terms() != ASKED
+        || view.terms() != asked
         || view.approval_message.as_bytes() != displayed.as_bytes()
     {
         return Err(changed());
@@ -260,7 +283,7 @@ pub(crate) fn cooldown() -> ActionError {
 pub async fn self_approve(state: &NodeState, op_id: &str, displayed: &str) -> Result<Value, ActionError> {
     let _connection = state.remote_recovery.lock().await;
     let _device = state.add_device.lock().await;
-    let client = owner_approval::remote_client(state)?;
+    let client = owner_approval::self_client(state).await?;
     let (blob, key_id) = owner_approval::registered_key(state)?;
     self_approve_with(state, &client, &key_id, op_id, displayed, |message, reason| {
         device_sign(blob, message, reason)
@@ -301,14 +324,15 @@ where
     let first = owner_approval::status(state, op_id).await;
     live()?;
     let first = first?;
-    let view = checked_self(&first, client, displayed)?;
+    let asked = asked_now(state);
+    let view = checked_self(&first, client, displayed, &asked)?;
     if view.op_id != op_id {
         return Err(changed());
     }
     let fresh = owner_approval::status(state, op_id).await;
     live()?;
     let fresh = fresh?;
-    let again = checked_self(&fresh, client, displayed)?;
+    let again = checked_self(&fresh, client, displayed, &asked)?;
     if again.approval_message.as_bytes() != view.approval_message.as_bytes() || again.op_id != op_id {
         return Err(changed());
     }
@@ -343,15 +367,20 @@ pub(crate) async fn read_allowance(state: &NodeState) -> Result<Option<grant::Al
 }
 
 /// The elevation proposal for `amount_msat`, shaped to fit this pairing's
-/// live weekly budget so the node opens it without the owner. `None` (the
-/// ordinary owner path) when the node has no such budget for this pairing or
-/// no room is left for this amount.
-pub(crate) async fn proposal(state: &NodeState, amount_msat: u64, minimum: Option<u64>, hold: Option<u64>) -> Option<Value> {
+/// live weekly budget so the node opens it without the owner. `Ok(None)` (the
+/// ordinary owner path) when the node has no such budget for this pairing, or
+/// it cannot take this for another reason. `Err` when the budget's rolling day
+/// or week is used ([`grant::weekly_short`]): no owner request is made then.
+pub(crate) async fn proposal(state: &NodeState, amount_msat: u64, minimum: Option<u64>, hold: Option<u64>) -> Result<Option<Value>, ActionError> {
     if !node_offers(state, CAPABILITY).await {
-        return None;
+        return Ok(None);
     }
-    let allowance = read_allowance(state).await.ok()??;
-    grant::proposal_within(amount_msat, minimum, hold, &allowance, (now_ms() / 1000) as i64)
+    let Some(allowance) = read_allowance(state).await.ok().flatten() else { return Ok(None) };
+    let now_s = (now_ms() / 1000) as i64;
+    if let Some(short) = grant::weekly_short(amount_msat, minimum, hold, &allowance, now_s) {
+        return Err(grant::weekly_short_error(short, &allowance));
+    }
+    Ok(grant::proposal_within(amount_msat, minimum, hold, &allowance, now_s))
 }
 
 /// After a weekly budget was approved: withdraw the console request this

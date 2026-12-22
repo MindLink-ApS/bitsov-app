@@ -11,12 +11,14 @@ pub mod format;
 pub mod budget;
 pub mod grant;
 pub mod introduction;
+pub mod invite_address;
 pub mod front_door;
 pub mod porch;
 pub mod sponsor;
 pub mod starter;
 #[cfg(test)]
 mod build_network;
+pub mod box_version;
 pub mod ai;
 pub mod spend_journal;
 // Not wired: MCP client grant checker (docs/AI-MCP-DESIGN.md). Test builds

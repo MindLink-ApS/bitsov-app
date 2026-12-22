@@ -3624,6 +3624,7 @@ describe('calls in the shell', () => {
     expect($('[data-call-decline]')!.classList.contains('call-answer')).toBe(false);
     expect(visible('[data-call-panel="incoming"]')).not.toMatch(/\bsats?\b/);
     expect(text('[data-call-decline-note]')).toBe(note);
+    expect($('[data-call-answer-free]')).toBeNull();
     // One way to say no: no second, differently priced button.
     expect(mount.querySelectorAll('[data-call-panel="incoming"] .call-actions button')).toHaveLength(2);
     // What answering costs is still there, one tap away under Details.
@@ -3645,9 +3646,9 @@ describe('calls in the shell', () => {
   const freeReceipt = (args?: Record<string, unknown>) => ({ message_id: 'r1', kind: args!.kind, amount_msat: 0, total_msat: 0, max_routing_fee_msat: 0, delivered: true, accepted: true, sent_at_ms: Date.now() });
 
   it.each([
-    ['en', 'Declining is free. They are told you declined.', 'Declined. They were told, and it cost nothing.'],
-    ['da', 'Det er gratis at afvise. Den anden får besked om, at du afviste.', 'Afvist. Den anden fik besked, og det kostede intet.'],
-  ] as const)('with free replies on both nodes, Decline posts the free declined hangup: zero cap, no grant, no spend request (%s)', async (lang, note, ended) => {
+    ['en', 'Declining is free. They are told you declined.', 'Declined. They were told, and it cost nothing.', 'Answering is free. The caller pays for the call itself.'],
+    ['da', 'Det er gratis at afvise. Den anden får besked om, at du afviste.', 'Afvist. Den anden fik besked, og det kostede intet.', 'Det er gratis at svare. Den, der ringer, betaler selve opkaldet.'],
+  ] as const)('with free replies on both nodes, Decline posts the free declined hangup: zero cap, no grant, no spend request (%s)', async (lang, note, ended, free) => {
     const host = stubHost({
       messages_list: () => [], call_quote: () => QUOTE, node_overview: FREE_NODE,
       peers_list: () => [{ node_id: A, addr: null, label: 'Robin', connected: true, fingerprint: null, free_replies: true }],
@@ -3657,6 +3658,10 @@ describe('calls in the shell', () => {
     setLanguagePref(lang);
     incoming(host);
     await vi.waitFor(() => expect(text('[data-call-decline-note]')).toBe(note));
+    // Answering is said to be free only here, where both boxes take free replies; no answer price, only the hangup's.
+    expect(text('[data-call-answer-free]')).toBe(free);
+    expect($('[data-call-answer-cost]')).toBeNull();
+    await vi.waitFor(() => expect($('[data-call-hangup-cost]')?.textContent).toMatch(lang === 'da' ? /^At lægge på koster dig højst / : /^Hanging up costs you at most /));
     expect(visible('[data-call-panel="incoming"]')).not.toMatch(/konsensus\s|--op\b|Terminal/);
     $<HTMLButtonElement>('[data-call-decline]')!.click();
     await vi.waitFor(() => expect(host.used('call_free_reply')).toHaveLength(1));
@@ -3681,6 +3686,9 @@ describe('calls in the shell', () => {
     await openShell();
     incoming(host);
     await vi.waitFor(() => expect(text('[data-call-decline-note]')).toBe('Declining is free and sends nothing. Their phone keeps ringing until the call times out.'));
+    // Not both boxes: never "answering is free", and the answer's price stays under Details.
+    expect($('[data-call-answer-free]')).toBeNull();
+    expect($('[data-call-hangup-cost]')).toBeNull();
     $<HTMLButtonElement>('[data-call-decline]')!.click();
     await vi.waitFor(() => expect($('[data-call-panel="incoming"]')).toBeNull());
     expect(host.used('call_free_reply')).toHaveLength(0);

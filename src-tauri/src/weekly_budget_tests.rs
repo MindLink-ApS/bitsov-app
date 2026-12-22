@@ -110,16 +110,16 @@ fn any_view_that_is_not_exactly_its_fields_is_refused() {
 fn self_approval_checks_precede_any_prompt() {
     let v = view(true);
     let shown = v["approval_message"].as_str().unwrap();
-    assert!(checked_self(&v, "requester", shown).is_ok());
+    assert!(checked_self(&v, "requester", shown, &ASKED).is_ok());
     // Another pairing's request, an ordinary request, a different text shown,
     // a request no longer pending.
-    assert_eq!(checked_self(&v, "other", shown).unwrap_err().code, "approval_changed");
+    assert_eq!(checked_self(&v, "other", shown, &ASKED).unwrap_err().code, "approval_changed");
     let ordinary = view(false);
-    assert_eq!(checked_self(&ordinary, "requester", ordinary["approval_message"].as_str().unwrap()).unwrap_err().code, "approval_changed");
-    assert_eq!(checked_self(&v, "requester", &format!("{shown}\n")).unwrap_err().code, "approval_changed");
+    assert_eq!(checked_self(&ordinary, "requester", ordinary["approval_message"].as_str().unwrap(), &ASKED).unwrap_err().code, "approval_changed");
+    assert_eq!(checked_self(&v, "requester", &format!("{shown}\n"), &ASKED).unwrap_err().code, "approval_changed");
     let mut used = v.clone();
     used["status"] = json!("consumed");
-    assert_eq!(checked_self(&used, "requester", shown).unwrap_err().code, "approval_changed");
+    assert_eq!(checked_self(&used, "requester", shown, &ASKED).unwrap_err().code, "approval_changed");
 }
 
 #[test]
@@ -149,7 +149,7 @@ fn a_self_approval_signs_only_the_terms_this_app_asked_for() {
         other["approval_message"] = json!(expected(&other));
         assert!(checked_view(&other).is_ok(), "{field}: a well-formed view");
         let shown = other["approval_message"].as_str().unwrap();
-        assert_eq!(checked_self(&other, "requester", shown).unwrap_err().code, "approval_changed", "{field}");
+        assert_eq!(checked_self(&other, "requester", shown, &ASKED).unwrap_err().code, "approval_changed", "{field}");
     }
 }
 
@@ -585,6 +585,37 @@ fn a_proposal_fits_the_weekly_budget_or_takes_the_owner_path() {
 }
 
 #[test]
+fn a_used_day_or_week_is_said_as_such_never_sent_to_the_owner() {
+    use grant::WeeklyShort::{Day, Week};
+    let now = 1_000_000;
+    let short = |amount, minimum, hold, a: &grant::Allowance| grant::weekly_short(amount, minimum, hold, a, now);
+    // The day used, the week not: the day. A call whose minimum the day cannot hold: the day.
+    assert_eq!(short(400_000, None, None, &allowance(0, Some(5_000_000), 86_400)), Some(Day));
+    assert_eq!(short(100_000, Some(921_000), Some(700_000), &allowance(500_000, Some(5_000_000), 86_400)), Some(Day));
+    // The week used: the week, whatever the day.
+    assert_eq!(short(400_000, None, None, &allowance(2_500_000, Some(0), 86_400)), Some(Week));
+    assert_eq!(short(100_000, Some(900_000), None, &allowance(0, Some(800_000), 86_400)), Some(Week));
+    // It fits: nothing to say.
+    assert_eq!(short(400_000, None, None, &allowance(2_500_000, Some(5_000_000), 86_400)), None);
+    // Not the day's or the week's doing: the owner path, as before.
+    assert_eq!(short(100_000, Some(900_000), Some(800_000), &allowance(0, Some(5_000_000), 86_400)), None, "hold above the per-payment limit");
+    assert_eq!(short(400_000, None, None, &allowance(0, None, 86_400)), None, "a console allowance");
+    assert_eq!(short(400_000, None, None, &allowance(0, Some(5_000_000), 30)), None, "ends too soon");
+    assert_eq!(short(400_000, None, None, &allowance(0, Some(5_000_000), 0)), None, "ended");
+    assert_eq!(short(100_000, Some(3_000_000), None, &allowance(0, Some(5_000_000), 86_400)), None, "more than a whole day");
+    // The words: what the box allows, and no time it does not know.
+    let a = allowance(0, Some(0), 86_400);
+    let day = grant::weekly_short_error(Day, &a);
+    assert_eq!(day.code, "box_day_used");
+    assert!(day.message.starts_with("Today’s amount is used: your box pays at most 2"), "{}", day.message);
+    assert!(day.message.contains("as the last 24 hours roll on") && day.message.ends_with("Nothing was sent or paid."), "{}", day.message);
+    assert_eq!(day.opens_at_ms, None);
+    let week = grant::weekly_short_error(Week, &a);
+    assert_eq!(week.code, "box_week_used");
+    assert!(week.message.contains("in any 7 days") && week.message.ends_with("Nothing was sent or paid."), "{}", week.message);
+}
+
+#[test]
 fn a_call_hold_above_the_per_payment_limit_takes_the_owner_path() {
     let now = 1_000_000;
     let a = allowance(2_500_000, Some(10_000_000), 7 * 86_400);
@@ -618,8 +649,8 @@ fn the_allowance_is_read_strictly_and_its_absence_is_none() {
 #[test]
 fn every_limit_this_app_asks_the_node_to_sign_is_within_the_node_bounds() {
     assert_eq!(STANDARD, Terms { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 700_000, days: 7 });
-    assert_eq!(asked(false), STANDARD);
-    assert_eq!(asked(true), BETA);
+    assert_eq!(asked(false, grant::SpendBounds::DEFAULT), STANDARD);
+    assert_eq!(asked(true, grant::SpendBounds::DEFAULT), BETA);
     // The node's weekly-budget bounds, as compiled in here: a daily cap of at
     // most 2,500 sats, a per-payment cap of at most the daily cap, at most
     // seven days, and a week of at most the daily cap times the days.
@@ -640,4 +671,39 @@ fn every_limit_this_app_asks_the_node_to_sign_is_within_the_node_bounds() {
     assert!(shown.contains(&bitsov_app::format::grouped_amount(BETA.per_call_max_msat)), "{shown}");
     // Never below what the card asked before.
     assert!(BETA.per_call_max_msat >= STANDARD.per_call_max_msat && BETA.weekly_msat >= STANDARD.weekly_msat);
+}
+
+#[test]
+fn the_card_asks_what_the_box_allows_at_most_the_beta_figures() {
+    let box_bounds = |per: u64, daily: u64, weekly: u64| grant::SpendBounds {
+        per_payment_max_msat: per, daily_max_msat: daily, weekly_max_msat: weekly, max_msat_per_10_minutes: 12_100_000,
+    };
+    // A box with the beta [spend]: the owner's figures, never the box's 6,010 per payment;
+    // 12,500 a day and 25,000 a week, two numbers.
+    let beta = Terms { weekly_msat: 25_000_000, daily_msat: 12_500_000, per_call_max_msat: 6_000_000, days: 7 };
+    assert_eq!(asked(true, grant::SpendBounds::BETA), beta);
+    // A box raised further than the beta: still the owner's figures.
+    assert_eq!(asked(true, grant::SpendBounds::HARD_MAX), beta);
+    // A box that allows less: what it allows, each figure on its own.
+    assert_eq!(asked(true, box_bounds(3_000_000, 10_000_000, 20_000_000)),
+        Terms { weekly_msat: 20_000_000, daily_msat: 10_000_000, per_call_max_msat: 3_000_000, days: 7 });
+    assert_eq!(asked(true, box_bounds(2_500_000, 2_500_000, 25_000_000)),
+        Terms { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 2_500_000, days: 7 });
+    // Without the flag the card asks what it always asked, unless the box allows less.
+    assert_eq!(asked(false, grant::SpendBounds::HARD_MAX), STANDARD);
+    assert_eq!(asked(false, box_bounds(500_000, 2_000_000, 10_000_000)),
+        Terms { weekly_msat: 10_000_000, daily_msat: 2_000_000, per_call_max_msat: 500_000, days: 7 });
+    // Never above the box, in any figure, whatever it reports.
+    for per in [1, 500_000, 2_500_000, 6_010_000] {
+        for daily in [per, 2_500_000.max(per), 12_500_000, 25_000_000] {
+            for weekly in [daily, 17_500_000.max(daily), 25_000_000] {
+                let b = box_bounds(per, daily, weekly);
+                for beta in [false, true] {
+                    let t = asked(beta, b);
+                    assert!(t.per_call_max_msat <= per && t.daily_msat <= daily && t.weekly_msat <= weekly, "{b:?} {t:?}");
+                    assert!(t.per_call_max_msat <= t.daily_msat && t.weekly_msat <= t.daily_msat * u64::from(t.days), "{t:?}");
+                }
+            }
+        }
+    }
 }

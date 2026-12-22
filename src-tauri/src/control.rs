@@ -294,7 +294,12 @@ pub struct NodeStatusResponse {
 /// `owner_device_approval_weekly_budget_v1` and `_self_v1`: the weekly budget
 /// card, approved by another owner device or, on a box whose only owner device
 /// this is, by this one.
-pub const KNOWN_CAPABILITIES: &[&str] = &["energy_v1", "membrane_v1", "call_meeting_v1", "room_binding_v1", "porch_read_v1", "porch_quote_v1", "front_door_v1", "owner_device_approval_v1", "owner_device_approval_breaker_reset_v1", "starter_channel_request_v1", "call_continuity_v1", "call_reply_free_v1", "standing_allowance_v1", "call_hold_renew_v1", "owner_device_approval_weekly_budget_v1", "owner_device_approval_weekly_budget_self_v1"];
+/// `owner_device_approval_first_contact_self_v1`, `_local_self_v1`,
+/// `_local_invites_v1`, `_pay_invoice_v1`: what the owner device of a box may
+/// approve by itself; the page offers it only when the box lists it here.
+/// Every name the page asks for must be in this list, or the feature stays off
+/// in the real app (tests/host-forwards-capabilities.test.ts).
+pub const KNOWN_CAPABILITIES: &[&str] = &["energy_v1", "membrane_v1", "call_meeting_v1", "room_binding_v1", "porch_read_v1", "porch_quote_v1", "front_door_v1", "owner_device_approval_v1", "owner_device_approval_breaker_reset_v1", "starter_channel_request_v1", "call_continuity_v1", "call_reply_free_v1", "standing_allowance_v1", "call_hold_renew_v1", "owner_device_approval_weekly_budget_v1", "owner_device_approval_weekly_budget_self_v1", "owner_device_approval_first_contact_self_v1", "owner_device_approval_local_self_v1", "owner_device_approval_local_invites_v1", "owner_device_approval_pay_invoice_v1", "relation_envelope_id_v1"];
 
 pub fn known_capabilities(listed: &[String]) -> Vec<String> {
     KNOWN_CAPABILITIES
@@ -1610,6 +1615,14 @@ mod tests {
         })).unwrap();
         let projected = serde_json::to_value(NodeOverview::from_status(status, 123)).unwrap();
         assert_eq!(projected["capabilities"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn overview_passes_on_what_the_owner_device_of_the_box_may_approve_itself() {
+        let own = ["owner_device_approval_first_contact_self_v1", "owner_device_approval_local_self_v1",
+            "owner_device_approval_local_invites_v1", "owner_device_approval_pay_invoice_v1"];
+        let status = serde_json::from_value(serde_json::json!({ "status": "ok", "node_id": "x", "api_capabilities": own })).unwrap();
+        assert_eq!(NodeOverview::from_status(status, 123).capabilities, own);
     }
 
     #[test]

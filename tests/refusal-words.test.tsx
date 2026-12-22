@@ -100,7 +100,7 @@ describe('invites', () => {
     ['/invites/accept failed (500): failed to persist accepted invite: busy', 'Invitationen kunne ikke accepteres lige nu. Prøv igen om lidt.'],
   ])('accept: %s', (raw, line) => expect(da(raw, 'redeem')).toBe(line));
   it.each([
-    ['your address must be host:port, as the invitee will dial it', 'Skriv din adresse som navn:port, for eksempel boks.example:9735.'],
+    ['your address must be host:port, as the invitee will dial it', 'Skriv tal og en port, fx 203.0.113.7:9736.'],
     ['expected a 64-character hex node id', 'Deres id skal være på 64 tegn. Kopiér det igen.'],
     ['/invites failed (409): pending invite already exists for this invitee; revoke it before re-issuing', 'De har allerede en åben invitation. Brug den, eller vent, til den udløber.'],
     ['/invites failed (500): storage', 'Invitationen kunne ikke laves lige nu. Prøv igen om lidt.'],
