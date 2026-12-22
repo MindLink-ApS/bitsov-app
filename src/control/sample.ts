@@ -1080,6 +1080,8 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
     deviceKeys: () => ok({ device_approvals: 'unavailable', owner_device_count: 0, device_keys: [] }),
     weeklySelfApprove: () => refuse('approval_off', tr('caApprovalsFromYourDevicesAreNotAvailableInSample')),
     weeklyOpen: () => refuse('approval_off', tr('caApprovalsFromYourDevicesAreNotAvailableInSample')),
+    firstContactSelfApprove: () => refuse('approval_off', tr('caApprovalsFromYourDevicesAreNotAvailableInSample')),
+    firstContactSelfWithdraw: async () => undefined,
     joinDevice: () => ok({state:'idle'} as const),
     deviceKeyStatus: () => {
       if (device.state === 'pending' && ++devicePolls >= GRANT_AFTER_POLLS) {
@@ -1254,6 +1256,25 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
     inviteRedeem: async () => {
       await gate();
       return { inviter_pubkey: hex('b'), addr: '35.204.77.3:9735' };
+    },
+    // Node #821 on a Mac's own box. The sample states the act the way a box does.
+    inviteOwnAsk: async (request) => {
+      const expiry = Math.floor(Date.now() / 1000) + (request.kind === 'create' ? request.hours * 3600 : 72 * 3600);
+      const asked = request.kind === 'create'
+        ? { kind: 'invite_create' as const, terms: { invitee_pubkey: request.invitee.toLowerCase(), addr: request.addr, expiry_unix: expiry } }
+        : request.kind === 'accept'
+          ? { kind: 'invite_accept' as const, terms: { token: request.invite.replace('bitsov://invite/', '') } }
+          : { kind: 'invite_cancel' as const, terms: { invite_id: request.invite_id } };
+      const peer = request.kind === 'create' ? request.invitee.toLowerCase() : hex('b');
+      const address = request.kind === 'create' ? request.addr : '35.204.77.3:9735';
+      return { op_id: nextId('op'), approval_message: `kind:${asked.kind}\nrecipient:${peer}\ninvite_address:${address}\ninvite_expiry_unix:${expiry}`, asked, kind: asked.kind, peer, address, expiry_unix: expiry };
+    },
+    inviteOwnApprove: async (_op, _message, asked) => {
+      if (asked.kind === 'invite_create') {
+        return { kind: 'invite_create', invite_id: nextId('invite'), invite_link: 'bitsov://invite/sample-not-a-real-invite', invitee: asked.terms.invitee_pubkey, expires_at_ms: asked.terms.expiry_unix * 1000 };
+      }
+      if (asked.kind === 'invite_accept') return { kind: 'invite_accept', inviter_pubkey: hex('b'), addr: '35.204.77.3:9735' };
+      return { kind: 'invite_cancel', invite_id: asked.terms.invite_id };
     },
     filePrice: () => ok({ principal_msat: FILE_PRICE_MSAT, max_routing_fee_msat: 5000, total_msat: FILE_PRICE_MSAT + 5000 }),
     fileSend: async (recipient, filename, mime, dataB64, maxMsat, firstContactMsat) => {

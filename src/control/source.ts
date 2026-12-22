@@ -46,6 +46,10 @@ import type {
   InvoiceStatus,
   InvoiceView,
   InviteView,
+  InviteOwnAsk,
+  InviteOwnAsked,
+  InviteOwnDone,
+  InviteOwnRequest,
   PaymentReceipt,
   RedeemView,
   RoomQuote,
@@ -218,6 +222,14 @@ export interface Source {
   weeklySelfApprove(opId: string, approvalMessage: string): Promise<ApprovalView>;
   /** Node #696: after a weekly budget was approved, withdraw the console request and ask again inside it. */
   weeklyOpen(): Promise<SpendView>;
+  /**
+   * Node #818, called only from the composer's Send: approve this pairing's own
+   * first_contact request (the box's only owner device), for exactly this
+   * contact, cap and contact budget; resolves with the node's armed one-use grant.
+   */
+  firstContactSelfApprove(opId: string, approvalMessage: string, recipient: string, maxMsat: number, budgetMsat?: number): Promise<OwnerContactApproval>;
+  /** The owner left the chat or changed the draft while that approval was being made: the host posts nothing after this. */
+  firstContactSelfWithdraw(): Promise<void>;
   /** One contact's envelope, signed with Touch ID; null takes the host default. */
   /** The host names the contact in the Touch ID dialog from the node's own peer list. */
   relationApprove(peer: string, budgetMsat: number | null, perActMaxMsat: number | null): Promise<SpendView>;
@@ -261,6 +273,10 @@ export interface Source {
   keysend(destPubkey: string, amountMsat: number, memo: string | null, maxMsat: number): Promise<PaymentReceipt>;
   inviteCreate(invitee: string, addr: string, hours: number): Promise<InviteView>;
   inviteRedeem(invite: string): Promise<RedeemView>;
+  /** Node #821, first press: the box states the invite act; nothing changes there. */
+  inviteOwnAsk(request: InviteOwnRequest): Promise<InviteOwnAsk>;
+  /** Node #821, second press: Touch ID signs exactly what was shown, and the box carries it out. */
+  inviteOwnApprove(opId: string, approvalMessage: string, asked: InviteOwnAsked): Promise<InviteOwnDone>;
   filePrice(): Promise<PaymentQuote>;
   fileSend(recipient: string, filename: string, mimeType: string, dataB64: string, maxMsat: number, firstContactMsat?: number): Promise<FileReceipt>;
   /** Read-only: a received voice note (kind 200, audio/*) by its message id. Never pays. */
@@ -409,6 +425,9 @@ export const hostSource: Source = {
   deviceKeys: () => invoke<DeviceKeysView>('owner_device_keys'),
   weeklySelfApprove: (opId, approvalMessage) => invoke<ApprovalView>('weekly_budget_self_approve', { opId, approvalMessage }),
   weeklyOpen: () => invoke<SpendView>('weekly_budget_open'),
+  firstContactSelfApprove: (opId, approvalMessage, recipient, maxMsat, budgetMsat) =>
+    invoke<OwnerContactApproval>('first_contact_self_approve', { opId, approvalMessage, recipient, maxMsat, budgetMsat: budgetMsat ?? null }),
+  firstContactSelfWithdraw: () => invoke<void>('first_contact_self_withdraw'),
   deviceKeyCancel: () => invoke<DeviceView>('device_key_cancel'),
   relationApprove: (peer, budgetMsat, perActMaxMsat) =>
     invoke<SpendView>('relation_approve', { peer, budget_msat: budgetMsat, per_act_max_msat: perActMaxMsat }),
@@ -436,6 +455,10 @@ export const hostSource: Source = {
     invoke<PaymentReceipt>('payment_keysend', { dest_pubkey: destPubkey, amount_msat: amountMsat, memo, max_msat: maxMsat }),
   inviteCreate: (invitee, addr, hours) => invoke<InviteView>('invite_create', { invitee, addr, hours }),
   inviteRedeem: (invite) => invoke<RedeemView>('invite_redeem', { invite }),
+  inviteOwnAsk: (request) => invoke<InviteOwnAsk>('invite_own_ask', request.kind === 'create'
+    ? { kind: 'create', invitee: request.invitee, addr: request.addr, hours: request.hours }
+    : request.kind === 'accept' ? { kind: 'accept', invite: request.invite } : { kind: 'cancel', invite_id: request.invite_id }),
+  inviteOwnApprove: (opId, approvalMessage, asked) => invoke<InviteOwnDone>('invite_own_approve', { op_id: opId, approval_message: approvalMessage, asked }),
   filePrice: () => invoke<PaymentQuote>('file_price'),
   fileSend: (recipient, filename, mimeType, dataB64, maxMsat, firstContactMsat) =>
     invoke<FileReceipt>('file_send', { recipient, filename, mime_type: mimeType, data_b64: dataB64, max_msat: maxMsat, first_contact_msat: firstContactMsat ?? null }),

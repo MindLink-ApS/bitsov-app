@@ -36,6 +36,9 @@ pub struct Pending {
     remote_started_at: Option<u64>,
     replaced_approval: Option<RemoteReply>,
     device_approval: bool,
+    /// Armed by this device's own approval on a message's Send press
+    /// (`first_contact_self`): only a message spends it, never a file.
+    pub(crate) self_armed: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Deserialize)]
@@ -198,7 +201,7 @@ impl Pending {
   rm -f "$receipt.part"
 )"#);
         Ok(Self { view: View { id, request, owner_command, ready: false,
-            expires_at_ms: now.saturating_add(15 * 60_000).min(grant.expires_at_ms()), approval_window_secs: None }, fence, dir: Some(dir), remote_started_at: None, replaced_approval: None, device_approval: false })
+            expires_at_ms: now.saturating_add(15 * 60_000).min(grant.expires_at_ms()), approval_window_secs: None }, fence, dir: Some(dir), remote_started_at: None, replaced_approval: None, device_approval: false, self_armed: false })
     }
 
     pub fn remote(request: Request, fence: (u64, u64), now: u64, grant: &NodeGrant) -> Result<Self, ActionError> {
@@ -217,7 +220,7 @@ impl Pending {
                 request, owner_command, ready: false,
                 expires_at_ms: now.saturating_add(REMOTE_APPROVAL_WINDOW_SECS * 1000).min(grant.expires_at_ms()),
                 approval_window_secs: Some(REMOTE_APPROVAL_WINDOW_SECS) },
-            fence, dir: None, remote_started_at: Some(now), replaced_approval: None, device_approval: false,
+            fence, dir: None, remote_started_at: Some(now), replaced_approval: None, device_approval: false, self_armed: false,
         })
     }
 
@@ -246,7 +249,7 @@ impl Pending {
                 expires_at_ms: now.saturating_add(window * 1000).min(grant.expires_at_ms()),
                 approval_window_secs: Some(window),
             },
-            fence, dir: None, remote_started_at: Some(now), replaced_approval: None, device_approval: true,
+            fence, dir: None, remote_started_at: Some(now), replaced_approval: None, device_approval: true, self_armed: false,
         };
         let mut view = pending.remote_status(body, grant, fence, now)?;
         pending.view.expires_at_ms = view.expires_at_ms;

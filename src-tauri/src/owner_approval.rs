@@ -148,6 +148,33 @@ pub(crate) fn remote_client(state: &NodeState) -> Result<String, ActionError> {
     Ok(client)
 }
 
+/// Node #820: on a `--local-owner-device` start the box takes, on its local
+/// API, the approvals it marked `self_approval` for the app paired with it on
+/// the same machine. Advertised in `/status`.
+pub(crate) const LOCAL_SELF_CAPABILITY: &str = "owner_device_approval_local_self_v1";
+
+/// The pairing that approves its own self-marked request: over this device's
+/// Noise session, or, on a box that takes it locally (node #820), as the app
+/// paired with its own box. The signature is what authorizes, never the link.
+pub(crate) async fn self_client(state: &NodeState) -> Result<String, ActionError> {
+    if state.remote_mode.load(Ordering::SeqCst) {
+        return remote_client(state);
+    }
+    if !node_offers(state, LOCAL_SELF_CAPABILITY).await {
+        return Err(refusal(
+            403,
+            r#"{"error":"Your box needs an update before this Mac can approve its own requests."}"#,
+        ));
+    }
+    match &*state.auth.lock().unwrap() {
+        AuthMode::Paired(session) => Ok(session.client_id.clone()),
+        _ => Err(refusal(
+            403,
+            r#"{"error":"Owner approval requires a paired device."}"#,
+        )),
+    }
+}
+
 pub(crate) fn registered_key(state: &NodeState) -> Result<(DeviceSigningKey, String), ActionError> {
     let (blob, record) = local_key(state, &device_store(state)?)?
         .ok_or_else(|| device_error(device_key::DeviceKeyError::Invalid))?;
@@ -300,6 +327,14 @@ enum ApprovalRequest {
         per_call_max_msat: Option<u64>,
         days: Option<u32>,
     },
+    /// Node #821. Asked and signed only by this Mac on its own box
+    /// (`own_invite`), never approved for another device here.
+    #[allow(dead_code)]
+    InviteCreate { invitee_pubkey: String, addr: String, expiry_unix: u64 },
+    #[allow(dead_code)]
+    InviteAccept { token: String },
+    #[allow(dead_code)]
+    InviteCancel { invite_id: String },
 }
 
 pub(crate) fn checked_approval(view: &Value, client: &str, displayed: &str) -> Result<String, ActionError> {
@@ -337,6 +372,13 @@ pub(crate) fn checked_approval(view: &Value, client: &str, displayed: &str) -> R
     // Renderer approvalReason / termLines, without petnames. Both use UTC for
     // expiry so locale and timezone differences cannot change the prompt.
     let lines = match terms.request {
+        // An invite is signed only by the Mac on its own box, for its own act.
+        ApprovalRequest::InviteCreate { .. } | ApprovalRequest::InviteAccept { .. } | ApprovalRequest::InviteCancel { .. } => {
+            return Err(ActionError::new(
+                "approval_changed",
+                "This request is for the requesting device itself. Nothing was signed.",
+            ));
+        }
         ApprovalRequest::BreakerReset {} => breaker_lines(view, Some(available))?,
         ApprovalRequest::WeeklyBudget { .. } => {
             // Every field read strictly, and the message exactly the node's
@@ -373,6 +415,14 @@ pub(crate) fn checked_approval(view: &Value, client: &str, displayed: &str) -> R
             max_total_msat,
             budget_msat,
         } => {
+            // A request marked for self approval is signed only by its own
+            // device, on its own Send press (`first_contact_self`).
+            if view["self_approval"] == Value::Bool(true) {
+                return Err(ActionError::new(
+                    "approval_changed",
+                    "This request is for the requesting device itself. Nothing was signed.",
+                ));
+            }
             let mut lines = vec![
                 "Let this app message someone new".into(),
                 format!("To: {}", short_key(&recipient)),
@@ -467,7 +517,7 @@ fn approval_date(seconds: i64) -> Result<String, ActionError> {
         .ok_or_else(|| ActionError::new("node", "Your node returned an invalid grant expiry."))
 }
 
-fn short_key(key: &str) -> String {
+pub(crate) fn short_key(key: &str) -> String {
     let key: String = key
         .chars()
         .filter(char::is_ascii_hexdigit)
@@ -481,7 +531,7 @@ fn short_key(key: &str) -> String {
 }
 // Display only; the node-owned approval_message is checked and signed verbatim.
 // Match ownerApproval.ts in every language: grouped whole sats or integer msat.
-fn sats(msat: u64) -> String {
+pub(crate) fn sats(msat: u64) -> String {
     bitsov_app::format::grouped_amount(msat)
 }
 fn span(secs: i64) -> String {

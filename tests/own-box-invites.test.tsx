@@ -1,0 +1,147 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { render } from 'solid-js/web';
+import { ControlCenter } from '../src/control/Shell';
+import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
+import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_LOCAL_INVITES, OWNER_DEVICE_LOCAL_SELF } from '../src/control/ownerApproval';
+import type { InviteOwnAsk, InviteOwnAsked } from '../src/control/types';
+
+// A Mac that runs its own box (node #821): invite, accept and cancel are each one
+// signed approval of this Mac. The first press asks the box to state the act; the
+// person sees exactly its signed node, address and end; the second press signs it
+// (Touch ID). No spending window is asked for, and an edit drops what was stated.
+
+let dispose: (() => void) | undefined;
+let mount: HTMLElement;
+afterEach(() => { dispose?.(); mount?.remove(); });
+const B = 'b'.repeat(64);
+const D = 'd'.repeat(64);
+const ADDR = '203.0.113.5:9735';
+const EXPIRY = 1_900_000_000;
+const $ = <T extends HTMLElement = HTMLElement>(s: string) => mount.querySelector<T>(s);
+const text = (s: string) => $(s)?.textContent?.trim() ?? '';
+const type = (s: string, value: string) => {
+  const input = $<HTMLInputElement>(s)!;
+  input.value = value; input.dispatchEvent(new Event('input', { bubbles: true }));
+};
+const ask = (asked: InviteOwnAsked, peer: string, address: string): InviteOwnAsk =>
+  ({ op_id: 'op-inv', approval_message: `signed ${asked.kind}`, asked, kind: asked.kind, peer, address, expiry_unix: EXPIRY });
+
+function setup(caps: string[], registered = true) {
+  const source = sampleSource({ firstLiveMs: 1e9 });
+  const overview = source.nodeOverview.bind(source);
+  source.nodeOverview = async () => ({ ...await overview(), capabilities: caps });
+  source.deviceKeyStatus = async () => (registered ? { state: 'registered', fingerprint: 'AB' } : { state: 'none' }) as never;
+  source.spendStatus = async () => ({ state: 'locked', basis: null, open_until_ms: null, pending: null, window_ms: 600_000 }) as never;
+  source.spendRequest = vi.fn(async () => { throw new Error('no spending window is asked for an invite'); }) as never;
+  source.inviteCreate = vi.fn(async () => { throw new Error('the owner-only route is not used'); }) as never;
+  source.inviteRedeem = vi.fn(async () => { throw new Error('the owner-only route is not used'); }) as never;
+  source.inviteOwnAsk = vi.fn(async (request) => request.kind === 'create'
+    ? ask({ kind: 'invite_create', terms: { invitee_pubkey: request.invitee, addr: request.addr, expiry_unix: EXPIRY } }, request.invitee, request.addr)
+    : request.kind === 'accept'
+      ? ask({ kind: 'invite_accept', terms: { token: 'tok' } }, D, ADDR)
+      : ask({ kind: 'invite_cancel', terms: { invite_id: request.invite_id } }, B, ADDR));
+  source.inviteOwnApprove = vi.fn(async (_op: string, _m: string, asked: InviteOwnAsked) => asked.kind === 'invite_create'
+    ? { kind: 'invite_create' as const, invite_id: 'inv-1', invite_link: 'bitsov://invite/tok', invitee: asked.terms.invitee_pubkey, expires_at_ms: EXPIRY * 1000 }
+    : asked.kind === 'invite_accept' ? { kind: 'invite_accept' as const, inviter_pubkey: D, addr: ADDR }
+      : { kind: 'invite_cancel' as const, invite_id: asked.terms.invite_id });
+  mount = document.createElement('div'); document.body.appendChild(mount);
+  dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mount);
+  return source;
+}
+const OWN = [OWNER_DEVICE_APPROVAL, OWNER_DEVICE_LOCAL_SELF, OWNER_DEVICE_LOCAL_INVITES];
+const openNew = async () => {
+  await vi.waitFor(() => expect($('[data-track="new"]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-track="new"]')!.click();
+  await vi.waitFor(() => expect($('[data-invite-create]')).not.toBeNull());
+};
+
+it('own box: create shows the signed node, address and end, then Touch ID on the next press', async () => {
+  const source = setup(OWN);
+  await openNew();
+  await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Create invite'));
+  type('[data-invitee]', B);
+  type('[data-addr]', ADDR);
+  $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
+  await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_create"]')).not.toBeNull());
+  expect(source.inviteOwnAsk).toHaveBeenCalledWith({ kind: 'create', invitee: B, addr: ADDR, hours: 72 });
+  expect(source.inviteOwnApprove).not.toHaveBeenCalled();
+  expect(text('[data-invite-own-peer]')).toBe(B);
+  expect(text('[data-invite-own-lines]')).toContain(ADDR);
+  $<HTMLButtonElement>('[data-invite-own-approve]')!.click();
+  await vi.waitFor(() => expect(text('[data-invite-link] code')).toBe('bitsov://invite/tok'));
+  expect(source.inviteOwnApprove).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(source.inviteOwnApprove).mock.calls[0]![2]).toEqual({ kind: 'invite_create', terms: { invitee_pubkey: B, addr: ADDR, expiry_unix: EXPIRY } });
+  expect(source.spendRequest).not.toHaveBeenCalled();
+  expect(source.inviteCreate).not.toHaveBeenCalled();
+  // Cancel is its own stated act and its own approval.
+  $<HTMLButtonElement>('[data-invite-own-cancel]')!.click();
+  await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_cancel"]')).not.toBeNull());
+  expect(text('[data-invite-own-peer]')).toBe(B);
+  $<HTMLButtonElement>('[data-invite-own-approve]')!.click();
+  await vi.waitFor(() => expect($('[data-invite-cancelled]')).not.toBeNull());
+  expect($('[data-invite-link]')).toBeNull();
+  expect(source.inviteOwnApprove).toHaveBeenCalledTimes(2);
+});
+
+it('own box: an edit after the box stated the invite drops it; nothing is signed', async () => {
+  const source = setup(OWN);
+  await openNew();
+  type('[data-invitee]', B);
+  type('[data-addr]', ADDR);
+  $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
+  await vi.waitFor(() => expect($('[data-invite-own-confirm]')).not.toBeNull());
+  type('[data-addr]', '198.51.100.9:9735');
+  await vi.waitFor(() => expect($('[data-invite-own-confirm]')).toBeNull());
+  expect(source.inviteOwnApprove).not.toHaveBeenCalled();
+});
+
+it('own box: accept shows the inviter and address the box will sign, then accepts on the next press', async () => {
+  const source = setup(OWN);
+  await openNew();
+  const token = $<HTMLTextAreaElement>('[data-invite-token]')!;
+  token.value = 'bitsov://invite/tok'; token.dispatchEvent(new Event('input', { bubbles: true }));
+  await vi.waitFor(() => expect($<HTMLButtonElement>('[data-invite-accept-submit]')!.disabled).toBe(false));
+  $<HTMLButtonElement>('[data-invite-accept-submit]')!.click();
+  await vi.waitFor(() => expect($('[data-invite-own-confirm="invite_accept"]')).not.toBeNull());
+  expect(text('[data-invite-own-peer]')).toBe(D);
+  expect(text('[data-invite-own-lines]')).toContain(ADDR);
+  $<HTMLButtonElement>('[data-invite-own-approve]')!.click();
+  await vi.waitFor(() => expect($('[data-redeemed]')).not.toBeNull());
+  expect(source.inviteRedeem).not.toHaveBeenCalled();
+});
+
+it('a box without signed invites (today) keeps the window route; nothing is asked of the box', async () => {
+  const source = setup([OWNER_DEVICE_APPROVAL, OWNER_DEVICE_LOCAL_SELF]);
+  await openNew();
+  await vi.waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Approve first'));
+  expect(source.inviteOwnAsk).not.toHaveBeenCalled();
+});
+
+it('own box: an act that failed after approval is not retried; the next press asks anew', async () => {
+  const source = setup(OWN);
+  source.inviteOwnApprove = vi.fn(async () => { throw { code: 'invite_not_done', message: 'No invite was made. Press again to ask your box anew.' }; }) as never;
+  await openNew();
+  type('[data-invitee]', B);
+  type('[data-addr]', ADDR);
+  $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
+  await vi.waitFor(() => expect($('[data-invite-own-confirm]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-invite-own-approve]')!.click();
+  await vi.waitFor(() => expect(text('[data-invite-create]')).toContain('No invite was made'));
+  expect($('[data-invite-own-confirm]')).toBeNull();
+  expect(source.inviteOwnApprove).toHaveBeenCalledTimes(1);
+  expect(source.inviteOwnAsk).toHaveBeenCalledTimes(1);
+  $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
+  await vi.waitFor(() => expect(source.inviteOwnAsk).toHaveBeenCalledTimes(2));
+});
+
+it('over the link (phone or remote Mac) a box that takes invites only locally offers no invite actions', async () => {
+  const source = setup(OWN);
+  dispose?.(); mount.remove();
+  mount = document.createElement('div'); document.body.appendChild(mount);
+  dispose = render(() => <ControlCenter source={source} active ready remote error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mount);
+  await vi.waitFor(() => expect($('[data-track="new"]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-track="new"]')!.click();
+  await vi.waitFor(() => expect($('[data-invite-on-box]')).not.toBeNull());
+  expect($('[data-invite-create]')).toBeNull();
+  expect($('[data-invite-redeem]')).toBeNull();
+});
