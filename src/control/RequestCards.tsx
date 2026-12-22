@@ -7,7 +7,7 @@ import { cleanPurpose, requestIn } from './bolt11';
 import { AmountWithExact } from './ExactAmount';
 import { amount, clock, day, sats, satUnit } from './format';
 import { peerPlainName } from './state';
-import { type PaymentRecords, payerState } from './paymentRecords';
+import { heldText, heldUntilMs, type PaymentRecords, payerState } from './paymentRecords';
 import type { InvoiceAmount } from './types';
 
 /** "Paid at 14:02." from the box's own time; the day too when it was another one; no time when the box gave none. */
@@ -35,6 +35,8 @@ export function RequestCard(props: {
   check?: JSX.Element;
   /** This box cannot pay a request at all (payOnce.ts): no Pay, one line, and the code for another wallet. */
   cannotPay?: boolean;
+  /** A payment of it with no answer holds back every other request at this box (its one-payment approval). */
+  holdsOthers?: boolean;
   onPay: (bolt11: string) => void;
 }) {
   const hash = () => props.inv.payment_hash;
@@ -71,10 +73,16 @@ export function RequestCard(props: {
         <Match when={state() === 'unknown'}><span class="request-paid" role="status" data-request-unknown>{tr('payUnknownFinal')}</span></Match>
         <Match when={state() === 'unresolved'}>
           <span class="request-paid" role="status" data-request-unresolved>{tr('chatPaymentNotResolved')}</span>
+          <Show when={props.holdsOthers && props.records?.tried(hash())}>
+            <span class="hint" data-request-held>{heldText(props.inv.amount_msat, heldUntilMs(props.inv.expires_at_ms, props.records?.boxOffset?.() ?? null))}</span>
+          </Show>
           {props.check}
         </Match>
         <Match when={state() === 'untold'}>
           <span class="request-paid" role="status" data-request-untold>{tr('chatPaymentCannotTell', props.name)}</span>
+          <Show when={props.holdsOthers && props.records?.tried(hash())}>
+            <span class="hint" data-request-held>{heldText(props.inv.amount_msat, heldUntilMs(props.inv.expires_at_ms, props.records?.boxOffset?.() ?? null))}</span>
+          </Show>
           {props.check}
         </Match>
         <Match when={state() === 'checking'}><span class="hint" role="status" data-request-checking>{tr('chatRequestChecking')}</span></Match>

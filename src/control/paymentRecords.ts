@@ -1,5 +1,8 @@
 import { createEffect, createMemo, createRoot, createSignal, on, onCleanup, untrack } from 'solid-js';
 import type { PaymentRecord } from './types';
+import { t as tr } from '../i18n';
+import { amount } from './format';
+import { pausedUntilText } from './WeeklyBudget';
 
 /**
  * What this box's own payment record says about the requests in a chat, by
@@ -28,7 +31,7 @@ export type Settled = { direction: 'sent' | 'received'; msat: number | null; at:
  * from an older one. Absent when it was not known. `shared`: another attempt at the
  * same request was open meanwhile, so a failure at the box may be that one's.
  */
-type Attempt = { at: number; boxAt?: number; shared?: true; before?: { state: 'none' | 'failed'; at: number | null } };
+type Attempt = { at: number; boxAt?: number; shared?: true; before?: { state: 'none' | 'failed'; at: number | null }; msat?: number; exp?: number };
 /**
  * `tried`: this device's attempts, by attempt id, that may have paid. `closed`: expired, and not paid when last read.
  * `unknown`: the box's final word was "unknown": never offered again as unpaid, until the box says it settled.
@@ -55,7 +58,7 @@ function load(): Record<string, Book> {
       if (isObject(saved.tried)) for (const [hash, attempts] of Object.entries(saved.tried)) {
         if (!isObject(attempts)) continue;
         for (const [id, a] of Object.entries(attempts)) {
-          if (isObject(a) && typeof a.at === 'number') (book.tried[hash] ??= {})[id] = { at: a.at, ...(typeof a.boxAt === 'number' ? { boxAt: a.boxAt } : {}), ...(a.shared === true ? { shared: true as const } : {}), ...(isObject(a.before) && (a.before.state === 'none' || a.before.state === 'failed') ? { before: { state: a.before.state, at: typeof a.before.at === 'number' ? a.before.at : null } } : {}) };
+          if (isObject(a) && typeof a.at === 'number') (book.tried[hash] ??= {})[id] = { at: a.at, ...(typeof a.boxAt === 'number' ? { boxAt: a.boxAt } : {}), ...(a.shared === true ? { shared: true as const } : {}), ...(isObject(a.before) && (a.before.state === 'none' || a.before.state === 'failed') ? { before: { state: a.before.state, at: typeof a.before.at === 'number' ? a.before.at : null } } : {}), ...(typeof a.msat === 'number' ? { msat: a.msat } : {}), ...(typeof a.exp === 'number' ? { exp: a.exp } : {}) };
         }
       }
       out[box] = book;
@@ -102,13 +105,13 @@ const boxOffsets = new Map<string, number>();
  * silence: the box writes its record just after the payment has left, so a box
  * stopped in between has no record of a payment it did send.
  */
-export function startAttempt(box: string, hash: string, id: string = crypto.randomUUID()): string {
+export function startAttempt(box: string, hash: string, id: string = crypto.randomUUID(), info?: { msat: number; expiresAtMs: number }): string {
   const before = seen.get(seenKey(box, hash));
   change(box, (b) => {
     const attempts = (b.tried[hash] ??= {});
     // When the box's clock is known, the start in its time: its failures are dated by it.
     const offset = boxOffsets.get(box.toLowerCase());
-    attempts[id] = { at: Date.now(), ...(offset !== undefined ? { boxAt: Date.now() + offset } : {}), ...(before ? { before } : {}) };
+    attempts[id] = { at: Date.now(), ...(offset !== undefined ? { boxAt: Date.now() + offset } : {}), ...(before ? { before } : {}), ...(info ? { msat: info.msat, exp: info.expiresAtMs } : {}) };
     if (Object.keys(attempts).length > 1) for (const a of Object.values(attempts)) a.shared = true;
     delete b.closed[hash];
   });
@@ -156,6 +159,46 @@ function failedSince(attempts: Record<string, Attempt> | undefined, record: Paym
   if (shared || before === undefined || record.at_ms < Math.floor((boxAt ?? at) / 1000) * 1000) return false;
   return before.state === 'none' || (before.at !== null && record.at_ms > before.at);
 }
+/**
+ * How long after its invoice expired a payment the box's wallet does not know
+ * may hold back other payments (node `HELD_AT_MOST_SECS`: 2016 blocks of ten
+ * minutes). Only then, with the wallet ready and still not knowing it, does the
+ * box stop waiting; it ends sooner when the wallet settles or fails it.
+ */
+export const HELD_AT_MOST_MS = 2016 * 600 * 1000;
+/**
+ * When the box can stop waiting, in this computer's time: the invoice's own
+ * expiry plus {@link HELD_AT_MOST_MS}, past that second by the box's clock.
+ * Null without the box's clock (`offset`, the box's minus this computer's) or the expiry.
+ */
+export function heldUntilMs(expiresAtMs: number | null | undefined, offset: number | null | undefined): number | null {
+  if (typeof expiresAtMs !== 'number' || !Number.isFinite(expiresAtMs) || typeof offset !== 'number') return null;
+  return expiresAtMs + HELD_AT_MOST_MS + 1000 - offset;
+}
+/** The box's clock minus this computer's, from its last read that gave one. */
+export const boxOffsetOf = (box: string): number | null => boxOffsets.get(box.toLowerCase()) ?? null;
+/**
+ * The one payment made here that may hold back the others: an attempt without
+ * an answer that is not the box's final "unknown", with what it was. Null when
+ * there is none, or more than one and the app cannot tell which.
+ */
+export function heldPayment(box: string, except?: string): { hash: string; msat: number; expiresAtMs: number } | null {
+  const b = bookOf(box);
+  const open = Object.entries(b.tried).filter(([hash]) => hash !== except && b.unknown[hash] === undefined);
+  if (open.length !== 1) return null;
+  const [hash, attempts] = open[0];
+  const known = Object.values(attempts).filter((a) => typeof a.msat === 'number' && typeof a.exp === 'number');
+  if (!known.length) return null;
+  const a = known.reduce((x, y) => (y.exp! > x.exp! ? y : x));
+  return { hash, msat: a.msat!, expiresAtMs: a.exp! };
+}
+/** What the person is told while a payment with an unknown result holds back the others. */
+export function heldText(msat: number | null, untilMs: number | null): string {
+  const what = msat === null ? tr('payHeldEarlier') : tr('payHeldWhat', amount(msat, 'up'));
+  const until = untilMs === null ? tr('payHeldUntilKnown') : tr('payHeldUntilKnownOr', pausedUntilText(untilMs));
+  return `${what} ${until} ${tr('payHeldStillWorks')}`;
+}
+
 /** Tests only. */
 export function resetPaymentRecords() {
   try { globalThis.localStorage?.removeItem(KEY); } catch { /* none */ }
@@ -180,6 +223,8 @@ export type PaymentRecords = {
    * that gave one: a request expires by the box's clock. `now` itself until then.
    */
   boxNow?: (now: number) => number;
+  /** The box's clock minus this computer's, from its last read that gave one; null until then. */
+  boxOffset?: () => number | null;
 };
 
 export function createPaymentRecords(opts: {
@@ -305,6 +350,7 @@ export function createPaymentRecords(opts: {
       ?? (book().closed[hash] ? { payment_hash: hash, direction: null, state: 'none', amount_msat: null, at_ms: null } : undefined),
     refresh,
     boxNow: (now) => now + (offset() ?? 0),
+    boxOffset: () => offset(),
   };
 }
 

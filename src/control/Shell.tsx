@@ -106,7 +106,7 @@ import { EmojiPicker } from './EmojiPicker';
 import { initials, lastLine } from './trackPreview';
 import { hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeView, readChatInvoice, requestIn } from './bolt11';
 import { CopyInvoice, OwnRequestCard, OwnText, RequestCard } from './RequestCards';
-import { type ChatRequest, createPaymentRecords, endAttempt, markTriedUnknown, startAttempt, type PaymentRecords } from './paymentRecords';
+import { boxOffsetOf, type ChatRequest, createPaymentRecords, endAttempt, heldPayment, heldText, heldUntilMs, markTriedUnknown, startAttempt, type PaymentRecords } from './paymentRecords';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
 import type { PaymentReceipt, PaymentRecord, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
 import {
@@ -2854,11 +2854,14 @@ export function ControlCenter(props: Props) {
       const box = props.ownId;
       const hash = invoicePaymentHash(bolt11);
       // Before it leaves: a restart in the middle never offers this request again as unpaid.
-      const attempt = hash && box ? startAttempt(box, hash) : null;
+      const expiresAtMs = requestIn(bolt11)?.expiresAtMs;
+      const attempt = hash && box ? startAttempt(box, hash, undefined, typeof expiresAtMs === 'number' ? { msat, expiresAtMs } : undefined) : null;
       const payOnce = source.payOnce;
       let r = await act(() => path === 'one_approval' && payOnce ? payOnce(bolt11, msat, maxMsat ?? allIn(msat)) : source.pay(bolt11, msat, maxMsat ?? allIn(msat)));
       // The box's key was replaced recently: the app's own words, with when paying opens again if the box says.
       if (!r.ok && r.error.code === 'approval_key_cooldown') r = { ok: false, error: { ...r.error, message: await keyChangedText(() => source.deviceKeys()) } };
+      // An earlier payment with no final result holds this one back: what it was, and until when.
+      if (!r.ok && r.error.code === 'pay_refused' && r.error.reason === 'payment_unresolved' && box) r = { ok: false, error: { ...r.error, message: heldRefusalText(box, hash) } };
       // Proof about this attempt only: another window's try at the same request keeps its own mark.
       if (hash && box && attempt) endAttempt(box, hash, attempt, !r.ok && r.error.code === PAYMENT_UNKNOWN_FINAL ? 'unknown' : (r.ok ? r.value.status === 'failed' : provenUnpaid(r.error.code)) ? 'not_paid' : 'open');
       void loadBudget();
@@ -4531,6 +4534,7 @@ function Conversation(props: {
                         readInvoice={props.track.kind === 'peer' ? props.actions.readInvoice : undefined}
                         paidInvoices={paidInvoices()}
                         payCannot={props.actions.payPath?.() === 'cannot'}
+                        payHolds={props.actions.payPath?.() === 'one_approval'}
                         records={records}
                         callActions={props.actions}
                         voiceUrl={props.actions.voiceUrl}
@@ -4641,6 +4645,8 @@ function MessageView(props: {
   paidInvoices?: Map<string, { status: string; at: number }>;
   /** This box cannot pay a request at all: request cards offer no Pay, only the code for another wallet. */
   payCannot?: boolean;
+  /** A payment with no answer holds back the others (the box's one-payment approval). */
+  payHolds?: boolean;
   /** The box's own payment record for the requests in this thread. */
   records?: PaymentRecords;
   callActions?: Actions;
@@ -4734,7 +4740,7 @@ function MessageView(props: {
         </Show>}
       >
         {(inv) => <RequestCard inv={inv()} name={moneyName(props.nameOf, props.m.sender)} now={props.now ?? Date.now()} blocked={!!props.moneyBlocked}
-          records={props.records} session={props.paidInvoices?.get(inv().payment_hash)} onPay={props.onPay!} cannotPay={props.payCannot}
+          records={props.records} session={props.paidInvoices?.get(inv().payment_hash)} onPay={props.onPay!} cannotPay={props.payCannot} holdsOthers={props.payHolds}
           payee={<PayeeLine payee={inv().payee} peer={props.m.sender} name={moneyName(props.nameOf, props.m.sender)} />}
           check={<Show when={props.callActions}>{(acts) => <Reconcile actions={acts()} hasPending />}</Show>} />}
       </Show>
@@ -6098,6 +6104,16 @@ function VoiceNote(props: { id: string; name: string; load: (messageId: string) 
  * send keeps its own heading; it names what happened to each part.
  */
 /** A payment refused after a recent key change, with the end of the pause when the box gives it; never a guessed time. */
+/**
+ * The box refused because an earlier payment has no final result: the app's
+ * words, with that payment's amount when it was made here, and when the box can
+ * stop waiting for it when both its invoice and the box's clock are known.
+ */
+export function heldRefusalText(box: string, except: string | null | undefined): string {
+  const held = heldPayment(box, except ?? undefined);
+  return heldText(held?.msat ?? null, held ? heldUntilMs(held.expiresAtMs, boxOffsetOf(box)) : null);
+}
+
 export async function keyChangedText(read: () => Promise<DeviceKeysView>): Promise<string> {
   const until = await read().then((k) => k?.self_approval_cooldown_until, () => null);
   return typeof until === 'number' && Number.isFinite(until) && until > 0
