@@ -1692,7 +1692,7 @@ describe('invisible payments in the composer and the context panel', () => {
     const host = stubHost(open([]), {
       introduction_mine: () => card(OWN, 'public', 10_000),
       introduction_read: () => ({ ...card(STRANGER, 'public', 3000), starter: { gift_msat: 20_000_000, expires_at: Math.floor(Date.now() / 1000) + 600 }, offer_link: OFFER_LINK }),
-      sponsor_status: () => { throw 'Your node cannot run starter-bitcoin kits yet.'; },
+      sponsor_status: () => { throw 'Your box cannot give or receive gifts yet.'; },
       sponsor_request: () => ({ request: 'bitsov://sponsor-request#' + 'R'.repeat(200), code: '482913', sponsor: STRANGER, amount_msat: 20_000_000, payment_hash: 'ef'.repeat(32), expires_at: Math.floor(Date.now() / 1000) + 500 }),
       sponsor_request_status: (args) => ({ payment_hash: args!.payment_hash, state: 'received', amount_msat: 20_000_000 }),
     });
@@ -1702,7 +1702,7 @@ describe('invisible payments in the composer and the context panel', () => {
     type('[data-intro-text]', OFFER_LINK);
     $<HTMLButtonElement>('[data-intro-open] button[type="submit"]')!.click();
     await waitFor(() => expect($('[data-door-starter]')).not.toBeNull());
-    expect(text('[data-door-starter]')).toContain('Starter bitcoin available after they approve: 20\u202f000 sats');
+    expect(text('[data-door-starter]')).toContain('Starter money once they approve: 20\u202f000 sats');
     expect(text('[data-door-starter]')).toContain('not a pass');
     expect(host.used('sponsor_request')).toHaveLength(0);
     // Not a sponsor: no review panel on this node.
@@ -1711,7 +1711,7 @@ describe('invisible payments in the composer and the context panel', () => {
     await waitFor(() => expect($('[data-starter-code]')).not.toBeNull());
     expect(host.used('sponsor_request')[0].args).toEqual({ text: OFFER_LINK });
     expect(text('[data-starter-code]')).toContain('482 913');
-    expect($('[data-door-starter] svg.qr')?.getAttribute('aria-label')).toBe('Your starter-bitcoin request as a QR code');
+    expect($('[data-door-starter] svg.qr')?.getAttribute('aria-label')).toBe('Your starter money request as a QR code');
     await waitFor(() => expect(text('[data-starter-status="received"]')).toContain('Received 20\u202f000 sats in your own node'));
     expect(host.used('sponsor_request_status')[0].args).toEqual({ payment_hash: 'ef'.repeat(32) });
     for (const cmd of ['message_send', 'introduction_open', 'sponsor_approve']) expect(host.used(cmd)).toHaveLength(0);
@@ -2120,7 +2120,7 @@ describe('invisible payments in the composer and the context panel', () => {
       await openShell();
       $<HTMLButtonElement>('[data-tab="budget"]')!.click();
       // 492.5 sats left shows as about 492, rounded down: never more room than the host allows.
-      await waitFor(() => expect(text('[data-left-today]')).toBe('The app can still pay up to about 492 sats in total today, of its 500 sats limit (rolling 24 hours).'));
+      await waitFor(() => expect(text('[data-left-today]')).toBe('The app can still pay up to about 492 sats. The limit is 500 sats in 24 hours.'));
       expect($('[data-left-today]')!.getAttribute('data-left-today')).toBe('492500');
     });
 

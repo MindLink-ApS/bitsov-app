@@ -921,7 +921,7 @@ describe('the Wallet page', () => {
     type('[data-send-amount]', '2');
     type('[data-send-to]', INVOICE);
     await vi.waitFor(() => expect($('[data-send-invoice]')).not.toBeNull());
-    expect(text('[data-send-window]')).toMatch(/ten-minute approval/);
+    expect(text('[data-send-window]')).toBe('Approve first. Then you can pay for ten minutes. Approving pays nothing.');
     expect(text('[data-send-review]')).toBe('Approve spending');
     click('[data-send-review]');
     await vi.waitFor(() => expect(host.used('spend_request')).toHaveLength(1));

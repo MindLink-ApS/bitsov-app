@@ -5299,13 +5299,13 @@ async fn sponsor_node(state: &NodeState) -> Result<(), ActionError> {
     if node_offers(state, bitsov_app::sponsor::CAPABILITY).await {
         Ok(())
     } else {
-        Err(ActionError::new("sponsor_unavailable", "Your node cannot run starter-bitcoin kits yet."))
+        Err(ActionError::new("sponsor_unavailable", "Your box cannot give or receive gifts yet."))
     }
 }
 
 async fn read_sponsor_status(state: &NodeState) -> Result<bitsov_app::sponsor::SponsorStatus, String> {
     if !node_offers(state, bitsov_app::sponsor::CAPABILITY).await {
-        return Err("Your node cannot run starter-bitcoin kits yet.".into());
+        return Err("Your box cannot give or receive gifts yet.".into());
     }
     get_json(state, "/sponsor").await
 }
@@ -5350,7 +5350,7 @@ async fn do_sponsor_candidate(state: &NodeState, request: &str) -> Result<bitsov
     sponsor_node(state).await?;
     let request = request.trim();
     if request.len() > bitsov_app::introduction::MAX_ENCODED_LEN || !request.starts_with(bitsov_app::sponsor::REQUEST_LINK_PREFIX) {
-        return Err(ActionError::invalid("That is not a starter-bitcoin request (bitsov://sponsor-request#…)."));
+        return Err(ActionError::invalid("That is not a gift request (bitsov://sponsor-request#…)."));
     }
     let text = gated_post(state, "/sponsor/candidate", serde_json::json!({ "request": request })).await.map_err(sponsor_error)?;
     let candidate: bitsov_app::sponsor::Candidate = decode_act("/sponsor/candidate", &text)?;
@@ -5435,7 +5435,7 @@ async fn sponsor_cancel(
 
 async fn do_sponsor_request(state: &NodeState, text: &str) -> Result<bitsov_app::sponsor::FundingAsk, ActionError> {
     let (card, offer) = bitsov_app::sponsor::read(text, now_unix().max(0) as u64).map_err(ActionError::invalid)?;
-    let offer = offer.ok_or_else(|| ActionError::invalid("This introduction offers no starter bitcoin."))?;
+    let offer = offer.ok_or_else(|| ActionError::invalid("This introduction offers no gift."))?;
     sponsor_node(state).await?;
     let door = bitsov_app::sponsor::door(&card, Some(&offer)).map_err(ActionError::node)?;
     let link = door.offer_link.unwrap_or_default();
