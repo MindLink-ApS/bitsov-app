@@ -811,7 +811,7 @@ describe('shipped build: first paid message to a new contact', () => {
     await waitFor(() => expect(host.s.refused).toEqual([5000]), { timeout: 5_000 });
     await waitFor(() => expect(mount.textContent).toContain('Their node refused this total before anything was paid.'), { timeout: 5_000 });
     // Away to Discover (the composer goes), then back to Robin's chat.
-    $<HTMLButtonElement>('[data-track="discover"]')!.click();
+    $<HTMLButtonElement>('[data-track="add"]')!.click(); $<HTMLButtonElement>('[data-open-cards]')!.click();
     await waitFor(() => expect($('[data-composer]')).toBeNull(), { timeout: 5_000 });
     await waitFor(() => expect($(`[data-track="peer:${ROBIN}"]`)).not.toBeNull(), { timeout: 60_000 });
     $<HTMLButtonElement>(`[data-track="peer:${ROBIN}"]`)!.click();

@@ -49,7 +49,7 @@ const NEUTRAL: [string, string][] = [
   ['control/Shell.tsx', 'data-open-wallet-page'], ['control/Shell.tsx', 'data-door-continue'],
   ['control/RoomPanel.tsx', 'data-room-create'], ['control/RoomPanel.tsx', 'data-room-leave-yes'],
   ['control/Discover.tsx', 'data-discover-knock'], ['control/Discover.tsx', 'data-fd-publish'],
-  ['control/ContactPanel.tsx', 'data-contact-verify-start'], ['control/AiTrack.tsx', 'data-ai-prefill'],
+  ['control/ContactPanel.tsx', 'data-contact-verify-confirm'], ['control/AiTrack.tsx', 'data-ai-prefill'],
   ['control/BodyPanel.tsx', 'data-info-close'], ['control/AiTrack.tsx', 'data-ai-send'],
   ['control/Shell.tsx', 'data-door-continue'],
 ];
