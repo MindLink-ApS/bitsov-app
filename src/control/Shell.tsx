@@ -6928,6 +6928,9 @@ type PayReview =
  * emoji picker stays above the whole message bar, so the field and Send are never under it when
  * the bar wraps onto two lines). Placement only: it never sends, pays or approves.
  */
+/** The least height an overlay above the field stays usable at: its search row and a few rows. */
+const OVERLAY_MIN_ROOM = 180;
+
 function followAnchor(pop: HTMLElement, anchor: HTMLElement, align: 'start' | 'end', clear?: HTMLElement): () => void {
   const gap = 8, edge = 8;
   const place = () => {
@@ -6942,11 +6945,13 @@ function followAnchor(pop: HTMLElement, anchor: HTMLElement, align: 'start' | 'e
     const above = clear?.isConnected ? Math.min(a.top, clear.getBoundingClientRect().top) : a.top;
     const box = anchor.closest('.composer')?.getBoundingClientRect();
     const top = Math.min(box ? Math.min(Math.max(above, box.top), box.bottom) : above, viewBottom);
-    // Not over the chat's own bar (name, price, Call) while a good part of the screen is left
-    // under it; with very large text it is not, and the overlay may reach over the bar instead
-    // of shrinking to nothing.
+    // Not over the chat's own bar (name, price, Call) while room for a usable overlay is left
+    // under it (a search row and a few rows of choices), even with a money line by the field on
+    // the smallest phone; with very large text it is not, and the overlay may reach over the bar
+    // instead of shrinking to nothing.
     const head = anchor.closest('.track')?.querySelector(':scope > .track-head')?.getBoundingClientRect();
-    const ceiling = head && top - gap - edge - head.bottom >= 0.4 * layoutH ? Math.max(viewTop, head.bottom) : viewTop;
+    const usable = Math.min(0.4 * layoutH, OVERLAY_MIN_ROOM);
+    const ceiling = head && top - gap - edge - head.bottom >= usable ? Math.max(viewTop, head.bottom) : viewTop;
     pop.style.setProperty('--overlay-room', `${Math.max(0, top - gap - ceiling - edge)}px`);
     pop.style.bottom = `${layoutH - (top - gap)}px`;
     const w = pop.offsetWidth;
