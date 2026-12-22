@@ -12,7 +12,7 @@ import type { NodeOverview } from '../src/control/types';
 // meets the setup, never the calm page. The host says which (`returning`), before it starts anything.
 
 const OWN = '1'.repeat(64);
-type Host = { status: Record<string, unknown>; pairing: Record<string, unknown> };
+type Host = { fails?: boolean; status: Record<string, unknown>; pairing: Record<string, unknown> };
 const starting: Host = {
   status: { ready: false, node_id: null, error: null, local_setup_needed: false, returning: true, box_slow: false, box_stopped: false },
   pairing: { state: 'starting', scopes: [], short_code: null, code_from_node: false, reason: null, remote: false, bootstrap: null, trust_acknowledged_node_id: null },
@@ -39,7 +39,7 @@ async function open(first: Host) {
     transformCallback: () => 1,
     invoke: async (cmd: string) => {
       calls.push(cmd);
-      if (cmd === 'node_status') return host.status;
+      if (cmd === 'node_status') { if (host.fails) throw new Error('no answer'); return host.status; }
       if (cmd === 'pairing_status' || cmd === 'pairing_retry') return host.pairing;
       if (cmd === 'app_quit') return null;
       throw new Error(`unexpected ${cmd}`);
@@ -97,6 +97,51 @@ describe('the start of the app', () => {
     host = starting;
     await poll();
     expect(calm()).toBe('starting');
+  });
+
+  it('nothing is guessed from a first read that has not come, or failed, and a way out comes in time', async () => {
+    let answer!: (v: unknown) => void;
+    await open({ ...starting, status: new Promise((r) => { answer = r; }) as never });
+    expect([calm(), setup()]).toEqual([null, false]);
+    answer(starting.status);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(calm()).toBe('starting');
+    dispose!(); mount.remove();
+    await open({ ...starting, fails: true });
+    for (let i = 0; i < 3; i++) { expect([calm(), setup()]).toEqual([null, false]); await poll(); }
+    expect($('[data-app-quit]')).toBeNull();
+    await vi.advanceTimersByTimeAsync(START_SLOW_MS);
+    expect([calm(), setup()]).toEqual([null, false]);
+    expect($('[data-start-unknown] [data-app-quit]')).not.toBeNull();
+    host = { ...starting, status: { ...starting.status, returning: false, local_setup_needed: true } };
+    await poll();
+    expect([calm(), setup(), $('[data-start-unknown]')]).toEqual([null, true, null]);
+  });
+
+  it('a read that fails later changes nothing of what is known', async () => {
+    await open(starting);
+    host = { ...starting, fails: true };
+    for (let i = 0; i < 3; i++) { await poll(); expect([calm(), setup()]).toEqual(['starting', false]); }
+    // Nor does a read that says less than an earlier one.
+    host = { ...starting, status: { ...starting.status, returning: null } };
+    await poll();
+    expect([calm(), setup()]).toEqual(['starting', false]);
+    dispose!(); mount.remove();
+    await open({ ...starting, status: { ...starting.status, returning: false, local_setup_needed: true } });
+    host = { ...host, fails: true };
+    await poll();
+    expect([calm(), setup()]).toEqual([null, true]);
+  });
+
+  it('a saved link that cannot be read: said as that, with a retry and a new link, and no box offered here', async () => {
+    await open({ ...starting, status: { ...starting.status, link_unreadable: true, error: 'the remote access descriptor is corrupt' } });
+    expect(calm()).toBe('failed');
+    expect($('[data-box-starting] [role="status"]')!.textContent).toBe(appDa.startLinkUnreadable);
+    expect($('[data-start-retry]')).not.toBeNull();
+    $<HTMLButtonElement>('[data-start-change]')!.click();
+    await poll();
+    expect(shown('#remote-pairing-link')).toBe(true);
+    for (const local of ['[data-target="local"]', '[data-use-local]', '[data-local-setup]']) expect($(local), local).toBeNull();
   });
 
   it('an older host that says nothing keeps today’s page', async () => {
