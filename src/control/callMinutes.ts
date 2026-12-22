@@ -634,7 +634,8 @@ export function createCallMinutes(opts: {
     // later. A raise once taken is never undone, and never taken twice.
     const raised = mostBefore !== null && view.reservationMaxMsat !== null && view.reservationMaxMsat > mostBefore;
     const renewed = (r.ok && r.value) || raised;
-    const lost = !renewed && !r.ok && r.error.code === 'call_go_on_unknown';
+    // Lost, or a yes whose longer hold the box does not show yet: either way the end stays as agreed until a read shows it.
+    const lost = !renewed && !r.ok && (r.error.code === 'call_go_on_unknown' || r.error.code === 'call_go_on_pending');
     emit({
       goingOn: false,
       goOnAnswer: renewed ? 'gone_on' : lost ? 'unknown' : 'refused',

@@ -4,7 +4,10 @@
 //   app asked for: exactly the asked hold raises the most once and is confirmed; an older hold read
 //   by a read begun after the press was marked unknown withdraws it;
 // - a minute is paid only within the confirmed hold, and a hold above the most is refused (hung up);
-// - the press's answer comes back as gone on, lost (unknown) or refused, possibly after other reads.
+// - the press's answer comes back as gone on, lost (unknown) or refused, possibly after other reads;
+//   or the box says yes while its reads still show the old hold for a while: the yes is kept on
+//   record, no old hold withdraws it before the held minutes end, and the first read of the pressed
+//   stretch raises it once.
 // Every order of the box applying the press, the answer, status reads and minutes is run, and
 // in each: never a minute past the confirmed hold, never a hangup after an applied press, and the
 // card says what the host holds.
@@ -24,17 +27,19 @@ type Outcome<T> = { ok: true; value: T } | { ok: false; error: ActionError };
 const ok = <T,>(value: T): Outcome<T> => ({ ok: true, value });
 const fail = (code: string): Outcome<never> => ({ ok: false, error: { code, message: code } as ActionError });
 
-type Answer = 'gone_on' | 'lost' | 'refused';
+type Answer = 'gone_on' | 'lost' | 'refused' | 'yes_shown_later';
 
 /** The box and the host, as app.rs keeps them. */
 function scriptedHost(answeredAt: number) {
-  const box = { minutes: FIRST, seq: 0, paidUntil: null as number | null };
+  const box = { minutes: FIRST, seq: 0, paidUntil: null as number | null, asked: null as { from: number; add: number } | null };
   const host = {
     most: FIRST * MINUTE,
     pressed: 0,
     confirmed: null as number | null,
     renewal: null as { fromMinutes: number; fromMsat: number; add: number } | null,
     unknownMark: null as number | null,
+    /** The box said yes; its hold not read yet. Until then no old hold withdraws the ask. */
+    yesUntil: null as number | null,
     reads: 0,
     hungUp: false,
     violations: [] as string[],
@@ -53,9 +58,9 @@ function scriptedHost(answeredAt: number) {
     if (host.confirmed === r.fromMsat && box.minutes === r.fromMinutes + r.add && reserved() === r.fromMsat + r.add * MINUTE) {
       host.pressed += r.add * MINUTE;
       host.confirmed = reserved();
-      host.renewal = null; host.unknownMark = null;
-    } else if (host.unknownMark !== null && started > host.unknownMark && box.minutes === r.fromMinutes) {
-      host.renewal = null; host.unknownMark = null;
+      host.renewal = null; host.unknownMark = null; host.yesUntil = null;
+    } else if (box.minutes === r.fromMinutes && (host.yesUntil !== null ? Date.now() >= host.yesUntil : host.unknownMark !== null && started > host.unknownMark)) {
+      host.renewal = null; host.unknownMark = null; host.yesUntil = null;
     }
   };
   const status = (): CallStatus => ({
@@ -93,16 +98,26 @@ function scriptedHost(answeredAt: number) {
     },
     goOn: (_p: string, _c: string, minutes: number) => {
       host.renewal = { fromMinutes: box.minutes, fromMsat: reserved(), add: minutes };
+      box.asked = { from: box.minutes, add: minutes };
       return new Promise<Outcome<boolean>>((resolve) => { answer = resolve; });
     },
   };
   return {
     box, host, deps, limit,
     /** The box applies the asked stretch (its hold grows); the host does not know yet. */
-    apply: () => { const r = host.renewal!; box.minutes = r.fromMinutes + r.add; },
+    apply: () => { const r = box.asked!; box.minutes = r.from + r.add; },
     /** The press's answer reaches the host, then the page. */
     answer: (how: Answer) => {
-      if (how === 'gone_on') { settle(0); answer!(host.renewal === null && host.confirmed === reserved() ? ok(true) : fail('call_renew_not_applied')); }
+      if (how === 'gone_on' || how === 'yes_shown_later') {
+        // The box's yes, then the host's own read of the hold (`renew_call_hold`).
+        settle(++host.reads);
+        if (host.renewal === null && host.confirmed === reserved()) answer!(ok(true));
+        else {
+          // Not shown yet: kept as answered yes until the held minutes end, and a minute's grace.
+          host.yesUntil = Date.now() + (box.minutes - box.seq + 1) * 60_000;
+          answer!(fail('call_go_on_pending'));
+        }
+      }
       else if (how === 'lost') { host.unknownMark = ++host.reads; answer!(fail('call_go_on_unknown')); }
       else { host.renewal = null; answer!(fail('call_total_cap')); }
       answer = null;
@@ -111,16 +126,21 @@ function scriptedHost(answeredAt: number) {
 }
 
 type Step = 'apply' | 'answer' | 'wait';
-/** Every place of the box's apply (if any) and the answer among `waits` waits, apply never after the answer. */
-function orders(applied: boolean, waits: number): Step[][] {
+/**
+ * Every place of the box's apply (if any) and the answer among `waits` waits. A box applies before it
+ * answers, except when its yes comes first and its reads show the new hold only later (`late`).
+ */
+function orders(applied: boolean, waits: number, late = false): Step[][] {
   const out: Step[][] = [];
   const slots = waits + 1;
   for (let a = applied ? 0 : -1; a < (applied ? slots : 0); a++) {
-    for (let r = Math.max(a, 0); r < slots; r++) {
+    for (let r = 0; r < slots; r++) {
+      if (applied && (late ? a < r : r < a)) continue;
       const steps: Step[] = [];
       for (let i = 0; i < slots; i++) {
+        if (late && i === r) steps.push('answer');
         if (i === a) steps.push('apply');
-        if (i === r) steps.push('answer');
+        if (!late && i === r) steps.push('answer');
         if (i < waits) steps.push('wait');
       }
       out.push(steps);
@@ -136,10 +156,11 @@ describe('one press to go on, in every order of the box, the answer, reads and m
   const cases: { applied: boolean; how: Answer }[] = [
     { applied: true, how: 'gone_on' }, { applied: true, how: 'lost' },
     { applied: false, how: 'lost' }, { applied: false, how: 'refused' },
+    { applied: true, how: 'yes_shown_later' },
   ];
   for (const { applied, how } of cases) {
     it(`box ${applied ? 'applied' : 'did not apply'} the press, answer ${how}`, async () => {
-      for (const steps of orders(applied, 5)) {
+      for (const steps of orders(applied, 5, how === 'yes_shown_later')) {
         const s = scriptedHost(Date.now());
         const views: MinutesView[] = [];
         const stops: string[] = [];

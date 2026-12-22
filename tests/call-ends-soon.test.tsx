@@ -193,6 +193,20 @@ describe('the one who was called, when the time is up', () => {
   });
 });
 
+describe('a yes whose longer hold the box does not show yet', () => {
+  it.each(['da', 'en'] as const)('says the box said yes, and the end stays as agreed until it shows it (%s)', (lang) => {
+    setLanguagePref(lang);
+    vi.setSystemTime(ANSWERED + 18 * MIN + 30_000);
+    card(() => live(minutesAt(18 * MIN + 30_000, { goOnAnswer: 'unknown', heldMinutes: 20, goOnRefusal: { code: 'call_go_on_pending', message: 'x' } })), vi.fn());
+    const end = new Date(ANSWERED + 20 * MIN);
+    const hhmm = `${String(end.getHours()).padStart(2, '0')}:${String(end.getMinutes()).padStart(2, '0')}`;
+    expect($('[data-call-go-on-unknown="call_go_on_pending"]')!.textContent).toBe(lang === 'da'
+      ? `Boksen sagde ja, men viser ikke det længere opkald endnu. Indtil da slutter opkaldet kl. ${hhmm}.`
+      : `Your box said yes, but does not show the longer call yet. Until it does, the call ends at ${hhmm}.`);
+    expect($('[data-call-go-on-press]')).toBeNull();
+  });
+});
+
 describe('what the press offers, from the box', () => {
   it('a box whose call limit is 10 offers and asks for 10, not the first hold\'s 20', () => {
     vi.setSystemTime(ANSWERED + 18 * MIN);

@@ -5505,7 +5505,7 @@ function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?
               {(at) => <p class="hint" role="status" data-call-go-on-refused={m().goOnRefusal?.code ?? ''}>{tr('callGoOnNot', refusedWhy(), clock(at()))}</p>}
             </Show>
             <Show when={m().goOnAnswer === 'unknown' && endsAt()}>
-              {(at) => <p class="hint" role="status" data-call-go-on-unknown>{tr('callGoOnLost', clock(at()))}</p>}
+              {(at) => <p class="hint" role="status" data-call-go-on-unknown={m().goOnRefusal?.code ?? ''}>{tr(m().goOnRefusal?.code === 'call_go_on_pending' ? 'callGoOnPending' : 'callGoOnLost', clock(at()))}</p>}
             </Show>
           </div>
         ); }}
