@@ -246,6 +246,8 @@ export type WeeklyOffer = {
   self: boolean;
   /** A running key-change pause, unix ms; nothing can be approved until then. */
   pausedUntilMs: number | null;
+  /** The box runs on this Mac: the pause also needs the Mac on and awake. */
+  onThisMac?: boolean;
   /** What the card asks for on this box (`weeklyBudgetTerms`); absent: WEEKLY_BUDGET_TERMS. */
   asked?: WeeklyAsked;
   /** The box reported less than the beta's figures (`boxBelowBeta`); absent or null: nothing to say. */

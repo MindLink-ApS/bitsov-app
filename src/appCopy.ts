@@ -1181,7 +1181,8 @@ export const appEn = {
   "weeklyBoxBelowBeta": "This box allows at most {0} a payment and {1} a week, less than the beta’s {2} and {3}. Its own settings decide.",
   "weeklyAskStillOpening": "Approved. Your box has not opened payments yet; this card updates when it does.",
   "weeklyAskExactTerms": "Exactly what is approved",
-  "weeklyPaused": "Approvals from your devices are paused because a device was added or removed. Your Mac must be on and awake for about another {0} before they work again.",
+  "weeklyPaused": "Approvals from your devices are paused because a device was added or removed. Your box must run for about another {0} before they work again.",
+  "macAwakeMeanwhile": "Your Mac must be on and awake meanwhile.",
   "awakeHour": "1 hour",
   "awakeHours": "{0} hours",
 };
@@ -2365,7 +2366,8 @@ export const appDa: Record<keyof typeof appEn, string> = {
   "weeklyBoxBelowBeta": "Denne boks tillader højst {0} pr. betaling og {1} om ugen, mindre end betaens {2} og {3}. Dens egne indstillinger bestemmer.",
   "weeklyAskStillOpening": "Godkendt. Din boks har ikke åbnet for betalinger endnu; kortet opdaterer sig, når den gør.",
   "weeklyAskExactTerms": "Præcis hvad der godkendes",
-  "weeklyPaused": "Godkendelser fra dine enheder er sat på pause, fordi en enhed blev tilføjet eller fjernet. Din Mac skal være tændt og vågen i omkring {0} endnu, før de virker igen.",
+  "weeklyPaused": "Godkendelser fra dine enheder er sat på pause, fordi en enhed blev tilføjet eller fjernet. Din boks skal køre i omkring {0} endnu, før de virker igen.",
+  "macAwakeMeanwhile": "Mac’en skal være tændt og vågen imens.",
   "awakeHour": "1 time",
   "awakeHours": "{0} timer",
 };

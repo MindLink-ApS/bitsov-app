@@ -73,8 +73,9 @@ describe('the waiting panel says where to approve', () => {
   });
   it('a key-change pause is said instead', () => {
     const text = waitPanel({ kind: 'paused', untilMs: NOW + 3_600_000 }).textContent!;
-    expect(text).toMatch(/Your Mac must be on and awake for about another \d+ hours? before they work again\./);
-    expect(text).not.toContain('earliest');
+    expect(text).toMatch(/Your box must run for about another \d+ hours? before they work again\./);
+    // Approved on another device: whose Mac is not known here, so no Mac is named.
+    expect(text).not.toMatch(/earliest|Mac/);
   });
   it('unnamed devices, none or unknown keep the general line', () => {
     for (const where of [{ kind: 'devices', names: [] } as ApproveWhere, { kind: 'none' } as ApproveWhere, null]) {

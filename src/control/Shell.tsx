@@ -46,7 +46,7 @@ import { sendPromptReason } from './sendPrompt';
 import { passFits, passFor, refusalBlocks, type DoorPass, type DoorRefusal } from './doorPass';
 import { knockInSendEnabled } from './knockInSend';
 import { isTestNetworkNode } from './testNetwork';
-import { pauseHoursText, WeeklyBudgetCard, type WeeklyActions } from './WeeklyBudget';
+import { macAwakeText, pauseHoursText, WeeklyBudgetCard, type WeeklyActions } from './WeeklyBudget';
 import { HubTrustInfo } from './HubTrust';
 import { CopyVersions, VersionRows } from './BuildVersions';
 import { pollingSource } from './polling';
@@ -2614,7 +2614,11 @@ export function ControlCenter(props: Props) {
     knownAtNode: (peer) => peerById().get(peer.toLowerCase())?.session === true,
     approvalRequest: (request) => act(() => source.approvalRequest(request)),
     approvalStatus: (opId) => act(() => source.approvalStatus(opId)),
-    weeklyOffer: () => weeklyOffer(overview()?.capabilities, approvalsCapable() ? deviceKeys() : null, device()?.state === 'registered', now(), budget()?.spend_bounds),
+    weeklyOffer: () => {
+      const offer = weeklyOffer(overview()?.capabilities, approvalsCapable() ? deviceKeys() : null, device()?.state === 'registered', now(), budget()?.spend_bounds);
+      // The box runs on this Mac: its pause also needs the Mac on and awake.
+      return offer && props.localOwner === true && props.remote !== true ? { ...offer, onThisMac: true } : offer;
+    },
     payPath: () => payPath(overview()?.capabilities, props.localOwner === true && props.remote !== true),
     oneMac: () => props.localOwner === true && props.remote !== true,
     approveWhere: () => approveWhere(approvalsCapable() ? deviceKeys() : null, device()?.fingerprint ?? null, now()),
@@ -2863,7 +2867,7 @@ export function ControlCenter(props: Props) {
       const who = payWho(t, payee ?? null);
       let r = await act(() => path === 'one_approval' && payOnce ? payOnce(bolt11, msat, maxMsat ?? allIn(msat), who) : source.pay(bolt11, msat, maxMsat ?? allIn(msat)));
       // The box's key was replaced recently: the app's own words, with when paying opens again if the box says.
-      if (!r.ok && r.error.code === 'approval_key_cooldown') r = { ok: false, error: { ...r.error, message: await keyChangedText(() => source.deviceKeys(), Date.now() + (box ? boxOffsetOf(box) ?? 0 : 0)) } };
+      if (!r.ok && r.error.code === 'approval_key_cooldown') r = { ok: false, error: { ...r.error, message: await keyChangedText(() => source.deviceKeys(), Date.now() + (box ? boxOffsetOf(box) ?? 0 : 0), actions.oneMac?.() === true) } };
       // An earlier payment with no final result holds this one back: what it was, and until when.
       if (!r.ok && r.error.code === 'pay_refused' && r.error.reason === 'payment_unresolved' && box) r = { ok: false, error: { ...r.error, message: heldRefusalText(box, hash, r.error) } };
       // Not final yet: the box's own word on from when it can end as unknown.
@@ -3472,7 +3476,7 @@ export function ControlCenter(props: Props) {
               stun={stunSource()} lastCall={lastCall() && { connected: lastCall()!.connected, route: lastCall()!.route }} onCheck={props.onCheckNode} checking={props.checkingNode} />} deviceApprovals={<>
               {/* Node #696: after an owner device was added or removed, approvals pause; said once, plainly. */}
               <Show when={approvalsCapable() && approvalsPausedUntil()}>
-                {(until) => <p class="spend-line" data-approvals-paused><span class="dot warn" /> <span class="line-text">{tr('weeklyPaused', pauseHoursText(until(), now() + (boxOffsetOf(ownId()) ?? 0)))}</span></p>}
+                {(until) => <p class="spend-line" data-approvals-paused><span class="dot warn" /> <span class="line-text">{tr('weeklyPaused', pauseHoursText(until(), now() + (boxOffsetOf(ownId()) ?? 0)))}{macAwakeText(props.localOwner === true && props.remote !== true)}</span></p>}
               </Show>
               {/* A discovery error shows on its own, even when the very first read failed. */}
               <Show when={canApprove() || (approvalsCapable() && approvalsError() !== null)}>
@@ -6144,11 +6148,11 @@ export function heldRefusalText(box: string, except: string | null | undefined, 
   return heldText(held?.msat ?? null, heldWhen(said.opens_at_ms ?? held?.fromBoxMs, held?.expiresAtMs, offset));
 }
 
-export async function keyChangedText(read: () => Promise<DeviceKeysView>, boxNowMs = Date.now()): Promise<string> {
+export async function keyChangedText(read: () => Promise<DeviceKeysView>, boxNowMs = Date.now(), onThisMac = false): Promise<string> {
   const until = await read().then((k) => k?.self_approval_cooldown_until, () => null);
   return typeof until === 'number' && Number.isFinite(until) && until > 0
-    ? tr('payKeyChanged', pauseHoursText(until * 1000, boxNowMs))
-    : tr('payKeyChangedNoDate');
+    ? tr('payKeyChanged', pauseHoursText(until * 1000, boxNowMs), macAwakeText(onThisMac))
+    : tr('payKeyChangedNoDate', macAwakeText(onThisMac));
 }
 
 export function failureHeading(code: ActionError['code'], notSent: string, unsure: string): string {

@@ -928,12 +928,12 @@ describe('a request in chat', () => {
   });
 
   it.each([
-    // The pause counts only while the box runs and the Mac is awake: hours, never a date.
-    ['en', true, 'Your box’s key was changed recently. For safety your Mac must be on and awake for about another 72 hours before you can pay requests again. You can still write and call if your budget is open.'],
-    ['da', true, 'Boksens nøgle er skiftet for nylig. Af sikkerhedsgrunde skal din Mac være tændt og vågen i omkring 72 timer endnu, før du kan betale regninger igen. Du kan stadig skrive og ringe, hvis dit budget er åbent.'],
-    ['en', false, 'Your box’s key was changed recently. For safety your Mac must first be on and awake for up to three days before you can pay requests again. You can still write and call if your budget is open.'],
-    ['da', false, 'Boksens nøgle er skiftet for nylig. Af sikkerhedsgrunde skal din Mac først være tændt og vågen i op til tre døgn, før du kan betale regninger igen. Du kan stadig skrive og ringe, hvis dit budget er åbent.'],
-  ] as const)('a recent key change (%s, end time read: %s): the app’s own words, in hours the Mac must stay awake, and no attempt left', async (lang, readable, words) => {
+    // The pause counts only while the box runs: hours, never a date. The box runs on this Mac here, so it must stay awake.
+    ['en', true, 'Your box’s key was changed recently. For safety your box must run for about another 72 hours before you can pay requests again. Your Mac must be on and awake meanwhile. You can still write and call if your budget is open.'],
+    ['da', true, 'Boksens nøgle er skiftet for nylig. Af sikkerhedsgrunde skal din boks køre i omkring 72 timer endnu, før du kan betale regninger igen. Mac’en skal være tændt og vågen imens. Du kan stadig skrive og ringe, hvis dit budget er åbent.'],
+    ['en', false, 'Your box’s key was changed recently. For safety your box must first run for up to three days before you can pay requests again. Your Mac must be on and awake meanwhile. You can still write and call if your budget is open.'],
+    ['da', false, 'Boksens nøgle er skiftet for nylig. Af sikkerhedsgrunde skal din boks først køre i op til tre døgn, før du kan betale regninger igen. Mac’en skal være tændt og vågen imens. Du kan stadig skrive og ringe, hvis dit budget er åbent.'],
+  ] as const)('a recent key change (%s, end time read: %s): the app’s own words, in hours the box must still run, and no attempt left', async (lang, readable, words) => {
     const bolt11 = invoice({ purpose: 'tacos' });
     const hash = hostDecode(bolt11).payment_hash;
     const until = Math.floor(Date.now() / 1000) + 3 * 86_400;

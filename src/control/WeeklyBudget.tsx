@@ -63,6 +63,9 @@ export const pauseHoursText = (untilMs: number, boxNowMs = Date.now()) => {
   return hours === 1 ? t('awakeHour') : t('awakeHours', hours);
 };
 
+/** " Your Mac must be on and awake meanwhile." when the box runs on this Mac; else nothing. */
+export const macAwakeText = (onThisMac: boolean | undefined) => (onThisMac ? ` ${t('macAwakeMeanwhile')}` : '');
+
 export const pausedUntilText = (ms: number) =>
   new Date(ms).toLocaleString(language() === 'da' ? 'da-DK' : 'en-GB', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
 
@@ -194,7 +197,7 @@ export function WeeklyBudgetCard(props: { offer: WeeklyOffer; actions: WeeklyAct
         </Show>
       </>}>
         {(until) => <p class="spend-line" data-weekly-paused>
-          <span class="dot warn" /> <span class="line-text">{t('weeklyPaused', pauseHoursText(until(), props.now))}</span>
+          <span class="dot warn" /> <span class="line-text">{t('weeklyPaused', pauseHoursText(until(), props.now))}{macAwakeText(props.offer.onThisMac)}</span>
         </p>}
       </Show>
       <Show when={error()}>

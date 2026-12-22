@@ -100,7 +100,7 @@ describe('the weekly budget card', () => {
   });
 
   const open = { state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 86_400_000, pending: null, window_ms: 600_000 } as SpendView;
-  function show(self: boolean, actions: Partial<WeeklyActions>, pausedUntilMs: number | null = null) {
+  function show(self: boolean, actions: Partial<WeeklyActions>, pausedUntilMs: number | null = null, onThisMac = false) {
     const calls: string[] = [];
     const all: WeeklyActions = {
       weeklyAsk: async () => { calls.push('ask'); return { ok: true, value: weeklyView(self) }; },
@@ -111,7 +111,7 @@ describe('the weekly budget card', () => {
     };
     mount = document.createElement('div');
     document.body.appendChild(mount);
-    dispose = render(() => <WeeklyBudgetCard offer={{ self, pausedUntilMs }} actions={all} now={Date.now()}
+    dispose = render(() => <WeeklyBudgetCard offer={{ self, pausedUntilMs, onThisMac }} actions={all} now={Date.now()}
       other={<p data-old-card>konsensus grant --op ab12</p>} />, mount);
     return calls;
   }
@@ -292,8 +292,14 @@ describe('the weekly budget card', () => {
     const line = $('[data-weekly-paused]')!.textContent!.trim();
     // Counted only while the box runs and the Mac is awake: hours, never a date.
     expect(line).toBe(lang === 'da'
-      ? 'Godkendelser fra dine enheder er sat på pause, fordi en enhed blev tilføjet eller fjernet. Din Mac skal være tændt og vågen i omkring 72 timer endnu, før de virker igen.'
-      : 'Approvals from your devices are paused because a device was added or removed. Your Mac must be on and awake for about another 72 hours before they work again.');
+      ? 'Godkendelser fra dine enheder er sat på pause, fordi en enhed blev tilføjet eller fjernet. Din boks skal køre i omkring 72 timer endnu, før de virker igen.'
+      : 'Approvals from your devices are paused because a device was added or removed. Your box must run for about another 72 hours before they work again.');
+    dispose!(); dispose = undefined; mount.remove();
+    // Only when the box runs on this Mac: it must stay awake too.
+    show(true, {}, until, true);
+    expect($('[data-weekly-paused]')!.textContent!.trim()).toBe(lang === 'da'
+      ? 'Godkendelser fra dine enheder er sat på pause, fordi en enhed blev tilføjet eller fjernet. Din boks skal køre i omkring 72 timer endnu, før de virker igen. Mac’en skal være tændt og vågen imens.'
+      : 'Approvals from your devices are paused because a device was added or removed. Your box must run for about another 72 hours before they work again. Your Mac must be on and awake meanwhile.');
     expect($('[data-weekly-ask]')).toBeNull();
     expect(calls).toEqual([]);
     // The box's own console stays the last resort, under Other ways.
@@ -612,7 +618,7 @@ describe('weekly budget in the app', () => {
     const host = stubHost(SELF, 1, { registered: true, pendingAtStart: true, cooldownUntil: Math.floor(Date.now() / 1000) + 3 * 86_400 });
     await openApp();
     await waitFor(() => expect($('[data-weekly-paused]')).not.toBeNull());
-    expect($('[data-weekly-paused]')!.textContent).toMatch(/paused because a device was added or removed\. Your Mac must be on and awake for about another 72 hours before they work again\./);
+    expect($('[data-weekly-paused]')!.textContent).toMatch(/paused because a device was added or removed\. Your box must run for about another 72 hours before they work again\./);
     expect($('[data-weekly-ask]')).toBeNull();
     expect(host.used('owner_approval_request')).toHaveLength(0);
   });
