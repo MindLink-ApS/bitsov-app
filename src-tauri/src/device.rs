@@ -285,7 +285,10 @@ pub(crate) fn intent_reason_in(lang: super::system_words::Lang, peer: &str, budg
 /// The dialog text for one signed intent, from the intent alone: the amounts
 /// and key the owner reads are exactly the ones signed.
 pub fn contact_intent_reason(intent: &Intent) -> String {
-    intent_reason_in(super::system_words::Lang::now(), &intent.peer, intent.budget_msat, intent.per_act_max_msat)
+    let lang = super::system_words::Lang::now();
+    let phrase = intent_reason_in(lang, &intent.peer, intent.budget_msat, intent.per_act_max_msat);
+    // Face ID on a phone shows the reason alone: a sentence of its own.
+    if super::system_words::PHONE_SHEET { super::system_words::phone_sentence(lang, &phrase) } else { phrase }
 }
 
 /// The per-message maximum for a contact: its quoted price, at least 1 sat

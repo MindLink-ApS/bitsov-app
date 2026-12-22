@@ -30,10 +30,15 @@ public func bitsov_client_data_protection_available() -> Int32 {
     #endif
 }
 
-/// The Touch ID reason when the app reads its own pairing ("BitSov is trying to open BitSov
-/// on this device"), in the app's language once the host has set it (`sheetSpeaksDanish`).
+/// The reason when the app reads its own pairing, in the app's language once the host has
+/// set it (`sheetSpeaksDanish`). A Mac puts it after "BitSov is trying to"; Face ID on a
+/// phone shows it alone, so there it is a sentence of its own.
 func openAppReason() -> String {
-    sheetSpeaksDanish() ? "åbne BitSov på denne enhed" : "open BitSov on this device"
+    #if os(iOS)
+    return sheetSpeaksDanish() ? "Åbn BitSov på denne enhed." : "Open BitSov on this device."
+    #else
+    return sheetSpeaksDanish() ? "åbne BitSov på denne enhed" : "open BitSov on this device"
+    #endif
 }
 
 @_cdecl("bitsov_auth_context_create")

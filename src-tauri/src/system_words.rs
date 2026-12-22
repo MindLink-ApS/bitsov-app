@@ -135,10 +135,62 @@ impl Sheet {
         }
     }
 
-    /// The words for a sheet shown now.
-    pub(crate) fn now(self) -> String {
-        self.text(Lang::now()).into()
+    /// The whole text of the sheet on a phone: Face ID shows the reason alone, so it is a
+    /// sentence of its own, where a Mac puts the verb phrase after "BitSov is trying to".
+    pub(crate) fn sentence(self, lang: Lang) -> &'static str {
+        use {Lang::*, Sheet::*};
+        match (self, lang) {
+            (UnlockBox, En) => "Unlock your box.",
+            (UnlockBox, Da) => "Lås din boks op.",
+            (RegisterThisMac, En) => "Let this Mac approve payments with Touch ID.",
+            (RegisterThisMac, Da) => "Lad denne Mac godkende betalinger med Touch ID.",
+            (RegisterThisDevice, En) => "Let this device approve payments.",
+            (RegisterThisDevice, Da) => "Lad denne enhed godkende betalinger.",
+            (AddDeviceCode, En) => "Make a one-time QR code to add a device to your box.",
+            (AddDeviceCode, Da) => "Lav en QR-kode til én gang, så en enhed kan føjes til din boks.",
+            (ApproveNewDevice, En) => "Approve the new device whose four words you compared.",
+            (ApproveNewDevice, Da) => "Godkend den nye enhed, hvis fire ord du har sammenlignet.",
+            (PrepareThisDevice, En) => "Set up this device to approve for your box.",
+            (PrepareThisDevice, Da) => "Sæt denne enhed op til at godkende for din boks.",
+            (ConfirmThisDevicesWords, En) => "Confirm the four words this device showed.",
+            (ConfirmThisDevicesWords, Da) => "Bekræft de fire ord, denne enhed viste.",
+            (SecondDeviceCode, En) => "Make a one-time QR code for one more device.",
+            (SecondDeviceCode, Da) => "Lav en QR-kode til én gang til en enhed mere.",
+            (ApproveSecondDevice, En) => "Approve the other device whose four words you compared.",
+            (ApproveSecondDevice, Da) => "Godkend den anden enhed, hvis fire ord du har sammenlignet.",
+            (TurnAwaySecondDevice, En) => "Turn away the other device whose words differ.",
+            (TurnAwaySecondDevice, Da) => "Afvis den anden enhed, hvis ord var forskellige.",
+            (SetupWordsMatch, En) => "Confirm the four words are the ones on your box’s page.",
+            (SetupWordsMatch, Da) => "Bekræft, at de fire ord er dem på boksens side.",
+            (SetupStartBox, En) => "Start your new box.",
+            (SetupStartBox, Da) => "Start din nye boks.",
+        }
     }
+
+    /// The words for a sheet shown now, as this platform shows them.
+    pub(crate) fn now(self) -> String {
+        let lang = Lang::now();
+        if PHONE_SHEET { self.sentence(lang) } else { self.text(lang) }.into()
+    }
+}
+
+/// Face ID on a phone shows the reason as the sheet's whole text; macOS puts it after
+/// "BitSov is trying to" ("BitSov forsøger at").
+pub(crate) const PHONE_SHEET: bool = cfg!(target_os = "ios");
+
+/// A reason built with values (paying a contact), as a sentence of its own on a phone:
+/// the Danish verb in the imperative, a capital and a full stop.
+pub(crate) fn phone_sentence(lang: Lang, phrase: &str) -> String {
+    let lead = match lang {
+        Lang::Da => phrase.strip_prefix("godkende ").map(|rest| format!("Godkend {rest}")),
+        Lang::En => None,
+    };
+    let mut text = lead.unwrap_or_else(|| {
+        let mut chars = phrase.chars();
+        chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+    });
+    text.push('.');
+    text
 }
 
 /// The app menu's words, in the order macOS shows them.
@@ -149,6 +201,7 @@ pub(crate) enum MenuWord {
     Services,
     Hide,
     HideOthers,
+    ShowAll,
     Quit,
     File,
     CloseWindow,
@@ -170,11 +223,12 @@ pub(crate) enum MenuWord {
 #[cfg(any(test, all(target_os = "macos", not(feature = "mobile"))))]
 impl MenuWord {
     #[cfg(test)]
-    pub(crate) const ALL: [MenuWord; 20] = [
+    pub(crate) const ALL: [MenuWord; 21] = [
         MenuWord::About,
         MenuWord::Services,
         MenuWord::Hide,
         MenuWord::HideOthers,
+        MenuWord::ShowAll,
         MenuWord::Quit,
         MenuWord::File,
         MenuWord::CloseWindow,
@@ -205,6 +259,8 @@ impl MenuWord {
             (Hide, Da) => "Skjul BitSov",
             (HideOthers, En) => "Hide Others",
             (HideOthers, Da) => "Skjul andre",
+            (ShowAll, En) => "Show All",
+            (ShowAll, Da) => "Vis alle",
             (Quit, En) => "Quit BitSov",
             (Quit, Da) => "Afslut BitSov",
             (File, En) => "File",
@@ -226,7 +282,7 @@ impl MenuWord {
             (SelectAll, En) => "Select All",
             (SelectAll, Da) => "Vælg alt",
             (View, En) => "View",
-            (View, Da) => "Oversigt",
+            (View, Da) => "Vis",
             (FullScreen, En) => "Enter Full Screen",
             (FullScreen, Da) => "Fuld skærm",
             (Window, En) => "Window",
@@ -241,7 +297,8 @@ impl MenuWord {
     }
 }
 
-/// The app menu, as Tauri's default for macOS, in `lang`.
+/// The app menu in `lang`: Tauri's default for macOS item by item (`Menu::default`), and
+/// "Show All" after "Hide Others", as every Mac app menu has it.
 #[cfg(all(target_os = "macos", not(feature = "mobile")))]
 pub(crate) fn app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>, lang: Lang) -> tauri::Result<tauri::menu::Menu<R>> {
     use tauri::menu::{AboutMetadata, Menu, PredefinedMenuItem as P, Submenu, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID};
@@ -262,6 +319,7 @@ pub(crate) fn app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>, lang: Lang)
         &P::separator(app)?,
         &P::hide(app, w(Hide))?,
         &P::hide_others(app, w(HideOthers))?,
+        &P::show_all(app, w(ShowAll))?,
         &P::separator(app)?,
         &P::quit(app, w(Quit))?,
     ])?;
@@ -342,6 +400,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn on_a_phone_every_sheet_is_a_whole_sentence_in_both_languages() {
+        for sheet in Sheet::ALL {
+            let (en, da) = (sheet.sentence(Lang::En), sheet.sentence(Lang::Da));
+            assert_ne!(en, da, "{sheet:?}");
+            for text in [en, da] {
+                assert!(text.starts_with(|c: char| c.is_uppercase()) && text.ends_with('.'), "{text}");
+            }
+            // The same words as the Mac's phrase, as a sentence.
+            let phrase = sheet.text(Lang::En);
+            assert_eq!(en.to_lowercase(), format!("{}.", phrase.to_lowercase()));
+        }
+        assert_eq!(Sheet::UnlockBox.sentence(Lang::Da), "Lås din boks op.");
+        assert_eq!(Sheet::SetupStartBox.sentence(Lang::Da), "Start din nye boks.");
+        assert_eq!(PHONE_SHEET, cfg!(target_os = "ios"));
+    }
+
+    #[test]
+    fn a_reason_with_values_becomes_a_phone_sentence() {
+        assert_eq!(phone_sentence(Lang::Da, "godkende at betale op til 2 sats"), "Godkend at betale op til 2 sats.");
+        assert_eq!(phone_sentence(Lang::En, "approve paying up to 2 sats"), "Approve paying up to 2 sats.");
     }
 
     #[test]
@@ -470,6 +551,11 @@ mod tests {
             assert_eq!(reads, usize::from(file == "device_key.swift"), "{file}");
         }
         assert!(device.contains("if lang != 0 { return lang == 2 }"));
+        // On a phone Face ID shows the reason alone: the bridge's own words are sentences there.
+        let client = std::fs::read_to_string(native.join("client_keychain.swift")).unwrap();
+        let phone = &client[client.find("func openAppReason").unwrap()..];
+        let phone = &phone[phone.find("#if os(iOS)").unwrap()..phone.find("#else").unwrap()];
+        assert!(phone.contains("\"Åbn BitSov på denne enhed.\" : \"Open BitSov on this device.\""), "{phone}");
         let this = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/system_words.rs")).unwrap();
         assert!(this.contains("bitsov_ffi::home_keychain::set_sheet_language(lang == Lang::Da);"));
     }
@@ -480,6 +566,15 @@ mod tests {
             assert!(!word.text(Lang::En).is_empty() && !word.text(Lang::Da).is_empty(), "{word:?}");
         }
         assert_eq!(MenuWord::Quit.text(Lang::Da), "Afslut BitSov");
+        assert_eq!(MenuWord::View.text(Lang::Da), "Vis");
+        assert_eq!(MenuWord::ShowAll.text(Lang::Da), "Vis alle");
+        // Each item of the menu is drawn: none of the words is left out of `app_menu`.
+        let source = include_str!("system_words.rs");
+        let start = source.find("pub(crate) fn app_menu").unwrap();
+        let menu = &source[start..start + source[start..].find("#[cfg(test)]").unwrap()];
+        for word in MenuWord::ALL {
+            assert!(menu.contains(&format!("({word:?})")) || menu.contains(&format!("{word:?}.text(lang)")), "{word:?}");
+        }
         assert!(MenuWord::ALL.iter().all(|w| *w == MenuWord::CloseWindow || !w.text(Lang::Da).starts_with("Luk")));
         let differ = MenuWord::ALL.iter().filter(|w| w.text(Lang::En) != w.text(Lang::Da)).count();
         // Only "Zoom" is the same word in Danish.
