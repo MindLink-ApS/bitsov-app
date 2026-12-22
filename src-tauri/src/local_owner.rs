@@ -668,6 +668,35 @@ fn key_id(public: &str) -> Result<String, String> {
     Ok(hex::encode(&blake3::hash(&bytes).as_bytes()[..16]))
 }
 
+/// What the Touch ID sheet asks for here. macOS writes the rest of that sentence in the
+/// language this Mac speaks, so the reason follows it. Fixed strings, chosen by the host
+/// alone: nothing from the renderer reaches the sheet. The words are not part of what is
+/// signed (`registration_message`).
+const BACKUP_REASON_EN: &str = "set up this Mac as the owner device for your new BitSov identity";
+const BACKUP_REASON_DA: &str = "gøre denne Mac til ejerenhed for din nye BitSov-identitet";
+fn backup_reason(system_language: Option<&str>) -> &'static str {
+    match system_language.and_then(|tag| tag.split(['-', '_']).next()) {
+        Some(tag) if tag.eq_ignore_ascii_case("da") => BACKUP_REASON_DA,
+        _ => BACKUP_REASON_EN,
+    }
+}
+fn system_language() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    return bitsov_ffi::system_language::first();
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+/// Which of the three typed words (0-based) no recovery phrase can contain: a misspelling.
+/// Read against the public word list only. Whether a real word is the right one, only the
+/// node knows, and this app keeps nothing it could compare with.
+fn misspelt(words: &[Zeroizing<String>; 3]) -> Vec<usize> {
+    let list = bip39::Language::English;
+    (0..words.len()).filter(|i| list.find_word(&words[*i]).is_none()).collect()
+}
+/// Read by the setup screen (`src/onboarding/backupCheck.ts`): positions, never a word.
+const MISSPELT: &str = "backup_word_misspelt:";
+
 pub async fn finalize(
     app: &AppHandle<impl tauri::Runtime>,
     state: &NodeState,
@@ -684,6 +713,12 @@ pub async fn finalize(
         .ok_or("The phrase is no longer available. Cancel and create a new identity.")?;
     if pending.submitted {
         return Err("A finalize was already sent. Check the node before retrying.".into());
+    }
+    // Before Touch ID and before anything is written or sent: the same press works again.
+    let wrong = misspelt(&words);
+    if !wrong.is_empty() {
+        let at: Vec<String> = wrong.iter().map(usize::to_string).collect();
+        return Err(format!("{MISSPELT}{}", at.join(",")));
     }
     let client_id = match &*state.auth.lock().unwrap() {
         AuthMode::Paired(session) if session.scopes.iter().any(|s| s == "identity") => {
@@ -731,7 +766,7 @@ pub async fn finalize(
             &client_id,
             &record.public_key,
         ),
-        "set up this Mac as the owner device for your new BitSov identity".into(),
+        backup_reason(system_language().as_deref()).into(),
     )
     .await
     .map_err(|e| e.message)?;
@@ -811,8 +846,16 @@ async fn submit(
         "/identity/finalize",
         Some(&body),
     )
-    .await?;
+    .await;
     drop(body);
+    // The one refusal that proves nothing was set up and that the node still holds this very
+    // phrase: the words can be typed again (it drops the phrase itself after the third try).
+    // Every other failure keeps the attempt as sent, to be checked and never repeated.
+    if response.as_ref().is_err_and(|e| e.starts_with("Local owner setup refused (HTTP 400, backup_check_failed)")) {
+        pending.submitted = false;
+        *state.owner.pending.lock().unwrap() = Some(pending.clone());
+    }
+    let response = response?;
     #[derive(Deserialize)]
     struct Reply {
         node_id: String,
@@ -1441,8 +1484,46 @@ mod lifecycle_tests {
             if let Some(error) = expected_error { assert!(result.unwrap_err().contains(error)); } else { result.unwrap(); }
             let receipt = std::fs::read_to_string(dir.path().join("local-owner-attempt.json")).unwrap();
             for secret in ["abandon", "above", "abuse", "mnemonic", "password", "mock-der-proof"] { assert!(!receipt.contains(secret)); }
-            assert!(state.owner.pending.lock().unwrap().as_ref().unwrap().submitted);
+            // Only words that did not match leave the attempt open for another try.
+            assert_eq!(state.owner.pending.lock().unwrap().as_ref().unwrap().submitted, expected_error != Some("backup_check_failed"));
             server.join().unwrap();
+        }
+    }
+    #[tokio::test]
+    async fn words_that_did_not_match_can_be_typed_again_for_the_same_phrase() {
+        let (state, server, bodies) = tests::mock_recording(vec![
+            ("POST /api/v1/identity/finalize", 400, r#"{"reason":"backup_check_failed"}"#.into()),
+            ("POST /api/v1/identity/finalize", 200, serde_json::json!({"node_id":"b".repeat(64),"restart_required":true,"device_key_id":null}).to_string()),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut pending = Metadata { ceremony_id: "a".repeat(32), node_id: "b".repeat(64), submitted: false };
+        let words = ["abandon", "above", "abuse"].map(|s| Zeroizing::new(s.to_string()));
+        assert!(submit(&state, dir.path(), &mut pending, None, &words).await.unwrap_err().contains("backup_check_failed"));
+        // The next press starts from what the state kept, as `finalize` does.
+        let mut again = state.owner.pending.lock().unwrap().clone().unwrap();
+        assert!(!again.submitted);
+        submit(&state, dir.path(), &mut again, None, &words).await.unwrap();
+        server.join().unwrap();
+        let sent: Vec<serde_json::Value> = bodies.lock().unwrap().iter().map(|b| serde_json::from_str(b).unwrap()).collect();
+        assert_eq!(sent[0]["ceremony_id"], sent[1]["ceremony_id"]);
+        assert!(state.owner.pending.lock().unwrap().as_ref().unwrap().submitted);
+    }
+    #[test]
+    fn a_misspelt_word_is_named_by_its_place_and_a_real_one_is_not_judged() {
+        let typed = |w: [&str; 3]| w.map(|s| Zeroizing::new(s.to_string()));
+        assert_eq!(misspelt(&typed(["abandon", "above", "abuse"])), Vec::<usize>::new());
+        // A real word in the wrong place: only the node can tell.
+        assert_eq!(misspelt(&typed(["zoo", "above", "abuse"])), Vec::<usize>::new());
+        assert_eq!(misspelt(&typed(["abandon", "abowe", "abuse"])), vec![1]);
+        assert_eq!(misspelt(&typed(["", "above above", "abu"])), vec![0, 1, 2]);
+    }
+    #[test]
+    fn the_touch_id_reason_is_one_of_two_fixed_lines_by_the_macs_own_language() {
+        for da in ["da", "da-DK", "DA_dk"] {
+            assert_eq!(backup_reason(Some(da)), "gøre denne Mac til ejerenhed for din nye BitSov-identitet");
+        }
+        for other in [None, Some(""), Some("en-DK"), Some("de-DE"), Some("dan"), Some("sv, da")] {
+            assert_eq!(backup_reason(other), "set up this Mac as the owner device for your new BitSov identity");
         }
     }
     #[tokio::test]

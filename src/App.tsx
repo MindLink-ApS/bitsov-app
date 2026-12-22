@@ -150,6 +150,12 @@ function AppScreen() {
   };
   const [restoring, setRestoring] = createSignal(false);
   const [setupIntent, setSetupIntent] = createSignal<'create' | 'restore' | null>(null);
+  // Display only. The Mac setup has the page to itself while it shows the recovery phrase, checks
+  // it or waits; and while the host still restarts the box, after a status poll took its screen away.
+  const [setupWhole, setSetupWhole] = createSignal(false);
+  const [setupRestarting, setSetupRestarting] = createSignal(false);
+  const waitingAfterSetup = () => setupRestarting() && !showIdentityGate() && !status().error && !networkRefused();
+  createEffect(() => { if (setupRestarting() && statusReady() && !pairingBootstrap()) setSetupRestarting(false); });
   // Lifted so IdentityGate can stay mounted when ready is false (restart_node
   // clears ready). Restore retry/error must not be gated on ready: IdentityGate
   // must still show restore errors if ready is false.
@@ -326,10 +332,11 @@ function AppScreen() {
   // poll can unmount the ceremony before its call returns, and its own
   // onComplete then never runs. The mark itself still waits for a ready,
   // finished (non-bootstrap) local status in markCompletedLocalNode.
-  const localSetupFinishing = () => { pendingLocalSetupMark = true; };
+  const localSetupFinishing = () => { pendingLocalSetupMark = true; setSetupRestarting(true); };
   // A setup whose box did not answer in time but holds the confirmed identity is handed to
   // the ordinary start (the host says `returning`): its words were confirmed, so the mark waits.
   const localSetupFailed = () => {
+    setSetupRestarting(false);
     void readStatus().then(() => { if (alive && returning() !== true) pendingLocalSetupMark = false; });
   };
   const completeLocalSetup = () => {
@@ -452,6 +459,7 @@ function AppScreen() {
         fallback={<>
           <Show when={!onPhone || !phoneDone()}>
           <Onboarding
+            hidden={setupWhole() || waitingAfterSetup()}
             status={status}
             pairing={pairing}
             selectedTarget={selectedTarget()}
@@ -479,11 +487,16 @@ function AppScreen() {
               <Show
                 when={status().error && pairing().state !== 'failed' && !offline()}
                 fallback={
-                  <Show when={starting() && !status().local_setup_needed && !networkRefused()}>
+                  <Show when={waitingAfterSetup()} fallback={<Show when={starting() && !status().local_setup_needed && !networkRefused()}>
                     <div class="state">
                       <DelayedSpinner />
                       {pairing().remote ? t('obConnectingNode') : t('obStartingNode')}
                     </div>
+                  </Show>}>
+                    <section class="setup-page" data-setup-waiting aria-label={t('obSetUpMacTitle')}>
+                      <header class="ob-head"><h1>{t('obSetUpMacTitle')}</h1></header>
+                      <p role="status">{t('obLocalSetupFinishing')}</p>
+                    </section>
                   </Show>
                 }
               >
@@ -529,6 +542,7 @@ function AppScreen() {
                     onFinishing={localSetupFinishing}
                     onFinishFailed={localSetupFailed}
                     boxCommitted={status().setup_box_starting === true}
+                    onWholePage={setSetupWhole}
                   />
                 </Show>
               }>
