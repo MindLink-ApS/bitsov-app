@@ -419,3 +419,48 @@ it('through the real shell, a price that cannot be read stops the wait: the bann
   expect(native.sendNotification.mock.calls[0][0].body).toBe('Robin is calling\nDeclining is free.');
   expect(root.querySelector('[data-call-answer-cost]')).toBeNull();
 });
+
+// A start in the background: a live message can arrive before the first chat is picked.
+it('a chat picked at a background start does not count as read until someone looks', async () => {
+  const robin = 'a'.repeat(64);
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+  let release!: () => void;
+  const { live, root } = await shell(source => {
+    const peers = source.peers.bind(source);
+    source.peers = async () => { await new Promise<void>(r => { release = r; }); return peers(); };
+  });
+  live({ id: 'early', sender: robin }); await flush();
+  release();
+  await vi.waitFor(() => expect(root.querySelector(`[data-track="peer:${robin}"]`)?.getAttribute('aria-current')).toBe('true'));
+  await flush();
+  expect(root.querySelector(`[data-track="peer:${robin}"] .badge`)?.textContent).toBe('1');
+  expect(native.setBadgeCount).toHaveBeenLastCalledWith(1);
+  focus.mockReturnValue(true); window.dispatchEvent(new Event('focus')); await flush();
+  expect(root.querySelector(`[data-track="peer:${robin}"] .badge`)).toBeNull();
+  await vi.waitFor(() => expect(native.setBadgeCount).toHaveBeenLastCalledWith(undefined));
+  expect(root.querySelector('[data-unread-divider]')?.getAttribute('data-unread-divider')).toBe('early');
+});
+
+// Two calls may share a call id: each banner says its own caller's figure, whichever quote lands first.
+it('two ringing calls with the same id each get their own caller’s figure in the banner', async () => {
+  const robin = 'a'.repeat(64), kim = 'b'.repeat(64);
+  const callId = 'c'.repeat(32);
+  const { live, root } = await shell(source => {
+    const quote = source.callQuote.bind(source);
+    source.callQuote = async (peer: string) => {
+      const q = await quote(peer);
+      // Robin's (the higher price) lands late; Kim's (lower) lands first.
+      await new Promise(r => setTimeout(r, peer.toLowerCase() === robin ? 600 : 100));
+      if (peer.toLowerCase() === kim) return { ...q, signal_msat: 1000, signal_max_routing_fee_msat: 0 };
+      return { ...q, signal_msat: 9000, signal_max_routing_fee_msat: 0 };
+    };
+  });
+  const offer = (sender: string, id: string) => live({ id, kind: 400, sender, plaintext: JSON.stringify({ v: 1, call_id: callId, media: 'audio', sdp: 'private-sdp' }) });
+  offer(robin, 'offer-r'); await flush(); offer(kim, 'offer-k'); await flush();
+  await vi.waitFor(() => expect(native.sendNotification).toHaveBeenCalledTimes(2), { timeout: 4000 });
+  const bodies = native.sendNotification.mock.calls.map(([o]) => o.body as string);
+  const robinBody = bodies.find(b => b.startsWith('Robin'))!, kimBody = bodies.find(b => b.startsWith('Kim'))!;
+  expect(robinBody).toBe('Robin is calling\nAt most 9 sats to answer. Declining is free.');
+  expect(kimBody).toBe('Kim is calling\nAt most 1 sat to answer. Declining is free.');
+  expect(root).toBeTruthy();
+});
