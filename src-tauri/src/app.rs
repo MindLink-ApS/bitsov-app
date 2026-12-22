@@ -464,6 +464,13 @@ struct NodeState {
     /// under, as last read. `Some` means every paid request re-reads it first.
     /// Memory only, like `spend`.
     node_grant: Mutex<Option<NodeGrant>>,
+    /// The box's spend bounds as last read (`spend_bounds_v1`), for the box
+    /// and pairing that read them (`KeptBounds`); None, or another box or
+    /// pairing: this version's defaults (`grant::SpendBounds::DEFAULT`). Memory only.
+    spend_bounds: Mutex<Option<KeptBounds>>,
+    /// This pairing's live weekly budget at the box as last read (its day and
+    /// week left); None without one. Memory only.
+    box_budget: Mutex<Option<budget::BoxBudgetView>>,
     /// This run observed the fee-aware quote contract for this node identity.
     all_in_caps_node: Mutex<Option<String>>,
     /// The contact's re-admission quote the owner was last asked about
@@ -1164,6 +1171,8 @@ impl NodeState {
             spend_stops: std::sync::atomic::AtomicU64::new(0),
             held_calls: Mutex::new(HeldCalls::default()),
             node_grant: Mutex::new(None),
+            spend_bounds: Mutex::new(None),
+            box_budget: Mutex::new(None),
             all_in_caps_node: Mutex::new(None),
             readmission_ask: Mutex::new(None),
             budget_io: Mutex::new(()),
@@ -7489,7 +7498,11 @@ async fn replay_direct_payment(state: &NodeState, journal: &Journal, pending: &m
     // One attempt, no re-authentication loop: a refused sign-in sends nothing.
     let response = state.http.post(format!("{}{}", state.api_base, direct.path))
         .bearer_auth(token).json(&direct.body).timeout(state.spend_timeout).send().await
-        .map_err(|_| spend_journal::unknown("Your node did not answer about this payment. It is never paid twice under its request ID."))?;
+        .map_err(|error| spend_journal::unknown(match error {
+            // Nothing was asked now. What became of the earlier payment is still unknown.
+            SendError::NotProven => "Your own box is not running here right now, so it was not asked about this payment. It is never paid twice under its request ID.",
+            SendError::Http(_) => "Your node did not answer about this payment. It is never paid twice under its request ID.",
+        }))?;
     let status = response.status();
     let text = response.text().await
         .map_err(|_| spend_journal::unknown("Your node's answer about this payment was interrupted. It is never paid twice under its request ID."))?;
@@ -7933,6 +7946,100 @@ async fn read_grant_with_envelope_ids(state: &NodeState, envelope_ids: bool) -> 
     }
     Ok(grant)
 }
+
+/// `GET /pair/grant` → `spend_bounds`, from a box that advertises
+/// `spend_bounds_v1` (None, this version's defaults, otherwise or when the
+/// reply is not as such a box reports it), and → `allowance`, this pairing's
+/// live weekly budget (None without one). One read, only from a box that
+/// offers either.
+async fn read_box_terms(state: &NodeState) -> BoxTermsRead {
+    let bounds = node_offers(state, grant::SPEND_BOUNDS_CAPABILITY).await;
+    if !bounds && !node_offers(state, weekly_budget::CAPABILITY).await {
+        // An older box: it reports neither, so its terms are the defaults.
+        return BoxTermsRead::Read { bounds: None, weekly: None };
+    }
+    read_box_grant_terms(state, bounds).await
+}
+
+/// `GET /pair/grant` on a box that reports its terms there; `bounds`: it says
+/// it reports spend bounds (`spend_bounds_v1`), so a reply without readable
+/// bounds is a failed read, never "no bounds".
+async fn read_box_grant_terms(state: &NodeState, bounds: bool) -> BoxTermsRead {
+    let Ok((status, body)) = call_api(state, reqwest::Method::GET, "/pair/grant", None).await else {
+        return BoxTermsRead::Failed;
+    };
+    if !status.is_success() {
+        return BoxTermsRead::Failed;
+    }
+    let reported = grant::parse_spend_bounds(&body);
+    if bounds && reported.is_none() {
+        return BoxTermsRead::Failed;
+    }
+    let now_s = (now_ms() / 1000) as i64;
+    let weekly = grant::parse_allowance(&body).ok().flatten().and_then(|a| budget::BoxBudgetView::of(&a, now_s));
+    BoxTermsRead::Read { bounds: reported.filter(|_| bounds), weekly }
+}
+
+/// One read of the box's terms (`GET /pair/grant`). `Failed` (no answer, or an
+/// error answer) is not "no bounds": it says nothing about what the box allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BoxTermsRead {
+    /// Read: the bounds the box reports (None: it reports none, an older box) and this pairing's weekly budget.
+    Read { bounds: Option<grant::SpendBounds>, weekly: Option<budget::BoxBudgetView> },
+    Failed,
+}
+
+/// The bounds a box reported to one pairing. `old`: its last read failed, so
+/// these are kept from before; nothing is approved on them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KeptBounds {
+    key: String,
+    bounds: Option<grant::SpendBounds>,
+    old: bool,
+}
+
+/// Whose report this is: this box and this pairing. Another box, another
+/// pairing or a reset makes another key, and the report is forgotten.
+fn box_terms_key(state: &NodeState) -> Option<String> {
+    let node = state.node_id.lock().unwrap().clone()?;
+    let client = match &*state.auth.lock().unwrap() {
+        AuthMode::Paired(session) => session.client_id.clone(),
+        AuthMode::Local => "local".to_owned(),
+        AuthMode::Unauthenticated => return None,
+    };
+    Some(format!("{}|{client}", node.to_ascii_lowercase()))
+}
+
+/// Keep what a read says: a read replaces the report; a failed read keeps the
+/// last report for this box and pairing, marked old (another one's is not
+/// kept), and forgets the weekly figures, which are live counts.
+fn keep_box_terms(state: &NodeState, read: BoxTermsRead) {
+    let key = box_terms_key(state);
+    let mut kept = state.spend_bounds.lock().unwrap();
+    match read {
+        BoxTermsRead::Read { bounds, weekly } => {
+            *kept = key.map(|key| KeptBounds { key, bounds, old: false });
+            *state.box_budget.lock().unwrap() = weekly;
+        }
+        BoxTermsRead::Failed => {
+            let same = kept.as_ref().zip(key.as_ref()).is_some_and(|(k, key)| &k.key == key);
+            if same {
+                if let Some(k) = kept.as_mut() { k.old = true; }
+            } else {
+                *kept = key.map(|key| KeptBounds { key, bounds: None, old: true });
+            }
+            *state.box_budget.lock().unwrap() = None;
+        }
+    }
+}
+
+/// The report for this box and pairing, if any.
+fn kept_bounds(state: &NodeState) -> Option<KeptBounds> {
+    let key = box_terms_key(state)?;
+    state.spend_bounds.lock().unwrap().clone().filter(|k| k.key == key)
+}
+
+
 
 /// Before opening anything on a paired node: `Ok(None)` on a pre-G1 node, the
 /// live grant on a G1 node, or an error that opens nothing (`grant_ended` when
@@ -8409,7 +8516,17 @@ async fn post_elevation_request(state: &NodeState, want: Want, budget_msat: Opti
             // Inside a live weekly budget the node opens it by itself, unless
             // a call's hold is more than one payment there may be.
             let amount = budget["budget_msat"].as_u64().unwrap_or(0);
-            ask["budget"] = weekly_budget::proposal(state, amount, minimum, hold).await.unwrap_or(budget);
+            ask["budget"] = match weekly_budget::proposal(state, amount, minimum, hold).await {
+                Ok(inside) => inside.unwrap_or(budget),
+                // The box's day or week is used: an owner request could not
+                // open more, so none is made. Nothing is left waiting for one.
+                Err(short) => {
+                    if state.spend.lock().unwrap().pending().is_none() {
+                        *state.wants.lock().unwrap() = Wants::default();
+                    }
+                    return Err(short);
+                }
+            };
         }
     }
     dispatch_elevation_request(state, ask, budget_msat, generation).await
@@ -8721,11 +8838,9 @@ async fn resume_admission_send(state: &NodeState, pending_id: &str, peer: &str, 
     journal.save(&pending)?;
     journal.record_outcome(&pending, spend_journal::OperationState::Dispatching, None)?;
     if cfg!(test) { pause_points::at(&state.api_base, "before_resume_decision").await; }
-    // Refused here, nothing was sent: the resume keeps its permission and its
-    // accounting. Saving the permission also puts its history back.
-    if let Err(refused) = refuse_if_connection_busy(state)
-        .and_then(|()| refuse_if_paused(state))
-        .and_then(|()| check_auth(state, auth)) {
+    // Refused from here on with nothing sent: the resume keeps its permission and
+    // its accounting. Saving the permission also puts its history back.
+    let not_sent = || -> Result<(), ActionError> {
         journal.save(&before)?;
         if let Some((msat, settled)) = accounted {
             with_book(state, true, |book| {
@@ -8736,12 +8851,24 @@ async fn resume_admission_send(state: &NodeState, pending_id: &str, peer: &str, 
                 Ok(())
             })?;
         }
+        Ok(())
+    };
+    if let Err(refused) = refuse_if_connection_busy(state)
+        .and_then(|()| refuse_if_paused(state))
+        .and_then(|()| check_auth(state, auth)) {
+        not_sent()?;
         return Err(refused);
     }
     body["operation_id"] = serde_json::json!(id);
-    let response = state.http.post(format!("{}/messages/compose", state.api_base))
-        .bearer_auth(token).json(&body).timeout(state.spend_timeout).send().await
-        .map_err(|_| spend_journal::unknown("The resume did not return a complete response. Check pending result."))?;
+    let response = match state.http.post(format!("{}/messages/compose", state.api_base))
+        .bearer_auth(token).json(&body).timeout(state.spend_timeout).send().await {
+        Ok(response) => response,
+        Err(SendError::NotProven) => {
+            not_sent()?;
+            return Err(ActionError::new("not_dispatched", NOT_PROVEN));
+        }
+        Err(SendError::Http(_)) => return Err(spend_journal::unknown("The resume did not return a complete response. Check pending result.")),
+    };
     let status = response.status();
     let text = response.text().await.map_err(spend_journal::unknown)?;
     if !status.is_success() {
@@ -12210,7 +12337,10 @@ fn budget_view(state: &NodeState) -> Result<budget::BudgetView, ActionError> {
     };
     let waiting = state.wants.lock().unwrap().budget.is_some() && state.spend.lock().unwrap().view(now).pending.is_some();
     let node_grant = state.node_grant.lock().unwrap().as_ref().filter(|g| g.live(now)).map(grant::GrantSummary::from);
-    with_book(state, false, |book| Ok(budget::BudgetView { armed_by_request, node_grant, ..budget::view(book, autopay, waiting, now) }))
+    let kept = kept_bounds(state);
+    let spend_bounds = budget::SpendBoundsView::kept(kept.as_ref().and_then(|k| k.bounds), kept.is_some_and(|k| k.old));
+    let box_budget = *state.box_budget.lock().unwrap();
+    with_book(state, false, |book| Ok(budget::BudgetView { armed_by_request, node_grant, spend_bounds, box_budget, ..budget::view(book, autopay, waiting, now) }))
 }
 
 fn budget_target(target: &str, room: bool) -> Result<String, ActionError> {
@@ -12296,6 +12426,10 @@ async fn do_budget_status(state: &NodeState) -> Result<budget::BudgetView, Actio
         return budget_view(state);
     }
     let mut node = read_grant(state).await?.filter(|g| g.live(now_ms()));
+    // The box's spend bounds, only from a box that says it reports them, and
+    // this pairing's live weekly budget, its day and week left.
+    let read = read_box_terms(state).await;
+    keep_box_terms(state, read);
     if !state.approvals_restored.load(Ordering::SeqCst) && node.is_some()
         && matches!(&*state.auth.lock().unwrap(), AuthMode::Paired(s) if !s.scopes.iter().any(|s| s == "spend")) {
         // Only startup restoration reissues a token here. During a session,
@@ -16832,7 +16966,7 @@ mod control_act_tests {
     /// The same resume then goes out once, under the same operation.
     #[tokio::test]
     async fn a_resume_refused_at_its_last_check_keeps_its_permission() {
-        for case in ["stamp", "cooldown", "paused"] {
+        for case in ["stamp", "cooldown", "paused", "box gone"] {
             let (inner, _) = ops_node();
             let answering = Arc::new(AtomicBool::new(false));
             let answer = answering.clone();
@@ -16860,12 +16994,15 @@ mod control_act_tests {
                 match case {
                     "stamp" => node.state.remote_retry.stamp_for_test(Duration::from_secs(60)),
                     "cooldown" => node.state.remote_retry.failed(&remote_access::RemoteError::RateLimited(60)),
+                    // Past the last check: the sender itself finds no box of ours.
+                    "box gone" => node.state.test_unproven_answer_ok.store(false, Ordering::SeqCst),
                     _ => { do_budget_pause(&node.state).unwrap(); }
                 }
                 release.notify_one();
             });
             let error = refused.unwrap_err();
-            assert_eq!(error.code, if case == "paused" { "budget_paused" } else { "not_ready" }, "{case}: {}", error.message);
+            let code = match case { "paused" => "budget_paused", "box gone" => "not_dispatched", _ => "not_ready" };
+            assert_eq!(error.code, code, "{case}: {}", error.message);
             assert_eq!(compose_bodies(&node).len(), posts, "{case}: nothing was sent");
             let after = pending(&node).unwrap();
             assert!(after.admission_resume, "{case}: the permission is back");
@@ -16875,6 +17012,7 @@ mod control_act_tests {
 
             // Not fenced: the same resume is what the next send does, once clear.
             node.state.remote_retry.reset_for_replacement();
+            node.state.test_unproven_answer_ok.store(true, Ordering::SeqCst);
             if case == "paused" {
                 do_budget_resume(&node.state).await.unwrap();
                 with_book(&node.state, true, |b| b.set_limit(A, false, 50_000)).unwrap();
@@ -36341,6 +36479,28 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert_eq!(keysend_bodies(&node).len(), 1, "no POST after the pause");
         assert_eq!(paid.lock().unwrap().len(), 1);
         assert!(pending(&node).is_some());
+    }
+
+    /// With no box of ours to ask, the check asks nothing and says so. The earlier
+    /// payment stays unknown, with its record and its reservation, and the next check asks.
+    #[tokio::test]
+    async fn direct_payment_replay_without_a_box_asks_nothing_and_keeps_the_payment_unknown() {
+        let (inner, _) = idempotent_keysend_node("in_flight");
+        let node = fake(AuthMode::Local, inner);
+        spend_advance(&node.state, true).await.unwrap();
+        do_payment_keysend(&node.state, &format!("03{}", "cd".repeat(32)), 5000, None, 10000).await.unwrap();
+        let (held, entries) = (pending(&node).unwrap(), book(&node));
+        node.state.test_unproven_answer_ok.store(false, Ordering::SeqCst);
+        let error = do_spend_reconcile(&node.state).await.unwrap_err();
+        assert_eq!(error.code, "spend_unknown");
+        assert!(error.message.contains("was not asked about this payment"), "{}", error.message);
+        assert_eq!(keysend_bodies(&node).len(), 1, "nothing was asked");
+        let after = pending(&node).unwrap();
+        assert_eq!((after.id, after.direct, after.accounting_msat), (held.id, held.direct, held.accounting_msat));
+        assert_eq!(book(&node), entries);
+        node.state.test_unproven_answer_ok.store(true, Ordering::SeqCst);
+        assert_eq!(do_spend_reconcile(&node.state).await.unwrap_err().code, "spend_unknown");
+        assert_eq!(keysend_bodies(&node).len(), 2, "the same request, asked once the box is there");
     }
 
     /// A replay refused at sign-in is not re-authenticated and sent again.
