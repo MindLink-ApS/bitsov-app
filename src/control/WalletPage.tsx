@@ -5,7 +5,7 @@ import { StarterBalance, type StarterBalanceProps } from './StarterBalance';
 import { activityLabel, onchainMore, spendNow } from './wallet';
 import { t } from '../i18n';
 import { SettledPayment } from './SettledPayment';
-import { SoftError } from './SoftError';
+import { NodeText, plainLine, SoftError } from './SoftError';
 import { DelayedSpinner } from './DelayedSpinner';
 import { capInvoiceMsat, capNumber, fundingGate, type FundingGate } from './fundingGate';
 import { CapLines, WordsFirst } from './FundingGateNote';
@@ -26,7 +26,8 @@ import { AmountWithExact } from './ExactAmount';
 import { amount as fmtAmount, allIn, clock, day, groupDigits, routingFee, sats, satUnit, shortId } from './format';
 import { ambiguousThousands, amountText, inPaymentBounds, MAX_PAYMENT_MSAT, MIN_PAYMENT_MSAT, parseAmount } from './amountInput';
 import { denom } from './prefs';
-import type { CustodyMode, FundingAddress, InvoiceAmount, InvoiceStatus, InvoiceView, Message, PaymentReceipt, SpendView, WalletOverview } from './types';
+import type { BudgetView, CustodyMode, FundingAddress, InvoiceAmount, InvoiceStatus, InvoiceView, Message, PaymentReceipt, SpendView, WalletOverview } from './types';
+import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
 import { CustodyBadgeView } from './custody';
 import { spendLine } from './state';
 import {
@@ -152,6 +153,8 @@ export function WalletPage(props: {
   /** This app holds its paid sends until a check knows that result (check first). */
   spendHeld?: boolean;
   spend: SpendView | null;
+  /** The budget book and the node grant: Send checks its limits before Confirm. */
+  budget?: BudgetView | null;
   /** The one tap that opens the ten-minute window (the composer's SpendBar). */
   spendGate: JSX.Element;
   pendingResult?: JSX.Element;
@@ -373,7 +376,8 @@ export function WalletPage(props: {
               gate={props.fundGate ?? fundingGate(props.ownId, props.wallet)} />
           </Match>
           <Match when={props.tab === 'send'}>
-            <SendView moneyBlocked={props.moneyBlocked} hold={props.paymentHold ?? null} spend={props.spend} spendGate={props.spendGate} now={props.now} actions={props.actions} />
+            <SendView moneyBlocked={props.moneyBlocked} hold={props.paymentHold ?? null} spend={props.spend} spendGate={props.spendGate} now={props.now} actions={props.actions}
+              budget={props.budget ?? null} spendableSats={spendNow(props.wallet, notReady())} />
           </Match>
         </Switch>
         </Show>
@@ -731,7 +735,10 @@ type Review =
   | { kind: 'invoice'; bolt11: string; msat: number; maxMsat: number; payee: string }
   | { kind: 'keysend'; pubkey: string; msat: number; maxMsat: number; memo: string };
 
-function SendView(props: { moneyBlocked: boolean; hold: string | null; spend: SpendView | null; spendGate: JSX.Element; now: number; actions: WalletActions }) {
+function SendView(props: {
+  moneyBlocked: boolean; hold: string | null; spend: SpendView | null; spendGate: JSX.Element; now: number; actions: WalletActions;
+  budget: BudgetView | null; spendableSats: number | null;
+}) {
   const [amount, setAmount, amountCleared] = createAmountDraft();
   const [to, setTo] = createSignal('');
   const [memo, setMemo] = createSignal('');
@@ -779,10 +786,28 @@ function SendView(props: { moneyBlocked: boolean; hold: string | null; spend: Sp
     if (r.kind === 'node') return { kind: 'keysend', pubkey: r.pubkey, msat: m, maxMsat: allIn(m), memo: memo() };
     return null;
   };
-  const ready = () => !props.moneyBlocked && !props.hold && line().open && !busy() && planned() !== null;
+  // Every limit the app already knows, checked before the press: the first that fails says why and keeps Review and Confirm off.
+  const precheck = () => {
+    const p = planned();
+    if (!p) return null;
+    const inv = read();
+    return sendPrecheck({
+      ready: !props.moneyBlocked && !props.hold,
+      cooldown: false,
+      allInMsat: p.maxMsat,
+      spendableSats: props.spendableSats,
+      budget: props.budget,
+      target: p.kind === 'invoice' ? INVOICE_PAYMENTS_TARGET : KEYSEND_PAYMENTS_TARGET,
+      nowMs: props.now,
+      invoiceOk: p.kind !== 'invoice' || (inv !== null && inv.amount_msat === p.msat && inv.expires_at_ms > props.now),
+    });
+  };
+  // Not ready and an unknown result already have their own line below.
+  const precheckLine = () => { const p = precheck(); return p && p.code !== 'not_ready' ? p : null; };
+  const ready = () => !props.moneyBlocked && !props.hold && line().open && !busy() && planned() !== null && precheck() === null;
   // Closed window: the same button is the one tap that asks for it; the review comes after.
   const needsApproval = () => !props.moneyBlocked && !line().open;
-  const approvable = () => needsApproval() && !busy() && planned() !== null && props.spend?.state !== 'pending' && props.spend?.state !== 'unavailable';
+  const approvable = () => needsApproval() && !busy() && planned() !== null && precheckLine() === null && props.spend?.state !== 'pending' && props.spend?.state !== 'unavailable';
   const buttonLabel = () => {
     if (!needsApproval()) return t('extraReview');
     if (props.spend?.state === 'pending') return t('uiWaitingForApproval');
@@ -803,7 +828,7 @@ function SendView(props: { moneyBlocked: boolean; hold: string | null; spend: Sp
   };
   const confirm = async () => {
     const rv = review();
-    if (!rv || props.moneyBlocked || props.hold || busy() || !line().open) return;
+    if (!rv || props.moneyBlocked || props.hold || busy() || !line().open || precheck() !== null) return;
     // Consumed at dispatch: one review pays at most once.
     setReview(null);
     setBusy(true);
@@ -873,6 +898,7 @@ function SendView(props: { moneyBlocked: boolean; hold: string | null; spend: Sp
               </div>
               <button type="submit" class="primary soft money" data-send-review disabled={!ready() && !approvable()}>{buttonLabel()}</button>
             </div>
+            <Show when={precheckLine()}>{(p) => <p class="err-note" role="status" data-send-precheck={p().code}>{p().line}</p>}</Show>
             <Show when={props.moneyBlocked}><p class="hint" data-send-blocked>{t('extraPaymentsAreNotReadyYet')}</p></Show>
             <Show when={!props.moneyBlocked && props.hold}><p class="hint" data-send-hold>{props.hold}</p></Show>
             <Show when={!props.moneyBlocked && !line().open}>
@@ -901,10 +927,11 @@ function SendView(props: { moneyBlocked: boolean; hold: string | null; spend: Sp
                 <dd>{(rv() as { memo: string }).memo.trim()}</dd>
               </Show>
             </dl>
+            <Show when={precheckLine()}>{(p) => <p class="err-note" role="status" data-send-precheck={p().code}>{p().line}</p>}</Show>
             <div class="composer-bar">
               <button type="button" class="link" data-review-back disabled={busy()} onClick={() => setReview(null)}>{t('uiBack')}</button>
               <span class="basis">{t('uiYouPayTheRealFeeNeverAboveThis')}</span>
-              <button type="button" class="primary soft money" data-wallet-confirm disabled={busy() || props.moneyBlocked || !!props.hold || !line().open} onClick={() => void confirm()}>
+              <button type="button" class="primary soft money" data-wallet-confirm disabled={busy() || props.moneyBlocked || !!props.hold || !line().open || precheck() !== null} onClick={() => void confirm()}>
                 {t('uiConfirmAndPay')}
               </button>
             </div>
@@ -915,7 +942,8 @@ function SendView(props: { moneyBlocked: boolean; hold: string | null; spend: Sp
       <Show when={result()}>
         {(r) => <div data-send-result={r().ok ? 'ok' : 'failed'}>
           <Show when={r().settledMsat !== undefined}><SettledPayment direction="sent" msat={r().settledMsat!} /></Show>
-          <p class={r().ok ? 'hint' : 'err-note'} role="status">{r().text}</p>
+          <p class={r().ok ? 'hint' : 'err-note'} role="status">{plainLine(r().text)}</p>
+          <NodeText message={r().text} />
         </div>}
       </Show>
     </section>

@@ -18,7 +18,7 @@ import { provenUnpaid } from './paymentOutcome';
 import { asActionError, messagePerPaymentMax, peerPlainName, velocityShort } from './state';
 import { amount } from './format';
 import { createCallMinutes, paidTimeUsedUp, STATUS_POLL_MS, type CallMinutes, type MinutesDeps, type MinutesView } from './callMinutes';
-import { callHoldMsat, callMinHoldMsat } from './ringBudget';
+import { callHoldBounds } from './ringBudget';
 import { SEAL_ENDED, SEAL_NOT_AGREED, SEAL_REFUSED } from './nodeRoutedConnection';
 import type { AudioCodecName, CallAudioDiagnostics } from './callAudio';
 import type { ActionError, CallQuote, CallReceipt, CallStatus, Message, MinutesConsent, NodeGrantSummary, OpView } from './types';
@@ -404,7 +404,7 @@ export function refusalWords(error: ActionError): (() => string) | null {
   if (['grant_per_call', 'grant_exhausted'].includes(error.code)) return () => tr('caMinutesGrantRefused', '').trim();
   // The node's 10-minute spending window (`velocity_limit`): refused under the grant before anything was reserved or paid.
   if (error.code === 'grant_velocity') return () => tr('caCallVelocity');
-  return null;
+  return error.code === 'call_closing_above_limit' ? () => tr('caCallClosingAboveLimit') : null;
 }
 
 /**
@@ -1672,8 +1672,9 @@ export function createCallEngine(deps: CallDeps) {
       // route. An unknown limit leaves the node the authority for the minutes, and the offer and
       // hangup are checked, as before.
       const limit = deps.minutes ? deps.callLimitMinutes?.() ?? null : null;
-      const hold = deps.minutes ? callHoldMsat(q, limit) : null;
-      const least = deps.minutes && deps.directChannel?.(peer, q) === true ? callMinHoldMsat(q, limit) : null;
+      const bounds = callHoldBounds(q, limit, deps.minutes ? deps.directChannel?.(peer, q) ?? null : null);
+      const hold = deps.minutes ? bounds.hold : null;
+      const least = deps.minutes && bounds.checked !== bounds.hold ? bounds.checked : null;
       const needed = Math.max(q.call_total_msat, hold ?? 0);
       const grant = deps.grant?.();
       if (grant && Math.max(q.call_total_msat, least ?? hold ?? 0) > grant.remaining_msat) {
@@ -1795,7 +1796,9 @@ export function createCallEngine(deps: CallDeps) {
           const unpaid = (deps.provenUnpaid ?? provenUnpaid)(r.error.code);
           endSaying(() => tr(unpaid ? 'caCallNoRouteNothingPaid' : 'caCallNoRoute', name), r.error.message);
         }
-        else endRawly('caCallEndPlaceFailed', r.error.message);
+        else if (r.error.code === 'call_closing_above_limit') endSaying(() => tr('caCallClosingAboveLimit'), r.error.message);
+        // "Nothing was paid" only when the host proved it; the host's or node's own text under Details.
+        else endRawly((deps.provenUnpaid ?? provenUnpaid)(r.error.code) ? 'caCallEndPlaceFailedNothingPaid' : 'caCallEndPlaceFailed', r.error.message);
         return;
       }
       // The node reserved this call's minutes when the offer went out: the host checks that hold
