@@ -48,10 +48,15 @@ const MINUTE_MS = 60_000;
  * any minute, and a call that went unanswered says so once. Phones never ask for permission at
  * launch: the offer appears only after the first real incoming message (`offerOnPhone`).
  */
-export function createMessageNotifications(options: { mobile?: boolean; ios?: boolean; now?: () => number } = {}) {
+export function createMessageNotifications(options: { mobile?: boolean; ios?: boolean; now?: () => number; callsQuiet?: () => boolean } = {}) {
   const mobile = options.mobile ?? false;
   const ios = mobile && (options.ios ?? false);
   const now = options.now ?? (() => Date.now());
+  /**
+   * "Ring ikke" (`doNotRing.ts`): no ring banner, no Dock bounce and no missed-call banner while on.
+   * The mute below is about messages only, and its words say so: it never touches a call.
+   */
+  const callsQuiet = () => options.callsQuiet?.() === true;
   // Calls (with their Show call action) and owner approvals stay on the Mac. Windows and
   // Linux get plain message delivery: no action types, listeners or window restoration.
   const calls = !mobile && isMacOS();
@@ -118,26 +123,29 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
     finally { requesting = false; }
   };
   /** True only when the OS was asked to show the alert and accepted it. */
-  const notify = async (id: string, body: string | (() => string), current = () => true, open?: () => void, callAction = false): Promise<boolean> => {
+  const notify = async (id: string, body: string | (() => string), current = () => true, open?: () => void, callAction = false, about: 'message' | 'call' | 'live-call' = 'message'): Promise<boolean> => {
     if (disposed || seen.has(id)) return false;
+    /** What keeps this one quiet: the mute for a message, "Ring ikke" for a ringing or missed call; nothing for the call in progress. */
+    const quiet = () => about === 'message' ? muted() : about === 'call' ? callsQuiet() : false;
+    if (quiet()) return false;
     seen.add(id);
-    if (muted() || !enabled) return false;
+    if (!enabled) return false;
     try {
       if (mobile) {
         // The permission answer can take a while: whatever the alert is about may be over by then.
-        if (foreground() || !await isPermissionGranted() || disposed || muted() || foreground() || !current()) return false;
+        if (foreground() || !await isPermissionGranted() || disposed || quiet() || foreground() || !current()) return false;
         await invoke('plugin:notification|notify', { options: { title: t('notificationApp'), body, ...(ios ? { sound: PHONE_SOUND } : {}) } });
         return true;
       }
       const window = getCurrentWindow();
-      if (await window.isFocused() || disposed || muted()) return false;
+      if (await window.isFocused() || disposed || quiet()) return false;
       // Arrival never prompts: the visible explanation owns the permission tap.
       if (!await isPermissionGranted()) return false;
       // A listener must exist before the banner is sent, or the click is not reported.
       if (open) await listenForCalls();
       if (callAction) await registerActionTypes([{ id: 'bitsov-incoming-call', actions: [{ id: 'open-call', title: t('incomingOpenCall') }] }]);
       const focused = await window.isFocused();
-      if (disposed || muted() || focused || !current()) return false;
+      if (disposed || quiet() || focused || !current()) return false;
       // The locked macOS backend maps this sentinel to the OS default sound; Windows and
       // Linux use their own default message sound names.
       // The JS sendNotification wrapper discards its promise. Await the same plugin
@@ -155,12 +163,12 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
    * Phones: `notify` within the overall cap. A slot is held while the alert is pending (so a
    * burst cannot pass the cap) and given back when nothing was shown.
    */
-  const notifyPhone = async (id: string, body: string): Promise<boolean> => {
+  const notifyPhone = async (id: string, body: string, about: 'message' | 'call' = 'message'): Promise<boolean> => {
     const at = now();
     while (shownThisMinute.length > 0 && at - shownThisMinute[0] >= MINUTE_MS) shownThisMinute.shift();
     if (shownThisMinute.length >= PHONE_NOTIFY_PER_MINUTE) return false;
     shownThisMinute.push(at);
-    const shown = await notify(id, body);
+    const shown = await notify(id, body, undefined, undefined, false, about);
     if (!shown) {
       const slot = shownThisMinute.indexOf(at);
       if (slot >= 0) shownThisMinute.splice(slot, 1);
@@ -177,7 +185,7 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
   };
   /** One bounce, asked for synchronously right after the checks; nothing awaits in between. */
   const bounceOnce = () => {
-    if (disposed || muted() || !away()) return;
+    if (disposed || callsQuiet() || !away()) return;
     void Promise.resolve(getCurrentWindow().requestUserAttention(DOCK_BOUNCE)).catch(() => { /* The Dock is a courtesy. */ });
   };
   /** Mac: bounce the Dock for a ringing call while the window is away, at once and then now and then. Needs no permission. */
@@ -218,7 +226,7 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
     /** `open`: Mac only, what a click on the banner opens (the chat it is about). */
     message(message: Message, ownId: string, senderName: string, open?: () => void) {
       if (message.sender.toLowerCase() === ownId.toLowerCase() || !((message.payment_amount_msat ?? 0) > 0) || ![0, 200].includes(message.kind)) return;
-      // A muted person's messages raise no notification. Their calls still ring (call() is not muted).
+      // A muted person's messages raise no notification. Their calls still ring: only "Ring ikke" quiets calls.
       if (isPersonMuted(message.sender)) return;
       if (mobile) {
         if (!heard()) { setHeard(true); save(HEARD, true); }
@@ -271,16 +279,18 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
         return `${t('notificationCall', name(callerName))}\n${most === null ? t('notificationCallFree') : t('notificationCallCeiling', most)}`;
       };
       const key = `call:${id}`;
+      // "Ring ikke": the card shows in the app, nothing else. Asked again when it rings next.
+      if (callsQuiet()) return;
       // The Dock bounces at once, whether or not a banner can be shown (it needs no permission).
       bounce(key, current);
-      if (!ceiling) { void notify(key, body, current, open, !!open); return; }
+      if (!ceiling) { void notify(key, body, current, open, !!open, 'call'); return; }
       // The card reads its price a moment after the ring: wait for it a little, never long.
       if (seen.has(key) || pricing.has(key)) return;
       pricing.add(key);
       void priceSettled(ceiling, current).then(() => {
         pricing.delete(key);
         // A call that ended meanwhile gets no banner.
-        if (!disposed && current()) void notify(key, body, current, open, !!open);
+        if (!disposed && current()) void notify(key, body, current, open, !!open, 'call');
       });
     },
     /**
@@ -294,8 +304,9 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
      * Linux: nothing, as with calls. It never places or answers a call.
      */
     missedCall(id: string, callerName = '') {
-      if (mobile) void notifyPhone(`missed:${id}`, t('notificationMissedCall'));
-      else if (calls) void notify(`missed:${id}`, t('notificationMissedCallFrom', name(callerName)));
+      if (callsQuiet()) return;
+      if (mobile) void notifyPhone(`missed:${id}`, t('notificationMissedCall'), 'call');
+      else if (calls) void notify(`missed:${id}`, t('notificationMissedCallFrom', name(callerName)), undefined, undefined, false, 'call');
     },
     /**
      * Phones: the call's own countdown has started because the app left the screen. Said where
@@ -310,7 +321,7 @@ export function createMessageNotifications(options: { mobile?: boolean; ios?: bo
      * their name and never the message. Phones, Windows and Linux: nothing. It never sends.
      */
     friendBack(id: string, who: string) { if (calls) void notify(`back:${id}`, t('notificationFriendBack', name(who))); },
-    callStopping(id: string, current?: () => boolean) { if (mobile) void notify(`call-stopping:${id}`, t('notificationCallStopping'), current); },
+    callStopping(id: string, current?: () => boolean) { if (mobile) void notify(`call-stopping:${id}`, t('notificationCallStopping'), current, undefined, false, 'live-call'); },
     dispose() {
       // The Dock badge outlives this page's shell (a locked box unmounts it): leave it clear.
       if (calls && badgeShown !== 0) void Promise.resolve().then(() => getCurrentWindow().setBadgeCount(undefined)).catch(() => {});

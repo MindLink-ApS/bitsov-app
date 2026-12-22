@@ -378,7 +378,8 @@ describe('an unsent card', () => {
 });
 
 describe('quitting asks once', () => {
-  function guard(call: string | null, unsentNow = true) {
+  function guard(call: string | null, unsentNow = true, hides = false) {
+    const hide = vi.fn(async () => {}), endCall = vi.fn(async () => {});
     const [peer, setPeer] = createSignal(call);
     const [unsent, setUnsent] = createSignal(unsentNow);
     let onClose: ((e: { preventDefault(): void }) => void) | null = null;
@@ -388,11 +389,11 @@ describe('quitting asks once', () => {
     let g!: ReturnType<typeof createCallQuitGuard>;
     mount = document.createElement('div'); document.body.appendChild(mount);
     dispose = render(() => {
-      g = createCallQuitGuard(peer, () => win, text);
-      return <Show when={g.question()}>{(q) => <QuitConfirm name={q().name} unsent={q().unsent} onStay={() => g.stay()} onClose={() => g.quit()} />}</Show>;
+      g = createCallQuitGuard(peer, () => win, () => (hides ? { hide, endCall } : null), text);
+      return <Show when={g.question()}>{(q) => <QuitConfirm name={q().name} unsent={q().unsent} keepRunning={q().hides} onStay={() => g.stay()} onClose={() => g.quit()} />}</Show>;
     }, mount);
     const close = () => { let held = false; onClose?.({ preventDefault: () => { held = true; } }); return held; };
-    return { win, text, setPeer, setUnsent, close, quit: () => onQuit(), listening: () => onClose !== null };
+    return { win, text, hide, endCall, setPeer, setUnsent, close, quit: () => onQuit(), listening: () => onClose !== null };
   }
   const dialogs = () => document.querySelectorAll('[data-quit-confirm]');
   const words = () => document.querySelector('#quit-confirm-text')?.textContent;
@@ -443,6 +444,26 @@ describe('quitting asks once', () => {
     g.quit();
     expect(dialogs()).toHaveLength(0);
     expect(g.text.quitNow).toHaveBeenCalledTimes(1);
+  });
+
+  it('where a close hides the window it asks nothing about a message, and never hides over an open quit question', async () => {
+    const g = guard(null, true, true);
+    await vi.waitFor(() => expect(g.listening()).toBe(true));
+    expect(g.close()).toBe(true);
+    await vi.waitFor(() => expect(g.hide).toHaveBeenCalledTimes(1));
+    expect(dialogs()).toHaveLength(0);
+    g.quit();
+    expect(words()).toBe('You have a message that is not sent.');
+    expect(g.close()).toBe(true);
+    expect(g.hide).toHaveBeenCalledTimes(1);
+    expect(dialogs()).toHaveLength(1);
+    button('stay').click();
+    g.setPeer('Robin');
+    g.close();
+    expect(words()).toBe('This ends the call with Robin and hides the window. BitSov keeps running.');
+    button('yes').click();
+    await vi.waitFor(() => expect(g.hide).toHaveBeenCalledTimes(2));
+    expect(g.text.quitNow).not.toHaveBeenCalled();
   });
 
   it('what counts: a draft in any chat or an unsent card, not a message on its way', () => {
