@@ -38,6 +38,7 @@ const PROVEN_UNPAID = new Set([
   // The box's ten-minute, daily or weekly limit, which payments and messages share: refused before paying.
   'grant_box_limit',
 ]);
+export const UNPAID_CODES: readonly string[] = [...PROVEN_UNPAID];
 export const provenUnpaid = (code: string) => PROVEN_UNPAID.has(code);
 
 /**
