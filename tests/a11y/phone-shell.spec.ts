@@ -191,7 +191,7 @@ for (const lang of ['en', 'da']) {
         }
       }
 
-      // R5: emoji picker over the bar, the last emoji in reach, Escape returns focus.
+      // R5: emoji picker over the bar, the last emoji in reach, Escape returns to the draft.
       await tap('[data-emoji]');
       await expect(page.locator('[data-emoji-picker]')).toBeVisible();
       const withPicker = await composer();
@@ -215,7 +215,7 @@ for (const lang of ['en', 'da']) {
       expect(whole(await probe('[data-emoji]')), 'the emoji button is still reachable').toBe(true);
       await page.keyboard.press('Escape');
       await expect(page.locator('[data-emoji-picker]')).toHaveCount(0);
-      await expect(page.locator('[data-emoji]')).toBeFocused();
+      await expect(page.locator('[data-composer] textarea')).toBeFocused();
 
       // R4: the iPhone keyboard takes the bottom of the visual viewport (the src/ios/keyboard.ts
       // contract); the bar and the menu stay inside what is left.

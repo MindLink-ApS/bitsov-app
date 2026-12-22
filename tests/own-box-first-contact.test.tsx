@@ -139,6 +139,9 @@ it('a reply the box refuses as a first contact (price_open: their entry fee) is 
   expect(source.approvalRequest).not.toHaveBeenCalled();
   // The words come back, the cost is the door's, and it is said as a first-time cost.
   await vi.waitFor(() => expect(element<HTMLTextAreaElement>('[data-composer] textarea').value).toBe('thanks for writing'));
+  // Back once: in the field, never also as an unsent card that a second press could send again.
+  await new Promise((r) => setTimeout(r, 50));
+  expect(mount.querySelector('[data-unsent]')).toBeNull();
   await vi.waitFor(() => expect(element('[data-cost-msat]')?.getAttribute('data-cost-msat')).toBe('14000'));
   await vi.waitFor(() => expect(mount.textContent).toContain('the first time'));
   await vi.waitFor(() => expect(element<HTMLButtonElement>('[data-send]').disabled).toBe(false));
@@ -163,6 +166,9 @@ it('an answer the box would refuse whatever is approved (a session exists, their
   // The words stay, and nothing offers an approval or a first-time cost.
   await vi.waitFor(() => expect(element<HTMLTextAreaElement>('[data-composer] textarea').value).toBe('thanks for writing'));
   expect(element('[data-reply-first]')).toBeNull();
+  // Back once: in the field, never also as an unsent card that a second press could send again.
+  await new Promise((r) => setTimeout(r, 50));
+  expect(mount.querySelector('[data-unsent]')).toBeNull();
   // Said with their name once, under the composer.
   expect(mount.textContent!.split('Robin has not opened').length - 1).toBe(1);
   // One action: a ready line to send them, with this box's id.
