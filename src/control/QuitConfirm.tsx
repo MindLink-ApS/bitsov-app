@@ -6,7 +6,7 @@ import { inertOutside } from './modalInert';
 /**
  * "You are in a call with X. Closing BitSov drops the call. Close anyway?"
  * On the Mac, where the window hides and BitSov keeps running, it asks to end
- * the call and close the window instead.
+ * the call and hide the window instead.
  * A real modal: everything behind it is inert while it is open (so Tab cannot
  * leave it), Escape or the scrim means Stay, and closing it returns focus to
  * whatever had it before. It opens as a native modal dialog, so it sits above a

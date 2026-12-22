@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
+import type { CallView } from './call';
 
 /** The parts of a Tauri window this guard uses (getCurrentWindow() on desktop). */
 export type ClosableWindow = {
@@ -10,9 +11,18 @@ export type ClosableWindow = {
 export type KeepRunning = {
   /** Hide the window; the host keeps the box running and shows its menu-bar item. */
   hide: () => Promise<void>;
-  /** End the call the way End does: the contact is told, minutes stop, mic and media close. */
+  /**
+   * End whatever call there is the way End does (the contact is told, minutes stop, mic and media
+   * close), and with no call: silence what rings and cancel an answer or ring still being set up.
+   */
   endCall: () => Promise<void>;
 };
+
+/** Whose call a close asks about where the window hides: the call on the card, else one still ringing beside it. */
+export function callToEndOnHide(view: CallView, waiting: CallView[]): string | null {
+  if (view.peer && (view.state === 'ringing' || view.state === 'connecting' || view.state === 'live' || view.state === 'reconnecting')) return view.peer;
+  return waiting.find((v) => v.phase === 'incoming' && !v.silenced && v.peer)?.peer ?? null;
+}
 
 /**
  * Closing the window during a call asks first: "You are in a call with X. …".
@@ -26,7 +36,9 @@ export type KeepRunning = {
  * here and the host never hides the window by itself. During a call the window
  * stays visible and the question asks; confirming ends the call once, the way
  * End does, and then hides the window (it never quits); staying changes
- * nothing. With no call the window hides at once. A page that does not answer
+ * nothing. With no call nothing is asked, but "no call" can still hold a Ring
+ * waiting for its approval: that is cancelled before the window hides, so no
+ * microphone opens and nothing is paid behind it. A page that does not answer
  * hides nothing: the close was already held open for it.
  */
 export function createCallQuitGuard(
@@ -38,7 +50,15 @@ export function createCallQuitGuard(
   const live = createMemo(() => inCallWith() !== null);
   const keeping = createMemo(() => keep() !== null);
   let ending = false;
-  const hide = () => { void keep()?.hide().catch(() => { /* The window stays; nothing else changes. */ }); };
+  /** The one way to the hidden window: whatever call or setup there is ends first. */
+  const endAndHide = (k: KeepRunning) => {
+    if (ending) return;
+    ending = true;
+    void k.endCall().catch(() => { /* End reports on the call card. */ })
+      .then(() => k.hide())
+      .catch(() => { /* The window stays; nothing else changes. */ })
+      .finally(() => { ending = false; });
+  };
   createEffect(() => {
     if (!live()) setAsking(null);
     if (!live() && !keeping()) return;
@@ -49,10 +69,11 @@ export function createCallQuitGuard(
     let disposed = false;
     w.onCloseRequested((event) => {
       const name = inCallWith();
-      if (name === null && keep() === null) return;
+      const k = keep();
+      if (name === null && k === null) return;
       event.preventDefault();
       if (name !== null) { setAsking(name); return; }
-      hide();
+      if (k) endAndHide(k);
     }).then((stop) => { if (disposed) stop(); else unlisten = stop; }, () => { /* No window API: nothing to guard. */ });
     onCleanup(() => { disposed = true; unlisten?.(); });
   });
@@ -62,15 +83,7 @@ export function createCallQuitGuard(
     quit: () => {
       setAsking(null);
       const k = keep();
-      if (k) {
-        if (ending) return;
-        ending = true;
-        void k.endCall().catch(() => { /* End reports on the call card. */ })
-          .then(() => k.hide())
-          .catch(() => { /* The window stays; nothing else changes. */ })
-          .finally(() => { ending = false; });
-        return;
-      }
+      if (k) { endAndHide(k); return; }
       try { void win()?.destroy().catch(() => { /* The window is already gone. */ }); } catch { /* No window API. */ }
     },
   };

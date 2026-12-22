@@ -247,13 +247,11 @@ describe('answering and declining within the price shown', () => {
     expect(ceilings).toEqual([6_500]);
   });
 
-  it('a waiting Accept pressed while the engine is starting another call says why nothing happened', async () => {
+  it('a waiting Accept pressed while a Ring still waits for its approval is answered, and that Ring stops', async () => {
     let allow: (yes: boolean) => void = () => {};
     let gate = false;
-    const waitingViews: CallView[][] = [];
     const { e, sent } = engine({
       authorize: () => (gate ? new Promise<boolean>((resolve) => { allow = resolve; }) : Promise.resolve(true)),
-      onWaiting: (calls) => waitingViews.push(calls),
     });
     await e.place(A, 'audio', QUOTE);
     await e.receive(msg(400, { call_id: 'f'.repeat(32), media: 'audio', sdp: 'second' }), OWN);
@@ -262,13 +260,10 @@ describe('answering and declining within the price shown', () => {
     gate = true;
     const placing = e.place(A, 'audio', QUOTE);
     const before = sent.length;
-    await e.acceptWaiting(`${A}:${'f'.repeat(32)}`, QUOTE);
-    expect(sent.length).toBe(before);
-    expect(waitingViews[waitingViews.length - 1][0]).toMatchObject({ phase: 'incoming', error: expect.stringMatching(/another call is waiting|finish/i) });
     gate = false;
-    allow(false);
-    await placing;
     await e.acceptWaiting(`${A}:${'f'.repeat(32)}`, QUOTE);
+    allow(true);
+    await placing;
     expect(sent.slice(before).map((s) => s.kind)).toEqual([401]);
   });
 });

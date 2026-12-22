@@ -23,7 +23,8 @@ import { PairWords } from '../onboarding/PairWords';
 import { CALL_STATE_WORD, OnCallPill } from './OnCallPill';
 import { callPersonName, CallSheetHead } from './CallSheetHead';
 import { CallRingingCost, callEndButtonKey } from './callWait';
-import { createCallQuitGuard } from './quitGuard';
+import { CloseNotice, createCloseNotice } from './CloseNotice';
+import { callToEndOnHide, createCallQuitGuard } from './quitGuard';
 import { QuitConfirm } from './QuitConfirm';
 import { AmountWithExact } from './ExactAmount';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -2905,16 +2906,18 @@ export function ControlCenter(props: Props) {
   // guard decides every close there, and a call that is ringing, connecting,
   // live or reconnecting asks first (End, then hide).
   const keepRunning = isTauri() && keepsRunningOnClose();
+  const closeNotice = createCloseNotice(() => notifications?.permission() === 'granted' && !notifications.muted());
   const quitGuard = createCallQuitGuard(
     () => {
       const v = callView();
-      const inCall = keepRunning
-        ? v.state === 'ringing' || v.state === 'connecting' || v.state === 'live' || v.state === 'reconnecting'
-        : v.phase === 'live' || v.phase === 'reconnecting';
-      return inCall && v.peer ? callNameOf(v.peer) : null;
+      if (keepRunning) {
+        const peer = callToEndOnHide(v, waitingCalls());
+        return peer ? callNameOf(peer) : null;
+      }
+      return (v.phase === 'live' || v.phase === 'reconnecting') && v.peer ? callNameOf(v.peer) : null;
     },
     () => (isTauri() && !isMobilePlatform() ? getCurrentWindow() : null),
-    () => (keepRunning ? { hide: () => invoke<void>('window_hide'), endCall: () => calls.endForClose() } : null),
+    () => (keepRunning ? { hide: () => closeNotice.hide(), endCall: () => calls.endForClose() } : null),
   );
   /** Resolve only an unambiguous mapping reported by the node. */
   const channelName = (pubkey: string) => {
@@ -3091,6 +3094,7 @@ export function ControlCenter(props: Props) {
             {/* Mac: once at first run (it can be skipped), and when a call needs the OS. Phones: after the first real incoming message, never at launch. */}
             <Show when={(notifications!.calls && (callView().phase !== 'idle' || waitingCalls().length > 0)) || notifications!.offerOnMac() || notifications!.offerOnPhone()}><NotificationSettings notifications={notifications!} offer /></Show>
           </Show>
+          <CloseNotice notice={closeNotice} />
           <Show when={moneyBlocked() && !phoneShell() && streamFrames() === 0}>
             <div class="money-notice-float">{moneyNotice()}</div>
           </Show>

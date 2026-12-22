@@ -7,7 +7,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createCallEngine, type CallDeps } from '../src/control/call';
 import type { MinutesDeps } from '../src/control/callMinutes';
-import type { ActionError, CallQuote, CallStatus, NodeGrantSummary } from '../src/control/types';
+import type { ActionError, CallQuote, CallStatus, Message, NodeGrantSummary } from '../src/control/types';
 
 const A = 'a'.repeat(64);
 const ID = '0123456789abcdef0123456789abcdef';
@@ -19,8 +19,9 @@ type Outcome<T> = { ok: true; value: T } | { ok: false; error: ActionError };
 const ok = <T,>(value: T): Outcome<T> => ({ ok: true, value });
 const ringing: CallStatus = { id: ID, state: 'ringing', direction: 'outgoing', paid_until_ms: null, next_block_seq: 0, next_block_due_ms: null, reservation: null };
 
-function engine() {
+function engine(over: Partial<CallDeps> = {}) {
   const signals: number[] = [];
+  const captured = vi.fn();
   const mic = { kind: 'audio', enabled: true, stop: vi.fn() };
   const endCall = vi.fn(async () => ok({ op_id: 'end', kind: 'call_hangup', peer: A, call_id: ID, state: 'settled', cap_msat: 6_000, paid_msat: 0, message_id: 'h' } as never));
   const minutes: MinutesDeps = { status: vi.fn(async () => ok(ringing)), hold: vi.fn(async () => ok(ringing)), pay: vi.fn() };
@@ -36,7 +37,7 @@ function engine() {
       signals.push(kind);
       return ok({ operation_id: `op-${kind}`, message_id: 'm', kind, amount_msat: 1, total_msat: 1, max_routing_fee_msat: 0, delivered: true, accepted: true, sent_at_ms: 0 });
     },
-    getUserMedia: async () => ({ getTracks: () => [mic], getAudioTracks: () => [mic], getVideoTracks: () => [], addTrack: () => {}, removeTrack: () => {} }) as unknown as MediaStream,
+    getUserMedia: async () => { captured(); return ({ getTracks: () => [mic], getAudioTracks: () => [mic], getVideoTracks: () => [], addTrack: () => {}, removeTrack: () => {} }) as unknown as MediaStream; },
     peerConnection: () => {
       const conn = { connectionState: 'new', onconnectionstatechange: null, localDescription: null as unknown };
       return Object.assign(conn, {
@@ -52,9 +53,21 @@ function engine() {
     onStreams: () => {},
     newCallId: () => ID,
     endCall,
+    ...over,
   };
   const calls = createCallEngine(deps);
-  return { calls, signals, mic, endCall };
+  return { calls, signals, mic, endCall, captured };
+}
+
+const OWN = 'f'.repeat(64);
+const C = 'c'.repeat(64);
+const offer = (sender = A, call_id = ID) => ({
+  id: `m-${call_id}`, sender, kind: 400, plaintext: JSON.stringify({ v: 1, call_id, media: 'audio', sdp: 'offer' }),
+}) as unknown as Message;
+/** An answer the test gives later, once per ask. */
+function later<T>() {
+  const asks: { resolve: (value: T) => void; reject: (error: unknown) => void }[] = [];
+  return { asks, ask: () => new Promise<T>((resolve, reject) => { asks.push({ resolve, reject }); }) };
 }
 
 describe('the End path the Mac close confirmation runs', () => {
@@ -85,5 +98,185 @@ describe('the End path the Mac close confirmation runs', () => {
     expect(e.endCall).not.toHaveBeenCalled();
     expect(e.signals).toEqual([]);
     expect(e.calls.view().phase).toBe('idle');
+  });
+});
+
+describe('closing while an answer or a ring is still being set up', () => {
+  it('answer: an approval given after the close opens no microphone and sends nothing', async () => {
+    const approval = later<boolean>();
+    const e = engine({ authorize: approval.ask });
+    await e.calls.receive(offer(), OWN);
+    const accepting = e.calls.accept(QUOTE);
+    await e.calls.endForClose();
+    expect(e.calls.view().phase).toBe('idle');
+    approval.asks[0].resolve(true);
+    await accepting;
+    expect(e.captured).not.toHaveBeenCalled();
+    expect(e.signals).toEqual([]);
+    expect(e.calls.view().phase).toBe('idle');
+  });
+
+  it('answer, free replies: the caller gets the one free refusal, never the answer', async () => {
+    const approval = later<boolean>();
+    const free: string[] = [];
+    const e = engine({ authorize: approval.ask, freeReply: () => true,
+      sendFree: async (_peer, kind, body) => {
+        free.push(`${kind} ${(JSON.parse(body) as { reason?: string }).reason}`);
+        return ok({ operation_id: 'f', message_id: 'm', kind, amount_msat: 0, total_msat: 0, max_routing_fee_msat: 0, delivered: true, accepted: true, sent_at_ms: 0 });
+      } });
+    await e.calls.receive(offer(), OWN);
+    const accepting = e.calls.accept(null);
+    await e.calls.endForClose();
+    approval.asks[0].resolve(true);
+    await accepting;
+    expect(free).toEqual(['403 declined']);
+    expect(e.captured).not.toHaveBeenCalled();
+    expect(e.signals).toEqual([]);
+  });
+
+  it('ring: an approval given after the close opens no microphone and sends nothing', async () => {
+    const approval = later<boolean>();
+    const e = engine({ authorize: approval.ask });
+    const placing = e.calls.place(A, 'audio', QUOTE);
+    await e.calls.endForClose();
+    approval.asks[0].resolve(true);
+    await placing;
+    expect(e.captured).not.toHaveBeenCalled();
+    expect(e.signals).toEqual([]);
+    expect(e.calls.view().phase).toBe('idle');
+  });
+
+  it.each(['answer', 'ring'])('%s: a microphone allowed after the close is closed again, and nothing is sent', async (which) => {
+    const permission = later<MediaStream>();
+    const e = engine({ getUserMedia: permission.ask });
+    let setup: Promise<void>;
+    if (which === 'answer') {
+      await e.calls.receive(offer(), OWN);
+      setup = e.calls.accept(QUOTE);
+    } else setup = e.calls.place(A, 'audio', QUOTE);
+    await vi.waitFor(() => expect(permission.asks).toHaveLength(1));
+    await e.calls.endForClose();
+    await setup;
+    const stop = vi.fn();
+    const track = { kind: 'audio', enabled: true, stop };
+    permission.asks[0].resolve({ getTracks: () => [track], getAudioTracks: () => [track], getVideoTracks: () => [] } as unknown as MediaStream);
+    await vi.waitFor(() => expect(stop).toHaveBeenCalledTimes(1));
+    expect(e.signals).toEqual([]);
+    expect(e.endCall).not.toHaveBeenCalled();
+    expect(['idle', 'ended']).toContain(e.calls.view().phase);
+  });
+
+  it('a second call still ringing after the first one is gone stops on close', async () => {
+    const waiting: string[][] = [];
+    const e = engine({ onWaiting: (views) => { waiting.push(views.map((v) => v.phase)); } });
+    await e.calls.receive(offer(), OWN);
+    await e.calls.receive(offer(C, 'c'.repeat(32)), OWN);
+    e.calls.ignore();
+    expect(e.calls.view().phase).toBe('idle');
+    expect(waiting[waiting.length - 1]).toEqual(['incoming']);
+    await e.calls.endForClose();
+    expect(waiting[waiting.length - 1]).toEqual([]);
+    expect(e.signals).toEqual([]);
+  });
+});
+
+describe('what else cancels a setup that waits for approval', () => {
+  it('Decline: it declines at once, and the late approval answers nothing', async () => {
+    const approval = later<boolean>();
+    const e = engine({ authorize: approval.ask });
+    await e.calls.receive(offer(), OWN);
+    const accepting = e.calls.accept(QUOTE);
+    await e.calls.decline(QUOTE);
+    expect(e.signals).toEqual([403]);
+    approval.asks[0].resolve(true);
+    await accepting;
+    expect(e.captured).not.toHaveBeenCalled();
+    expect(e.signals).toEqual([403]);
+    expect(e.calls.view()).toMatchObject({ phase: 'ended', reason: 'declined' });
+  });
+
+  it('Decline while its price is read: a late failed approval neither ends nor words the call', async () => {
+    const approval = later<boolean>();
+    const price = later<Outcome<CallQuote>>();
+    const e = engine({ authorize: approval.ask, quote: price.ask });
+    await e.calls.receive(offer(), OWN);
+    const accepting = e.calls.accept(QUOTE);
+    const declining = e.calls.decline(QUOTE);
+    await vi.waitFor(() => expect(price.asks).toHaveLength(1));
+    approval.asks[0].reject(new Error('approval failed'));
+    await accepting;
+    expect(e.calls.view()).toMatchObject({ phase: 'incoming', error: null });
+    price.asks[0].resolve(ok(QUOTE));
+    await declining;
+    expect(e.signals).toEqual([403]);
+    expect(e.calls.view()).toMatchObject({ phase: 'ended', reason: 'declined', error: null });
+  });
+
+  it('a stopped box: an open Ring and an open Accept both stop', async () => {
+    const approval = later<boolean>();
+    const e = engine({ authorize: approval.ask });
+    const placing = e.calls.place(A, 'audio', QUOTE);
+    e.calls.cancelSetup();
+    approval.asks[0].resolve(true);
+    await placing;
+    await e.calls.receive(offer(), OWN);
+    const accepting = e.calls.accept(QUOTE);
+    e.calls.cancelSetup();
+    approval.asks[1].resolve(true);
+    await accepting;
+    expect(e.captured).not.toHaveBeenCalled();
+    expect(e.signals).toEqual([]);
+    expect(e.calls.view().phase).toBe('incoming');
+  });
+
+  it('a call coming in: it can be answered at once, and the late approval rings nobody', async () => {
+    const approval = later<boolean>();
+    const e = engine({ authorize: approval.ask });
+    const placing = e.calls.place(C, 'audio', QUOTE);
+    await e.calls.receive(offer(), OWN);
+    const accepting = e.calls.accept(QUOTE);
+    expect(approval.asks).toHaveLength(2);
+    approval.asks[1].resolve(true);
+    await accepting;
+    approval.asks[0].resolve(true);
+    await placing;
+    expect(e.signals).toEqual([401]);
+    expect(e.calls.view().peer).toBe(A);
+    e.calls.endLocal();
+  });
+
+  it('answering a waiting call: the open Ring stops', async () => {
+    const approval = later<boolean>();
+    const e = engine({ authorize: approval.ask });
+    await e.calls.receive(offer(), OWN);
+    await e.calls.receive(offer(C, 'c'.repeat(32)), OWN);
+    e.calls.ignore();
+    const placing = e.calls.place(A, 'audio', QUOTE);
+    const accepting = e.calls.acceptWaiting(`${C}:${'c'.repeat(32)}`, QUOTE);
+    expect(approval.asks).toHaveLength(2);
+    approval.asks[0].resolve(true);
+    approval.asks[1].resolve(true);
+    await Promise.all([placing, accepting]);
+    expect(e.signals).toEqual([401]);
+    expect(e.calls.view().peer).toBe(C);
+    e.calls.endLocal();
+  });
+
+  it('Ring to someone else: only the last one rings; a second tap on the same one changes nothing', async () => {
+    const approval = later<boolean>();
+    const e = engine({ authorize: approval.ask });
+    const first = e.calls.place(A, 'audio', QUOTE);
+    await e.calls.place(A, 'audio', QUOTE);
+    expect(approval.asks).toHaveLength(1);
+    const second = e.calls.place(C, 'audio', QUOTE);
+    expect(approval.asks).toHaveLength(2);
+    approval.asks[0].resolve(true);
+    await first;
+    expect(e.signals).toEqual([]);
+    approval.asks[1].resolve(true);
+    await second;
+    expect(e.signals).toEqual([400]);
+    expect(e.calls.view().peer).toBe(C);
+    e.calls.endLocal();
   });
 });

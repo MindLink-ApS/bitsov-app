@@ -13483,8 +13483,11 @@ fn stop_box_for_quit(state: &NodeState, activity: &control::call_activity::CallA
 /// this when its window is closed (`quitGuard.ts`): at once with no call, after
 /// End during one. Shows the menu-bar item and, once, the notice. Refused for
 /// any other window, on Windows and Linux, and once a quit has begun.
+/// `notices_allowed`: the person said yes to notifications in the app and has
+/// not turned them off. Answers whether the notice was given, now or before;
+/// if not, the page says it itself (`CloseNotice.tsx`).
 #[tauri::command]
-fn window_hide(window: WebviewWindow) -> Result<(), String> {
+fn window_hide(window: WebviewWindow, notices_allowed: bool) -> Result<bool, String> {
     reject_sealed_window(&window)?;
     let app = window.app_handle().clone();
     let quit_begun = app.state::<NodeState>().quitting.load(Ordering::SeqCst);
@@ -13495,9 +13498,13 @@ fn window_hide(window: WebviewWindow) -> Result<(), String> {
     #[cfg(all(target_os = "macos", not(feature = "mobile")))]
     {
         show_box_tray(&app);
-        tell_once_box_keeps_running(&app);
+        Ok(tell_once_box_keeps_running(&app, notices_allowed))
     }
-    Ok(())
+    #[cfg(not(all(target_os = "macos", not(feature = "mobile"))))]
+    {
+        let _ = (app, notices_allowed);
+        Ok(true)
+    }
 }
 
 /// Dock click: show the main window (normally hidden, see `close_hides_window`),
@@ -13610,15 +13617,25 @@ fn show_box_tray(app: &AppHandle) {
 }
 
 #[cfg(any(test, all(target_os = "macos", not(feature = "mobile"))))]
-/// Marks that the person has been told the box keeps running. True only the
-/// first time, so the notice is shown once, ever. A marker that cannot be
-/// written skips the notice rather than repeat it.
-fn claim_close_notice(data_dir: &Path) -> bool {
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(data_dir.join(CLOSE_NOTICE_MARKER))
-        .is_ok()
+/// Gives the notice at most once, ever, and answers whether the person has been
+/// told. The marker is written only after `show` succeeded, so a notice that was
+/// not allowed or not shown is never counted as given. A marker that cannot be
+/// written is remembered for this run (`told`), so the notice does not repeat
+/// at every close.
+fn give_close_notice(told: &Mutex<bool>, data_dir: &Path, allowed: bool, show: impl FnOnce() -> bool) -> bool {
+    let mut told = told.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let marker = data_dir.join(CLOSE_NOTICE_MARKER);
+    if *told || marker.exists() {
+        return true;
+    }
+    if !allowed || !show() {
+        return false;
+    }
+    *told = true;
+    if let Err(error) = std::fs::write(&marker, b"") {
+        eprintln!("[window] could not mark the close notice as given: {error}");
+    }
+    true
 }
 
 #[cfg(any(test, all(target_os = "macos", not(feature = "mobile"))))]
@@ -13657,18 +13674,18 @@ fn system_prefers_danish() -> bool {
 
 /// The first time the window closes with the box still running, say so once
 /// through the notification path the app already uses. No permission is asked
-/// for here.
+/// for here. On the Mac the plugin always reports the permission as granted, so
+/// the person's own answer in the app (`notices_allowed`) is what decides.
+/// Answers whether the person has been told.
 #[cfg(all(target_os = "macos", not(feature = "mobile")))]
-fn tell_once_box_keeps_running(app: &AppHandle) {
-    use tauri_plugin_notification::NotificationExt;
-    let Ok(dir) = app.path().app_data_dir() else { return };
-    let app = app.clone();
-    std::thread::spawn(move || {
-        if !claim_close_notice(&dir) {
-            return;
-        }
-        let _ = app.notification().builder().title("BitSov").body(close_notice_body(system_prefers_danish())).show();
-    });
+fn tell_once_box_keeps_running(app: &AppHandle, notices_allowed: bool) -> bool {
+    use tauri_plugin_notification::{NotificationExt, PermissionState};
+    static TOLD: Mutex<bool> = Mutex::new(false);
+    let Ok(dir) = app.path().app_data_dir() else { return false };
+    let allowed = notices_allowed && matches!(app.notification().permission_state(), Ok(PermissionState::Granted));
+    give_close_notice(&TOLD, &dir, allowed, || {
+        app.notification().builder().title("BitSov").body(close_notice_body(system_prefers_danish())).show().is_ok()
+    })
 }
 
 fn run() {
@@ -13750,11 +13767,9 @@ fn run() {
         let lifecycle = on_lifecycle_event(app, &event, BOX_OUTLIVES_LAST_WINDOW, control::call_activity::CallActivity::system());
         if let Some(Lifecycle::KeptRunning { end_calls }) = lifecycle {
             end_calls_at_host(app, end_calls);
+            // No page is left to say whether notifications are allowed, so none is sent here.
             #[cfg(all(target_os = "macos", not(feature = "mobile")))]
-            {
-                show_box_tray(app);
-                tell_once_box_keeps_running(app);
-            }
+            show_box_tray(app);
         }
     });
 }
@@ -14818,11 +14833,30 @@ mod close_keeps_box_tests {
     }
 
     #[test]
-    fn the_close_notice_is_claimed_once() {
+    fn the_close_notice_counts_as_given_only_once_it_was_shown() {
         let dir = tempfile::tempdir().expect("tempdir");
-        assert!(claim_close_notice(dir.path()));
-        assert!(!claim_close_notice(dir.path()));
-        assert!(!claim_close_notice(&dir.path().join("missing")), "no marker, no notice");
+        let marker = dir.path().join(CLOSE_NOTICE_MARKER);
+        let told = Mutex::new(false);
+        assert!(!give_close_notice(&told, dir.path(), false, || panic!("not allowed: never shown")));
+        assert!(!marker.exists(), "not allowed: not claimed");
+        assert!(!give_close_notice(&told, dir.path(), true, || false));
+        assert!(!marker.exists(), "not shown: not claimed");
+        assert!(give_close_notice(&told, dir.path(), true, || {
+            assert!(!marker.exists(), "claimed only after it was shown");
+            true
+        }));
+        assert!(marker.exists());
+        // The next start reads the marker, whatever is allowed by then.
+        assert!(give_close_notice(&Mutex::new(false), dir.path(), false, || panic!("shown twice")));
+    }
+
+    #[test]
+    fn a_close_notice_that_cannot_be_marked_is_not_repeated_in_this_run() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("missing");
+        let told = Mutex::new(false);
+        assert!(give_close_notice(&told, &missing, true, || true));
+        assert!(give_close_notice(&told, &missing, true, || panic!("shown twice")));
     }
 
     #[test]

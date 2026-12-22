@@ -3,12 +3,13 @@
  * decides what a close does: this guard. During a call (ringing, connecting,
  * live or reconnecting) the window stays visible and the call question asks;
  * confirming ends the call the way End does, once, and then hides; staying
- * changes nothing. With no call the window hides at once. A page that does not
+ * changes nothing. With no call the window hides without a question. A page that does not
  * answer never hides anything: the host has already kept the window open.
  */
 import { createRoot, createSignal } from 'solid-js';
 import { describe, expect, it, vi } from 'vitest';
-import { createCallQuitGuard, type ClosableWindow } from '../src/control/quitGuard';
+import { IDLE, type CallView } from '../src/control/call';
+import { callToEndOnHide, createCallQuitGuard, type ClosableWindow } from '../src/control/quitGuard';
 
 function fakeWindow() {
   let handler: ((event: { preventDefault(): void }) => void | Promise<void>) | null = null;
@@ -83,13 +84,16 @@ describe('closing the window while the box keeps running (Mac)', () => {
     s.stop();
   });
 
-  it('with no call the window hides at once: no question, no End, not destroyed', async () => {
+  it('with no call nothing is asked: what still rings or is being set up ends first, then the window hides', async () => {
     const s = setup(null);
     await vi.waitFor(() => expect(s.win.listening()).toBe(true));
+    const order: string[] = [];
+    s.endCall.mockImplementation(async () => { order.push('end'); });
+    s.hide.mockImplementation(async () => { order.push('hide'); });
     expect(await s.win.close()).toBe(false);
-    expect(s.hide).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(s.hide).toHaveBeenCalledTimes(1));
+    expect(order).toEqual(['end', 'hide']);
     expect(s.guard.asking()).toBeNull();
-    expect(s.endCall).not.toHaveBeenCalled();
     expect(s.win.destroyed).toBe(0);
     s.stop();
   });
@@ -102,5 +106,22 @@ describe('closing the window while the box keeps running (Mac)', () => {
     s.guard.quit();
     await vi.waitFor(() => expect(s.hide).toHaveBeenCalledTimes(1));
     s.stop();
+  });
+});
+
+describe('whose call the close asks about', () => {
+  const call = (over: Partial<CallView>): CallView => ({ ...IDLE, ...over });
+  const ringing = call({ phase: 'incoming', state: 'ringing', peer: 'robin' });
+
+  it('the call on the card first, else a second one still ringing beside an empty or ended card', () => {
+    expect(callToEndOnHide(call({ phase: 'live', state: 'live', peer: 'kim' }), [ringing])).toBe('kim');
+    expect(callToEndOnHide(IDLE, [ringing])).toBe('robin');
+    expect(callToEndOnHide(call({ phase: 'ended', state: 'ended', peer: 'kim' }), [ringing])).toBe('robin');
+  });
+
+  it('nobody when nothing rings or runs', () => {
+    expect(callToEndOnHide(IDLE, [])).toBeNull();
+    expect(callToEndOnHide(IDLE, [{ ...ringing, silenced: true }])).toBeNull();
+    expect(callToEndOnHide(IDLE, [call({ phase: 'ended', state: 'ended', peer: 'robin' })])).toBeNull();
   });
 });

@@ -655,6 +655,30 @@ export function createCallEngine(deps: CallDeps) {
   let offNetwork: (() => void) | null = null;
   // Serialises user actions: a double click never pays twice.
   let busy = false;
+  /**
+   * The one answer or ring being set up: from the owner's press until its
+   * signal is on its way. Whatever ends it (`cancelSetup`) marks it cancelled,
+   * whether or not an action holds `busy`; after every wait the setup looks
+   * here first, and a cancelled one asks for no microphone, sends nothing and
+   * pays nothing.
+   */
+  type Setup = {
+    cancelled: boolean;
+    /** Who a ring goes to; null for an answer. */
+    ringing: string | null;
+    /** The signal was handed to the box: from here the call is ended, not only cancelled. */
+    sent: boolean;
+  };
+  let setup: Setup | null = null;
+  const beginSetup = (ringing: string | null): Setup => (setup = { cancelled: false, ringing, sent: false });
+  /** Cancel the setup, if one is open, and free the next press from it. Every teardown does this too. */
+  const cancelSetup = () => {
+    if (!setup) return;
+    setup.cancelled = true;
+    setup = null;
+    actionGeneration++;
+    busy = false;
+  };
 
   let audioLive = false;
   let audioQueue = Promise.resolve();
@@ -785,6 +809,7 @@ export function createCallEngine(deps: CallDeps) {
     offNetwork?.();
     offNetwork = null;
     mediaGeneration++;
+    cancelSetup();
     actionGeneration++;
     busy = false;
     cameraBusy = false;
@@ -1530,9 +1555,10 @@ export function createCallEngine(deps: CallDeps) {
     try {
       await run((id) => { callId = id; });
     } catch (error) {
-      if (view.callId === callId && active()) endRawly('caCallEndStopped', asActionError(error).message);
+      // An action that was cancelled meanwhile no longer speaks for the call.
+      if (action === actionGeneration && view.callId === callId && active()) endRawly('caCallEndStopped', asActionError(error).message);
     } finally {
-      if (action === actionGeneration) busy = false;
+      if (action === actionGeneration) { busy = false; setup = null; }
     }
   };
 
@@ -1553,8 +1579,9 @@ export function createCallEngine(deps: CallDeps) {
       const left = windowShort();
       if (left !== null) { set({ error: tr('caCallWindowShortAnswer', left) }); return; }
     }
+    const pending = beginSetup(null);
     if (deps.authorize && !await deps.authorize()) return;
-    if (view.callId !== callId || view.phase !== 'incoming') return;
+    if (pending.cancelled || view.callId !== callId || view.phase !== 'incoming') return;
     clearTimeout(ringTimer);
     // An earlier refused Accept may have left its reason on the card: this one goes ahead.
     set({ phase: 'connecting', error: null });
@@ -1591,6 +1618,8 @@ export function createCallEngine(deps: CallDeps) {
       const late = windowShort();
       if (late !== null) { endSaying(() => tr('caCallWindowShortAnswer', late)); return; }
     }
+    if (pending.cancelled) return;
+    pending.sent = true;
     noteGrantEnd(callId);
     negotiated = true; // The peer may see the answer before our host receipt.
     if (free) freeAnswered = callId;
@@ -1609,16 +1638,34 @@ export function createCallEngine(deps: CallDeps) {
     }
   });
 
+  /** Turn the incoming call down without paying: one free declined hangup where both nodes take it, else nothing is sent. */
+  const refuseFree = async () => {
+    if (!view.peer || !view.callId) return;
+    const peer = view.peer;
+    const callId = view.callId;
+    if (!deps.sendFree || deps.freeReply?.(peer) !== true) { teardown(); set(IDLE); return; }
+    const id = wireId ?? callId;
+    set({ silenced: true, freeDecline: 'sending' });
+    end('declined');
+    const r = await sendFree(peer, CALL_HANGUP, { reason: 'declined' }, id);
+    if (view.callId !== callId) return;
+    // Told only on their node's acceptance (it stored the reply), not on a transport write alone.
+    const outcome = r.ok ? (r.value.delivered && r.value.accepted ? 'delivered' : 'unknown')
+      : r.error.code === 'call_reply_not_free' || r.error.code === 'call_reply_not_sent' || r.error.code === 'invalid' ? 'not_sent' : 'unknown';
+    set({ freeDecline: outcome });
+  };
+
   const api = {
     view: () => view,
     /** Move an untouched waiting offer to the normal answer path after media is free. */
     acceptWaiting: async (id: string, shown: CallQuote | null) => {
-      if (active() || busy || deps.busy?.() || view.pendingCount || view.unknownCount || (view.close && view.close.status !== 'closed')) {
+      if (active() || (busy && !setup) || deps.busy?.() || view.pendingCount || view.unknownCount || (view.close && view.close.status !== 'closed')) {
         waiting.get(id)?.note(tr('incomingWaiting'));
         return;
       }
       const offer = waiting.get(id)?.takeIncoming();
       if (!offer) return;
+      cancelSetup(); // A ring still waiting for its approval gives way to the call being answered.
       quote = null;
       wireId = offer.callId;
       admissions.add(offer.callId);
@@ -1649,7 +1696,11 @@ export function createCallEngine(deps: CallDeps) {
      * ceiling. Only then may the app confirm the node's hold within that ceiling by itself.
      * It is never set by an assistant, a link, a notification, a restored call or an answer.
      */
-    place: (peer: string, requested: CallMedia, q: CallQuote, byRing = false) => guarded(async (claim) => {
+    place: (peer: string, requested: CallMedia, q: CallQuote, byRing = false) => {
+      // Ring to someone else while one still waits for its approval: the last press counts.
+      // A second tap on the same Ring stays one call.
+      if (!active() && setup?.ringing && setup.ringing !== peer) cancelSetup();
+      return guarded(async (claim) => {
       const generation = mediaGeneration;
       // M6: a node-routed call carries audio only (no camera is captured or offered), unless node-routed video is on.
       const media: CallMedia = deps.routed && !deps.routedVideo ? 'audio' : requested;
@@ -1729,8 +1780,9 @@ export function createCallEngine(deps: CallDeps) {
         && deps.holdRenew?.() === true;
       const consent: MinutesConsent | undefined = deps.minutes && block !== null && most !== null
         ? { block_msat: block, block_max_routing_fee_msat: q.block_max_routing_fee_msat ?? 0, max_hold_msat: most, ...(renews ? { renew_minutes: limit } : {}) } : undefined;
+      const pending = beginSetup(peer);
       if (deps.authorize && !await deps.authorize(peer)) return;
-      if (generation !== mediaGeneration || active() || deps.busy?.()) return;
+      if (pending.cancelled || generation !== mediaGeneration || active() || deps.busy?.()) return;
       quote = q;
       const callId = (deps.newCallId ?? newCallId)();
       cancelled = null;
@@ -1761,6 +1813,8 @@ export function createCallEngine(deps: CallDeps) {
         const late = windowShort();
         if (late !== null) { endSaying(() => tr('caCallWindowShortRing', late)); return; }
       }
+      if (pending.cancelled) return;
+      pending.sent = true;
       noteGrantEnd(callId);
       // From here the host may hold this admission: every end asks it to close it.
       own.push(callId);
@@ -1810,7 +1864,7 @@ export function createCallEngine(deps: CallDeps) {
         ringTimer = setTimeout(() => { if (view.callId === callId && view.phase === 'ringing') end('timeout'); }, RING_MS);
         if (session) watchRinging(peer, callId);
       }
-    }),
+    }); },
 
     accept,
 
@@ -1836,21 +1890,12 @@ export function createCallEngine(deps: CallDeps) {
      * known of its delivery, and a refusal is never retried paid. Otherwise
      * the local Ignore: nothing is sent or paid, and their ring times out.
      */
-    refuse: () => guarded(async () => {
-      if (view.phase !== 'incoming' || view.silenced || !view.peer || !view.callId) return;
-      const peer = view.peer;
-      const callId = view.callId;
-      if (!deps.sendFree || deps.freeReply?.(peer) !== true) { api.ignore(); return; }
-      const id = wireId ?? callId;
-      set({ silenced: true, freeDecline: 'sending' });
-      end('declined');
-      const r = await sendFree(peer, CALL_HANGUP, { reason: 'declined' }, id);
-      if (view.callId !== callId) return;
-      // Told only on their node's acceptance (it stored the reply), not on a transport write alone.
-      const outcome = r.ok ? (r.value.delivered && r.value.accepted ? 'delivered' : 'unknown')
-        : r.error.code === 'call_reply_not_free' || r.error.code === 'call_reply_not_sent' || r.error.code === 'invalid' ? 'not_sent' : 'unknown';
-      set({ freeDecline: outcome });
-    }),
+    refuse: () => {
+      if (view.phase === 'incoming') cancelSetup(); // An Accept still waiting for its approval gives way.
+      return guarded(async () => {
+        if (view.phase === 'incoming' && !view.silenced) await refuseFree();
+      });
+    },
 
     /** Stop ringing on this device: nothing is sent or paid, and their ring times out by itself. */
     ignore: () => {
@@ -1860,7 +1905,7 @@ export function createCallEngine(deps: CallDeps) {
     },
 
     /** Decline a ringing call: one paid hangup, at most the price `shown` on the button, so the caller stops ringing. */
-    decline: (shown: CallQuote) => guarded(async () => {
+    decline: (shown: CallQuote) => { if (view.phase === 'incoming') cancelSetup(); return guarded(async () => {
       if (view.phase !== 'incoming') return;
       set({ silenced: true });
       const owner = { peer: view.peer, callId: view.callId };
@@ -1878,7 +1923,7 @@ export function createCallEngine(deps: CallDeps) {
       } catch (error) {
         if (view.callId === owner.callId) set({ error: asActionError(error).message });
       }
-    }),
+    }); },
 
     /**
      * Hang up: one paid hangup once the offer went out. While calling it
@@ -1939,21 +1984,6 @@ export function createCallEngine(deps: CallDeps) {
       }
     },
 
-    /**
-     * The owner confirmed closing the window during a call (the Mac hides it
-     * while the box runs on, `quitGuard.ts`): the call ends the way the owner
-     * would end it. A live or outgoing call goes through Hang up,
-     * exactly as the End button (the peer is told, minutes stop there, the mic
-     * and media close). A ringing incoming call gets the free refusal where the
-     * contact's node takes one, else Ignore: never a paid decline whose price
-     * the owner has not seen. Waiting calls are ignored. No call: nothing.
-     */
-    endForClose: async () => {
-      for (const key of [...waiting.keys()]) waiting.get(key)?.ignore();
-      if (view.phase === 'incoming') { await api.refuse(); return; }
-      if (active()) await api.hangup();
-    },
-
     /** End without paying anything (the window is closing). The peer's side times out. */
     endLocal: () => {
       for (const call of waiting.values()) call.endLocal();
@@ -1961,6 +1991,32 @@ export function createCallEngine(deps: CallDeps) {
       if (!active()) { teardown(); return; }
       if (view.phase === 'calling') cancelled = view.callId;
       end('hangup', null, { endAtHost: false });
+    },
+
+    /**
+     * Cancel an answer or ring that still waits for its approval: no microphone,
+     * no signal, no payment, whatever the approval says later. A ringing call
+     * keeps ringing. A call already under way is ended by its own End.
+     */
+    cancelSetup: () => { if (!active() || view.phase === 'incoming') cancelSetup(); },
+
+    /**
+     * The owner closed the window (the Mac hides it while the box runs on,
+     * `quitGuard.ts`): nothing may ring, open the microphone or pay behind it.
+     * Waiting calls are ignored, and an answer or ring still being set up is
+     * cancelled first, whatever it waits for. A live or outgoing call goes
+     * through Hang up, exactly as the End button (the peer is told, minutes stop
+     * there, the mic and media close). A ringing call, or one whose answer has
+     * not gone out, gets the free refusal where the contact's node takes one,
+     * else Ignore: never a paid decline whose price the owner has not seen.
+     */
+    endForClose: async () => {
+      for (const key of [...waiting.keys()]) waiting.get(key)?.ignore();
+      const unanswered = view.phase === 'connecting' && !!setup && setup.ringing === null && !setup.sent;
+      cancelSetup();
+      if (view.phase === 'incoming') { await api.refuse(); return; }
+      if (unanswered) { await refuseFree(); return; }
+      if (active()) await api.hangup();
     },
 
     /** The owner asks again to end an admission the host refused to end. */
@@ -2095,6 +2151,7 @@ export function createCallEngine(deps: CallDeps) {
             await child.receive(m, ownId);
             return;
           }
+          cancelSetup(); // A ring still waiting for its approval gives way: this call can be answered at once.
           incomingAt = deps.now();
           quote = null;
           wireId = s.call_id;
