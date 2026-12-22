@@ -2012,7 +2012,7 @@ export function ControlCenter(props: Props) {
     const direct = callDirect(peer, q);
     if (nodeRoutedAudio() && ringBlockedByContactBudget(grant, peer, q, limit, now, direct)) {
       const short = ringBudgetShort(grant, peer, q, limit, now, direct);
-      return short ? ringBudgetText(nameOf(peer), short) : tr('caCallVelocityBeforeRing');
+      return short ? ringBudgetText(peerPlainName(peer), short) : tr('caCallVelocityBeforeRing');
     }
     return ringVelocityShort(grant, q, limit, now) ? tr('caCallVelocityBeforeRing') : null;
   };
