@@ -232,7 +232,7 @@ describe('requests at the same moment share one room', () => {
   });
 
   it('a proven failure gives the room back; an unknown result keeps it', async () => {
-    const refused = slowSource(channelWallet(30_000), 1, 'HTTP 400: refused');
+    const refused = slowSource(channelWallet(30_000), 1, { code: 'node', message: '/payments/invoice failed (400): amount out of range' });
     await expect(refused.guarded.invoiceCreate(15_000_000, 'a')).rejects.toBeTruthy();
     expect(openInvoiceMsat()).toBe(0);
     resetSponsorAsks();
@@ -338,5 +338,103 @@ describe('a hold is released only by a positive answer about that hold and that 
       { id: 'i:n', at, kind: 'invoice', direction: 'in', msat: 2_000_000, who: null, bolt11: 'lnbc1n', expiresAt: at + 600_000 },
       { id: 'i:x', at, kind: 'invoice', direction: 'in', msat: 4_000_000, who: null, status: 'paid', bolt11: 'lnbc1x', expiresAt: at + 600_000 }] as never);
     expect(openInvoiceMsat()).toBe(3_000_000);
+  });
+});
+
+// The rejections the host really sends (src-tauri/src/app.rs: call_api_gated, api_error, decode, decode_act,
+// do_invoice_create, fund_start, do_sponsor_request + sponsor_error), serialized as the app receives them.
+describe('only a proven "nothing was made" gives reserved room back', () => {
+  const kept: [string, 'invoice' | 'deposit' | 'gift', unknown][] = [
+    ['invoice transport', 'invoice', { code: 'node', message: '/payments/invoice request failed: error sending request for url' }],
+    ['invoice timeout', 'invoice', { code: 'node', message: '/payments/invoice request failed: operation timed out' }],
+    ['invoice answer lost', 'invoice', { code: 'node', message: '/payments/invoice response read failed: connection closed before message completed' }],
+    ['invoice decode', 'invoice', { code: 'node', message: '/payments/invoice decode failed: missing field `bolt11` at line 1 column 2' }],
+    ['invoice server error', 'invoice', { code: 'node', message: '/payments/invoice failed (500): internal error' }],
+    ['deposit transport', 'deposit', '/onboarding/start request failed: error sending request for url'],
+    ['deposit timeout', 'deposit', '/onboarding/start request failed: operation timed out'],
+    ['deposit decode', 'deposit', '/onboarding/start decode failed: invalid type: null, expected a string at line 1 column 30'],
+    ['gift transport', 'gift', { code: 'node', message: '/sponsor/request request failed: operation timed out' }],
+    ['gift answer not matching the offer', 'gift', { code: 'node', message: '/sponsor/request: the answer does not match this offer' }],
+    ['gift decode', 'gift', { code: 'node', message: '/sponsor/request decode failed: missing field `payment_hash`' }],
+  ];
+  const freed: [string, 'invoice' | 'deposit' | 'gift', unknown][] = [
+    ['invoice refused (HTTP 4xx)', 'invoice', { code: 'node', message: '/payments/invoice failed (400): amount out of range' }],
+    ['invoice checked before sending', 'invoice', { code: 'invalid', message: 'the amount must be between 1 sat and 1 BTC' }],
+    ['invoice: money not ready', 'invoice', { code: 'not_ready', message: 'Money is not ready yet. Your box will retry automatically.' }],
+    ['invoice: not sent, authority ended', 'invoice', { code: 'node', message: '/payments/invoice: not sent, its authority ended' }],
+    ['deposit refused (HTTP 4xx)', 'deposit', '/onboarding/start failed (409): onboarding already started'],
+    ['deposit: not authenticated', 'deposit', 'the node is not authenticated yet'],
+    ['gift refused with the node\'s code', 'gift', { code: 'sponsor_purse_exhausted', message: '/sponsor/request failed (409): sponsor_purse_exhausted' }],
+    ['gift: node cannot sponsor', 'gift', { code: 'sponsor_unavailable', message: 'Your node cannot run starter-bitcoin kits yet.' }],
+  ];
+  const attempt = async (kind: 'invoice' | 'deposit' | 'gift', fail: unknown) => {
+    const source = {
+      wallet: async () => channelWallet(30_000),
+      introductionRead: async () => ({ node_id: SPONSOR, starter: { gift_msat: 15_000_000, expires_at: Math.floor(Date.now() / 1000) + 7_200 } }),
+      sponsorRequest: async () => { throw fail; },
+      invoiceCreate: async () => { throw fail; },
+      fundStart: async () => { throw fail; },
+    } as unknown as Source;
+    const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000);
+    const call = kind === 'invoice' ? guarded.invoiceCreate(15_000_000, 'a') : kind === 'deposit' ? guarded.fundStart(15_000) : guarded.sponsorRequest('bitsov://introduce#x');
+    await expect(call).rejects.toBe(fail);
+  };
+
+  it.each(kept)('%s: the room stays taken (the request may exist)', async (_label, kind, fail) => {
+    await attempt(kind, fail);
+    expect(openInvoiceMsat()).toBe(15_000_000);
+    expect(fundingGate(NODE, channelWallet(30_000), true, 50_000).roomMsat).toBe(5_000_000);
+  });
+
+  it.each(freed)('%s: the room comes back, and a server error beside it does not', async (_label, kind, fail) => {
+    await attempt(kind, fail);
+    expect(openInvoiceMsat()).toBe(0);
+    await attempt('invoice', { code: 'node', message: '/payments/invoice failed (503): upstream unavailable' });
+    expect(openInvoiceMsat()).toBe(15_000_000);
+  });
+
+  it('a kept hold ends on its own: an invoice after the hour its invoice lives, a gift when the offer ends, a deposit after a day', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = Date.now();
+      await attempt('invoice', kept[0][2]);
+      vi.setSystemTime(start + 3_600_000 + 1);
+      expect(openInvoiceMsat()).toBe(0);
+      vi.setSystemTime(start);
+      resetSponsorAsks();
+      await attempt('gift', kept[8][2]);
+      vi.setSystemTime(start + 7_200_000 - 1_000);
+      expect(openInvoiceMsat()).toBe(15_000_000);
+      vi.setSystemTime(start + 7_200_000 + 1_000);
+      expect(openInvoiceMsat()).toBe(0);
+      vi.setSystemTime(start);
+      resetSponsorAsks();
+      await attempt('deposit', kept[5][2]);
+      vi.setSystemTime(start + 86_400_000 + 1);
+      expect(openInvoiceMsat()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+});
+
+describe('a late answer about an older deposit', () => {
+  it('never frees a newer deposit reserved while the read was pending', async () => {
+    let answer: (v: unknown) => void = () => {};
+    const funded = { current_step: 'done', tier: 'full', funding_address: 'bc1q', funding_amount_sats_required: 5_000, funding_amount_sats_received: 5_000, funding_evidence: null, funded: true };
+    const source = {
+      wallet: async () => walletOf(10_000),
+      fundStart: async () => null,
+      fundState: () => new Promise((resolve) => { answer = resolve; }),
+      sponsorRequestStatus: async () => { throw new Error('x'); },
+    } as unknown as Source;
+    const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000);
+    await guarded.fundStart(5_000);
+    const reading = reconcileFundingHolds(source, NODE);
+    await tick();
+    // A new deposit target replaces the old one while the read is out.
+    await guarded.fundStart(8_000);
+    expect(openInvoiceMsat()).toBe(8_000_000);
+    answer(funded);
+    await reading;
+    expect(openInvoiceMsat()).toBe(8_000_000);
   });
 });

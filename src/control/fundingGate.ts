@@ -3,6 +3,7 @@ import { language, t } from '../i18n';
 import type { Source } from './source';
 import type { WalletOverview } from './types';
 import { loggedActivity } from './wallet';
+import { MONEY_NOT_READY } from './readiness';
 
 /**
  * Two guards in front of every way money comes into the box.
@@ -91,7 +92,10 @@ export function heldSats(wallet: WalletOverview | null | undefined): number | nu
  * much). An invoice's hold has the activity log's id, so a logged invoice counts once.
  */
 type HoldKind = 'invoice' | 'gift' | 'deposit' | 'sending';
-type Hold = { id: string; kind: HoldKind; msat: number; expiresAtMs: number; hash?: string; nodeId?: string };
+/** `gen`: this hold's own generation; a reconciliation releases only the generation it asked about. */
+type Hold = { id: string; kind: HoldKind; msat: number; expiresAtMs: number; hash?: string; nodeId?: string; gen?: string };
+let holdCounter = 0;
+const newGen = () => `${Date.now().toString(36)}.${(holdCounter += 1).toString(36)}.${Math.random().toString(36).slice(2, 8)}`;
 const HOLDS_KEY = 'bitsov.funding-holds';
 /** How long a request with no known answer keeps its room. */
 const UNKNOWN_HOLD_MS = 3_600_000;
@@ -112,7 +116,7 @@ function saveHolds(next: Hold[]): void {
     else globalThis.localStorage?.removeItem(HOLDS_KEY);
   } catch { /* this session still counts them */ }
 }
-const putHold = (hold: Hold) => saveHolds([...holds().filter((h) => h.id !== hold.id), hold]);
+const putHold = (hold: Hold) => saveHolds([...holds().filter((h) => h.id !== hold.id), { ...hold, gen: hold.gen ?? newGen() }]);
 const dropHolds = (drop: (h: Hold) => boolean) => { if (holds().some(drop)) saveHolds(holds().filter((h) => !drop(h))); };
 /** Test seam. */
 export function resetSponsorAsks(): void { saveHolds([]); }
@@ -145,29 +149,52 @@ export async function reconcileFundingHolds(
 ): Promise<void> {
   const box = norm(nodeId);
   if (!box) return;
+  // Each answer releases only the exact hold (id and generation) it was asked about, so a hold
+  // replaced while the read was out is never released by the older answer.
+  const same = (h: Hold) => (x: Hold) => x.id === h.id && x.gen === h.gen;
   for (const h of holds().filter((x) => x.kind === 'gift' && x.hash && x.nodeId === box)) {
     try {
       const st = await source.sponsorRequestStatus(h.hash!);
-      if (st?.state === 'received' && st.payment_hash === h.hash) dropHolds((x) => x.id === h.id);
+      if (st?.state === 'received' && st.payment_hash === h.hash) dropHolds(same(h));
     } catch { /* unread: the hold stays until it expires */ }
   }
-  if (holds().some((x) => x.kind === 'deposit' && x.nodeId === box) && source.fundState) {
+  const deposit = holds().find((x) => x.kind === 'deposit' && x.nodeId === box);
+  if (deposit && source.fundState) {
     try {
       const st = await source.fundState();
-      if (st && st.funded === true) dropHolds((x) => x.kind === 'deposit' && x.nodeId === box);
+      if (st && st.funded === true) dropHolds(same(deposit));
     } catch { /* unread: the hold stays until it expires */ }
   }
 }
 
 /**
- * A rejection that proves nothing was made: the box answered (a string or an error with its own
- * code). A thrown exception, a timeout or an "unknown" code may hide a request that exists.
+ * A rejection that proves nothing was made at the box. Only these host answers prove it
+ * (src-tauri/src/app.rs, act.rs):
+ * - checked before anything was sent: `invalid` (invoice_body, sponsor::read), `sponsor_unavailable`
+ *   (sponsor_node), "the funding amount must be at least 1 sat" (fund_start), and call_api_gated's
+ *   "…: not sent, its authority ended" and "the node is not authenticated yet";
+ * - the box answered with a refusal: api_error's "<path> failed (4xx)…", a readiness refusal
+ *   (`not_ready`, MONEY_NOT_READY, "not_ready:chain_unavailable"), and sponsor_error's node codes.
+ * Everything else may hide a request the box made and keeps its hold: "<path> request failed: …"
+ * (transport, timeout), "<path> response read failed: …", "<path> decode failed: …", a 5xx answer,
+ * a 2xx answer that does not match the offer, a thrown exception or any unknown shape.
  */
-function provenFailure(e: unknown): boolean {
-  if (typeof e === 'string') return !/timed? ?out|timeout/i.test(e);
-  if (e instanceof Error) return false;
-  if (e && typeof e === 'object' && 'code' in e) return !/unknown|timeout/i.test(String((e as { code: unknown }).code));
-  return false;
+const SPONSOR_REFUSALS = new Set([
+  'sponsor_disabled', 'sponsor_kit_open', 'sponsor_daily_limit', 'sponsor_purse_exhausted', 'sponsor_candidate_exists',
+  'sponsor_kit_closed', 'sponsor_kit_expired', 'sponsor_code_mismatch', 'sponsor_kit_not_ready', 'sponsor_invalid',
+  'sponsor_kit_unknown', 'sponsor_owner_approval_required', 'sponsor_unavailable',
+]);
+function provenNothingMade(e: unknown): boolean {
+  const object = !!e && typeof e === 'object' && !(e instanceof Error);
+  const code = object && typeof (e as { code?: unknown }).code === 'string' ? (e as { code: string }).code : null;
+  const message = typeof e === 'string' ? e : object && typeof (e as { message?: unknown }).message === 'string' ? (e as { message: string }).message : null;
+  if (message === null) return false;
+  if (code === 'invalid' || code === 'not_ready' || (code !== null && SPONSOR_REFUSALS.has(code))) return true;
+  if (code !== null && code !== 'node') return false;
+  if (message === MONEY_NOT_READY || message === 'not_ready:chain_unavailable') return true;
+  if (/^\/[^\s]* failed \(4\d\d\)/.test(message)) return true;
+  if (/: not sent, its authority ended$/.test(message)) return true;
+  return message === 'the node is not authenticated yet' || message === 'the funding amount must be at least 1 sat';
 }
 
 export type FundingGate = {
@@ -291,6 +318,7 @@ export function fundingSource(
         const replaced = (h: Hold) => key === 'fundStart' && h.kind === 'deposit' && h.nodeId === box;
         const pending = `sending:${key}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
         // Read the room and take the hold, one call at a time.
+        let giftEndsMs: number | null = null;
         const amount = await inQueue(async () => {
           const wallet = await get().wallet().catch(() => null);
           const gate = fundingGate(nodeId, wallet, true, limit, openInvoiceMsat(Date.now(), replaced));
@@ -306,12 +334,19 @@ export function fundingSource(
           }
           // A gift's amount is the giver's, not ours: read it first, and ask only if it fits the room.
           if (key === 'sponsorRequest') {
-            const gift = (await get().introductionRead(String(args[0])))?.starter?.gift_msat;
+            const offer = await get().introductionRead(String(args[0]));
+            const gift = offer?.starter?.gift_msat;
             if (typeof gift !== 'number' || !Number.isSafeInteger(gift) || gift <= 0) throw { code: 'invalid', message: t('fundGiftUnread') };
             if (gift > room) throw { code: BETA_CAP_REACHED, message: t('fundCapGiftTooBig', capNumber(Math.ceil(gift / 1000)), capNumber(room / 1000)) };
             msat = gift;
+            // The box's gift invoice never outlives the offer (node: expiry clamped to the offer's end).
+            const ends = offer?.starter?.expires_at;
+            giftEndsMs = typeof ends === 'number' && ends > 0 ? ends * 1000 : null;
           }
-          if (msat > 0) putHold({ id: pending, kind: 'sending', msat, expiresAtMs: Date.now() + (key === 'fundStart' ? DEPOSIT_HOLD_MS : UNKNOWN_HOLD_MS) });
+          // Taken before the request is sent. Without a proven "nothing made" it ends only at its expiry:
+          // an invoice's hour (the host asks for 3600 s), the gift offer's end, or a day for a deposit target.
+          const expiresAtMs = key === 'fundStart' ? Date.now() + DEPOSIT_HOLD_MS : key === 'sponsorRequest' && giftEndsMs ? giftEndsMs : Date.now() + UNKNOWN_HOLD_MS;
+          if (msat > 0) putHold({ id: pending, kind: 'sending', msat, expiresAtMs });
           return msat;
         });
         let result: unknown;
@@ -319,24 +354,24 @@ export function fundingSource(
           result = await Reflect.apply(get()[key] as (...a: unknown[]) => unknown, get(), args);
         } catch (e) {
           // Nothing was made: the room goes back. Otherwise the hold stays until it expires.
-          if (provenFailure(e)) dropHolds((h) => h.id === pending);
+          if (provenNothingMade(e)) dropHolds((h) => h.id === pending);
           throw e;
         }
         const keep: Hold[] = holds().filter((h) => h.id !== pending && !replaced(h));
         if (key === 'invoiceCreate' && amount > 0) {
           const inv = result as { bolt11?: unknown; amount_msat?: unknown; expires_at_ms?: unknown } | null;
           if (inv && typeof inv.bolt11 === 'string') {
-            keep.push({ id: `i:${inv.bolt11.slice(0, 120)}`, kind: 'invoice', msat: known(inv.amount_msat as number) || amount,
+            keep.push({ gen: newGen(), id: `i:${inv.bolt11.slice(0, 120)}`, kind: 'invoice', msat: known(inv.amount_msat as number) || amount,
               expiresAtMs: known(inv.expires_at_ms as number) || Date.now() + UNKNOWN_HOLD_MS });
           }
         } else if (key === 'sponsorRequest' && amount > 0) {
           const ask = result as { payment_hash?: unknown; amount_msat?: unknown; expires_at?: unknown } | null;
           if (ask && typeof ask.payment_hash === 'string') {
-            keep.push({ id: `g:${ask.payment_hash}`, kind: 'gift', hash: ask.payment_hash, nodeId: box, msat: known(ask.amount_msat as number) || amount,
+            keep.push({ gen: newGen(), id: `g:${ask.payment_hash}`, kind: 'gift', hash: ask.payment_hash, nodeId: box, msat: known(ask.amount_msat as number) || amount,
               expiresAtMs: known(ask.expires_at as number) > 0 ? (ask.expires_at as number) * 1000 : Date.now() + UNKNOWN_HOLD_MS });
           }
         } else if (key === 'fundStart' && amount > 0) {
-          keep.push({ id: `d:${box}`, kind: 'deposit', nodeId: box, msat: amount, expiresAtMs: Date.now() + DEPOSIT_HOLD_MS });
+          keep.push({ gen: newGen(), id: `d:${box}`, kind: 'deposit', nodeId: box, msat: amount, expiresAtMs: Date.now() + DEPOSIT_HOLD_MS });
         }
         saveHolds(keep);
         return result;
