@@ -888,6 +888,39 @@ fn only_a_box_with_an_identity_or_an_accepted_link_is_a_returning_start() {
     assert_eq!(launching.status_snapshot().returning, None);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_saved_link_that_cannot_be_read_is_somebodys_and_offers_no_new_box() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let app_data = dir.path().join("app-data");
+    let (program, calls) = scripted_first_run_node(dir.path());
+    let link = super::remote_connect_tests::ticket("127.0.0.1:5678".into(), false);
+    remote_access::import_pairing_link(&app_data, &link).unwrap();
+    let app = first_run_app(program);
+    note_box(&app.state::<NodeState>(), &app_data);
+    let status = app.state::<NodeState>().status_snapshot();
+    assert_eq!((status.returning, status.link_unreadable), (Some(false), false), "a link whose terms were never read here");
+    // The one saved file: damaged, or not ours to open.
+    let saved = std::fs::read_dir(&app_data).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_dir())
+        .flat_map(|d| std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path()))
+        .find(|p| p.extension().is_some_and(|x| x == "json")).expect("the saved link");
+    let open_to_all = std::fs::Permissions::from_mode(0o644);
+    let own = std::fs::metadata(&saved).unwrap().permissions();
+    let damage: [&dyn Fn(); 2] = [&|| std::fs::write(&saved, "{").unwrap(), &|| std::fs::set_permissions(&saved, open_to_all.clone()).unwrap()];
+    for hurt in damage {
+        hurt();
+        assert!(has_box(&app_data));
+        let app = first_run_app(dir.path().join("scripted-node"));
+        bootstrap_node_at(app.handle(), app_data.clone()).await;
+        let status = app.state::<NodeState>().status_snapshot();
+        assert_eq!((status.returning, status.link_unreadable), (Some(true), true));
+        assert!(!status.local_setup_needed && status.error.is_some());
+        assert!(!calls.exists() && created_node_files(&app_data).is_empty(), "no box is made here");
+        std::fs::set_permissions(&saved, own.clone()).unwrap();
+    }
+}
+
 #[test]
 fn an_accepted_link_is_known_by_its_own_kind_only() {
     let dir = tempfile::tempdir().unwrap();

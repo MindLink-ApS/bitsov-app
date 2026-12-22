@@ -18,10 +18,11 @@ import { softenError } from './control/userFacing';
 import { SoftError } from './control/SoftError';
 import { DelayedSpinner } from './control/DelayedSpinner';
 import { isMoneyNotReady } from './control/readiness';
-import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Match, Show, Switch, untrack, type ParentProps } from 'solid-js';
+import { batch, createEffect, createMemo, createSignal, on, onCleanup, onMount, Match, Show, Switch, untrack, type ParentProps } from 'solid-js';
 import { qrSvg } from './qr';
 import { Onboarding, type NodeTarget } from './onboarding/Onboarding';
-import { BoxStarting } from './onboarding/BoxStarting';
+import { BoxStarting, START_SLOW_MS } from './onboarding/BoxStarting';
+import { QuitButton } from './control/QuitButton';
 import { FIRST_RUN_PHONE_MESSAGE, INITIAL_PAIRING, type NodeStatus, type PairingView } from './onboarding/pairing';
 import { amount as fmtAmount } from './control/format';
 import { ControlCenter } from './control/Shell';
@@ -93,6 +94,11 @@ function AppScreen() {
   const rooms = new URLSearchParams(window.location.search).get('rooms') === '1';
   const [source, setSource] = createSignal<Source>(sample ? sampleSource({ organism, noPeers, peerCount, rooms }) : hostSource);
   const [status, setStatus] = createSignal<NodeStatus>({ ready: false, node_id: null, error: null });
+  // Whether somebody has a box behind this app, as the host has said it. A read that failed, or
+  // one from before the host looked, says nothing; a yes stays for this run.
+  const [returning, setReturning] = createSignal<boolean | null>(null);
+  // The last status the host did answer: what is known of the box when a read fails.
+  const [lastRead, setLastRead] = createSignal<NodeStatus | null>(null);
   // What the rail pill shows: the status poll, with one missed read debounced (display only).
   const [pillStatus, setPillStatus] = createSignal<PillStatus>(INITIAL_PILL_STATUS);
   const notePillStatus = (read: NodeStatus) =>
@@ -191,7 +197,7 @@ function AppScreen() {
     onPhone ? 'network' : 'local',
   );
   const remote = createMemo(() => pairing().remote);
-  createEffect(() => setSelectedTarget(remote() || onPhone ? 'network' : 'local'));
+  createEffect(() => setSelectedTarget(remote() || onPhone || lastRead()?.link_unreadable ? 'network' : 'local'));
   // Decide from the first persisted pairing snapshot, never from the temporary
   // empty startup state. Keep this choice through connect and owner approval.
   const [phoneSetup, setPhoneSetup] = createSignal<boolean | null>(null);
@@ -267,7 +273,12 @@ function AppScreen() {
     const started = performance.now();
     try {
       const next = await source().nodeStatus();
-      setStatus(next);
+      batch(() => {
+        // Absent only from a host without the field, which has nothing more to say.
+        if (next.returning !== null) setReturning(prev => prev === true || next.returning === true);
+        setLastRead(next);
+        setStatus(next);
+      });
       notePillStatus(next);
       if (next.ready && !next.retry_after_secs && next.node_id) {
         setLastSeen({ nodeId: next.node_id, at: Date.now() });
@@ -349,6 +360,7 @@ function AppScreen() {
   const useSample = (start: SampleStart) => {
     setTrustReadInSetup(null);
     setSource(sampleSource({ organism, noPeers, peerCount, rooms }));
+    setReturning(false);
     setSessionTrust(start === 'shell' ? 'sample' : null);
     void poll();
   };
@@ -373,12 +385,16 @@ function AppScreen() {
   // Somebody who has a box meets its start, never the setup. The setup returns only for what
   // it alone can do: a step that was not finished (terms, identity) or a repair to agree to.
   // Until the host has looked (a moment after launch) neither page is shown.
-  const startUnknown = () => !onPhone && status().returning === null && !status().error;
+  const startUnknown = () => !onPhone && returning() === null;
+  // Nothing learned for long: no guess, but a way out.
+  const [unknownLong, setUnknownLong] = createSignal(false);
+  const unknownTimer = window.setTimeout(() => setUnknownLong(true), START_SLOW_MS);
+  onCleanup(() => clearTimeout(unknownTimer));
+  const startBoxAgain = async () => { try { await source().boxStartAgain(); } finally { await poll(); } };
   // Nor for a box that said no to this app, or a Mac that cannot keep its key: no start can
   // succeed then, and the setup has the way on (a new link).
-  const startBoxAgain = async () => { try { await source().boxStartAgain(); } finally { await poll(); } };
   const startCannotSucceed = () => pairing().refused === true || status().connection_error?.kind === 'secure_storage_unavailable';
-  const returningStart = () => status().returning === true && !startCannotSucceed() && !trustAck() && !showIdentityGate() && !repairing()
+  const returningStart = () => returning() === true && !startCannotSucceed() && !trustAck() && !showIdentityGate() && !repairing()
     && !networkRefused() && !status().locked && !offline() && !changeNode();
   const setupHidden = () => (offline() && !changeNode() && !repairing());
   const phoneOnboarding = () => <PhoneOnboarding
@@ -403,9 +419,13 @@ function AppScreen() {
         <button type="button" class="quiet offline-change" data-offline-change onClick={() => setChangeNode(true)}>{t('obUseDifferentNode')}</button>
       </Show>
       <Show when={returningStart()}>
-        <BoxStarting remote={pairing().remote} slow={!!status().box_slow} stopped={!!status().box_stopped} end={status().box_end ?? null} onStartAgain={startBoxAgain}
-          signInFailed={pairing().state === 'failed'} error={pairing().state === 'failed' ? pairing().reason : status().error}
+        <BoxStarting remote={pairing().remote || lastRead()?.link_unreadable === true} linkUnreadable={lastRead()?.link_unreadable === true && !pairing().remote}
+          slow={!!lastRead()?.box_slow} stopped={!!lastRead()?.box_stopped} end={lastRead()?.box_end ?? null} onStartAgain={startBoxAgain}
+          signInFailed={pairing().state === 'failed'} error={pairing().state === 'failed' ? pairing().reason : lastRead()?.error ?? null}
           onRetrySignIn={retryPairing} onQuit={() => source().appQuit()} onChangeBox={() => setChangeNode(true)} />
+      </Show>
+      <Show when={startUnknown() && unknownLong() && !offline()}>
+        <section class="box-starting" data-start-unknown><p role="status">{t('startSlow')}</p><QuitButton onQuit={() => source().appQuit()} /></section>
       </Show>
       <div class="setup-steps" data-setup-steps hidden={setupHidden() || returningStart() || startUnknown()}>
 

@@ -18,6 +18,8 @@ export const START_STUCK_MS = 60_000;
  */
 export function BoxStarting(props: {
   remote: boolean;
+  /** Its saved link could not be read. */
+  linkUnreadable?: boolean;
   /** The host waited a full minute for the box, which is still running. */
   slow: boolean;
   /** The box ended or could not be started. */
@@ -55,7 +57,7 @@ export function BoxStarting(props: {
   return (
     <section class="box-starting" data-box-starting={state()} aria-label={t('startTitle')}>
       <h1 ref={title} tabindex="-1">{t(state() === 'failed' ? (props.remote ? 'startStoppedTitleRemote' : 'startStoppedTitle') : state() === 'sign-in' ? 'startSignInTitle' : props.remote ? 'startTitleRemote' : 'startTitle')}</h1>
-      <p role="status">{props.end !== null && (state() === 'failed' || props.end === 'again') ? boxEndLine(props.end) : t(state() === 'failed' ? (props.remote ? 'startStoppedRemote' : 'startStopped') : state() === 'sign-in' ? 'startSignIn' : state() === 'slow' ? (verySlow() && !props.remote ? 'startVerySlow' : 'startSlow') : 'startSoon')}</p>
+      <p role="status">{props.end !== null && (state() === 'failed' || props.end === 'again') ? boxEndLine(props.end) : t(state() === 'failed' ? (props.linkUnreadable ? 'startLinkUnreadable' : props.remote ? 'startStoppedRemote' : 'startStopped') : state() === 'sign-in' ? 'startSignIn' : state() === 'slow' ? (verySlow() && !props.remote ? 'startVerySlow' : 'startSlow') : 'startSoon')}</p>
       <Show when={state() === 'starting' || state() === 'slow'}><DelayedSpinner /></Show>
       <Show when={state() === 'sign-in' || (state() === 'failed' && props.remote)}>
         <button type="button" class="primary" data-start-retry disabled={retrying()} onClick={async () => {
