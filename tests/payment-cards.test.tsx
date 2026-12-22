@@ -339,7 +339,8 @@ describe('attempts and reads', () => {
   const failedAt = (at: number | null) => (h: string) => row(h, 'failed', 'sent', at);
   it.each<[string, ((h: string) => PaymentRecord) | null, (h: string) => PaymentRecord, boolean]>([
     ['nothing before, a failure since', none, failedAt(NOW + 1000), false],
-    ['nothing before, a failure without a time', none, failedAt(null), false],
+    ['nothing before, a failure older than the attempt', none, failedAt(T), true],
+    ['nothing before, a failure without a time', none, failedAt(null), true],
     ['an older failure, a newer one since', failedAt(T), failedAt(NOW + 1000), false],
     ['the same older failure', failedAt(T), failedAt(T), true],
     ['an older failure, one without a time', failedAt(T), failedAt(null), true],
@@ -359,19 +360,35 @@ describe('attempts and reads', () => {
     expect(records.tried(HASH)).toBe(kept);
   });
 
-  it('a failure clears nothing while two attempts are open: it does not say whose it is', async () => {
+  it('two windows, the first fails, the second is in flight: that failure is not the second one\'s', async () => {
     let answer: (h: string) => PaymentRecord = none;
-    const { records } = window_([{ hash: HASH }], (h) => answer(h));
+    const { records, check } = window_([{ hash: HASH }], (h) => answer(h));
     await records.refresh();
     const first = startAttempt(SAMPLE_OWN_ID, HASH);
-    startAttempt(SAMPLE_OWN_ID, HASH);
+    startAttempt(SAMPLE_OWN_ID, HASH, 'second');
+    // Written after both began: newer than the second attempt, and still the first one's.
     answer = failedAt(NOW + 1000);
     await records.refresh();
     expect(records.tried(HASH)).toBe(true);
-    // The first one's own answer: one is left, and what failed is its.
     endAttempt(SAMPLE_OWN_ID, HASH, first, 'not_paid');
     await records.refresh();
+    await check();
+    expect(records.tried(HASH)).toBe(true);
+    // Its own answer, or "paid" at the box, ends it.
+    endAttempt(SAMPLE_OWN_ID, HASH, 'second', 'not_paid');
     expect(records.tried(HASH)).toBe(false);
+  });
+
+  it('an attempt right after a failure that was not read yet is not ended by that failure', async () => {
+    let answer: (h: string) => PaymentRecord = none;
+    const { records } = window_([{ hash: HASH }], (h) => answer(h));
+    await records.refresh();
+    endAttempt(SAMPLE_OWN_ID, HASH, startAttempt(SAMPLE_OWN_ID, HASH), 'not_paid');
+    // Also where the box's clock is ahead of this device's.
+    answer = failedAt(NOW + 5000);
+    startAttempt(SAMPLE_OWN_ID, HASH);
+    await records.refresh();
+    expect(records.tried(HASH)).toBe(true);
   });
 
   it('a new attempt opens a request that was closed unpaid', async () => {
