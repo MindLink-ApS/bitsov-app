@@ -71,8 +71,9 @@ export type StarterChannels = 'none' | 'not_active' | 'active_empty' | 'funded';
 export function starterChannels(w: WalletOverview | null | undefined): StarterChannels | null {
   if (!w || !Array.isArray(w.channels)) return null;
   if (!w.channels.some((c) => c.active === true)) return w.channels.length ? 'not_active' : 'none';
-  const n = spendNow(w, false);
-  return n !== null && n > 0 ? 'funded' : 'active_empty';
+  // A channel is active here, so this is a figure or not known, never "connecting": no box to name.
+  const n = spendNow(w, false, null);
+  return typeof n === 'number' && n > 0 ? 'funded' : 'active_empty';
 }
 
 /** The automatic request runs for this box: the app itself asks again. */
