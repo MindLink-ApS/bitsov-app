@@ -37,8 +37,6 @@ const protocol: Record<string, Record<string, string[]>> = {
   },
   // The host's Touch ID sentence for a contact (device.rs intent_reason), quoted word for word because macOS shows it in English.
   'control/sendPrompt.ts': { sendPromptReason: ['approve paying up to {0} in total for up to 24 hours, at most {1} per message, to {2}'] },
-  // The label the host writes for the starter hub, compared to leave it out of the people; never shown from here.
-  'control/starterHub.ts': { STARTER_HUB_LABEL: ['Starter hub'] },
   'control/readiness.ts': { readinessSource: ['not_ready'], MONEY_NOT_READY: ['Money is not ready yet. Your box will retry automatically.'] },
   'control/polling.ts': { pollingSource: ['Shell closed', 'Shell stopped'] },
   'control/wallet.ts': { artifactActivity: ['Paid an invoice', 'Paid a node directly', 'Invoice · {0}'], activityLabel: ['Invoice · '] },

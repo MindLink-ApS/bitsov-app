@@ -7,7 +7,7 @@ import { setLanguagePref } from '../src/i18n';
 import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_LOCAL_INVITES, OWNER_DEVICE_LOCAL_SELF, OWNER_DEVICE_WEEKLY_BUDGET, OWNER_DEVICE_WEEKLY_BUDGET_SELF } from '../src/control/ownerApproval';
 import { addRequest, inviteText } from '../src/control/addRequest';
 import { rememberInvite, resetSentInvitesForTests } from '../src/control/inviteJoin';
-import { STARTER_HUB_LABEL } from '../src/control/starterHub';
+import { setStarterHubId } from '../src/control/starterHub';
 import { resetContactsForTests } from '../src/control/petnames';
 import { resetSelfNamesForTests } from '../src/control/selfName';
 
@@ -21,21 +21,25 @@ const hub = peer(HUB, 'Starter hub');
 let dispose: (() => void) | undefined;
 let mount: HTMLElement;
 let peers: unknown[];
+/** The hub's id as the box's overview passes it on; null: the build has none. */
+let hubId: string | null;
+/** The box's overview answers once this resolves. */
+let overviewGate: Promise<unknown>;
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => mount.querySelector<T>(s);
 const text = (s: string) => $(s)?.textContent?.trim() ?? '';
 const press = async (s: string) => { await vi.waitFor(() => expect($<HTMLButtonElement>(s)?.disabled).toBe(false)); $<HTMLButtonElement>(s)!.click(); };
 const settle = () => new Promise((done) => setTimeout(done, 250));
 
-beforeEach(() => { peers = []; });
+beforeEach(() => { peers = []; hubId = HUB; overviewGate = Promise.resolve(); });
 afterEach(() => {
   dispose?.(); mount?.remove(); dispose = undefined; vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.useRealTimers();
-  setLanguagePref('en'); resetContactsForTests(); resetSelfNamesForTests(); resetSentInvitesForTests(); localStorage.clear();
+  setLanguagePref('en'); setStarterHubId(null); resetContactsForTests(); resetSelfNamesForTests(); resetSentInvitesForTests(); localStorage.clear();
 });
 
 async function start() {
   const source = sampleSource({ firstLiveMs: 1e9 });
   const overview = source.nodeOverview.bind(source), wallet = source.wallet.bind(source);
-  source.nodeOverview = async () => ({ ...await overview(), node_id: SAMPLE_OWN_ID, network: 'signet', capabilities: [...CAPS, 'starter_channel_request_v1'], money_ready: true, readiness: null });
+  source.nodeOverview = async () => ({ ...await overviewGate.then(() => overview()), node_id: SAMPLE_OWN_ID, network: 'signet', capabilities: [...CAPS, 'starter_channel_request_v1'], money_ready: true, readiness: null, starter_hub_node_id: hubId });
   source.wallet = async () => { const w = await wallet(); return { ...w, channels: [{ ...w.channels[0], active: true, local_balance_msat: 5_000_000 }] }; };
   source.deviceKeyStatus = async () => ({ state: 'registered', fingerprint: 'AB' }) as never;
   source.deviceKeys = async () => ({ device_approvals: 'enabled', owner_device_count: 1, owner_device_root: true, owner_key_cooldown_until: null, local_owner_device: true, device_keys: [{ key_id: 'k1', fingerprint: 'AB', name: null, registered_at: 1 }] }) as never;
@@ -89,8 +93,77 @@ describe('the first screen', () => {
     expect($('[data-welcome]')).toBeNull();
   });
 
-  it('the hub is known by the very name the host gives it', () => {
-    expect(readFileSync('src-tauri/src/local_owner.rs', 'utf8')).toContain(`"label": "${STARTER_HUB_LABEL}"`);
+  it('the hub is known by the id the host configures, the same one it writes into the box', () => {
+    const owner = readFileSync('src-tauri/src/local_owner.rs', 'utf8');
+    const host = readFileSync('src-tauri/src/app.rs', 'utf8');
+    expect(owner).toContain('"hub_node_id": hub.node_id');
+    expect(owner).toContain('option_env!("BITSOV_STARTER_HUB_NODE_ID")');
+    expect(host).toContain('overview.starter_hub_node_id = starter_hub_node_id();');
+    expect(host).toContain('local_owner::build_starter_hub().map(|hub| hub.node_id)');
+    // No name decides it anywhere in the app.
+    expect(readFileSync('src/control/starterHub.ts', 'utf8')).not.toContain('label');
+  });
+
+  it('a person who calls themselves "Starter hub" is a person: the app opens on them', async () => {
+    peers = [peer(ANNA, 'Starter hub')];
+    await start();
+    await vi.waitFor(() => expect($('[data-composer]')).not.toBeNull());
+    expect($('[data-welcome]')).toBeNull();
+    await vi.waitFor(() => expect($('[data-weekly-home]')).not.toBeNull());
+  });
+
+  it('the hub under another name is still the hub: the first screen, no weekly ask', async () => {
+    peers = [peer(HUB, 'Bootstrap node')];
+    await start();
+    await vi.waitFor(() => expect($('[data-welcome]')).not.toBeNull());
+    await settle();
+    expect($('[data-welcome]')).not.toBeNull();
+    expect($('[data-weekly-home]')).toBeNull();
+  });
+
+  it('with no hub id from the box, nobody is the hub: a contact named like it counts as one', async () => {
+    hubId = null;
+    peers = [hub];
+    await start();
+    await vi.waitFor(() => expect($('[data-composer]')).not.toBeNull());
+    expect($('[data-welcome]')).toBeNull();
+  });
+
+  it('the hub opened last is not opened again at start: the first person is', async () => {
+    localStorage.setItem('bitsov.lastTrack', JSON.stringify({ node: SAMPLE_OWN_ID, kind: 'peer', id: HUB }));
+    peers = [hub, peer(ANNA)];
+    await start();
+    await vi.waitFor(() => expect($(`[data-track="peer:${ANNA}"]`)?.getAttribute('aria-current')).toBe('true'));
+    expect($(`[data-track="peer:${HUB}"]`)!.getAttribute('aria-current')).toBe('false');
+    // Alone in the list, the hub opened last leaves the first screen as it is.
+    dispose!(); mount.remove();
+    localStorage.setItem('bitsov.lastTrack', JSON.stringify({ node: SAMPLE_OWN_ID, kind: 'peer', id: HUB }));
+    peers = [hub];
+    await start();
+    await vi.waitFor(() => expect($('[data-welcome]')).not.toBeNull());
+    await settle();
+    expect($('[data-welcome]')).not.toBeNull();
+  });
+
+  it('the hub opened last, with the box\'s overview coming after the list: left again for the first person', async () => {
+    let answer!: () => void;
+    overviewGate = new Promise<void>((r) => { answer = r; });
+    localStorage.setItem('bitsov.lastTrack', JSON.stringify({ node: SAMPLE_OWN_ID, kind: 'peer', id: HUB }));
+    peers = [hub, peer(ANNA)];
+    await start();
+    // Before the overview nobody is known to be the hub: where the owner left off opens.
+    await vi.waitFor(() => expect($(`[data-track="peer:${HUB}"]`)?.getAttribute('aria-current')).toBe('true'));
+    answer();
+    await vi.waitFor(() => expect($(`[data-track="peer:${ANNA}"]`)!.getAttribute('aria-current')).toBe('true'));
+    expect($(`[data-track="peer:${HUB}"]`)!.getAttribute('aria-current')).toBe('false');
+  });
+
+  it.each([['en', 'Starter hub'], ['da', 'Startboks']] as const)('the hub\'s row is named in the owner\'s language, never by its label (%s)', async (lang, name) => {
+    setLanguagePref(lang);
+    peers = [peer(HUB, 'Some label'), peer(ANNA)];
+    await start();
+    await vi.waitFor(() => expect($(`[data-track="peer:${HUB}"]`)?.textContent).toContain(name));
+    expect($(`[data-track="peer:${HUB}"]`)!.textContent).not.toContain('Some label');
   });
 
   it('an owner whose box has an address never meets Tailscale, from the first screen on', async () => {

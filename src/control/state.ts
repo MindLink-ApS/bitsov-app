@@ -13,6 +13,7 @@ import { clock, day, feeCeiling } from './format';
 
 import { ago, estimatedSats, exactAmount, sats, satUnit, shortId } from './format';
 import { contactRevision, petnameOf } from './petnames';
+import { isStarterHub } from './starterHub';
 import type {
   ActionError,
   AdmissionPrice,
@@ -54,6 +55,8 @@ export const peerKnownName = (peer: Peer | undefined, id: string): string | null
   contactRevision();
   const own = petnameOf(id);
   if (own) return own;
+  // The starter hub, known by its configured id: named in the owner's language, never by its label.
+  if (isStarterHub(id)) return t('contactStarterHub');
   const self = shownSelfName(id, peer ? peer.label : undefined);
   return self ? t('contactSelfNamed', self) : null;
 };

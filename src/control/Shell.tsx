@@ -91,7 +91,7 @@ import { custodyBadge, CustodyBadgeView } from './custody';
 import './payPanel.css';
 import { CopyButton, NO_CHANNELS, OPEN_MARK, WalletPage, type WalletActions, type WalletTab } from './WalletPage';
 import { StarterAutoRequest, starterReadFor } from './StarterBalance';
-import { isStarterHub } from './starterHub';
+import { isStarterHub, setStarterHubId, starterHubId } from './starterHub';
 import { plainDialFailure } from './dialFailure';
 import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, settleCard, spendNow, updatePayment, type LoggedActivity } from './wallet';
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
@@ -568,6 +568,8 @@ export function ControlCenter(props: Props) {
   let callPanel: HTMLElement | undefined;
   const [now, setNow] = createSignal(Date.now());
   const [overview, setOverview] = createSignal<NodeOverview | null>(null);
+  // Which contact is the starter hub, by the id the box's overview passes on (none: nobody is).
+  createEffect(() => { const o = overview(); if (o) setStarterHubId(o.starter_hub_node_id); });
   const [overviewConfirmed, setOverviewConfirmed] = createSignal(false);
   const [readinessRefused, setReadinessRefused] = createSignal(false);
   const moneyBlocked = () => !live() || readinessRefused() || overview()?.money_ready === false;
@@ -1214,15 +1216,28 @@ export function ControlCenter(props: Props) {
     const last = readLastTrack(ownId());
     // A saved room waits for the node's capabilities; a failed read counts as no rooms.
     if (last?.kind === 'bound' && overview() === null && !errors.overview) return;
-    if (last?.kind === 'peer' && list.some((p) => p.node_id.toLowerCase() === last.id)) setTrack(last);
+    // The hub is no one to write to: never opened at start, even where the owner left off.
+    if (last?.kind === 'peer' && !isStarterHub(last.id) && list.some((p) => p.node_id.toLowerCase() === last.id)) setTrack(startOpened = last);
     else if (last?.kind === 'bound' && nodeRooms() && localRooms().some((r) => r.id === last.id)) setTrack(last);
     else {
       // A starter hub is no one to write to: a box that only has that one opens on the first screen.
       const people = list.filter((p) => !isStarterHub(p));
       const first = people.find((p) => p.connected) ?? people[0];
-      if (first) setTrack({ kind: 'peer', id: first.node_id.toLowerCase() });
+      if (first) setTrack(startOpened = { kind: 'peer', id: first.node_id.toLowerCase() });
     }
   };
+  /**
+   * What the start opened by itself. The box's overview says which contact is the starter hub,
+   * and may come after the start: a hub opened before then is left again, and the start chooses anew.
+   */
+  let startOpened: TrackRef | null = null;
+  createEffect(on(starterHubId, () => {
+    const t = track();
+    if (!startOpened || t !== startOpened || t.kind !== 'peer' || !isStarterHub(t.id)) return;
+    startOpened = null;
+    setTrack(null);
+    if (!phoneLayout()) untrack(() => openAtStart(peers()));
+  }, { defer: true }));
   // A start that waited on the node's capabilities resolves once they arrive.
   createEffect(on([overview, () => errors.overview], ([o, failed]) => {
     if ((o || failed) && !track() && !phoneLayout() && peersLoaded()) untrack(() => openAtStart(peers()));
@@ -4161,6 +4176,8 @@ function Rail(props: {
   });
   // Today: the time; earlier: the day, as other messengers' chat lists do.
   const when = (at: number) => (new Date(at).toDateString() === new Date().toDateString() ? clock(at) : day(at));
+  // The starter hub (by its configured id) with no name of the owner's: named in the owner's language, not by its label.
+  const hubRow = (p: Peer) => isStarterHub(p) && !petnameOf(p.node_id);
   const item = (t: TrackRef, name: string | (() => string), meta?: JSX.Element, sub?: () => string | null, row?: boolean, avatar?: () => string, mark?: () => string | null) => {
     const key = trackKey(t);
     const shown = () => (typeof name === 'function' ? name() : name);
@@ -4234,10 +4251,10 @@ function Rail(props: {
             }><p class="track-empty">{tr('uiNoContactsYet')}</p></Show>
           }>
             {(p) =>
-              item({ kind: 'peer', id: p.node_id.toLowerCase() }, () => { const self = shownSelfName(p.node_id, p.label); return self ? tr('contactSelfQuoted', self) : peerName(p, p.node_id); }, <span class={`dot ${p.connected ? 'ok' : ''}`} title={p.connected ? tr('uiConnected') : tr('uiOffline')} />,
+              item({ kind: 'peer', id: p.node_id.toLowerCase() }, () => { if (hubRow(p)) return tr('contactStarterHub'); const self = shownSelfName(p.node_id, p.label); return self ? tr('contactSelfQuoted', self) : peerName(p, p.node_id); }, <span class={`dot ${p.connected ? 'ok' : ''}`} title={p.connected ? tr('uiConnected') : tr('uiOffline')} />,
                 // The self-chosen name is the title now (quoted, marked); a hidden one says why here.
-                () => !petnameOf(p.node_id) && selfNameClash(p.node_id, p.label) ? tr('contactSelfNameHidden') : null, true, () => peerAvatarName(p, p.node_id),
-                () => (shownSelfName(p.node_id, p.label) ? tr('contactSelfMark') : null))
+                () => !hubRow(p) && !petnameOf(p.node_id) && selfNameClash(p.node_id, p.label) ? tr('contactSelfNameHidden') : null, true, () => hubRow(p) ? tr('contactStarterHub') : peerAvatarName(p, p.node_id),
+                () => (!hubRow(p) && shownSelfName(p.node_id, p.label) ? tr('contactSelfMark') : null))
             }
           </For>
           {/* Here, not under Advanced, so it stays reachable when a build leaves Advanced out. */}
