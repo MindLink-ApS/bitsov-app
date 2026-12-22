@@ -230,9 +230,10 @@ fn a_statement_that_names_anything_else_is_not_signed() {
         ("total not amount plus fee", Box::new(|v| v["payment"]["max_total_msat"] = json!(1))),
         ("payee", Box::new(move |v| v["payment"]["payee"] = json!(other_key.clone()))),
         ("hash", Box::new(|v| v["payment"]["payment_hash"] = json!("00".repeat(32)))),
-        ("upper-case hash", Box::new(|v| {
-            let up = v["payment"]["payment_hash"].as_str().unwrap().to_ascii_uppercase();
-            v["payment"]["payment_hash"] = json!(up);
+        // This invoice's hash is digits only: its upper case is itself. The payee has letters.
+        ("upper-case payee", Box::new(|v| {
+            let up = v["payment"]["payee"].as_str().unwrap().to_ascii_uppercase();
+            v["payment"]["payee"] = json!(up);
         })),
         ("expiry", Box::new(|v| v["payment"]["invoice_expires_at"] = json!(1))),
         ("extra payment field", Box::new(|v| v["payment"]["note"] = json!("x"))),
@@ -253,6 +254,14 @@ fn a_statement_that_names_anything_else_is_not_signed() {
         }
         assert_eq!(checked(&v, "requester", OP, &p).unwrap_err().code, "approval_changed", "{what}");
     }
+    // An upper-case hash, on a request whose hash has letters (this invoice's has none).
+    let mut q = p.clone();
+    q.payment_hash = "ab".repeat(32);
+    assert!(checked(&statement(&q), "requester", OP, &q).is_ok(), "the same request in lower case is taken");
+    let mut up = statement(&q);
+    up["payment"]["payment_hash"] = json!("AB".repeat(32));
+    up["approval_message"] = json!(signed(&up));
+    assert_eq!(checked(&up, "requester", OP, &q).unwrap_err().code, "approval_changed", "upper-case hash");
     // The fields agree, the bytes do not.
     let mut forged = good.clone();
     forged["approval_message"] = json!(good["approval_message"].as_str().unwrap().replace("payment_amount_msat:1000", "payment_amount_msat:9000000"));
@@ -359,6 +368,8 @@ async fn an_open_attempt_is_settled_from_the_boxs_record_after_a_restart() {
         let mut open = journal.pending().unwrap().unwrap();
         let said = settle(&state, &journal, &mut open).await.unwrap();
         server.await.unwrap();
+        // The reconcile lets go of the journal when it returns; so does this test.
+        drop(journal);
         assert!(said.is_some(), "{what}");
         assert!(pending(&state).is_none(), "{what}");
         assert_eq!(book(&state), booked.into_iter().collect::<Vec<_>>(), "{what}");
@@ -380,6 +391,8 @@ async fn an_open_attempt_is_settled_from_the_boxs_record_after_a_restart() {
         let mut open = journal.pending().unwrap().unwrap();
         assert_eq!(settle(&state, &journal, &mut open).await.unwrap(), None);
         server.await.unwrap();
+        // The reconcile lets go of the journal when it returns; so does this test.
+        drop(journal);
         assert!(pending(&state).is_some());
         assert_eq!(book(&state), vec![(p.amount_msat + p.max_fee_msat, false)]);
     }
@@ -525,16 +538,18 @@ async fn a_result_for_another_payment_is_not_this_ones() {
     let mut replies = up_to_signature(&p);
     let mut other = settled(&p);
     other["result"]["payment_hash"] = json!("00".repeat(32));
-    replies.push((approve(), 200, other.clone()));
-    replies.push((approval(), 200, other));
-    let (state, _seen, server) = scripted(replies).await;
+    // A readable answer from the box: the host does not ask its record again.
+    replies.push((approve(), 200, other));
+    let (state, seen, server) = scripted(replies).await;
     let _dir = with_journal(&state);
     let err = approve_and_pay(&state, "requester", KEY, &p, |_, _| std::future::ready(Ok("3045".to_string())))
         .await
         .unwrap_err();
     server.await.unwrap();
     assert_eq!(err.code, "spend_unknown");
+    assert_eq!(seen.lock().unwrap().len(), 5, "no other read, and never the wallet's list");
     assert!(pending(&state).is_some());
+    assert_eq!(book(&state), vec![(p.amount_msat + p.max_fee_msat, false)]);
 }
 
 #[tokio::test]
@@ -851,6 +866,8 @@ async fn a_silent_approval_record_falls_back_to_the_wallets_record_of_the_hash()
         }
         let said = settle(&state, &journal, &mut open).await.unwrap();
         server.await.unwrap();
+        // The reconcile lets go of the journal when it returns; so does this test.
+        drop(journal);
         assert_eq!(said.is_some(), cleared, "{case}");
         assert_eq!(pending(&state).is_none(), cleared, "{case}");
     }
@@ -905,6 +922,8 @@ async fn a_final_unknown_frees_other_payments_but_is_never_unpaid() {
     let mut open = journal.pending().unwrap().unwrap();
     let err = settle(&state, &journal, &mut open).await.unwrap_err();
     server.await.unwrap();
+    // The reconcile lets go of the journal when it returns; so does this test.
+    drop(journal);
     assert_eq!(err.code, "payment_unknown_final");
     assert!(pending(&state).is_none());
     assert_eq!(book(&state), vec![(max, true)]);
@@ -946,6 +965,8 @@ async fn the_wallets_silence_is_never_unpaid() {
     open.dispatched_at = Some(now_ms() - 86_400_000);
     assert_eq!(settle(&state, &journal, &mut open).await.unwrap(), None);
     server.await.unwrap();
+    // The reconcile lets go of the journal when it returns; so does this test.
+    drop(journal);
     assert!(pending(&state).is_some());
     assert_eq!(wallet_row(&json!({}), &p.payment_hash, max), Proven::Open);
 }
