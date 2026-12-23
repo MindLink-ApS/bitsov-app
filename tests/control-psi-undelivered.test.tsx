@@ -404,6 +404,30 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
       expect(host.used('message_retry')).toHaveLength(0);
     });
 
+    // Back on the link, other parts of the page read the budget too: the newer read takes
+    // over from this one. The hold is judged from the read that counted, never from an old view.
+    it('back on the link, its read overtaken by a newer one: the hold still ends', async () => {
+      let back = 0;
+      const host = hostLike(true, {
+        budget_status: async () => {
+          if (!back) throw { code: 'budget_unreadable', message: 'busy' };
+          await new Promise((r) => setTimeout(r, 30 * back++));
+          return budgetView(null);
+        },
+        message_send: () => { throw UNDELIVERED(2000, true); },
+      });
+      await sendUndelivered(host);
+      await retype('and one more');
+      expect($('[data-paid-waiting]')).not.toBeNull();
+      host.emitLive({ type: 'link', state: 'closed', detail: null });
+      back = 1;
+      host.emitLive({ type: 'link', state: 'open', detail: null });
+      await vi.waitFor(() => expect(back).toBeGreaterThan(2));
+      await vi.waitFor(() => expect($('[data-paid-waiting]')).toBeNull());
+      expect(host.used('spend_reconcile')).toHaveLength(0);
+      expect(host.used('message_retry')).toHaveLength(0);
+    });
+
     it('Deliver it again delivers the paid message, pays nothing new, then Send works', async () => {
       const host = hostLike(true, { message_send: (() => { let n = 0; return (args?: Record<string, unknown>) => {
         n += 1; if (n === 1) throw UNDELIVERED(2000, true);
