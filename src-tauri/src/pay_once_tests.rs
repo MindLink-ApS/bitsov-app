@@ -1184,7 +1184,12 @@ async fn a_stop_after_the_last_save_is_settled_only_by_the_boxs_record() {
 /// What can happen between the press and the bytes leaving, while the host
 /// waits there (taking its credential, or after a new one).
 #[derive(Debug, Clone, Copy)]
-enum Gap { PauseAll, SpendingStopped, OtherBox, Reconnected }
+enum Gap {
+    PauseAll, SpendingStopped, OtherBox, Reconnected,
+    /// Only a computer has a box of its own that can be gone.
+    #[cfg(all(desktop, not(feature = "mobile")))]
+    BoxGone,
+}
 
 fn happens(state: &NodeState, gap: Gap) {
     match gap {
@@ -1192,6 +1197,9 @@ fn happens(state: &NodeState, gap: Gap) {
         Gap::SpendingStopped => stop_spending(state),
         Gap::OtherBox => *state.node_id.lock().unwrap() = Some("03".to_owned() + &"ef".repeat(32)),
         Gap::Reconnected => *state.network_auth_epoch.lock().unwrap() += 1,
+        // Past every check here: the sender itself finds no box of ours (`box_http`).
+        #[cfg(all(desktop, not(feature = "mobile")))]
+        Gap::BoxGone => state.test_unproven_answer_ok.store(false, Ordering::SeqCst),
     }
 }
 
@@ -1219,13 +1227,17 @@ async fn reaches(arrived: &tokio::sync::Notify, what: &str) {
         .unwrap_or_else(|_| panic!("{what}: the send was never checked right before it left"));
 }
 
-/// Pause all, a stop of spending, another box or a new connection, landing
-/// after the last check under the money lock and before the signed approval
+/// Pause all, a stop of spending, another box, a new connection or no box at all,
+/// landing after the last check under the money lock and before the signed approval
 /// leaves: it never leaves, and the attempt is taken back as never sent.
 #[tokio::test]
 async fn a_stop_or_a_change_right_before_the_send_keeps_the_approval_here() {
     let p = payment();
-    for gap in [Gap::PauseAll, Gap::SpendingStopped, Gap::OtherBox, Gap::Reconnected] {
+    for gap in [
+        Gap::PauseAll, Gap::SpendingStopped, Gap::OtherBox, Gap::Reconnected,
+        #[cfg(all(desktop, not(feature = "mobile")))]
+        Gap::BoxGone,
+    ] {
         let what = format!("{gap:?}");
         let (state, seen, server) = scripted(up_to_signature(&p)).await;
         let dir = with_journal(&state);
@@ -1237,7 +1249,12 @@ async fn a_stop_or_a_change_right_before_the_send_keeps_the_approval_here() {
         let err = paying.await.unwrap().unwrap_err();
         server.await.unwrap();
         assert!(not_sent_code(err.code), "{what}: {} ({})", err.code, err.message);
-        let words = if matches!(gap, Gap::PauseAll) { "Payments are paused. Resume them to send." } else { STOPPED_BEFORE_SEND };
+        let words = match gap {
+            Gap::PauseAll => "Payments are paused. Resume them to send.",
+            #[cfg(all(desktop, not(feature = "mobile")))]
+            Gap::BoxGone => NOT_PROVEN,
+            _ => STOPPED_BEFORE_SEND,
+        };
         assert_eq!(err.message, words, "{what}");
         assert!(seen.lock().unwrap().iter().all(|(l, _)| *l != approve()), "{what}: the approval was sent");
         nothing_kept(&state, &dir, gap, &what).await;

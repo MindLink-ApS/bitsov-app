@@ -10,6 +10,8 @@
 import { possessive, t as tr } from '../i18n';
 import type { AddressKind } from './inviteAddress';
 import type { ContactReach, TailscaleState } from './source';
+import { costToSend } from './state';
+import type { PriceQuote } from './types';
 
 export type MeetFacts = {
   /** The box's contacts list is its current answer. */
@@ -38,12 +40,26 @@ export type MeetFacts = {
   funds: number | null;
   /** The owner has said yes to an amount for messages. */
   approved: boolean;
+  /** Why no figure can be read for a message (Send's own words, e.g. `doorQuoteProblem`); null while it is read. */
+  priceProblem?: string | null;
+  /** What is left of that amount for this contact, msat, on the way Send would pay; null or absent when not known. */
+  left?: number | null;
   /** This Mac's own box, which keeps dialing by itself; else reopening the app or asking them is what helps. */
   keepsDialing: boolean;
   remote: boolean;
   /** The automatic starter request runs for this box: its waiting line (`starterWaitLine`), else null. */
   starter?: { line: string; state?: string } | null;
 };
+
+/**
+ * Most one message costs, with its fee, from a price quote: null while there is no price to go by. A stale
+ * price (`peer_stale`) is no price: the page keeps asking until a fresh one comes.
+ */
+export function quoteCost(q: PriceQuote): number | null {
+  if (q.send_unavailable || q.peer_stale || q.peer_msat === null || q.max_routing_fee_msat === undefined) return null;
+  // Send's own figure for this price (`costToSend`): the message, at least the smallest payment, and its fee ceiling.
+  return costToSend({ kind: 'peer', id: '' }, q)?.msat ?? null;
+}
 
 /** How long after an accept the app waits before it says the box has not reached them. */
 export const ACCEPT_WAIT_MS = 60_000;
@@ -55,7 +71,10 @@ export function meetState(f: MeetFacts, name: string): { line: string; next?: st
   if (f.known && f.connected) {
     const line = tr('inviteConnectedWith', name);
     if (!f.session) return say(line, tr('meetWaitSession'));
-    if (f.cost === null) return say(line, tr('meetWaitPrice'));
+    // As Send: nothing approved is offered first, whatever the price; then a price that cannot be read is said
+    // in Send's words, and only one still being read is waited for.
+    if (f.cost === null && !f.approved) return { ...say(line, tr('meetNoBudget')), needsBudget: true };
+    if (f.cost === null) return say(line, f.priceProblem ?? tr('meetWaitPrice'));
     if (f.cost > 0 && (f.funds === null || f.funds < f.cost)) {
       // Money that is on its way is said as that, with why it has not come yet.
       if (f.starter) return { ...say(line, f.starter.line), ...(f.starter.state ? { also: [f.starter.state] } : {}) };
@@ -63,6 +82,8 @@ export function meetState(f: MeetFacts, name: string): { line: string; next?: st
     }
     // The page puts the approval right under this line, whatever was pressed on the home screen.
     if (f.cost > 0 && !f.approved) return { ...say(line, tr('meetNoBudget')), needsBudget: true };
+    // A yes that is used up does not cover the message: what is left is compared with the price.
+    if (f.cost > 0 && f.left != null && f.left < f.cost) return { ...say(line, tr('meetBudgetUsed')), needsBudget: true };
     return { line, next: tr('meetCanWrite'), canWrite: true };
   }
   if (!f.usable) return say(tr('inviteAcceptedBadAddress', name), tr('inviteAskForNewOne'));
@@ -86,7 +107,13 @@ export function meetState(f: MeetFacts, name: string): { line: string; next?: st
     if (f.reach === 'answers') return say(tr('contactNotReachedYet', name), tr('meetTryingAgain'));
     // A sign-in that ran out keeps the address, so "on" here does not rule it out.
     const theirs = f.tailscale === 'on' ? tr(f.reach === 'silent' ? 'meetTailscaleSilent' : 'meetTailscaleTheirs', name) : tr('meetCheckTailscale');
-    return { ...say(f.reach === 'silent' ? tr('meetMacSilent', possessive(name)) : tr('contactNotReachedYet', name), tr('meetTailscaleSame')), also: [theirs, ...local] };
+    // Nothing comes back from their Mac: most often it sleeps or BitSov is closed there, so that is asked
+    // first; the network after it. This Mac's own box keeps dialing, so then it says that it tries again.
+    if (f.reach === 'silent') {
+      const awake = tr(f.keepsDialing ? 'meetMacAwakeRetries' : 'meetMacAwake', possessive(name));
+      return { ...say(tr('meetMacSilent', possessive(name)), awake), also: [tr('meetTailscaleSame'), theirs, ...local] };
+    }
+    return { ...say(tr('contactNotReachedYet', name), tr('meetTailscaleSame')), also: [theirs, ...local] };
   }
   // Trying again never helps across two homes: the address exists only inside theirs.
   if (f.net === 'home') return { ...say(tr('contactNotReachedYet', name), tr('meetHomeOnly', name)), ...also };

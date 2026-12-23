@@ -233,6 +233,8 @@ export type NodeOverview = {
   reported_custody_mode?: CustodyMode | null;
   /** The node's call limit (`[calls] max_call_minutes`, 1-240) a new call reserves against; absent from older nodes. */
   max_call_minutes?: number | null;
+  /** The starter hub's node id as the app's build configures it (the box's `starter.hub_node_id`); absent: none known. */
+  starter_hub_node_id?: string | null;
   /** The running box's own release from owner `/status` (`0.3.0-rc25`); absent when it does not say. */
   node_version?: string | null;
   /** Unix ms when the host read it. */
@@ -450,6 +452,9 @@ export type ActionError = {
     | 'spend_refused'
     // Call-rules refusals proven by the host to precede payment.
     | 'call_duration_cap' | 'call_closing_above_limit'
+    // A press to go on that the box did not renew (nothing reserved or paid), or whose answer was lost.
+    | 'call_renew_unsupported' | 'call_renew_not_due' | 'call_renew_past_agreed' | 'call_renew_spending_closed'
+    | 'call_renew_not_live' | 'call_renew_not_applied' | 'call_total_cap' | 'call_go_on_unknown' | 'call_go_on_pending'
     | 'call_id_used' | 'call_busy' | 'call_signal_in_flight' | 'call_signal_invalid' | 'call_not_live'
     | 'owner_only' | 'owner_contact_expired' | 'owner_contact_unavailable'
     | 'sponsor_owner_approval_required'
@@ -917,6 +922,12 @@ export type CallStatus = {
   next_block_seq: number;
   next_block_due_ms: number | null;
   reservation: CallReservation | null;
+  /**
+   * This app's host, not the node: the most the host lets the node hold for this call now (a
+   * pressed stretch the box applied included), and the hold the owner's confirmation names.
+   */
+  host_most_msat?: number | null;
+  host_confirmed_msat?: number | null;
 };
 /** `call_signal`: one paid call signal. `total_msat` is a ceiling, not a settled amount. */
 export type CallReceipt = {

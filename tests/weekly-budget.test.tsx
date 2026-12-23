@@ -1,5 +1,6 @@
 import { waitFor } from './helpers/fake-clock';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createSignal } from 'solid-js';
 import { render } from 'solid-js/web';
 import App from '../src/App';
 import { setLanguagePref } from '../src/i18n';
@@ -311,6 +312,20 @@ describe('the weekly budget card', () => {
     expect(calls).toEqual([]);
     // The box's own console stays the last resort, under Other ways.
     expect($<HTMLDetailsElement>('[data-other-ways]')!.contains($('[data-old-card]'))).toBe(true);
+  });
+
+  it('the hours left follow the ticking clock: they never stand still', async () => {
+    const start = Date.now();
+    const [clock, setClock] = createSignal(start);
+    const until = start + 3 * 3_600_000;
+    mount = document.createElement('div');
+    document.body.appendChild(mount);
+    const none = async () => ({ ok: false as const, error: { code: 'node', message: 'unused' } as ActionError });
+    dispose = render(() => <WeeklyBudgetCard offer={{ self: true, pausedUntilMs: until }} now={clock()}
+      actions={{ weeklyAsk: none, weeklySelfApprove: none, weeklyOpen: none, approvalStatus: none } as WeeklyActions} />, mount);
+    expect($('[data-weekly-paused]')!.textContent).toContain('about another 3 hours before');
+    setClock(start + 2 * 3_600_000 + 1);
+    expect($('[data-weekly-paused]')!.textContent).toContain('about another 1 hour before');
   });
 });
 

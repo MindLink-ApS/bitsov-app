@@ -833,6 +833,7 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
     remoteAccessReplace: () => Promise.reject(tr('caRemoteAccessIsNotAvailableWithSampleData')),
     nodeSetupLocal: async () => {},
     appQuit: async () => {},
+    boxStartAgain: async () => {},
     nodeRepairInitialized: async () => {},
     nodeRepairPriceFloor: async () => {},
     identityRestore: () => Promise.reject(tr('caRestoreIsNotAvailableWithSampleData')),
@@ -1115,6 +1116,9 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
     deviceKeys: () => ok({ device_approvals: 'unavailable', owner_device_count: 0, device_keys: [] }),
     weeklySelfApprove: () => refuse('approval_off', tr('caApprovalsFromYourDevicesAreNotAvailableInSample')),
     weeklyOpen: () => refuse('approval_off', tr('caApprovalsFromYourDevicesAreNotAvailableInSample')),
+    // Sample data: this device only, and no weekly budget (so Help shows no cap sentence).
+    pairedDevices: () => ok([{ name: 'Demo', added_at: 1_765_000_000, this_device: true }]),
+    weeklyFigure: () => ok(null),
     firstContactSelfApprove: () => refuse('approval_off', tr('caApprovalsFromYourDevicesAreNotAvailableInSample')),
     firstContactSelfWithdraw: async () => undefined,
     joinDevice: () => ok({state:'idle'} as const),
@@ -1352,6 +1356,7 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
     callStatus: async () => null,
     callBlock: () => refuse('invalid', tr('caCallsNeedARealNodeSampleDataCannotRing')),
     callHold: () => refuse('invalid', tr('caCallsNeedARealNodeSampleDataCannotRing')),
+    callGoOn: () => refuse('invalid', tr('caCallsNeedARealNodeSampleDataCannotRing')),
     voiceNote: async (messageId) => {
       const note = voiceNotes.get(messageId);
       return note ? note : refuse('invalid', 'voice note not stored on this box');

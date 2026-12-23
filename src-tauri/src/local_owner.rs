@@ -138,6 +138,38 @@ mod tests {
         assert!(!error.to_lowercase().contains("seed"));
         assert!(state.owner.pending.lock().unwrap().is_none());
     }
+    /// A Touch ID refusal at the confirm is told apart by a fixed code, never by its words:
+    /// the setup screen goes back to the three words, and the box still holds the phrase.
+    #[test]
+    fn a_device_refusal_before_the_commit_is_a_fixed_code() {
+        let code = |c: &'static str| not_committed_device(&ActionError::new(c, "any words"));
+        assert_eq!(code("device_cancelled"), "setup_not_committed:cancelled");
+        assert_eq!(code("device_biometry"), "setup_not_committed:locked");
+        assert_eq!(code("device_unavailable"), "setup_not_committed:unavailable");
+        assert_eq!(code("device_invalid"), "setup_not_committed:refused");
+        assert_eq!(code("device_key"), "setup_not_committed:refused");
+        assert_eq!(not_committed("unavailable"), "setup_not_committed:unavailable");
+    }
+
+    /// Between the Touch ID check and `submit`, nothing is sent and the pending phrase stays
+    /// unsubmitted: every early return there carries the fixed code. After `submit` (the
+    /// commit may have happened) no error carries it, so the screen keeps the check page.
+    #[test]
+    fn only_a_refusal_before_the_commit_says_not_committed() {
+        let src = include_str!("local_owner.rs");
+        let start = src.find(&["pub async fn ", "finalize("].concat()).unwrap();
+        let body = &src[start..start + src[start..].find("\n}\n").unwrap()];
+        let check = body.find("if !touch_id_available(state)").unwrap();
+        let sent = body.find("submit(state, &store, &mut pending, Some(").unwrap();
+        let before = &body[check..sent];
+        assert!(before.contains("return Err(not_committed(\"unavailable\"));"));
+        assert!(!before.contains("e.message)?"), "a refusal before the commit must carry the code");
+        assert!(!before.contains("return Err(\""));
+        assert!(!body[sent..].contains("not_committed"), "after submit the commit is unknown");
+        // The submitted flag is set only inside `submit`, after every refusal above.
+        assert!(!before.contains("submitted = true"));
+    }
+
     #[tokio::test]
     async fn without_touch_id_the_words_are_shown_and_finalize_sends_no_device() {
         let (state, server, bodies) = mock_recording(vec![
@@ -396,6 +428,9 @@ pub struct OwnerState {
     pub test_older_first_run: AtomicBool,
     /// This launch's node runs the setup without enrolling this Mac.
     pub no_touch_id: AtomicBool,
+    /// A setup committed its identity, but its box did not answer within the setup's wait
+    /// (still starting, or ended). Its next start belongs to the ordinary launch (`hand_over`).
+    pub(crate) hand_over: AtomicBool,
     #[cfg(test)]
     pub test_touch_id: Mutex<Option<bool>>,
 }
@@ -471,6 +506,9 @@ async fn request(
     body: Option<&str>,
 ) -> Result<Zeroizing<Vec<u8>>, String> {
     guard(state)?;
+    // Words, a backup check and a device key go to this app's own running box only, checked
+    // at each request: a box that ended may have left its port to another.
+    require_own_answer(state)?;
     state.require_network_authority(&method, path)?;
     ensure_fresh_token(state).await;
     let token = state
@@ -483,13 +521,13 @@ async fn request(
         .timeout(Duration::from_secs(30));
     if let Some(body) = body {
         request = request
-            .header("Content-Type", "application/json")
+            .header(reqwest::header::CONTENT_TYPE, reqwest::header::HeaderValue::from_static("application/json"))
             .body(body.to_owned());
     }
     // Never automatically retry a mutating request, including on authentication failure.
-    let mut response = request.send().await.map_err(|_| {
-        "The node response was lost. Setup outcome is unknown; check the node before retrying."
-            .to_string()
+    let mut response = request.send().await.map_err(|error| match error {
+        SendError::NotProven => NOT_OWN_BOX.to_string(),
+        SendError::Http(_) => "The node response was lost. Setup outcome is unknown; check the node before retrying.".to_string(),
     })?;
     let status = response.status();
     let mut bytes = Zeroizing::new(Vec::new());
@@ -693,6 +731,27 @@ fn misspelt(words: &[Zeroizing<String>; 3]) -> Vec<usize> {
 }
 /// Read by the setup screen (`src/onboarding/backupCheck.ts`): positions, never a word.
 const MISSPELT: &str = "backup_word_misspelt:";
+/// Read by the setup screen (`src/onboarding/backupCheck.ts`): the confirm stopped before
+/// anything was sent to the box, so nothing is committed and the box still holds the phrase;
+/// the same words can be confirmed again. Followed by one fixed reason: `cancelled` (the
+/// Touch ID sheet was cancelled), `unavailable` (Touch ID cannot be used right now: lid
+/// closed, no fingerprint, or locked), `locked` (macOS refused biometry: locked out or none
+/// enrolled), or `refused` (the Secure Enclave or this Mac's own store said no). Never a word.
+const NOT_COMMITTED: &str = "setup_not_committed:";
+
+fn not_committed(why: &str) -> String {
+    format!("{NOT_COMMITTED}{why}")
+}
+
+/// A device error before the commit, as its fixed reason.
+fn not_committed_device(error: &ActionError) -> String {
+    not_committed(match error.code {
+        "device_cancelled" => "cancelled",
+        "device_biometry" => "locked",
+        "device_unavailable" => "unavailable",
+        _ => "refused",
+    })
+}
 
 pub async fn finalize(
     app: &AppHandle<impl tauri::Runtime>,
@@ -734,26 +793,28 @@ pub async fn finalize(
     if !touch_id_available(state) {
         // Nothing is submitted yet, so the same confirm press works again once
         // the sensor can be used (lid open, lockout cleared).
-        return Err("Touch ID cannot be used on this Mac right now (for example, the lid is closed, no fingerprint is added, or Touch ID is locked after failed tries). Nothing was set up. Open the lid, add a fingerprint in System Settings → Touch ID & Password, or unlock the Mac with its login password if Touch ID is locked. Then confirm again, or cancel setup.".into());
+        return Err(not_committed("unavailable"));
     }
-    let (blob, mut record) = match local_key(state, &store).map_err(|e| e.message)? {
+    // From here until `submit`, nothing is sent and the pending phrase stays unsubmitted:
+    // every refusal says so by its fixed code, and the same words can be confirmed again.
+    let (blob, mut record) = match local_key(state, &store).map_err(|e| not_committed_device(&e))? {
         Some(key) => key,
         None => {
             let policy = *state.device_policy.lock().unwrap();
             let (blob, public) = tokio::task::spawn_blocking(move || device_key::create(policy))
                 .await
-                .map_err(|_| "Creating the device key stopped unexpectedly.")?
-                .map_err(|e| device_error(e).message)?;
+                .map_err(|_| not_committed("refused"))?
+                .map_err(|e| not_committed_device(&device_error(e)))?;
             let record = device::Record {
                 public_key: hex::encode(public),
                 ..Default::default()
             };
             {
                 let _guard = state.device_lifecycle.lock().unwrap();
-                device::save_blob(&store, &blob).map_err(|e| e.message)?;
-                device::save_record(&store, &record).map_err(|e| e.message)?;
+                device::save_blob(&store, &blob).map_err(|e| not_committed_device(&e))?;
+                device::save_record(&store, &record).map_err(|e| not_committed_device(&e))?;
             }
-            (device_signing_key(&store, &record, blob).map_err(|e| e.message)?, record)
+            (device_signing_key(&store, &record, blob).map_err(|e| not_committed_device(&e))?, record)
         }
     };
     let proof = device_sign(
@@ -766,13 +827,13 @@ pub async fn finalize(
         backup_reason(system_language().as_deref()).into(),
     )
     .await
-    .map_err(|e| e.message)?;
-    record.key_id = Some(key_id(&record.public_key)?);
+    .map_err(|e| not_committed_device(&e))?;
+    record.key_id = Some(key_id(&record.public_key).map_err(|_| not_committed("refused"))?);
     record.registered = false;
     record.pending = None;
     {
         let _guard = state.device_lifecycle.lock().unwrap();
-        device::save_record(&store, &record).map_err(|e| e.message)?;
+        device::save_record(&store, &record).map_err(|e| not_committed_device(&e))?;
     }
     // Bind the #237 launcher password to the committed node identity before
     // finalize. The new item is device-only and protected by current biometry.
@@ -922,6 +983,7 @@ pub(crate) async fn restart_and_verify_with(
     expected: &str,
     approvals: Approvals,
 ) -> Result<(), String> {
+    let _changing = box_restart::changing(state);
     // Own only our child; do not use restore's legacy listener-adoption/kill path.
     *state.ready.lock().unwrap() = false;
     *state.token.lock().unwrap() = None;
@@ -937,18 +999,26 @@ pub(crate) async fn restart_and_verify_with(
             .clone()
             .ok_or("The sidecar config is unavailable.")?;
         state.stop_for_restart(NODE_SHUTDOWN_BUDGET);
+        // The identity is committed when the config names its encrypted file: what is on disk,
+        // not what the node said. Only then does this box exist whatever happens next, and only
+        // the identity of this ceremony is it, also for the ordinary start it may go over to.
+        let committed = !awaiting_identity(&config).unwrap_or(true);
+        if committed { state.expect_box(expected); }
         spawn_node(app, &config)?;
-        wait_for_health(state).await?;
+        if let Err(error) = wait_for_setup_box(state, committed).await {
+            state.owner.hand_over.store(committed, Ordering::SeqCst);
+            return Err(error);
+        }
     }
-    reauthenticate(state).await?;
+    let start = state.box_start();
+    const OTHER: &str = "The running identity does not match the ceremony. Owner setup is not confirmed.";
+    reauthenticate(state).await.map_err(|e| if e == WRONG_BOX { OTHER.to_string() } else { e })?;
     if bootstrap(state).await.is_ok_and(|b| b.state == "bootstrap") {
         return Err("The node did not commit an identity. Cancel and start a new ceremony.".into());
     }
     if fetch_node_id(state).await? != expected {
-        return Err(
-            "The running identity does not match the ceremony. Owner setup is not confirmed."
-                .into(),
-        );
+        refuse_box(state);
+        return Err(OTHER.into());
     }
     if approvals != Approvals::TouchId {
         // No device was enrolled: say so in plain words and go live.
@@ -957,7 +1027,7 @@ pub(crate) async fn restart_and_verify_with(
         } else {
             NO_TOUCH_ID_NOTE
         };
-        mark_live(state, expected).await?;
+        mark_live(state, expected, start).await?;
         *state.owner.warning.lock().unwrap() = Some(note.into());
         return Ok(());
     }
@@ -971,9 +1041,33 @@ pub(crate) async fn restart_and_verify_with(
     // go live; only remote unlock of a home node stays unavailable.
     let warning = if substitute_dependencies { None } else { home_unlock::migrate_local_password(state, expected).await.err() };
     *state.owner.warning.lock().unwrap() = warning;
-    mark_live(state, expected).await
+    mark_live(state, expected, start).await
 }
-async fn mark_live(state: &NodeState, expected: &str) -> Result<(), String> {
+/// After a setup step returned (its locks are free): a committed box that did not answer in
+/// time becomes the ordinary launch's box, as if BitSov were opened again. The page shows the
+/// box starting (`returning`), and the box's end, if it ended, with its reason. Nothing new is
+/// made: the receipt on disk (`local-owner-attempt.json`) stays for `reconcile`.
+pub fn hand_over(app: &AppHandle<impl tauri::Runtime>, state: &NodeState) -> bool {
+    if !state.owner.hand_over.swap(false, Ordering::SeqCst) { return false; }
+    *state.owner.pending.lock().unwrap() = None;
+    *state.returning.lock().unwrap() = Some(true);
+    if state.child_running() {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let state = app.state::<NodeState>();
+            let Some(config) = state.config.lock().unwrap().clone() else { return };
+            // If it ends meanwhile, its end is the keeper's now (`box_restart::ended`).
+            if wait_while_starting(&state).await.is_ok() {
+                finish_auth(&state, config.parent().unwrap_or(&config)).await;
+            }
+        });
+    } else {
+        // The setup's own locks are free only now: started again, or said why not.
+        box_restart::decide(state);
+    }
+    true
+}
+async fn mark_live(state: &NodeState, expected: &str, start: u64) -> Result<(), String> {
     let check = if state.signet_only {
         let generation = *state.remote_connect_generation.borrow();
         let epoch = *state.network_auth_epoch.lock().unwrap();
@@ -990,14 +1084,19 @@ async fn mark_live(state: &NodeState, expected: &str) -> Result<(), String> {
         }
         accept_signet_candidate_report(state, authority.as_mut().unwrap(), report)?;
     }
-    let mut view = state.pairing_view.lock().unwrap();
-    view.bootstrap = None;
-    if let AuthMode::Paired(session) = &*state.auth.lock().unwrap() {
-        view.scopes = session.scopes.clone();
+    {
+        let mut view = state.pairing_view.lock().unwrap();
+        view.bootstrap = None;
+        if let AuthMode::Paired(session) = &*state.auth.lock().unwrap() {
+            view.scopes = session.scopes.clone();
+        }
     }
-    *state.node_id.lock().unwrap() = Some(expected.into());
-    *state.ready.lock().unwrap() = true;
-    *state.error.lock().unwrap() = None;
+    let signed_in = state.signed_in_to(expected, start, || {
+        *state.node_id.lock().unwrap() = Some(expected.into());
+        *state.ready.lock().unwrap() = true;
+        *state.error.lock().unwrap() = None;
+    });
+    if !signed_in { return Err("The connection changed during owner setup.".into()); }
     *state.owner.pending.lock().unwrap() = None;
     Ok(())
 }
@@ -1031,6 +1130,10 @@ pub async fn verify_device(state: &NodeState) -> Result<(), String> {
 /// starts exactly as before.
 pub fn launch_without_touch_id(owner: bool, config: &Path, touch_id: bool) -> Result<bool, String> {
     Ok(owner && !touch_id && awaiting_identity(config)?)
+}
+/// A step of the owner setup is under way, or its words are waiting to be confirmed.
+pub fn busy(state: &NodeState) -> bool {
+    state.owner.operation.try_lock().is_err() || state.owner.pending.lock().unwrap().is_some()
 }
 /// No identity was committed yet: no config, or a config whose recovery file
 /// does not exist. A committed owner identity names its encrypted file.
@@ -1578,6 +1681,40 @@ mod lifecycle_tests {
                 .map(std::ffi::OsString::from)
         );
     }
+    /// A box set up by today's app never meets "Touch ID approvals are off": every start
+    /// of its committed identity passes `--local-owner-device`, and the node turns device
+    /// approvals on for that start whatever `[pairing] unattended_device_approvals` says
+    /// (which the app never writes), with this Mac's setup key as the starting point, so no
+    /// key-change pause either. Only a plaintext identity (an older setup) starts otherwise.
+    #[test]
+    fn a_box_set_up_by_this_app_always_starts_with_this_macs_approvals() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(root.path()).unwrap();
+        let config = dir.join("konsensus.toml");
+        write_bootstrap_config_full(&config, "signet", None, true).unwrap();
+        let value: toml::Table = toml::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+        assert!(value["pairing"].get("unattended_device_approvals").is_none(), "not needed, never written");
+        // Setup: no identity yet, owner mode on.
+        assert!(launch_enabled(true, &config).unwrap());
+        assert!(!launch_without_touch_id(true, &config, true).unwrap());
+        // The node commits an encrypted identity and names it in the config.
+        let (txt, enc) = (["mnemonic", "txt"].join("."), ["mnemonic", "enc"].join("."));
+        let committed = dir.join("identity").join(&enc);
+        std::fs::create_dir_all(committed.parent().unwrap()).unwrap();
+        std::fs::write(&committed, b"encrypted").unwrap();
+        let text = std::fs::read_to_string(&config).unwrap().replace(&txt, &enc);
+        std::fs::write(&config, text).unwrap();
+        // Every later start: owner mode, this Mac's device, the password on a descriptor.
+        assert!(launch_enabled(true, &config).unwrap());
+        assert!(!launch_without_touch_id(true, &config, true).unwrap());
+        let args = start_args(&config, false, true, true);
+        assert_eq!(&args[args.len() - 3..], ["--password-fd", "0", "--local-owner-device"].map(std::ffi::OsString::from));
+        // An older box whose words are plain text is the one that starts without it.
+        std::fs::write(dir.join("identity").join(&txt), b"plain").unwrap();
+        let text = std::fs::read_to_string(&config).unwrap().replace(&enc, &txt);
+        std::fs::write(&config, text).unwrap();
+        assert!(!launch_enabled(true, &config).unwrap());
+    }
     #[test]
     fn fresh_owner_launch_persists_only_config_after_password() {
         let root = tempfile::tempdir().unwrap();
@@ -1650,7 +1787,7 @@ mod lifecycle_tests {
             token: "test".into(),
             expires_at: i64::MAX,
         });
-        mark_live(&state, "expected").await.unwrap();
+        mark_live(&state, "expected", state.box_start()).await.unwrap();
         assert!(state.pairing_view.lock().unwrap().bootstrap.is_none());
         assert_eq!(
             state.pairing_view.lock().unwrap().scopes,

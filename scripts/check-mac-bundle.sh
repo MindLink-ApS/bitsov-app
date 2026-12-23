@@ -156,6 +156,7 @@ if [ "$REMOTE_ONLY" = 0 ]; then
   chk "bundled MCP shim matches the one built ($SHIM)" shim_matches
 fi
 chk "icon.icns is present" test -s "$APP/Contents/Resources/icon.icns"
+chk "Danish permission texts are present" test -s "$APP/Contents/Resources/da.lproj/InfoPlist.strings"
 chk "Info.plist is well-formed" plist_lint
 chk "LSMinimumSystemVersion is $MIN_MACOS" plist_min_ok
 chk "no *.sb file in the bundle" no_sb_files

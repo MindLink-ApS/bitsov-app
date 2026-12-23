@@ -73,6 +73,8 @@ elif name == "npm":
     shutil.copy2("src-tauri/bin/konsensus-aarch64-apple-darwin", app / "Contents/MacOS/konsensus")
     shutil.copy2("src-tauri/bin/bitsov-mcp-aarch64-apple-darwin", app / "Contents/MacOS/bitsov-mcp")
     (app / "Contents/Resources/icon.icns").write_bytes(b"icns")
+    (app / "Contents/Resources/da.lproj").mkdir()
+    (app / "Contents/Resources/da.lproj/InfoPlist.strings").write_text('"NSMicrophoneUsageDescription" = "x";\n')
     # Tauri writes the configured version (the release config's, for a release) into Info.plist.
     version = json.loads(pathlib.Path("src-tauri/tauri.conf.json").read_text())["version"]
     if release:

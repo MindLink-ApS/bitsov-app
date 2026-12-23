@@ -3,7 +3,7 @@ import { t as tr } from '../i18n';
 import { shownPhase, type CallView } from './call';
 import { callEndLine } from './callEnd';
 import { CallLongWait, callWaiting } from './callWait';
-import { petnameOf } from './petnames';
+import { petnameOf, petnameShownOf } from './petnames';
 import { shownSelfName } from './selfName';
 import { duration } from './voice';
 
@@ -12,9 +12,10 @@ import { duration } from './voice';
  * name, quoted and marked "named by themselves" (D7, 15 Dec; still not known, so the key
  * line stays under it); else "Unknown contact". Never the full key or id.
  */
-export function callPersonName(peer: string | null): { name: string; known: boolean; selfNamed?: boolean } {
-  const pet = peer ? petnameOf(peer) : null;
-  if (pet) return { name: pet, known: true };
+export function callPersonName(peer: string | null): { name: string; known: boolean; selfNamed?: boolean; initials?: string } {
+  const pet = peer ? petnameShownOf(peer) : null;
+  // The avatar's letters come from the name alone, never from the key piece shown beside a shared name.
+  if (pet) return { name: pet, known: true, initials: callInitials(petnameOf(peer!) ?? pet) };
   const self = peer ? shownSelfName(peer) : null;
   return self ? { name: tr('contactSelfNamed', self), known: false, selfNamed: true } : { name: tr('callUnknownContact'), known: false };
 }
@@ -53,7 +54,7 @@ export function callStatusLine(v: CallView, name: string): string {
  * heading, and the status line. Display only; it reads the call snapshot.
  * The ids let the dialog take its accessible name and description from here.
  */
-export function CallSheetHead(props: { view: CallView; name: string; known: boolean; nameId: string; statusId: string; now: number }) {
+export function CallSheetHead(props: { view: CallView; name: string; known: boolean; initials?: string; nameId: string; statusId: string; now: number }) {
   const v = () => props.view;
   const timed = () => (v().phase === 'live' || v().phase === 'reconnecting') && v().liveAt !== null;
   return (
@@ -64,7 +65,7 @@ export function CallSheetHead(props: { view: CallView; name: string; known: bool
             <circle cx="12" cy="8.5" r="3.6" />
             <path d="M4.8 19.5c1.2-3.4 4-5.2 7.2-5.2s6 1.8 7.2 5.2" />
           </svg>
-        }>{callInitials(props.name)}</Show>
+        }>{props.initials ?? callInitials(props.name)}</Show>
       </span>
       <h2 class="call-name who" id={props.nameId} data-call-name><bdi>{props.name}</bdi></h2>
       <Show when={v().phase === 'incoming' && !props.known}>

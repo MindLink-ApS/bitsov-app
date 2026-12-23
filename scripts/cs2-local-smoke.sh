@@ -136,7 +136,10 @@ http_timeouts_on_health_auth() {
     grep -q '\.timeout(' "$HOST"
 }
 wait_for_health_fails_on_terminated() {
-  in_fn wait_for_health 'sidecar_terminated' &&
+  # The polls live in wait_for_health_for; wait_for_health is its 60-poll budget.
+  in_fn wait_for_health 'wait_for_health_for' &&
+    in_fn wait_for_health_for 'sidecar_terminated' &&
+    in_fn wait_for_health_for 'node sidecar terminated before becoming healthy' &&
     in_fn spawn_node 'record_node_exit' &&
     grep -q 'self.sidecar_terminated.store(true' "$HOST"
 }

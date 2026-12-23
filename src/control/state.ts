@@ -13,7 +13,8 @@ import { PAY_REFUSAL_REASONS } from './payOnce';
 // fresh the node's figures are.
 
 import { ago, estimatedSats, exactAmount, sats, satUnit, shortId } from './format';
-import { contactRevision, petnameOf } from './petnames';
+import { contactRevision, petnameOf, petnameShownOf } from './petnames';
+import { isStarterHub } from './starterHub';
 import type {
   ActionError,
   AdmissionPrice,
@@ -53,8 +54,10 @@ export const peerName = (peer: Peer | undefined, id: string): string => peerKnow
 /** As {@link peerName}, but null for a contact with no name at all, so a list can count them instead. */
 export const peerKnownName = (peer: Peer | undefined, id: string): string | null => {
   contactRevision();
-  const own = petnameOf(id);
+  const own = petnameShownOf(id);
   if (own) return own;
+  // The starter hub, known by its configured id: named in the owner's language, never by its label.
+  if (isStarterHub(id)) return t('contactStarterHub');
   const self = shownSelfName(id, peer ? peer.label : undefined);
   return self ? t('contactSelfNamed', self) : null;
 };
@@ -66,7 +69,7 @@ export const peerKnownName = (peer: Peer | undefined, id: string): string | null
  */
 export const peerPlainName = (id: string): string => {
   contactRevision();
-  return petnameOf(id) || t('contactNew');
+  return petnameShownOf(id) || t('contactNew');
 };
 
 /**
@@ -85,7 +88,7 @@ export const peerAvatarName = (peer: Peer | undefined, id: string): string => {
  */
 export const strangerName = (id: string): string => {
   contactRevision();
-  return petnameOf(id) ?? t('strangerSomeoneNew');
+  return petnameShownOf(id) ?? t('strangerSomeoneNew');
 };
 
 /** Remote-supplied name (peer label / profile card), cleaned. Suggestion only, never truth. */
@@ -752,6 +755,8 @@ export function nodePill(input: {
   phone?: boolean;
   /** The box this app started has ended by itself: the host saw its process go. */
   stopped?: boolean;
+  /** ...and the app is starting it again by itself. */
+  restarting?: boolean;
   retryAfterSecs?: number | null;
   ready: boolean;
   error: string | null;
@@ -767,6 +772,7 @@ export function nodePill(input: {
    */
   statusChecked?: boolean;
 }): Pill {
+  if (input.restarting) return { tone: 'idle', text: t('uiStartingNode'), live: false };
   if (input.stopped) return { tone: 'err', text: t('uiNodeStopped'), live: false, stuck: true };
   if (input.phone && !input.remote) return { tone: 'idle', text: t('uiConnectToYourNode'), live: false };
   // One short line: the wait and its seconds are said once, where the retry is (the offline card's note).

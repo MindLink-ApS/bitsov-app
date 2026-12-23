@@ -2,7 +2,7 @@ import type { StarterStatus } from './starter';
 import type { AddInput, AddView, JoinInput, JoinView } from '../onboarding/AddDevice';
 import type { WatchSample, WatchUpdate } from './watches';
 import type { AssistantId, AssistantThread, ThreadRequest, LocalTurn } from './assistants';
-import type { ApprovalRequest, ApprovalView, DeviceKeysView } from './ownerApproval';
+import type { ApprovalRequest, ApprovalView, DeviceKeysView, PairedDevice } from './ownerApproval';
 // Where the shell's data comes from: the Rust host (Tauri commands + the
 // `node-live` event), or sample data in dev mode. The renderer never talks to
 // the node directly — no socket, no HTTP, no token (Gate G2). Every node call
@@ -119,6 +119,8 @@ export interface Source {
   nodeSetupLocal(confirmed: boolean): Promise<void>;
   /** Quit BitSov as Cmd-Q does, box first (a computer only). */
   appQuit(): Promise<void>;
+  /** Start this computer's stopped box again. The host makes the one start; the status says how it goes. */
+  boxStartAgain(): Promise<void>;
   nodeRepairInitialized(confirmed: boolean): Promise<void>;
   nodeRepairPriceFloor(confirmed: boolean): Promise<void>;
   pairingStatus(): Promise<PairingView>;
@@ -256,6 +258,10 @@ export interface Source {
   approvalPrompts?(kind: 'weekly_budget' | 'first_contact' | 'invite', budgetMsat?: number): Promise<boolean>;
   /** Node #696: after a weekly budget was approved, withdraw the console request and ask again inside it. */
   weeklyOpen(): Promise<SpendView>;
+  /** Read only: the devices paired to the box (GET /pair), by name and day added. */
+  pairedDevices(): Promise<PairedDevice[]>;
+  /** Read only: this pairing's live weekly budget total in msat, or null without one. */
+  weeklyFigure(): Promise<number | null>;
   /**
    * Node #818, called only from the composer's Send: approve this pairing's own
    * first_contact request (the box's only owner device), for exactly this
@@ -341,6 +347,8 @@ export interface Source {
   callBlock(peer: string, callId: string, seq: number): Promise<CallReceipt>;
   /** M6: the host checks the node's hold against the agreed minutes (hangs up above them); with an amount, the owner confirms that hold. */
   callHold(peer: string, callId: string, confirmReservedMsat: number | null): Promise<CallStatus>;
+  /** `call_go_on`: renew this call's hold once by `minutes` (the owner's press); true when the node did. */
+  callGoOn(peer: string, callId: string, minutes: number): Promise<boolean>;
   // AI track: the host reads through its broker; a remote model gets only a body the owner saw
   aiRead(topic: AiTopic, sinceMs: number | null, assistant?: AssistantId): Promise<TopicRead>;
   aiLocalTurn(assistant: AssistantId, question: string, draftText: string): Promise<LocalTurn>;
@@ -390,6 +398,7 @@ export const hostSource: Source = {
   remoteAccessReplace: (link) => invoke<RemoteImportView>('remote_access_connect', { link }),
   nodeSetupLocal: (confirmed) => invoke<void>('node_setup_local', { confirmed }),
   appQuit: () => invoke<void>('app_quit'),
+  boxStartAgain: () => invoke<void>('box_start_again'),
   nodeRepairInitialized: (confirmed) => invoke<void>('node_repair_initialized', { confirmed }),
   nodeRepairPriceFloor: (confirmed) => invoke<void>('node_repair_price_floor', { confirmed }),
   identityRestore: (mnemonic) => invoke<RestoreOutcome>('identity_restore', { mnemonic }),
@@ -476,6 +485,8 @@ export const hostSource: Source = {
   // A first contact is answered for its contact budget: without one the host says a prompt will come.
   approvalPrompts: (kind, budgetMsat) => invoke<boolean>('approval_prompts', { kind, budgetMsat: budgetMsat ?? null }).then((v) => v !== false, () => true),
   weeklyOpen: () => invoke<SpendView>('weekly_budget_open'),
+  pairedDevices: () => invoke<PairedDevice[]>('paired_devices'),
+  weeklyFigure: () => invoke<number | null>('weekly_budget_figure'),
   firstContactSelfApprove: (opId, approvalMessage, recipient, maxMsat, budgetMsat) =>
     invoke<OwnerContactApproval>('first_contact_self_approve', { opId, approvalMessage, recipient, maxMsat, budgetMsat: budgetMsat ?? null }),
   firstContactSelfWithdraw: () => invoke<void>('first_contact_self_withdraw'),
@@ -528,6 +539,7 @@ export const hostSource: Source = {
   callStatus: (peer, callId) => invoke<CallStatus | null>('call_status', { peer, call_id: callId }),
   callBlock: (peer, callId, seq) => invoke<CallReceipt>('call_block', { peer, call_id: callId, seq }),
   callHold: (peer, callId, confirmReservedMsat) => invoke<CallStatus>('call_hold', { peer, call_id: callId, ...(confirmReservedMsat === null ? {} : { confirm_reserved_msat: confirmReservedMsat }) }),
+  callGoOn: (peer, callId, minutes) => invoke<boolean>('call_go_on', { peer, call_id: callId, minutes }),
   aiRead: (topic, sinceMs, assistant) => invoke<TopicRead>('ai_read', { topic, since_ms: sinceMs, ...(assistant ? { assistant } : {}) }),
   aiLocalTurn: (assistant, question, draftText) => invoke<LocalTurn>('ai_read', { assistant, local_turn: { question, draft_text: draftText } }),
   aiWatchPoll: (assistant, sample, revision) => invoke<WatchUpdate | null>('ai_read', { assistant, watch: { sample, revision } }),

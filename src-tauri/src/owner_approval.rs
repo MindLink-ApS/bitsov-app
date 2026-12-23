@@ -123,6 +123,48 @@ pub async fn device_keys(state: &NodeState) -> Result<Value, ActionError> {
     request(state, reqwest::Method::GET, "/pair/device-keys", None).await
 }
 
+/// One device paired to the box, as the Devices list shows it: a short name,
+/// when it was paired, and whether it is this one. No client id, key, scope or
+/// spend leaves the host.
+#[derive(serde::Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct PairedDevice {
+    pub name: String,
+    /// Unix seconds the pairing was confirmed.
+    pub added_at: i64,
+    pub this_device: bool,
+}
+
+/// The longest name the list shows: a label, never a whole record.
+const DEVICE_NAME_MAX: usize = 40;
+
+/// The rows of `GET /pair` for the Devices list. An owner device sees every
+/// pairing; any other pairing sees only its own row. A row without a name or
+/// confirmation time is unreadable, so the whole reply is refused.
+pub fn paired_device_rows(reply: &Value, own_client: Option<&str>) -> Result<Vec<PairedDevice>, ActionError> {
+    let unreadable = || ActionError::new("node", "Your node returned an unreadable device list.");
+    let rows = reply.as_array().ok_or_else(unreadable)?;
+    rows.iter()
+        .map(|row| {
+            let client = row["client_id"].as_str().ok_or_else(unreadable)?;
+            let name = row["name"].as_str().ok_or_else(unreadable)?;
+            let added_at = row["created_at"].as_i64().ok_or_else(unreadable)?;
+            let name: String = clean(name).trim().chars().take(DEVICE_NAME_MAX).collect();
+            Ok(PairedDevice { name, added_at, this_device: own_client == Some(client) })
+        })
+        .collect()
+}
+
+/// `GET /pair`, read only: the devices paired to the box, through the same
+/// authenticated session as every other pair read. Nothing is written or logged.
+pub async fn paired_devices(state: &NodeState) -> Result<Vec<PairedDevice>, ActionError> {
+    let own = match &*state.auth.lock().unwrap() {
+        AuthMode::Paired(session) => Some(session.client_id.clone()),
+        _ => None,
+    };
+    let reply = request(state, reqwest::Method::GET, "/pair", None).await?;
+    paired_device_rows(&reply, own.as_deref())
+}
+
 pub(crate) fn remote_client(state: &NodeState) -> Result<String, ActionError> {
     if !state.remote_mode.load(Ordering::SeqCst) {
         return Err(refusal(

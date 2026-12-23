@@ -15,7 +15,9 @@ import {
   formatNodeFingerprint,
   fingerprintQrPayload,
   markVerified,
+  petnameClash,
   petnameOf,
+  petnameShownOf,
   reconcileKeyChange,
   replaceContactKey,
   setPetname,
@@ -48,6 +50,8 @@ export function ContactPanel(props: {
   const [draft, setDraft] = createSignal('');
   const [prevKeyDraft, setPrevKeyDraft] = createSignal('');
   const [linkError, setLinkError] = createSignal<string | null>(null);
+  // The name another contact already has that the typed one could be mistaken for: not saved, and said.
+  const [taken, setTaken] = createSignal<string | null>(null);
 
   // Init only when the panel opens or the contact's node key actually changes —
   // not on every peer-object refresh from the host poll.
@@ -59,6 +63,7 @@ export function ContactPanel(props: {
         setDraft(untrack(() => petnameOf(key)) ?? '');
         setPrevKeyDraft('');
         setLinkError(null);
+        setTaken(null);
         reconcileKeyChange(key);
       },
     ),
@@ -77,15 +82,18 @@ export function ContactPanel(props: {
     }
   });
 
+  // A clash keeps the name that was there; the field keeps what was typed, so it can be changed.
   const saveName = () => {
-    setPetname(contactKey(), draft());
+    const clash = draft().trim() ? petnameClash(contactKey(), draft()) : null;
+    setTaken(clash);
+    if (!clash) setPetname(contactKey(), draft());
   };
 
   const useSuggestion = () => {
     const c = claimed();
     if (!c) return;
     setDraft(c);
-    setPetname(contactKey(), c);
+    saveName();
   };
 
   const linkReplacement = () => {
@@ -178,6 +186,9 @@ export function ContactPanel(props: {
               onBlur={() => saveName()}
             />
           </label>
+          <Show when={taken()}>
+            {(name) => <p class="err-note" role="note" data-contact-name-taken>{tr('contactNameTaken', name())}</p>}
+          </Show>
           <Show when={claimed()}>
             {(c) => (
               <p class="hint" data-contact-claimed>
@@ -200,7 +211,7 @@ export function ContactPanel(props: {
           <h3>{tr('caVerify')}</h3>
           <Show when={state() !== 'verified'}>
             <p class="hint" data-contact-not-confirmed>{tr('contactNameNotConfirmed')}</p>
-            <p>{tr('meetCompareAsk', petnameOf(contactKey()) ?? tr('meetThem'))}</p>
+            <p>{tr('meetCompareAsk', petnameShownOf(contactKey()) ?? tr('meetThem'))}</p>
           </Show>
           <PersonCode id={contactKey()} />
           <p class="hint">{tr('meetCompareProves')}{' '}{tr('meetCompareNotWho')}</p>

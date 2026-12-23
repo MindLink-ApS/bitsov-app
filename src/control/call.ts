@@ -19,7 +19,7 @@ import { asActionError, messagePerPaymentMax, peerPlainName, velocityShort } fro
 import { engineText, hostPart, type HostLine } from '../textMark';
 import { amount } from './format';
 import { createCallMinutes, paidTimeUsedUp, STATUS_POLL_MS, type CallMinutes, type MinutesDeps, type MinutesView } from './callMinutes';
-import { callHoldBounds } from './ringBudget';
+import { callHoldBounds, callReservationMsat } from './ringBudget';
 import { NO_MEDIA_DEVICES } from '../capture';
 import { missedOnHide } from './quitGuard';
 import { NO_SOUND, SEAL_ENDED, SEAL_NOT_AGREED, SEAL_REFUSED } from './nodeRoutedConnection';
@@ -97,7 +97,7 @@ const RESTART_DELAY_MS = 2_000;
 const RESTART_REQUEST_MID = 'bitsov-restart-v1';
 const RESTART_ATTRIBUTE = 'a=x-bitsov-restart-of:';
 /** Plain end copy the ended card re-words in the current language (a sealed call that could not stay sealed). */
-export type EndKey = 'caCallSealEnded' | 'caCallSealNotAgreed' | 'callEndNoSound';
+export type EndKey = 'caCallSealEnded' | 'caCallSealNotAgreed' | 'caCallEndBoxStopped' | 'callEndNoSound';
 /** The phase the card and pill show: a live call whose node-routed media is interrupted reads as Reconnecting. */
 export const shownPhase = (v: Pick<CallView, 'phase' | 'interruptedUntil'>): Phase =>
   v.phase === 'live' && v.interruptedUntil != null ? 'reconnecting' : v.phase;
@@ -137,6 +137,11 @@ export type Signal = {
   sdp_mid?: string | null;
   sdp_mline_index?: number | null;
   reason?: HangupReason;
+  /**
+   * 403 only: the caller's node ended the call at the end of its held time (`duration_cap`, read
+   * as a hangup). The node tries to send it; when it does not arrive the callee cannot tell.
+   */
+  timeUp?: boolean;
   /** 400 only: this call is one leg of a mesh meeting (see meeting.ts). */
   meeting?: { id: string; roster: string[] };
 };
@@ -162,6 +167,7 @@ export function parseSignal(kind: number, plaintext: string | null): Signal | nu
     case CALL_ICE:
       return typeof s.candidate === 'string' ? s : null;
     default:
+      if ((s.reason as string) === 'duration_cap') return { ...s, reason: 'hangup', timeUp: true };
       return s.reason === undefined || REASONS.includes(s.reason) ? s : null;
   }
 }
@@ -229,6 +235,13 @@ export type CallState = 'idle' | 'ringing' | 'connecting' | 'live' | 'reconnecti
 /** Detailed card phase; consumers can use CallView.state for the shared lifecycle. */
 export type Phase = CallState | 'calling' | 'incoming';
 const callState = (phase: Phase): CallState => phase === 'calling' ? 'connecting' : phase === 'incoming' ? 'ringing' : phase;
+
+/**
+ * The one Ring being set up, from the press until its own call card is up (or it is refused,
+ * cancelled or fails). Owned by the engine alone: no other call's changes touch it.
+ * `startedFrom` names the press's place on the page (which call buttons), for display only.
+ */
+export type RingSetup = { id: number; peer: string; media: CallMedia; startedFrom: string | null; mostMsat: number | null };
 
 export type CallView = {
   /** Stop the alert immediately while a requested decline obtains its quote. */
@@ -301,6 +314,11 @@ export type CallView = {
    * hold's end); the minutes paid. Set when the call ends, from the minutes view as it was then.
    */
   timeUsedUp?: number | null;
+  /**
+   * Display only, incoming calls: the caller's node said the call's held time ran out
+   * (`duration_cap`). Without that notice the callee cannot tell it from another end.
+   */
+  calleeTimeUp?: boolean;
   /**
    * Display only: while our paid-minutes call rings, the most its Cancel can cost: the hangup
    * ceiling sent with the offer (the host saves no higher one for End). Null when not known.
@@ -439,7 +457,7 @@ export const noRoute = (error: ActionError): boolean => /\bno (?:route|path)\b|\
 export const IDLE: CallView = {
   silenced: false,
   phase: 'idle', state: 'idle', peer: null, callId: null, media: 'audio', outgoing: false,
-  liveAt: null, muted: false, camera: false, paidMsat: 0, unknownCount: 0, unknownMsat: 0, pendingCount: 0, pendingMsat: 0, connection: null, audio: null, reason: null, error: null, interruptedUntil: null, errorKey: null, endWords: null, endRaw: null, timeUsedUp: null, offline: false,
+  liveAt: null, muted: false, camera: false, paidMsat: 0, unknownCount: 0, unknownMsat: 0, pendingCount: 0, pendingMsat: 0, connection: null, audio: null, reason: null, error: null, interruptedUntil: null, errorKey: null, endWords: null, endRaw: null, timeUsedUp: null, calleeTimeUp: false, offline: false,
   close: null, stuck: null, dropAt: null, recoveryUsed: false, recoveryUsedBefore: false, recoveryError: null, minutes: null,
   stopped: null, micSilent: false, mediaDenied: false, micWait: false, freeDecline: null, budgetEnded: false, hangupUnsent: false, paidFloorMsat: 0, hangupMaxMsat: null,
 };
@@ -469,7 +487,11 @@ export type CallDeps = {
   /** Report local teardown by exact admission. Host keeps cleanup pending. No send. */
   closeAdmission?: (operationId: string, peer: string, callId: string) => Promise<void>;
   /** Check current spend permission and show the shell’s approval path before capture. */
-  authorize?: (reservationPeer?: string) => Promise<boolean>;
+  /**
+   * `cancelled`: true once the press this asks for was cancelled (Cancel, another contact, the window
+   * closed, the box gone). Read after every wait of its own: a cancelled ask opens no approval sheet.
+   */
+  authorize?: (reservationPeer?: string, cancelled?: () => boolean) => Promise<boolean>;
   quote: (peer: string) => Promise<Outcome<CallQuote>>;
   /** Latest grant read by the shell; the host rechecks it before paying. */
   grant?: () => NodeGrantSummary | null;
@@ -495,6 +517,8 @@ export type CallDeps = {
   peerConnection: (config: RTCConfiguration) => RTCPeerConnection;
   now: () => number;
   onView: (v: CallView) => void;
+  /** The one Ring set-up, each time it starts or ends (`RingSetup`). */
+  onSetup?: (setup: RingSetup | null) => void;
   onWaiting?: (calls: CallView[]) => void;
   onMissed?: (call: { callId: string; peer: string; media: CallMedia; at: number }) => void;
   /** iOS only: local session policy, never a signal or payment. */
@@ -599,6 +623,7 @@ export function createCallEngine(deps: CallDeps) {
     note: (message: string) => void;
     dismiss: () => void;
     endLocal: () => void;
+    boxStopped: () => void;
     takeIncoming: () => IncomingOffer | null;
   }>();
   const publishWaiting = () => {
@@ -691,14 +716,36 @@ export function createCallEngine(deps: CallDeps) {
    * pays nothing.
    */
   type Setup = {
+    id: number;
     cancelled: boolean;
     /** Who a ring goes to; null for an answer. */
     ringing: string | null;
+    media: CallMedia;
+    startedFrom: string | null;
+    /** The most this Ring may take in all, as its card showed it (offer ceiling + agreed hold); null without minutes. */
+    mostMsat: number | null;
+    /** The ring's own call card is up: from here the card shows it, not the set-up. */
+    carded: boolean;
     /** The signal was handed to the box: from here the call is ended, not only cancelled. */
     sent: boolean;
   };
   let setup: Setup | null = null;
-  const beginSetup = (ringing: string | null): Setup => (setup = { cancelled: false, ringing, sent: false });
+  let setupIds = 0;
+  let shownSetup: RingSetup | null = null;
+  /** Tell the page when the one Ring set-up starts or ends; nothing else changes what it reads. */
+  const publishSetup = () => {
+    const s = setup && setup.ringing !== null && !setup.cancelled && !setup.carded ? setup : null;
+    if ((s?.id ?? null) === (shownSetup?.id ?? null)) return;
+    shownSetup = s ? { id: s.id, peer: s.ringing!, media: s.media, startedFrom: s.startedFrom, mostMsat: s.mostMsat } : null;
+    deps.onSetup?.(shownSetup);
+  };
+  /** One set-up at a time: while one lives, another is refused here (null), whatever the page pressed. */
+  const beginSetup = (ringing: string | null, media: CallMedia = 'audio', startedFrom: string | null = null, mostMsat: number | null = null): Setup | null => {
+    if (setup && !setup.cancelled) return null;
+    setup = { id: ++setupIds, cancelled: false, ringing, media, startedFrom, mostMsat, carded: false, sent: false };
+    publishSetup();
+    return setup;
+  };
   /** Cancel the setup, if one is open, and free the next press from it. Every teardown does this too. */
   const cancelSetup = () => {
     if (!setup) return;
@@ -706,6 +753,7 @@ export function createCallEngine(deps: CallDeps) {
     setup = null;
     actionGeneration++;
     busy = false;
+    publishSetup();
   };
   /** Answer was pressed and nothing has gone out yet (most often: the microphone is still being asked for). */
   const answerUnsent = () => view.phase === 'connecting' && !!setup && setup.ringing === null && !setup.sent;
@@ -983,12 +1031,12 @@ export function createCallEngine(deps: CallDeps) {
     return !!key && !view.outgoing && !view.silenced && view.phase !== 'idle' && view.phase !== 'ended' && reason !== 'declined'
       && answerOut !== key && ownerEnded !== key && answerRefused !== key;
   };
-  const end = (reason: HangupReason | null, error: string | null = null, opts: { record?: boolean; endAtHost?: boolean; confirmed?: string; errorKey?: EndKey; words?: () => string; raw?: string } = {}) => {
+  const end = (reason: HangupReason | null, error: string | null = null, opts: { record?: boolean; missed?: boolean; endAtHost?: boolean; confirmed?: string; errorKey?: EndKey; words?: () => string; raw?: string } = {}) => {
     ending = true;
     try { endNow(reason, error, opts); } finally { ending = false; }
   };
-  const endNow = (reason: HangupReason | null, error: string | null, opts: { record?: boolean; endAtHost?: boolean; confirmed?: string; errorKey?: EndKey; words?: () => string; raw?: string }) => {
-    if (missedNow(reason) && view.callId && view.peer) {
+  const endNow = (reason: HangupReason | null, error: string | null, opts: { record?: boolean; missed?: boolean; endAtHost?: boolean; confirmed?: string; errorKey?: EndKey; words?: () => string; raw?: string }) => {
+    if (opts.missed !== false && missedNow(reason) && view.callId && view.peer) {
       deps.onMissed?.({ callId: view.callId, peer: view.peer, media: view.media, at: incomingAt });
     }
     const { record = true, endAtHost = true, confirmed } = opts;
@@ -1572,6 +1620,8 @@ export function createCallEngine(deps: CallDeps) {
     minutes?.dispose();
     const session: CallMinutes = createCallMinutes({
       peer, callId, agreedBlockMsat, reservationMaxMsat, pays, renewMinutes, deps: deps.minutes!, now: deps.now,
+      // The box's own call limit: the most one press to go on may add.
+      boxMinutes: () => deps.callLimitMinutes?.() ?? null,
       // Only the owner's own tap on a priced Ring button arms this, for the call that tap placed.
       confirmWithinAgreed: pays && byRing,
       onChange: (m) => { if (view.callId === callId) set({ minutes: m }); },
@@ -1609,7 +1659,7 @@ export function createCallEngine(deps: CallDeps) {
       // An action that was cancelled meanwhile no longer speaks for the call.
       if (action === actionGeneration && view.callId === callId && active()) endRawly('caCallEndStopped', asActionError(error).message);
     } finally {
-      if (action === actionGeneration) { busy = false; setup = null; }
+      if (action === actionGeneration) { busy = false; setup = null; publishSetup(); }
     }
   };
 
@@ -1633,6 +1683,7 @@ export function createCallEngine(deps: CallDeps) {
       if (left !== null) { set({ error: tr('caCallWindowShortAnswer', left) }); return; }
     }
     const pending = beginSetup(null);
+    if (!pending) return;
     if (deps.authorize && !await deps.authorize()) return;
     if (pending.cancelled || view.callId !== callId || view.phase !== 'incoming') return;
     clearTimeout(ringTimer);
@@ -1799,10 +1850,9 @@ export function createCallEngine(deps: CallDeps) {
      * ceiling. Only then may the app confirm the node's hold within that ceiling by itself.
      * It is never set by an assistant, a link, a notification, a restored call or an answer.
      */
-    place: (peer: string, requested: CallMedia, q: CallQuote, byRing = false) => {
-      // Ring to someone else while one still waits for its approval: the last press counts.
-      // A second tap on the same Ring stays one call.
-      if (!active() && setup?.ringing && setup.ringing !== peer) cancelSetup();
+    place: (peer: string, requested: CallMedia, q: CallQuote, byRing = false, startedFrom: string | null = null) => {
+      // One set-up at a time: a Ring while another is set up (to anyone) starts nothing; its Cancel is the way out.
+      if (setup && !setup.cancelled) return Promise.resolve();
       return guarded(async (claim) => {
       const generation = mediaGeneration;
       // M6: a node-routed call carries audio only (no camera is captured or offered), unless node-routed video is on.
@@ -1826,7 +1876,9 @@ export function createCallEngine(deps: CallDeps) {
       // route. An unknown limit leaves the node the authority for the minutes, and the offer and
       // hangup are checked, as before.
       const limit = deps.minutes ? deps.callLimitMinutes?.() ?? null : null;
-      const bounds = callHoldBounds(q, limit, deps.minutes ? deps.directChannel?.(peer, q) ?? null : null);
+      // Read once, at the press: the route the Ring card priced (`callFit`). Every figure below is on it.
+      const direct = deps.minutes ? deps.directChannel?.(peer, q) ?? null : null;
+      const bounds = callHoldBounds(q, limit, direct);
       const hold = deps.minutes ? bounds.hold : null;
       const least = deps.minutes && bounds.checked !== bounds.hold ? bounds.checked : null;
       const needed = Math.max(q.call_total_msat, hold ?? 0);
@@ -1881,12 +1933,25 @@ export function createCallEngine(deps: CallDeps) {
       // limit the node can hold (whole minutes, 1-240) is agreed; any other agrees no renewal.
       const renews = limit !== null && Number.isSafeInteger(limit) && limit >= 1 && limit <= ASSUMED_CALL_LIMIT_MINUTES
         && deps.holdRenew?.() === true;
-      const consent: MinutesConsent | undefined = deps.minutes && block !== null && most !== null
-        ? { block_msat: block, block_max_routing_fee_msat: q.block_max_routing_fee_msat ?? 0, max_hold_msat: most, ...(renews ? { renew_minutes: limit } : {}) } : undefined;
-      const pending = beginSetup(peer);
-      if (deps.authorize && !await deps.authorize(peer)) return;
+      // No renewal agreed (the beta): the most is the first stretch, not the 4-hour ceiling. Going on past
+      // it is a press of its own, with its own figure. The consent names exactly what the box holds (the
+      // minutes and the closing hangup); the offer is paid before the hold and is never in it.
+      // One figure: on a known direct channel the card shows the minutes with no routing allowance
+      // (`callHoldParts`), so that is all the consent agrees to; the offer and the hangup keep their
+      // ceilings, as the card counts them. If the route changes after Ring and the minutes need more,
+      // the box's hold is above the consent and refused, never confirmed by itself.
+      const priced: CallQuote = deps.minutes && direct === true ? { ...q, block_max_routing_fee_msat: 0 } : q;
+      const first = !renews ? callReservationMsat(priced, limit) : null;
+      const agreedMost = first !== null && most !== null ? Math.min(first, most) : most;
+      const consent: MinutesConsent | undefined = deps.minutes && block !== null && agreedMost !== null
+        ? { block_msat: block, block_max_routing_fee_msat: priced.block_max_routing_fee_msat ?? 0, max_hold_msat: agreedMost, ...(renews ? { renew_minutes: limit } : {}) } : undefined;
+      // The most this Ring may take in all, as its card said it: the offer at its ceiling and the hold agreed.
+      const mostMsat = consent ? priced.offer_msat! + priced.offer_max_routing_fee_msat + consent.max_hold_msat : null;
+      const pending = beginSetup(peer, media, startedFrom, mostMsat);
+      if (!pending) return;
+      if (deps.authorize && !await deps.authorize(peer, () => pending.cancelled)) return;
       if (pending.cancelled || generation !== mediaGeneration || active() || deps.busy?.()) return;
-      quote = q;
+      quote = priced;
       const callId = (deps.newCallId ?? newCallId)();
       cancelled = null;
       wireId = callId;
@@ -1894,6 +1959,9 @@ export function createCallEngine(deps: CallDeps) {
       claim(callId);
       own = [];
       set({ ...IDLE, phase: 'calling', peer, callId, media, outgoing: true, camera: media === 'video' });
+      // Its own card is up: the set-up is no longer what the page shows.
+      pending.carded = true;
+      publishSetup();
       // The microphone (and camera) is asked for first: a refusal leaves no minutes session, so nothing is read, held or paid.
       let session: CallMinutes | null = null;
       let conn: RTCPeerConnection;
@@ -1921,7 +1989,7 @@ export function createCallEngine(deps: CallDeps) {
       noteGrantEnd(callId);
       // From here the host may hold this admission: every end asks it to close it.
       own.push(callId);
-      const r = await pay(CALL_OFFER, { media, sdp: conn.localDescription!.sdp }, q.offer_msat + q.offer_max_routing_fee_msat, undefined, undefined, false, consent, signalCost(q));
+      const r = await pay(CALL_OFFER, { media, sdp: conn.localDescription!.sdp }, priced.offer_msat! + priced.offer_max_routing_fee_msat, undefined, undefined, false, consent, signalCost(priced));
       // Cancelled while the offer was in flight: the mic is already off; the host ends it if it was paid.
       if (cancelled === callId || view.callId !== callId || !active()) return;
       if (!r.ok && r.error.code === 'call_needs_node_upgrade') {
@@ -1964,7 +2032,7 @@ export function createCallEngine(deps: CallDeps) {
       // against the consent (hanging up if it is above it) and the card shows it to confirm.
       if (session) void session.refresh();
       if (view.phase === 'calling' && !negotiated && !answerInFlight) {
-        set({ phase: 'ringing', hangupMaxMsat: signalCost(q) });
+        set({ phase: 'ringing', hangupMaxMsat: signalCost(priced) });
         // An answer can arrive before our offer's receipt; never regress it.
         ringingAt = deps.now();
         ringTimer = setTimeout(() => { if (view.callId === callId && view.phase === 'ringing') end('timeout'); }, RING_MS);
@@ -1988,6 +2056,16 @@ export function createCallEngine(deps: CallDeps) {
 
     /** M6 A2: the owner confirms the node's hold for this outgoing call (as the card shows it). */
     confirmMinutes: async () => { if (view.outgoing && active()) await minutes?.confirm(); },
+    /**
+     * Ring was pressed but the call is not up yet: the attempt ends wholly, the same way every other
+     * way out of a setup does (`cancelSetup`): the next press is free at once, no sheet, no microphone,
+     * nothing sent or paid later.
+     */
+    cancelPlacing: (id?: number) => { if (id === undefined || setup?.id === id) api.cancelSetup(); },
+    /** The one Ring being set up, as the page shows it ("Calling…" and its Cancel). */
+    ringSetup: (): RingSetup | null => shownSetup,
+    /** The owner's press to go on for the agreed time again, near its end (beta: no renewal is agreed before Ring). */
+    goOnMinutes: async () => { if (view.outgoing && active()) await minutes?.goOn(); },
 
     /**
      * Decline the ringing call. When our node and theirs both take free
@@ -2113,6 +2191,19 @@ export function createCallEngine(deps: CallDeps) {
       }
     },
 
+    /**
+     * Our own box ended: no call goes on without it, and no signal can be paid. Never tried again
+     * by itself. The cards say so, waiting ones too: nobody here missed a call, and nothing is
+     * written at a host whose box is gone.
+     */
+    boxStopped: () => {
+      for (const call of waiting.values()) call.boxStopped();
+      // Also a call still waiting for its approval: a late yes opens nothing.
+      if (!active()) { teardown(); return; }
+      if (view.phase === 'calling') cancelled = view.callId;
+      end(null, tr('caCallEndBoxStopped'), { errorKey: 'caCallEndBoxStopped', endAtHost: false, record: false, missed: false });
+    },
+
     /** End without paying anything (the window is closing). The peer's side times out. */
     endLocal: () => {
       for (const call of waiting.values()) call.endLocal();
@@ -2123,7 +2214,7 @@ export function createCallEngine(deps: CallDeps) {
     },
 
     /**
-     * The box stopped, or another one was chosen: whatever is still being set up
+     * Another box was chosen (one that ended: `boxStopped`): whatever is still being set up
      * ends here, from the press until the call really runs. An open microphone
      * is closed, one that opens late is stopped at once, and nothing more is
      * sent or paid, whatever an approval or the system's dialog says later. A
@@ -2361,6 +2452,7 @@ export function createCallEngine(deps: CallDeps) {
                 return;
               }
             }
+            if (s.timeUp && !view.outgoing) set({ calleeTimeUp: true });
             end(peerEndReason(s.reason ?? 'hangup'), null, peerEnd(s.call_id));
           }
       }

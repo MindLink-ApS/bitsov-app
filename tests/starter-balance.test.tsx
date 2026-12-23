@@ -72,7 +72,7 @@ it.each([
   const line = host.querySelector('[data-phrase-brings-back]');
   if (shown) {
     expect(line?.textContent).toBe(t('obPhraseBringsBack'));
-    expect(line?.textContent).toContain('comes back only after the other side closes each channel');
+    expect(line?.textContent).toContain('needs a helper to run the recovery');
   } else expect(line).toBeNull();
 });
 

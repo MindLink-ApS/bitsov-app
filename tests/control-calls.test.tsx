@@ -3508,6 +3508,31 @@ describe('calls in the shell', () => {
     }
   });
 
+  it('on a box on this Mac that cannot approve, the call approval panel shows the own-Mac card and asks nothing again', async () => {
+    let spend: SpendView = { state: 'locked', basis: null, open_until_ms: null, pending: null, window_ms: 600_000 };
+    const host = stubHost({
+      messages_list: () => [],
+      budget_status: () => ({ ...openBudget(), autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null } }),
+      node_status: () => ({ ready: true, node_id: OWN, error: null, box_started_here: false }),
+      device_key_status: () => ({ available: true, state: 'off', fingerprint: null, owner_action: null, expires_at_ms: null, off_reason: 'seed_password_not_typed', off_message: 'Restart your node and type …' }),
+      spend_status: () => spend,
+      spend_cancel: () => (spend = { state: 'locked', basis: null, open_until_ms: null, pending: null, window_ms: 600_000 }),
+    });
+    await openShell();
+    incoming(host);
+    incoming(host, 'f'.repeat(32));
+    await vi.waitFor(() => expect($('[data-waiting-calls] [data-call-spend-approve]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-waiting-calls] [data-call-spend-approve]')!.click();
+    await vi.waitFor(() => expect($('[data-call-approval] [data-own-mac-off="not_started_here"]')).not.toBeNull());
+    expect($('[data-call-approve]')).toBeNull();
+    // A request from before (another device, an older app) waits at the box: it is withdrawn here.
+    spend = { state: 'pending', basis: null, open_until_ms: null, window_ms: 600_000,
+      pending: { op_id: 'ab01', expires_at_ms: Date.now() + 600_000, owner_action: 'konsensus grant --op ab01', owner_can_grant: true } };
+    await vi.waitFor(() => expect(host.used('spend_cancel')).toHaveLength(1), { timeout: 10_000 });
+    expect(mount.textContent).not.toMatch(/Den, der ejer boksen|Whoever owns the box|person who set it up|den, der har sat den op|cannot approve it for you|kan ikke godkende for dig|Approve spending before/);
+    expect(host.used('spend_request')).toHaveLength(0);
+  });
+
   it.each(['pending', 'refused', 'unavailable'] as const)('keeps %s approval visible for a waiting call', async state => {
     const host = stubHost({
       messages_list: () => [],
@@ -4096,9 +4121,11 @@ describe('calls in the shell', () => {
     });
     await openShell();
     await vi.waitFor(() => expect($('[data-call="audio"]')!.getAttribute('title')).toBe('Robin is offline, so you can’t call them right now.'));
-    expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(true);
+    // Offline, the icon still takes a press, to say why (`data-call-offline`); it rings nobody.
+    expect($('[data-call="audio"]')!.hasAttribute('data-call-offline')).toBe(true);
+    expect($('[data-call="audio"]')!.getAttribute('aria-disabled')).toBe('true');
     connected = true;
-    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false), { timeout: 20_000 });
+    await vi.waitFor(() => expect($('[data-call="audio"]:not([data-call-offline]):not(:disabled)')).not.toBeNull(), { timeout: 20_000 });
     expect($('[data-call="audio"]')!.getAttribute('title')).not.toMatch(/offline|does not take calls/);
     expect(host.used('call_quote').length).toBeGreaterThan(1);
   }, 30_000);
@@ -4115,9 +4142,9 @@ describe('calls in the shell', () => {
     host.emitLive({ type: 'message', room_id: null, message: msg(403, { reason: 'hangup' }) });
     await vi.waitFor(() => expect($('[data-missed-call] [data-call-back]')).not.toBeNull());
     await vi.waitFor(() => expect($('[data-call-back]')!.getAttribute('title')).toBe('Robin is offline, so you can’t call them right now.'));
-    expect($<HTMLButtonElement>('[data-call-back]')!.disabled).toBe(true);
+    expect($('[data-call-back]')!.hasAttribute('data-call-offline')).toBe(true);
     connected = true;
-    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-back]')!.disabled).toBe(false), { timeout: 20_000 });
+    await vi.waitFor(() => expect($('[data-call-back]:not([data-call-offline]):not(:disabled)')).not.toBeNull(), { timeout: 20_000 });
     expect($('[data-call-back]')!.getAttribute('title')).not.toMatch(/offline|does not take calls/);
     expect(host.used('call_quote').length).toBeGreaterThan(2);
   }, 30_000);
@@ -4140,7 +4167,7 @@ describe('calls in the shell', () => {
     await openShell();
     await vi.waitFor(() => expect(host.used('call_quote').length).toBeGreaterThan(0));
     connected = true;
-    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false), { timeout: 20_000 });
+    await vi.waitFor(() => expect($('[data-call="audio"]:not([data-call-offline]):not(:disabled)')).not.toBeNull(), { timeout: 20_000 });
     const online = $('[data-call="audio"]')!.getAttribute('title');
     answerOffline();
     await new Promise((resolve) => setTimeout(resolve, 20));

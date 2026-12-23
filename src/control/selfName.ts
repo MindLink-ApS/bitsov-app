@@ -12,13 +12,12 @@
  */
 
 import { createRoot, createSignal } from 'solid-js';
+import { foldName, HIDDEN, QUOTES } from './nameFold';
 import { petnameOf, petnamesOfOthers } from './petnames';
 
-export const SELF_NAME_MAX = 32;
+export { foldName } from './nameFold';
 
-// C0/C1 controls, zero-width and direction marks, bidi embeddings/isolates, BOM.
-const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g;
-const QUOTES = /[\u0022\u0027\u0060\u00ab\u00bb\u2018-\u201f\u2039\u203a\u300c-\u300f\uff02\uff07]/g;
+export const SELF_NAME_MAX = 32;
 
 /** The cleaned self-chosen name, or null when nothing readable is left. */
 export function cleanSelfName(raw: string | null | undefined): string | null {
@@ -27,25 +26,6 @@ export function cleanSelfName(raw: string | null | undefined): string | null {
   if (!cleaned) return null;
   const chars = [...cleaned];
   return chars.length <= SELF_NAME_MAX ? cleaned : chars.slice(0, SELF_NAME_MAX).join('').trimEnd();
-}
-
-// Look-alike letters folded to one Latin form (Cyrillic, Greek), plus digits that read as letters.
-const LOOKALIKE: Record<string, string> = {
-  а: 'a', в: 'b', е: 'e', ё: 'e', к: 'k', м: 'm', н: 'h', о: 'o', р: 'p', с: 'c', т: 't', у: 'y', х: 'x',
-  і: 'i', ї: 'i', ј: 'j', ѕ: 's', ԁ: 'd', ԛ: 'q', ԝ: 'w', ɡ: 'g',
-  α: 'a', β: 'b', ε: 'e', η: 'n', ι: 'i', κ: 'k', μ: 'u', ν: 'v', ο: 'o', ρ: 'p', τ: 't', υ: 'u', χ: 'x', ω: 'w',
-  '0': 'o', '1': 'l', '3': 'e', '5': 's', '|': 'l', ı: 'i', ł: 'l', ø: 'o',
-};
-
-/**
- * The comparison form: two names that fold the same could be mistaken for each other.
- * Hidden characters and quote marks go from BOTH sides: a shown self-chosen name has
- * already lost them, so a name you use that contains one (O'Brien) must lose it too.
- */
-export function foldName(name: string): string {
-  const plain = name.normalize('NFKC').replace(HIDDEN, '').replace(QUOTES, '');
-  const base = plain.normalize('NFKD').replace(/\p{M}/gu, '').normalize('NFKC').toLocaleLowerCase('en');
-  return [...base].map((c) => LOOKALIKE[c] ?? c).join('').replace(/[\s._\-·,]+/g, '').replace(/rn/g, 'm').replace(/vv/g, 'w');
 }
 
 const state = createRoot(() => {

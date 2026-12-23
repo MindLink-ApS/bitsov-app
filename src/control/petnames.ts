@@ -12,6 +12,7 @@
 
 import { createRoot, createSignal } from 'solid-js';
 import { isPersonMuted, setPersonMuted } from './mutedPeople';
+import { foldName } from './nameFold';
 
 const STORE_KEY = 'bitsov.contacts.v2';
 const STORE_KEY_V1 = 'bitsov.contacts.v1';
@@ -201,22 +202,55 @@ export function petnamesOfOthers(nodeId: string): string[] {
   return Object.values(store().byId).filter((c) => c.nodeKey !== key && !!c.petname?.trim()).map((c) => c.petname!.trim());
 }
 
-/** True when a different contact already carries this name as its petname (case-insensitive). */
-export function petnameTakenByOther(nodeId: string, name: string): boolean {
+/**
+ * The name a different contact already carries that this one could be mistaken for, or null. Compared
+ * folded (`foldName`: case, spacing, accents, look-alike letters), so a Cyrillic "Аnna" is "Anna".
+ */
+export function petnameClash(nodeId: string, name: string): string | null {
   contactRevision();
   const key = normId(nodeId);
-  const want = name.trim().toLocaleLowerCase();
-  if (!want) return false;
-  return Object.values(store().byId).some((c) => c.nodeKey !== key && c.petname?.trim().toLocaleLowerCase() === want);
+  const want = compareForm(name);
+  if (!want) return null;
+  const hit = Object.values(store().byId).find((c) => c.nodeKey !== key && !!c.petname?.trim() && compareForm(c.petname) === want);
+  return hit ? hit.petname!.trim() : null;
+}
+
+/**
+ * The form two names are compared in: folded, or, for a name that folds to nothing (only dots or
+ * dashes), its own trimmed lower-case text, so "." and "..." are compared as typed and never skipped.
+ */
+function compareForm(name: string): string {
+  const raw = name.trim();
+  return raw ? foldName(raw) || `raw:${raw.toLocaleLowerCase()}` : '';
+}
+
+/** True when a different contact already carries this name, or one that looks like it (`petnameClash`). */
+export function petnameTakenByOther(nodeId: string, name: string): boolean {
+  return petnameClash(nodeId, name) !== null;
+}
+
+/**
+ * The one function that gives the owner's name for a contact as shown (a source test finds every other
+ * reader of `petnameOf`). The name as every place shows it where one chooses, writes, calls or pays:
+ * with the start of the key beside it while another contact has the same or a look-alike name (two
+ * named so before the check existed), so the two can be told apart until one is renamed. Null if none.
+ */
+export function petnameShownOf(nodeId: string): string | null {
+  const own = petnameOf(nodeId);
+  if (!own) return null;
+  return petnameClash(nodeId, own) ? `${own} · ${normId(nodeId).slice(0, 8)}` : own;
 }
 
 /**
  * Set or clear the local petname for the contact at this node key.
  * Empty / whitespace clears it. Never syncs to the node or the peer.
+ * A name another contact already has, or one that looks like it (`petnameClash`), is not saved: the
+ * name that was there stays, and false says so. Every way a name is set comes through here.
  */
-export function setPetname(nodeId: string, name: string | null | undefined) {
+export function setPetname(nodeId: string, name: string | null | undefined): boolean {
   const key = normId(nodeId);
-  if (!isNodeKey(key)) return;
+  if (!isNodeKey(key)) return false;
+  if ((name ?? '').trim() && petnameClash(key, name!)) return false;
   const next = { byId: { ...store().byId } };
   let cur = findByNodeKey(key);
   if (!cur) {
@@ -229,6 +263,7 @@ export function setPetname(nodeId: string, name: string | null | undefined) {
   else delete cur.petname;
   putContact(next, cur);
   bump(next);
+  return true;
 }
 
 /** Seed a sample/demo petname only when none is set yet. */

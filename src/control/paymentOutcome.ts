@@ -37,6 +37,9 @@ const PROVEN_UNPAID = new Set([
   'pay_refused', 'pay_once_unavailable', 'approval_changed', 'approval_key_cooldown', 'approval_off',
   // The box's ten-minute, daily or weekly limit, which payments and messages share: refused before paying.
   'grant_box_limit',
+  // A press to go on with a call that the box did not renew: nothing was reserved or paid for it.
+  'call_renew_unsupported', 'call_renew_not_due', 'call_renew_past_agreed', 'call_renew_spending_closed',
+  'call_renew_not_live', 'call_renew_not_applied', 'call_total_cap',
 ]);
 export const UNPAID_CODES: readonly string[] = [...PROVEN_UNPAID];
 export const provenUnpaid = (code: string) => PROVEN_UNPAID.has(code);
@@ -113,5 +116,7 @@ export const CODE_CLASSES = {
     'invite_unknown', 'invite_not_done', 'invite_pending', 'invite_wait',
     // A weekly budget not asked on an old report of the box's terms: an approval, not a payment.
     'box_quiet',
+    // A press to go on whose answer was lost, or not shown yet: whether the box renewed is not known.
+    'call_go_on_unknown', 'call_go_on_pending',
   ],
 } as const;

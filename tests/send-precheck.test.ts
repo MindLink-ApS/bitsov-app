@@ -113,6 +113,8 @@ describe('the checks before Confirm', () => {
     ['paused', { budget: { ...betaBook(), paused: true } }, 'Payments from this device are paused.', 'Betalinger fra dette apparat er sat på pause.'],
     ['paused', { budget: betaBook({ breakers: breakers({ paused: true }) }) }, 'Payments from this device are paused.', 'Betalinger fra dette apparat er sat på pause.'],
     ['cooldown', { cooldown: true }, 'Payments wait a while after a device change.', 'Betalinger venter lidt efter en enhedsændring.'],
+    // The box reported when its key-change pause ends: the hours left, counted while it runs.
+    ['cooldown', { cooldownUntilMs: NOW + 5 * 3_600_000 - 60_000 }, 'Payments wait after a device change: 5 hours left while the box is running.', 'Betalinger venter efter en enhedsændring: 5 timer tilbage, mens boksen kører.'],
     ['spendable', { spendableSats: 3_000 }, 'Your box can send at most 3 000 sats now.', 'Din boks kan højst sende 3 000 sats nu.'],
     ['per_payment', { budget: betaBook({ per_call_max_msat: 2_500_000 }) }, 'One payment can be at most 2 500 sats.', 'Én betaling kan højst være 2 500 sats.'],
     ['speed', { budget: betaBook({ breakers: breakers() }) }, 'Your box sends at most 1 000 sats per 10 minutes.', 'Din boks sender højst 1 000 sats pr. 10 minutter.'],

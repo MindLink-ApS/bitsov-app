@@ -30,6 +30,8 @@ const WORDS = {
   uiPauseAppPayments: ['Pause payments from this device', 'Sæt dette apparats betalinger på pause'],
   caSpendingIsPausedAfterFailedPayments: ['Spending from this device is paused after failed payments.', 'Forbrug fra dette apparat er sat på pause efter mislykkede betalinger.'],
   precheckPaused: ['Payments from this device are paused.', 'Betalinger fra dette apparat er sat på pause.'],
+  // The middle of "Not extended: … " after a press to go on, when this device's spending is closed or paused.
+  callGoOnWhyPaused: ['spending from this device is closed or paused.', 'betalinger fra dette apparat er lukket eller sat på pause.'],
   caNothingMoreIsPaidUntilItIsReset: ['Nothing more is paid from it until the pause is reset.', 'Der betales ikke mere fra det, før pausen nulstilles.'],
 } as const;
 
@@ -42,6 +44,8 @@ const NOT_THE_PAYMENT_PAUSE: Record<string, string> = {
   caVideoPaused: 'video, not payments',
   approvalRefusalKeyCooldown: 'device approvals cool down after a device change',
   weeklyPaused: 'device approvals cool down after a device change',
+  pauseOneHour: 'a part of weeklyPaused: how long that cooldown still runs',
+  pauseHours: 'a part of weeklyPaused: how long that cooldown still runs',
   caWhenALimitIsReachedSpendingPausesUntilYou: 'a limit being reached, not Pause',
   caRateAndSpeedLimitsClearByThemselvesOnlyThis: 'follows the breaker line, which says whose',
   callSpendingPaused: 'already says "here", on the paused device',

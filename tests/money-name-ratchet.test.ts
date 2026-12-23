@@ -117,7 +117,8 @@ describe('money sentences name a contact by the plain name', () => {
     // The copy key sits inside the helper, so the line that calls it shows no money word: check the argument.
     const HELPER = /\bringBudgetText\((?!name:)([^,]+),/;
     const calls = lines.flatMap((l) => { const m = HELPER.exec(l.text); return m && !/\bfunction\b/.test(l.text) ? [{ l, arg: m[1].trim() }] : []; });
-    expect(calls.length).toBeGreaterThan(1);
+    // RingBudgetNote's own call at least (the confirm now says the call's approval in its own line).
+    expect(calls.length).toBeGreaterThan(0);
     // Inside RingBudgetNote `props.name` is the plain name its callers must pass.
     const bad = calls.filter(({ l, arg }) => !PLAIN_NAME.test(arg) && !(l.fn === 'RingBudgetNote' && arg === 'props.name'))
       .map(({ l, arg }) => `${l.file}:${l.no}: ${arg}`);
