@@ -435,7 +435,7 @@ describe('Touch ID cannot be used at the first start', () => {
     const { creates, click } = await start();
     const asked = creates().length;
     click('[data-touch-none]');
-    expect(mount.querySelector('[data-touch-none-ask] [role="alert"]')!.textContent).toBe('Uden Touch ID kan boksen kun modtage beskeder, opkald og penge. Du kan ikke skrive, ringe eller betale fra den, og det kan ikke laves om senere på denne boks.');
+    expect(mount.querySelector('[data-touch-none-ask] [role="alert"]')!.textContent).toBe('Uden Touch ID kan boksen kun modtage beskeder og penge. Du kan ikke skrive, ringe, besvare opkald eller betale fra den, og det kan ikke laves om senere på denne boks.');
     expect(creates()).toHaveLength(asked);
     click('[data-touch-back]');
     expect(mount.querySelector('[data-touch-not-ready]')).not.toBeNull();
