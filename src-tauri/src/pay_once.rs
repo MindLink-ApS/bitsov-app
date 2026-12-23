@@ -1204,7 +1204,8 @@ pub(crate) async fn watch(state: &NodeState, pace: Pace, mut told: impl FnMut(Re
                     // A send is under way: never beside it.
                     due = Some(now + pace.busy);
                 } else {
-                    let said = do_spend_reconcile(state).await;
+                    // Read only, by construction: nothing it tries can send (`reading_only`).
+                    let said = reading_only(do_spend_reconcile(state)).await;
                     match own_open(state) {
                         Some((now_id, now_kind)) if now_id == *id => {
                             // Known now as paid, not delivered: the page hears what it is.
@@ -1225,8 +1226,10 @@ pub(crate) async fn watch(state: &NodeState, pace: Pace, mut told: impl FnMut(Re
                 continue;
             }
         }
+        // No identity yet (a cold start): look again soon, so a record found once it is
+        // known is asked about at once, not after a whole idle rest.
         tokio::select! {
-            _ = tokio::time::sleep(rest(open.is_some(), ready, due.map(|at| at.saturating_duration_since(now)), pace)) => {}
+            _ = tokio::time::sleep(rest(open.is_some() || seen_node.is_none(), ready, due.map(|at| at.saturating_duration_since(now)), pace)) => {}
             _ = state.pay_watch.nudge.notified() => {}
         }
     }

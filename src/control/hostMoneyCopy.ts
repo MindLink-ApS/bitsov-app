@@ -116,7 +116,7 @@ export const HOST_COPY_MONEY_DA: readonly (readonly [string, string])[] = [
   ['The box that came back is not the one that stopped. Nothing is sent through it.', 'Den boks, der kom tilbage, er ikke den, der stoppede. Der sendes ikke noget gennem den.'],
   ['A phone app is closed from the phone.', 'En telefon-app lukkes fra telefonen.'],
   ['First-contact approval requires independent owner authority at the node. This app cannot issue it with its paired spend grant.', 'Godkendelse af en første kontakt kræver ejerens egen godkendelse på boksen. Appen kan ikke give den med sit parrede forbrugsbudget.'],
-  ['A phone cannot create or hold a node seed.', 'En telefon kan ikke oprette eller opbevare en boks’ gendannelsesfrase.'],
+  ['A phone cannot create or hold a node seed.', 'En telefon kan ikke oprette eller opbevare en boks’ gendannelsessætning.'],
   ['This node cannot quote a first contact before paying.', 'Denne boks kan ikke oplyse prisen på en første kontakt før betaling.'],
   ['This introduction points to a local network address ({}). Allow it on the card first. Nothing was sent.', 'Denne introduktion peger på en adresse på det lokale netværk ({0}). Tillad den på kortet først. Intet blev sendt.'],
   ['Your node only connects to peers you added yourself, and an introduction does not add one. Nothing was sent.', 'Din boks forbinder kun til kontakter, du selv har tilføjet, og en introduktion tilføjer ikke nogen. Intet blev sendt.'],

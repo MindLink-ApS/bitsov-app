@@ -380,6 +380,8 @@ export const PAY_ONCE_SETTLED_EVENT = 'pay-once-settled';
 export type PaySettled = ({ ok: true; value: string } | { ok: false; error: ActionError }) & {
   /** The host record the check was about (`pay_once_watch`). */
   pending_id?: string;
+  /** The box that record belongs to. */
+  node_id?: string | null;
 };
 
 export const hostSource: Source = {

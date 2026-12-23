@@ -111,6 +111,7 @@ import { isStarterHub, setStarterHubId, starterHubId } from './starterHub';
 import { starterChannels, starterWaitLine } from './starterWait';
 import { plainDialFailure } from './dialFailure';
 import { ownMacOff, OWN_MAC_OFF_LINES, type OwnMacOff } from './ownMacOff';
+import { callAsks as callAsksFor } from './callAsks';
 import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, rememberUsable, sameBox, settleCard, spendNow, updatePayment, type LoggedActivity, type SpendNow } from './wallet';
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
 import { bookRemaining, doorQuoteProblem, doorQuoteReader, firstContactWanted, gatedPay, liveGrantLeft, meetMessageCost, messageCostMsat, messageSendPath, sendsViaBudget } from './sendPath';
@@ -2379,16 +2380,18 @@ export function ControlCenter(props: Props) {
   const callDirect = (peer: string, q: CallQuote) => directChannelTo(peerById().get(peer.toLowerCase()), wallet()?.channels ?? null, q);
   /** The node grant as the call confirm shows it; null when unknown or stale. */
   const shownCallGrant = () => grantUnknown() || (budget() !== null && (!budgetConfirmed() || !!errors.budgetPoll)) ? null : budget()?.node_grant ?? null;
-  const callAsks = (): { words: string; live: boolean } | null => {
-    if (!budget() || grantUnknown() || !budgetConfirmed()) return null;
-    if (budget()!.paused) return { words: tr('caPaymentsArePausedResumeThemFirst'), live: false };
-    if (roomCanSpend()) return null;
-    const off = actions.ownMacOff?.() ?? null;
-    if (off) return { words: OWN_MAC_OFF_LINES[off].map((k) => tr(k)).join(' '), live: false };
-    if (weeklyNeeded()) return { words: tr('caCallAsksWeekly'), live: true };
-    if (spend()?.state === 'unavailable') return { words: `${tr('uiThisNodeCannotGrantSpendingToTheApp')}.`.replace('..', '.'), live: false };
-    return { words: tr('caCallAsksApproval'), live: true };
-  };
+  const callAsks = (): { words: string; live: boolean } | null => callAsksFor({
+    remote: props.remote === true || phonePairing(),
+    linkDown: !live(),
+    moneyBlocked: moneyBlocked(),
+    gate: callGate(),
+    budgetRead: !!budget() && !grantUnknown() && budgetConfirmed(),
+    paused: !!budget()?.paused,
+    roomCanSpend: roomCanSpend(),
+    ownMacOff: actions.ownMacOff?.() ?? null,
+    weeklyNeeded: weeklyNeeded(),
+    spendUnavailable: spend()?.state === 'unavailable',
+  }, (key) => tr(key as Parameters<typeof tr>[0]));
   /**
    * Why Ring would be refused before anything is reserved, or null. Every way of placing
    * a call (the header's confirm, Call again, a missed call, a banner) goes through
@@ -2911,8 +2914,23 @@ export function ControlCenter(props: Props) {
     if (paySettledAsked || shellGone) return;
     paySettledAsked = true;
     void source.onPaySettled?.((said) => {
-      const { pending_id: ended, ...r } = said;
+      const { pending_id: ended, node_id: boxOf, ...r } = said;
+      // Another box's record: this page's cards and hold are not about it.
+      if (boxOf && props.ownId && boxOf.toLowerCase() !== props.ownId.toLowerCase()) return;
       void checkPaymentOutcomes();
+      // About a record other than the one this page holds (an older send's late word):
+      // it ends only that record's cards; the hold of the newer one stays.
+      const held = hostPending();
+      if (ended && held !== null && held !== ended) {
+        if (r.ok) dropUndeliveredCards(ended);
+        return;
+      }
+      // The page holds without knowing which record: the host's own word decides (`readHeldTruth`).
+      if (ended && held === null && checkFirst()) {
+        if (r.ok) dropUndeliveredCards(ended);
+        void readHeldTruth();
+        return;
+      }
       afterCheck(r);
       // Ended (the box delivered a paid message by itself, or settled the send): its cards end too.
       if (r.ok && ended) dropUndeliveredCards(ended);
@@ -11153,7 +11171,7 @@ function Composer(props: {
                   // Whoever sent or pasted the invoice need not be who it pays, and a typed pubkey is not bound to this chat's contact either.
                   const payee = () => { const r = rv(); return r.kind === 'invoice' ? r.payee : r.pubkey.toLowerCase(); };
                   return (
-                    <div class="pay-review" ref={(el) => { reviewBox = el; }} tabindex="-1" role="group" aria-labelledby={`${reviewId}-title`} aria-describedby={`${reviewId}-payee ${reviewId}-sums ${reviewId}-note`}
+                    <div class="pay-review" ref={(el) => { reviewBox = el; }} tabindex="-1" role="group" aria-labelledby={`${reviewId}-title`} aria-describedby={`${reviewId}-payee ${reviewId}-sums${rv().kind === 'keysend' && (rv() as { memo: string }).memo.trim() ? ` ${reviewId}-note` : ''}`}
                       data-pay-review data-review-msat={rv().msat} data-review-max-msat={allIn(rv().msat)}>
                       <p class="pay-review-title" id={`${reviewId}-title`}>{rv().kind === 'invoice' ? tr('uiPayThisLightningInvoice') : tr('uiPayALightningNodeDirectly')}</p>
                       <div class="pay-review-payee">

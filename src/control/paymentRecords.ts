@@ -91,13 +91,36 @@ function change(box: string, edit: (book: Book) => void) {
   try { globalThis.localStorage?.setItem(KEY, JSON.stringify(all)); } catch { saves = false; /* kept for this session */ }
 }
 
-/** The requests this page is paying right now, by box and hash: from the press until the host has answered. Never saved. */
-const [payingHere, setPayingHere] = createRoot(() => createSignal<ReadonlySet<string>>(new Set()));
-/** This page's own payment of a request has begun; call the result once its answer is on the page. */
+/** The requests this page is paying right now, by box and hash, with how many presses are out on each: from the press until the host has answered. Never saved. */
+const [payingHere, setPayingHere] = createRoot(() => createSignal<ReadonlyMap<string, number>>(new Map()));
+/**
+ * Longest the calm "being paid" line stays for one press with no answer: past the host's own
+ * limit for a payment's request (120 s), with room. After it the card says what it says of
+ * any payment with no result yet.
+ */
+export const PAYING_LONGEST_MS = 180_000;
+/**
+ * This page's own payment of a request has begun; call the result once its answer is on the
+ * page (thrown included). Each press counts once: a second press on the same request keeps
+ * the line until its own answer, and an answer that never comes ends it after {@link PAYING_LONGEST_MS}.
+ */
 export function payingNow(box: string, hash: string): () => void {
   const key = seenKey(box, hash);
-  setPayingHere((old) => new Set(old).add(key));
-  return () => setPayingHere((old) => { const left = new Set(old); left.delete(key); return left; });
+  setPayingHere((old) => new Map(old).set(key, (old.get(key) ?? 0) + 1));
+  let done = false;
+  const end = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(limit);
+    setPayingHere((old) => {
+      const left = new Map(old);
+      const n = (left.get(key) ?? 0) - 1;
+      if (n > 0) left.set(key, n); else left.delete(key);
+      return left;
+    });
+  };
+  const limit = setTimeout(end, PAYING_LONGEST_MS);
+  return end;
 }
 
 /** The last "none" or "failed" read of each request, by box and hash. */
@@ -391,7 +414,7 @@ export function createPaymentRecords(opts: {
   return {
     settled: settledOf,
     tried: (hash) => book().tried[hash] !== undefined,
-    paying: (hash) => payingHere().has(seenKey(opts.box(), hash)),
+    paying: (hash) => (payingHere().get(seenKey(opts.box(), hash)) ?? 0) > 0,
     unknown: (hash) => book().unknown[hash] !== undefined,
     record: (hash) => records()[hash]
       ?? (book().closed[hash] ? { payment_hash: hash, direction: null, state: 'none', amount_msat: null, at_ms: null } : undefined),

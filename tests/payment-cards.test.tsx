@@ -2,7 +2,7 @@ import { render } from 'solid-js/web';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ControlCenter } from '../src/control/Shell';
 import { createRoot, createSignal } from 'solid-js';
-import { createPaymentRecords, endAttempt, payerState, POLL_MS, resetPaymentRecords, startAttempt } from '../src/control/paymentRecords';
+import { createPaymentRecords, endAttempt, payerState, payingNow, PAYING_LONGEST_MS, POLL_MS, resetPaymentRecords, startAttempt } from '../src/control/paymentRecords';
 import { requestFinal } from '../src/control/RequestCards';
 import { UNPAID_CODES } from '../src/control/paymentOutcome';
 import { sampleBolt11, sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
@@ -321,6 +321,26 @@ describe('attempts and reads', () => {
     dispose = made.end;
     return { records: made.records, reads, check: async () => { setChecked({}); await vi.advanceTimersByTimeAsync(10); } };
   }
+
+  // Each press counts: two presses on one request keep the calm line until the second answer;
+  // an answer that never comes ends it after the host's own limit, with room.
+  it('two presses on one request: the line stays until both answers, and a hung one ends by itself', async () => {
+    const { records } = window_([{ hash: HASH }], (h) => row(h, 'none', null));
+    const first = payingNow(SAMPLE_OWN_ID, HASH);
+    const second = payingNow(SAMPLE_OWN_ID, HASH);
+    expect(records.paying!(HASH)).toBe(true);
+    first();
+    first();
+    expect(records.paying!(HASH)).toBe(true);
+    second();
+    expect(records.paying!(HASH)).toBe(false);
+    payingNow(SAMPLE_OWN_ID, HASH);
+    expect(records.paying!(HASH)).toBe(true);
+    await vi.advanceTimersByTimeAsync(PAYING_LONGEST_MS - 1);
+    expect(records.paying!(HASH)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(records.paying!(HASH)).toBe(false);
+  });
 
   it('no unpaid answer of a second attempt takes the first one away', () => {
     expect(UNPAID_CODES.length).toBeGreaterThan(40);

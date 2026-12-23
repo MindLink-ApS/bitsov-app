@@ -1699,7 +1699,7 @@ export const appDa: Record<keyof typeof appEn, string> = {
   "starterSpendable": "Se i din tegnebog, hvad du kan bruge nu. En lille del kan blive stående i kanalen.",
   "starterStorageError": "Kunne ikke gemme din anmodning. Tjek lagerpladsen på din enhed, før du prøver igen.",
   "starterReadError": "Kunne ikke hente den seneste status. Din anmodning er stadig gemt.",
-  "starterRequestError": "Kunne ikke bekræfte anmodningen. Prøv sikkert igen med samme anmodning.",
+  "starterRequestError": "Kunne ikke bekræfte anmodningen. Prøv trygt igen med samme anmodning.",
   "starterRetry": "Prøv anmodningen igen",
   "starterGet": "Hent startsaldo",
   "starterAgain": "Anmod igen",

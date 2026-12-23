@@ -336,6 +336,30 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
       expect(host.used('message_send')[1].args!.recipient).toBe(where === 'here' ? A : B);
     });
 
+    // A late word about an older record, or about another box's record, ends only what it
+    // names: the hold of the record this page holds stays until the word about that one.
+    it.each([
+      ['an older record of this box', { pending_id: 'rec-0' }],
+      ['this record, from another box', { pending_id: 'rec-1', node_id: '03' + 'ab'.repeat(32) }],
+    ] as const)('a late word about %s keeps the hold; the word about this one ends it', async (_, about) => {
+      let n = 0;
+      const host = hostLike(true, { message_send: (args) => {
+        n += 1; if (n === 1) throw UNDELIVERED(2000, true);
+        return { message_id: `sent-${n}`, recipient: args!.recipient, is_room: false, delivered: true, amount_msat: 2000, sent_at_ms: Date.now() };
+      } });
+      await sendUndelivered(host);
+      await retype('and one more');
+      expect($('[data-paid-waiting]')).not.toBeNull();
+      host.emitSettled({ ok: true, value: 'Previous action accounted for. Nothing was dispatched again.', ...about });
+      await new Promise((r) => setTimeout(r, 30));
+      expect($('[data-paid-waiting]')).not.toBeNull();
+      expect($('[data-artifact="undelivered"]')).not.toBeNull();
+      expect(host.used('message_send')).toHaveLength(1);
+      host.emitSettled({ ok: true, value: 'Delivered: your box delivered the paid message by itself. It was paid once; nothing was paid or sent again.', pending_id: 'rec-1' });
+      await vi.waitFor(() => expect($('[data-paid-waiting]')).toBeNull());
+      await vi.waitFor(() => expect($('[data-artifact="undelivered"]')).toBeNull());
+    });
+
     it('a check by itself that finds it still undelivered keeps the card and the hold', async () => {
       const host = hostLike(true);
       await sendUndelivered(host);

@@ -502,6 +502,10 @@ describe('a request in chat', () => {
     expect(host.used('invoice_amount')[0].args).toEqual({ bolt11 });
     expect(text('[data-review-amount]')).toBe('21 sats');
     expect(host.used('payment_pay')).toHaveLength(0);
+    // Every part the review is described by is on the page: an invoice has no note.
+    const described = $('.pay-review')!.getAttribute('aria-describedby')!.split(' ');
+    expect(described.length).toBeGreaterThan(0);
+    for (const id of described) expect(document.getElementById(id), id).not.toBeNull();
 
     // Back: nothing paid. Pay on the card again: the review again.
     $<HTMLButtonElement>('[data-pay-back]')!.click();

@@ -2498,7 +2498,7 @@ export const controlDa: Record<keyof typeof controlEn, string> = {
   "caYouCanReceive": "Du kan modtage",
   "caSize": "Størrelse",
   "caOpeningOrClosingAChannelIsAnOwnerAction": "Åbning eller lukning af en kanal er en ejerhandling ved din node. Det kan binde penge og koste gebyrer på kæden, uden for appens dagsgrænse.",
-  "walletChannelComesBack": "Når en kanal lukkes, kommer din del selv tilbage til din wallet; det kan tage tid og et lille gebyr.",
+  "walletChannelComesBack": "Når en kanal lukkes, kommer din del selv tilbage til din tegnebog; det kan tage tid og et lille gebyr.",
   "walletChannelCloseCannotYet": "Denne app kan ikke lukke en kanal endnu.",
   "walletChannelWordsAlone": "Penge i kanaler kommer ikke tilbage med sætningen alene.",
   "walletSpendNow": "Du kan bruge {0} sats nu fra dine kanaler.",
