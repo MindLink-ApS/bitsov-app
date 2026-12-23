@@ -342,8 +342,64 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
       paused: false, waiting_for_owner: false, ceiling_msat: 25_000_000, max_daily_msat: 100_000_000, spent_msat: 0, unsettled_msat: 0,
       preset: 'careful', presets: [], rows: [A, B].map((target) => ({ target, room: false, limit_msat: 50_000, spent_msat: 0 })),
       autopay: { state: 'open', open_until_ms: Date.now() + WINDOW, ceiling_msat: 25_000_000, basis: 'node_grant' },
-      window_ms: WINDOW, node_grant: null, open_record: null, parked,
+      window_ms: WINDOW, node_grant: null, open_record: null, parked: parked.map((id) => ({ id, peer: id === 'rec-8' ? B : A, paid_msat: 2000 })),
     });
+    // 542 P2-3: after a restart the host still holds the parked record and the page has no
+    // card from this session: it shows one from the host's read (no words are kept, so no
+    // Deliver again; Stop retrying works), and the record ending takes it away again.
+    it('after a restart a parked record has its card from the host read, with Stop retrying', async () => {
+      let parked = ['rec-9'];
+      const host = hostLike(true, {
+        budget_status: () => parkedView(parked),
+        spend_dismiss_undelivered: () => { parked = []; return 'Stopped retrying. 2000 msat was paid and the message was not delivered; nothing more will be paid for it.'; },
+      });
+      host.spend.v = openView();
+      await openShell();
+      await vi.waitFor(() => expect($('[data-artifact="undelivered"]')).not.toBeNull());
+      expect($('[data-artifact="undelivered"]')!.getAttribute('data-paid-msat')).toBe('2000');
+      expect($('[data-retry-delivery]')).toBeNull();
+      $<HTMLButtonElement>('[data-stop-retrying]')!.click();
+      await vi.waitFor(() => expect(host.used('spend_dismiss_undelivered').map((c) => c.args)).toEqual([{ pending_id: 'rec-9' }]));
+      await vi.waitFor(() => expect($('[data-artifact="undelivered"]')).toBeNull());
+      expect(host.used('message_send')).toHaveLength(0);
+      expect(host.used('message_retry')).toHaveLength(0);
+    });
+
+    it('a parked card from the host read goes when the host no longer names it', async () => {
+      let parked = ['rec-9'];
+      const host = hostLike(true, { budget_status: () => parkedView(parked) });
+      host.spend.v = openView();
+      await openShell();
+      await vi.waitFor(() => expect($('[data-artifact="undelivered"]')).not.toBeNull());
+      parked = [];
+      host.emitLive({ type: 'link', state: 'closed', detail: null });
+      host.emitLive({ type: 'link', state: 'open', detail: null });
+      await vi.waitFor(() => expect($('[data-artifact="undelivered"]')).toBeNull());
+    });
+
+    // 542 P3: stopping another parked record keeps this page's own: this contact stays held.
+    it('Stop retrying on another parked record keeps this contact held', async () => {
+      let back = false;
+      let parked = ['rec-1', 'rec-8'];
+      const host = hostLike(true, {
+        budget_status: () => { if (!back) throw { code: 'budget_unreadable', message: 'busy' }; return parkedView(parked); },
+        spend_dismiss_undelivered: () => { parked = ['rec-1']; return 'Stopped retrying. 2000 msat was paid and the message was not delivered; nothing more will be paid for it.'; },
+      });
+      await sendUndelivered(host);
+      back = true;
+      host.emitLive({ type: 'link', state: 'closed', detail: null });
+      host.emitLive({ type: 'link', state: 'open', detail: null });
+      $<HTMLElement>(`[data-track="peer:${B}"]`)!.click();
+      await vi.waitFor(() => expect($('[data-artifact="undelivered"] [data-stop-retrying]')).not.toBeNull());
+      $<HTMLButtonElement>('[data-stop-retrying]')!.click();
+      await vi.waitFor(() => expect(host.used('spend_dismiss_undelivered').map((c) => c.args)).toEqual([{ pending_id: 'rec-8' }]));
+      $<HTMLElement>(`[data-track="peer:${A}"]`)!.click();
+      await vi.waitFor(() => expect($(`[data-track="peer:${A}"]`)?.getAttribute('aria-current')).toBe('true'));
+      await retype('and one more');
+      expect($('[data-paid-waiting]')!.getAttribute('data-paid-waiting')).toBe('here');
+      expect(host.used('message_send')).toHaveLength(1);
+    });
+
     it('page keeps the Deliver again card while its record is parked', async () => {
       let back = false;
       const host = hostLike(true, { budget_status: () => { if (!back) throw { code: 'budget_unreadable', message: 'busy' }; return parkedView(['rec-1']); } });

@@ -8187,17 +8187,25 @@ fn booked_in_all(state: &NodeState, pending: &spend_journal::Pending, paid: u64)
 async fn check_parked(state: &NodeState, journal: &Journal) -> Result<String, ActionError> {
     let Some(node_id) = state.node_id.lock().unwrap().clone() else { return Ok(NO_PENDING_SPEND.into()) };
     let parked = journal.parked(&node_id)?;
-    if parked.hold_all { return Err(spend_journal::unknown(spend_journal::HELD_UNREADABLE)); }
-    let Some(p) = parked.records.into_iter().next() else { return Ok(NO_PENDING_SPEND.into()) };
-    let (Some(u), Some(paid)) = (p.undelivered.clone(), p.accounting_msat) else { return Err(spend_journal::unknown(spend_journal::HELD_UNREADABLE)) };
-    let result = async {
-        if let Some(done) = delivered_by_box(state, journal, &p, &u, paid, true).await? { return Ok(done); }
-        Err(ActionError::new("undelivered_pending", format!(
-            "Accounted: {} msat paid, and the message is still not delivered. Nothing was dispatched again. Deliver again from its card, or stop retrying it.",
-            u.paid_msat
-        )).for_pending(&p.id))
-    }.await;
-    act::with_op(Active(p.operation_id.as_deref()), result)
+    if parked.hold_all { return Err(spend_journal::unknown(parked.held(&node_id))); }
+    // Each in turn, oldest first, one request at a time: the first the box
+    // delivered ends and is the answer; else the oldest is still waiting.
+    let mut waiting = None;
+    for p in parked.records {
+        let (Some(u), Some(paid)) = (p.undelivered.clone(), p.accounting_msat) else { return Err(spend_journal::unknown(spend_journal::HELD_UNREADABLE)) };
+        let asked = delivered_by_box(state, journal, &p, &u, paid, true).await;
+        match asked {
+            Ok(Some(done)) => return act::with_op(Active(p.operation_id.as_deref()), Ok(done)),
+            Ok(None) => {}
+            Err(e) => return act::with_op(Active(p.operation_id.as_deref()), Err(e)),
+        }
+        waiting.get_or_insert((p, u));
+    }
+    let Some((p, u)) = waiting else { return Ok(NO_PENDING_SPEND.into()) };
+    act::with_op(Active(p.operation_id.as_deref()), Err(ActionError::new("undelivered_pending", format!(
+        "Accounted: {} msat paid, and the message is still not delivered. Nothing was dispatched again. Deliver again from its card, or stop retrying it.",
+        u.paid_msat
+    )).for_pending(&p.id)))
 }
 
 const NOTHING_PAID: &str = "Not sent - nothing was paid: your node reports no payment for this message. Nothing was dispatched again.";
@@ -8629,6 +8637,7 @@ fn do_spend_dismiss_undelivered(state: &NodeState, pending_id: &str) -> Result<S
     let journal = locked_spend_journal(state)?;
     // Only the record the owner chose: a stale card never releases another message.
     let gone = || ActionError::new("retry_unavailable", "That message is no longer waiting for delivery. Nothing was changed.");
+    let mut swapped = false;
     let pending = match journal.pending()? {
         Some(p) if p.id == pending_id => p,
         Some(_) => return Err(gone()),
@@ -8638,6 +8647,7 @@ fn do_spend_dismiss_undelivered(state: &NodeState, pending_id: &str) -> Result<S
             // Only this box's own: another identity's record is never brought into this slot.
             let p = journal.parked(&node_id)?.records.into_iter().find(|p| p.id == pending_id && p.node_id == node_id).ok_or_else(gone)?;
             journal.save(&p)?;
+            swapped = true;
             p
         }
     };
@@ -8660,6 +8670,8 @@ fn do_spend_dismiss_undelivered(state: &NodeState, pending_id: &str) -> Result<S
     journal.clear()?;
     Ok(format!("Stopped retrying. {} msat was paid and the message was not delivered; nothing more will be paid for it.", undelivered.paid_msat))
     })();
+    // A Stop that failed leaves a parked record parked: the copy is still there, so the slot is freed again.
+    if result.is_err() && swapped && journal.keeps_parked(pending_id) { let _ = journal.free_slot(); }
     act::with_op(Active(operation_id.as_deref()), result)
     })();
     act::with_op(Fallback(existing_operation.as_deref()), result)
@@ -13325,7 +13337,10 @@ fn budget_view(state: &NodeState) -> Result<budget::BudgetView, ActionError> {
         (Some(Err(_)), _) => Some(String::new()),
     };
     // Each holds only its own contact.
-    let parked = parked.and_then(Result::ok).map(|p| p.records.into_iter().map(|r| r.id).collect());
+    let parked = parked.and_then(Result::ok).map(|p| p.records.into_iter().filter_map(|r| {
+        let u = r.undelivered?;
+        Some(budget::ParkedView { id: r.id, peer: u.peer, paid_msat: u.paid_msat })
+    }).collect());
     with_book(state, false, |book| Ok(budget::BudgetView { armed_by_request, node_grant, spend_bounds, box_budget, open_record, parked, ..budget::view(book, autopay, waiting, now) }))
 }
 

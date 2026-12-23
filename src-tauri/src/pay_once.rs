@@ -1158,6 +1158,15 @@ fn own_open(state: &NodeState) -> Option<(String, Watched)> {
     Some((open.id, kind))
 }
 
+/// Every open record of this box: the slot's and the parked ones.
+fn own_ids(state: &NodeState) -> Vec<String> {
+    let Some(node) = state.node_id.lock().unwrap().clone() else { return Vec::new() };
+    let Some(dir) = app_files_dir(state).map(|d| d.join("app-spend")) else { return Vec::new() };
+    let slot = spend_journal::read_pending(&dir).ok().flatten().filter(|p| p.node_id == node).map(|p| p.id);
+    let parked = spend_journal::read_parked(&dir, Some(&node)).map(|p| p.records).unwrap_or_default();
+    slot.into_iter().chain(parked.into_iter().filter(|p| p.node_id == node).map(|p| p.id)).collect()
+}
+
 /// How long [`watch`] rests before it looks again. A box that is not ready is
 /// looked at once per `look`, also when an ask is long due: never without a rest.
 fn rest(open: bool, ready: bool, until_due: Option<std::time::Duration>, pace: Pace) -> std::time::Duration {
@@ -1214,9 +1223,22 @@ pub(crate) async fn watch(state: &NodeState, pace: Pace, mut told: impl FnMut(Re
                 } else {
                     // The box whose record this is, taken before the check: a box switched meanwhile never hears of it.
                     let of_box = seen_node.clone().unwrap_or_default();
+                    let before = own_ids(state);
                     // Read only, by construction: nothing it tries can send (`reading_only`).
                     let said = reading_only(do_spend_reconcile(state)).await;
+                    // A check asks each parked record in turn: one it ended may not be the oldest.
+                    let after = own_ids(state);
+                    let gone: Vec<&String> = before.iter().filter(|b| *b != id && !after.contains(b)).collect();
+                    // Named only when this check alone can have ended it.
+                    let ended = (gone.len() == 1).then(|| gone[0].clone());
                     match own_open(state) {
+                        Some((now_id, _)) if now_id == *id && !gone.is_empty() => {
+                            if let (Some(ended), Ok(text)) = (&ended, &said) {
+                                if text != NO_PENDING_SPEND { told(said.clone(), ended, &of_box); }
+                            }
+                            // The rest are asked again at once: one request at a time.
+                            due = Some(Instant::now());
+                        }
                         Some((now_id, now_kind)) if now_id == *id => {
                             // Known now as paid, not delivered: the page hears what it is.
                             if now_kind != *kind { told(said, id, &of_box); }

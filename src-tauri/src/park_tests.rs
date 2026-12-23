@@ -271,7 +271,7 @@ async fn parked_of_other_identity_holds_all_and_never_books() {
     *state.node_id.lock().unwrap() = Some(other.clone());
     let journal = spend_journal(&state).unwrap();
     let e = journal.begin_operation(&other, "/messages/compose", &serde_json::json!({"recipient": C, "is_room": false, "kind": 1}), 1000, None).unwrap_err();
-    assert_eq!(e.message, spend_journal::HELD_UNREADABLE);
+    assert_eq!(e.message, spend_journal::HELD_FOREIGN, "it says what to do");
     drop(journal);
     assert!(do_spend_reconcile(&state).await.is_err());
     assert_eq!(do_spend_dismiss_undelivered(&state, &record.id).unwrap_err().code, "retry_unavailable");
@@ -451,4 +451,127 @@ async fn sentinel_parses_with_the_old_struct_and_old_reconcile_refuses() {
     assert_eq!(do_spend_dismiss_undelivered(&node.state, &twin.id).unwrap_err().code, "spend_unknown");
     assert_eq!(slot(&node).unwrap().id, twin.id, "still there");
     assert_eq!(node.posts().len(), posts);
+}
+
+/// Two parked records, `a` first: A's and C's messages, neither delivered.
+async fn two_parked() -> (Fake, Arc<Mutex<OpsNode>>, spend_journal::Pending, spend_journal::Pending) {
+    let (node, ops) = ops_fake(|n| { n.script = vec![("paid", false), ("paid", false)]; n.settled_incomplete = true; });
+    spend_advance(&node.state, true).await.unwrap();
+    do_message_send(&node.state, A, false, "gm", 14000, None).await.unwrap_err();
+    do_message_send(&node.state, C, false, "gm", 14000, None).await.unwrap_err();
+    let parked = spend_journal(&node.state).unwrap().parked(OWN).unwrap().records;
+    let of = |to: &str| parked.iter().find(|p| p.undelivered.as_ref().unwrap().peer == to).unwrap().clone();
+    let (a, c) = (of(A), of(C));
+    (node, ops, a, c)
+}
+
+/// 542 P2-1: a stop (or a full disk) between the two writes that end a parked
+/// record never holds everybody for good: the next read heals it, and no
+/// record that is still open loses its fence.
+#[tokio::test]
+async fn a_stop_while_a_parked_record_ends_heals_by_itself() {
+    for (others, stop) in [(false, "parked_slot"), (true, "parked_slot"), (false, "parked_ended"), (true, "parked_ended")] {
+        let (node, ops) = ops_fake(|n| { n.script = vec![("paid", false); 1 + others as usize]; n.settled_incomplete = true; });
+        spend_advance(&node.state, true).await.unwrap();
+        do_message_send(&node.state, A, false, "gm", 14000, None).await.unwrap_err();
+        if others { do_message_send(&node.state, C, false, "gm", 14000, None).await.unwrap_err(); }
+        let a = spend_journal(&node.state).unwrap().parked(OWN).unwrap().records.into_iter()
+            .find(|p| p.undelivered.as_ref().unwrap().peer == A).unwrap();
+        box_delivers(&ops, a.operation_id.as_ref().unwrap());
+        spend_journal::STOP_AT.with(|s| s.set(Some(stop)));
+        let _ = do_spend_reconcile(&node.state).await;
+        spend_journal::STOP_AT.with(|s| s.set(None));
+        // A still holds A until it is ended for good (one file more than counted, at most).
+        assert!(!spend_journal(&node.state).unwrap().parked(OWN).unwrap().hold_all, "{stop} others={others}");
+        // Not held for good: another contact can be written to at once.
+        do_message_send(&node.state, &peer(0xd5), false, "hi", 14000, None).await.unwrap();
+        // The open record (C's) keeps its fence.
+        if others {
+            let e = do_message_send(&node.state, C, false, "again", 14000, None).await.unwrap_err();
+            assert_eq!(e.message, spend_journal::HELD_FOR_CONTACT);
+        }
+        // The next check ends A for good, once.
+        let _ = do_spend_reconcile(&node.state).await;
+        let _ = do_spend_reconcile(&node.state).await;
+        assert!(!parked_ids(&node).contains(&a.id), "{stop} others={others}");
+        assert_eq!(ledger_record(&node, a.operation_id.as_ref().unwrap())["state"], "settled");
+        assert_eq!(slot_raw(&node).map(|v| v["id"].clone()), others.then(|| serde_json::json!("parked-v2:1")), "{stop} others={others}");
+    }
+}
+
+/// The count only guards against parked files that vanished: fewer files than it says holds.
+#[tokio::test]
+async fn a_vanished_parked_folder_holds_all() {
+    let (node, _ops, _) = a_asleep().await;
+    std::fs::remove_dir_all(parked_dir(&node)).unwrap();
+    let e = do_message_send(&node.state, C, false, "hi", 14000, None).await.unwrap_err();
+    assert_eq!(e.message, spend_journal::HELD_UNREADABLE);
+}
+
+/// A file the app never writes (Finder's `.DS_Store`) is not a record.
+#[tokio::test]
+async fn a_stray_dot_file_in_parked_is_ignored() {
+    let (node, _ops, record) = a_asleep().await;
+    std::fs::write(parked_dir(&node).join(".DS_Store"), "x").unwrap();
+    do_message_send(&node.state, C, false, "hi", 14000, None).await.unwrap();
+    assert_eq!(parked_ids(&node), [record.id]);
+}
+
+/// 542 P2-2: every parked record is asked about in turn; one delivered ends
+/// although an older one is still open.
+#[tokio::test]
+async fn two_parked_the_second_delivered_ends_without_the_first() {
+    let (node, ops, a, c) = two_parked().await;
+    box_delivers(&ops, c.operation_id.as_ref().unwrap());
+    assert_eq!(do_spend_reconcile(&node.state).await.unwrap(), DELIVERED_BY_BOX);
+    assert_eq!(parked_ids(&node), [a.id.clone()]);
+    let said = do_spend_reconcile(&node.state).await.unwrap_err();
+    assert_eq!((said.code, said.pending_id.as_deref()), ("undelivered_pending", Some(a.id.as_str())));
+    do_message_send(&node.state, C, false, "hi again", 14000, None).await.unwrap();
+}
+
+/// The host's own watch tells the page about each record it ended, by its own
+/// id, one request at a time and at the slow pace for the round.
+#[tokio::test]
+async fn the_watch_ends_a_later_parked_record_and_names_it() {
+    let (node, ops, a, c) = two_parked().await;
+    box_delivers(&ops, c.operation_id.as_ref().unwrap());
+    let (mut rx, task) = watching(state_of(&node));
+    let (said, told) = heard(&mut rx).await;
+    assert_eq!((said.unwrap().as_str(), told.as_str()), (DELIVERED_BY_BOX, c.id.as_str()));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    task.abort();
+    assert!(rx.try_recv().is_err(), "nothing told about A, still open");
+    assert_eq!(parked_ids(&node), [a.id]);
+}
+
+/// 542 P2-3: the budget read names each parked record with what the page needs for its card.
+#[tokio::test]
+async fn the_budget_read_names_each_parked_record_for_its_card() {
+    let (node, _ops, record) = a_asleep().await;
+    let view = serde_json::to_value(budget_view(&restarted(&node)).unwrap()).unwrap();
+    assert_eq!(view["parked"], serde_json::json!([{"id": record.id, "peer": A, "paid_msat": 2000}]));
+    assert!(view["open_record"].is_null());
+}
+
+/// 542 P3-1: a Stop retrying that fails after the record came back to the slot
+/// leaves the slot as it was: the record stays parked, holding only its contact.
+#[tokio::test]
+async fn a_failed_stop_leaves_the_record_parked() {
+    let (node, _ops, record) = a_asleep().await;
+    let (dir, node_id) = budget_dir(&node.state).unwrap();
+    let blocker = budget::book_path(&dir, &node_id).with_extension("json.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    let ledger = journal_file(&node).parent().unwrap().join("ops").join(format!("{}.json", record.operation_id.as_ref().unwrap()));
+    let before = std::fs::read(&ledger).unwrap();
+    std::fs::set_permissions(ledger.parent().unwrap(), std::os::unix::fs::PermissionsExt::from_mode(0o500)).unwrap();
+    let failed = do_spend_dismiss_undelivered(&node.state, &record.id);
+    std::fs::set_permissions(ledger.parent().unwrap(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    std::fs::remove_dir(&blocker).unwrap();
+    assert!(failed.is_err());
+    assert_eq!(std::fs::read(&ledger).unwrap(), before);
+    assert!(slot(&node).is_none(), "nothing extra in the slot");
+    assert_eq!(parked_ids(&node), [record.id.clone()]);
+    do_message_send(&node.state, C, false, "hi", 14000, None).await.unwrap();
+    do_spend_dismiss_undelivered(&node.state, &record.id).unwrap();
 }

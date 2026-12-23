@@ -705,9 +705,12 @@ export type BudgetView = BudgetAccounting & {
   box_budget?: BoxBudgetView;
   /** The host's open spend record that holds new sends; null when none. Absent on older hosts. */
   open_record?: string | null;
-  /** Paid, undelivered records that hold only their own contact (their ids). Absent on older hosts and when none. */
-  parked?: string[];
+  /** Paid, undelivered records that hold only their own contact. Absent on older hosts and when none. */
+  parked?: ParkedView[];
 };
+
+/** A parked record, as the host names it: enough for its card after a restart (the host keeps no words). */
+export type ParkedView = { id: string; peer: string; paid_msat: number };
 
 /** A live weekly budget as the box counts it, msat. `day_left_msat` leaves out what an open approval already holds. */
 export type BoxBudgetView = {
@@ -980,7 +983,7 @@ export type Artifact =
    * payment is still due; this is the price to approve. `pendingId`: the host
    * record this card is about.
    */
-  | { id: string; at: number; type: 'undelivered'; ownerApproval?: OwnerContactApproval | null; text: string; paid: Undelivered; note: string | null; admission: AdmissionPrice | null; pendingId: string | null; operationId?: string }
+  | { id: string; at: number; type: 'undelivered'; ownerApproval?: OwnerContactApproval | null; text: string; paid: Undelivered; note: string | null; admission: AdmissionPrice | null; pendingId: string | null; operationId?: string; fromHost?: true }
   | { id: string; at: number; type: 'door'; door: DoorCard }
   /**
    * A message on its way: shown the moment Send is pressed, replaced by the

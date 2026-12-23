@@ -329,8 +329,10 @@ const SENTINEL: &str = "parked-v2:";
 pub const HELD_FOR_CONTACT: &str = "A paid message to this contact has not been delivered yet. Deliver it again or stop retrying it first. This was not sent. Nothing was paid.";
 /// Refused because a parked record holds everything but messages to other contacts.
 pub const HELD_BY_UNDELIVERED: &str = "A paid message that has not been delivered yet holds payments, room messages and files until it is delivered or you stop retrying it. This was not sent. Nothing was paid.";
-/// Refused because a parked record cannot be checked.
-pub const HELD_UNREADABLE: &str = "A saved record of a paid message on this Mac cannot be checked, so nothing new is sent or paid. This was not sent. Nothing was paid.";
+/// Refused because a parked record cannot be read.
+pub const HELD_UNREADABLE: &str = "A saved record of a paid message on this Mac cannot be read, so nothing new is sent or paid. Its file is kept in the app's data folder (app-spend/parked); ask for help before you remove anything there. This was not sent. Nothing was paid.";
+/// Refused because a parked record belongs to another box identity.
+pub const HELD_FOREIGN: &str = "A paid message saved on this Mac belongs to another box. Pair this Mac with that box again to deliver it or stop retrying it. This was not sent. Nothing was paid.";
 
 /// What the slot holds while records are parked and it has none of its own: a
 /// record an older app reads as an open, unknown spend with no receipt, so it
@@ -359,7 +361,8 @@ fn parked_path(dir: &Path, id: &str) -> PathBuf {
 fn parked_names(dir: &Path) -> Result<Vec<String>, ActionError> {
     let mut names: Vec<String> = read_entries(dir, &dir.join(PARKED))?.into_iter()
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| !n.ends_with(".next")).collect();
+        // A dot file is never one the app writes (Finder leaves `.DS_Store`): not a record, not counted.
+        .filter(|n| !n.ends_with(".next") && !n.starts_with('.')).collect();
     names.sort();
     Ok(names)
 }
@@ -373,6 +376,13 @@ fn peer_of(p: &Pending) -> Option<String> {
 /// not match: then nothing new passes. A copy whose record is in the slot is
 /// the slot's (the slot is newer) and is left out.
 pub struct Parked { pub records: Vec<Pending>, pub hold_all: bool }
+
+impl Parked {
+    /// Why everything is held: a record of another box, or one that cannot be read.
+    pub fn held(&self, node_id: &str) -> &'static str {
+        if self.records.iter().any(|p| p.node_id != node_id) { HELD_FOREIGN } else { HELD_UNREADABLE }
+    }
+}
 
 pub fn read_parked(dir: &Path, node_id: Option<&str>) -> Result<Parked, ActionError> {
     let slot = read_slot(dir)?;
@@ -392,16 +402,23 @@ pub fn read_parked(dir: &Path, node_id: Option<&str>) -> Result<Parked, ActionEr
         }
     }
     if parked.records.len() > MAX_PARKED { parked.hold_all = true; }
-    if slot.as_ref().is_some_and(|s| is_sentinel(s) && s.id != format!("{SENTINEL}{}", names.len())) { parked.hold_all = true; }
+    // The sentinel counts the files there should be at least: fewer means some went
+    // missing, so nothing is let through. More is a record ended but not yet
+    // removed (the slot is rewritten before the file goes): it holds only itself.
+    if slot.as_ref().is_some_and(|s| is_sentinel(s) && sentinel_count(s).is_none_or(|n| names.len() < n)) { parked.hold_all = true; }
     parked.records.sort_by(|a, b| (a.dispatched_at, &a.id).cmp(&(b.dispatched_at, &b.id)));
     Ok(parked)
 }
 
 /// What a parked record lets through: only a 1:1 message or call signal to a
 /// contact no parked record is for. Refused before anything is saved, sent or paid.
+fn sentinel_count(p: &Pending) -> Option<usize> {
+    p.id.strip_prefix(SENTINEL)?.parse().ok()
+}
+
 pub fn fence_for(dir: &Path, node_id: &str, path: &str, body: &serde_json::Value) -> Result<(), ActionError> {
     let parked = read_parked(dir, Some(node_id))?;
-    if parked.hold_all { return Err(ActionError::new("not_dispatched", HELD_UNREADABLE)); }
+    if parked.hold_all { return Err(ActionError::new("not_dispatched", parked.held(node_id))); }
     if parked.records.is_empty() { return Ok(()); }
     let to = (path == "/messages/compose" && body["is_room"].as_bool() != Some(true))
         .then(|| body["recipient"].as_str().and_then(|r| crate::control::node_id(r).ok())).flatten();
@@ -642,12 +659,19 @@ impl Journal {
 
     /// The slot holds no record of its own any more; parked copies stay.
     pub fn free_slot(&self) -> Result<(), ActionError> {
-        let names = parked_names(&self.dir)?;
+        self.free_slot_without(None)
+    }
+
+    /// As [`Self::free_slot`], counting the parked files without `gone`'s.
+    fn free_slot_without(&self, gone: Option<&str>) -> Result<(), ActionError> {
+        let gone = gone.map(|id| format!("{id}.json"));
+        let names: Vec<String> = parked_names(&self.dir)?.into_iter().filter(|n| Some(n) != gone.as_ref()).collect();
         if let Some(first) = names.first() {
             let node_id = read_file(&self.dir, &self.dir.join(PARKED).join(first)).ok()
                 .and_then(|b| serde_json::from_slice::<Pending>(&b).ok()).map(|p| p.node_id).unwrap_or_default();
             return self.save(&sentinel(names.len(), node_id));
         }
+        if !present(&self.dir, &self.dir.join("spend-pending.json"))? { return Ok(()); }
         self.remove_slot()
     }
 
@@ -687,14 +711,30 @@ impl Journal {
     }
 
     /// A parked record that ended without coming back to the slot (the box delivered it).
+    ///
+    /// The slot is rewritten first, counting the files that stay, and only then
+    /// does the file go. A stop between the two leaves one file more than the
+    /// count: it still holds its own contact (and only it) until the next check
+    /// ends it again. The count never says more files than there are, so no stop
+    /// here holds everybody. With none left the slot goes first: an older app
+    /// then no longer holds the contact of the record left behind, which the
+    /// box has delivered already and the book has as paid once.
     pub fn end_parked(&self, id: &str) -> Result<(), ActionError> {
         let copy = parked_path(&self.dir, id);
-        if fresh_name(id) && !absent(&copy) { remove_durably(&copy)?; }
-        stop_at("parked_ended")?;
-        if read_slot(&self.dir)?.is_none_or(|p| is_sentinel(&p)) && present(&self.dir, &self.dir.join("spend-pending.json"))? {
-            self.free_slot()?;
+        let file = fresh_name(id) && !absent(&copy);
+        let slot = read_slot(&self.dir)?;
+        // A record in the slot (another send) is rewritten by its own end.
+        if slot.as_ref().is_none_or(is_sentinel) {
+            self.free_slot_without(file.then_some(id))?;
         }
-        Ok(())
+        stop_at("parked_slot")?;
+        if file { remove_durably(&copy)?; }
+        stop_at("parked_ended")
+    }
+
+    /// Whether the parked copy of `id` is still there.
+    pub fn keeps_parked(&self, id: &str) -> bool {
+        fresh_name(id) && !absent(&parked_path(&self.dir, id))
     }
 
     /// This box's parked records, oldest first.

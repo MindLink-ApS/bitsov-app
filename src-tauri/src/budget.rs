@@ -936,9 +936,18 @@ pub struct BudgetView {
     /// the journal's snapshot; null when none. Lets the page end its own hold
     /// when an answer it missed already ended the record, and never sooner.
     pub open_record: Option<String>,
-    /// Paid, undelivered records that hold only their own contact (their ids).
+    /// Paid, undelivered records that hold only their own contact: enough for
+    /// each one's card after a restart (the host keeps no words).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub parked: Option<Vec<String>>,
+    pub parked: Option<Vec<ParkedView>>,
+}
+
+/// A parked record as the page sees it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ParkedView {
+    pub id: String,
+    pub peer: String,
+    pub paid_msat: u64,
 }
 
 /// A live weekly budget as the box counts it (`GET /pair/grant` allowance).

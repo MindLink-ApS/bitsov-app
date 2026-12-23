@@ -139,7 +139,7 @@ import { CopyInvoice, OwnRequestCard, OwnText, RequestCard, requestFinal } from 
 import { boxNowMs, boxOffsetOf, type ChatRequest, createPaymentRecords, endAttempt, heldPayment, heldText, heldWhen, markTriedUnknown, noteAttemptFrom, payingNow, startAttempt, type PaymentRecords } from './paymentRecords';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
 import { personCode } from './personCode';
-import type { OpenInvite, InviteOwnAsk, InviteOwnDone, InviteOwnRequest, PaymentReceipt, PaymentRecord, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
+import type { OpenInvite, InviteOwnAsk, InviteOwnDone, InviteOwnRequest, PaymentReceipt, PaymentRecord, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary, ParkedView } from './types';
 import {
   doorCard,
   gateWords,
@@ -1455,6 +1455,7 @@ export function ControlCenter(props: Props) {
       batch(() => {
         setBudget(b, from);
         setBudgetReadApplied(stamp);
+        showParked(b.parked);
         const peer = noEnvelopeFor()?.toLowerCase();
         const grant = b.node_grant;
         if (peer && stamp > noEnvelopeAfterRead && grant && grant.expires_at_ms > Date.now() &&
@@ -1866,6 +1867,24 @@ export function ControlCenter(props: Props) {
     const full = { id: `local-${artifactSeq++}`, at: artifact.at ?? Date.now(), ...artifact } as Artifact;
     setArtifacts(key, (old) => [...(old ?? []), full]);
     return full.id;
+  };
+  /**
+   * A parked record the host names that this page has no card for (after a restart): its card,
+   * from the host's read. The host keeps no words, so it offers Stop retrying, not Deliver again.
+   * A card made this way goes once the host no longer names its record.
+   */
+  const showParked = (parked: ParkedView[] | undefined) => {
+    if (!parked) return;
+    const named = new Set(parked.map((p) => p.id));
+    for (const key of Object.keys(artifacts)) {
+      if ((artifacts[key] ?? []).some((a) => a.type === 'undelivered' && a.fromHost && !named.has(a.pendingId ?? ''))) {
+        setArtifacts(key, (old) => (old ?? []).filter((a) => !(a.type === 'undelivered' && a.fromHost && !named.has(a.pendingId ?? ''))));
+      }
+    }
+    for (const p of parked) {
+      if (Object.values(artifacts).some((list) => (list ?? []).some((a) => a.type === 'undelivered' && a.pendingId === p.id))) continue;
+      addArtifact({ kind: 'peer', id: p.peer }, { type: 'undelivered', text: '', paid: { paid_msat: p.paid_msat, retry: false }, note: null, admission: null, pendingId: p.id, fromHost: true });
+    }
   };
   const dropArtifact = (t: TrackRef, id: string) => {
     sendingSince.delete(id);
@@ -2958,7 +2977,7 @@ export function ControlCenter(props: Props) {
   /** A parked record holds only its own contact: a message to another one is not held by it. */
   const heldHere = (t: TrackRef, w: PaidWaiting | null): PaidWaiting | null => {
     const held = hostPending();
-    if (!w || t.kind !== 'peer' || held === null || !(budget()?.parked ?? []).includes(held)) return w;
+    if (!w || t.kind !== 'peer' || held === null || !(budget()?.parked ?? []).some((p) => p.id === held)) return w;
     return w.peer.toLowerCase() === t.id.toLowerCase() ? w : null;
   };
   /** The host's open record from a budget read begun now or later: its id, null for none, undefined when not known. */
@@ -2979,7 +2998,7 @@ export function ControlCenter(props: Props) {
     // An older host does not say (undefined); a record still open keeps the hold.
     if (shellGone || budgetReadApplied() <= from || !view || view.open_record !== null) return;
     // Parked, the record still holds its own contact: its cards and the hold stay.
-    if (before.held && view.parked?.includes(before.held)) return;
+    if (before.held && view.parked?.some((p) => p.id === before.held)) return;
     if (before.held === null && !before.first) return;
     if (hostPending() !== before.held || checkFirst() !== before.first || pendingRevision() !== before.revision) return;
     batch(() => {
@@ -3475,7 +3494,8 @@ export function ControlCenter(props: Props) {
         setPendingRevision((v) => v + 1);
         setReconciled((v) => v + 1);
         setLastReconciliation({ paymentKnown: true, fenceCleared: true, text: r.value, pendingId: null });
-        setHostPending(null);
+        // The page's record, only if it was this one: another parked record still holds its contact.
+        if (hostPending() === pendingId) setHostPending(null);
         // Every card for that record ends, wherever it was stopped from.
         for (const key of Object.keys(artifacts)) {
           for (const a of artifacts[key] ?? []) {
