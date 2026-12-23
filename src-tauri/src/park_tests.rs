@@ -563,6 +563,8 @@ async fn the_budget_read_names_each_parked_record_for_its_card() {
 
 /// 542 P3-1: a Stop retrying that fails after the record came back to the slot
 /// leaves the slot as it was: the record stays parked, holding only its contact.
+/// Unix only: the failure is made with a read-only folder mode, which Windows does not have.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_failed_stop_leaves_the_record_parked() {
     let (node, _ops, record) = a_asleep().await;
