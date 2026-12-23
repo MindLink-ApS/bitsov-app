@@ -326,13 +326,15 @@ pub const MAX_PARKED: usize = 6;
 const SENTINEL: &str = "parked-v2:";
 
 /// Refused because a parked record holds this contact.
-pub const HELD_FOR_CONTACT: &str = "A paid message to this contact has not been delivered yet. Deliver it again or stop retrying it first. This was not sent. Nothing was paid.";
+pub const HELD_FOR_CONTACT: &str = "A paid message to this contact has not been delivered yet. Stop retrying it first, or wait: your box may still deliver it by itself. This was not sent. Nothing was paid.";
 /// Refused because a parked record holds everything but messages to other contacts.
 pub const HELD_BY_UNDELIVERED: &str = "A paid message that has not been delivered yet holds payments, room messages and files until it is delivered or you stop retrying it. This was not sent. Nothing was paid.";
 /// Refused because a parked record cannot be read.
-pub const HELD_UNREADABLE: &str = "A saved record of a paid message on this Mac cannot be read, so nothing new is sent or paid. Its file is kept in the app's data folder (app-spend/parked); ask for help before you remove anything there. This was not sent. Nothing was paid.";
+pub const HELD_UNREADABLE: &str = "A saved record of a paid message on this Mac cannot be read, so nothing new is sent or paid. The record is kept; ask for help before you change anything in the app's data folder. This was not sent. Nothing was paid.";
+/// Refused because parked records are missing (fewer than counted) or more than six.
+pub const HELD_MISSING: &str = "Saved records of paid messages on this Mac are missing or more than can be kept, so nothing new is sent or paid. Ask for help before you change anything in the app's data folder. This was not sent. Nothing was paid.";
 /// Refused because a parked record belongs to another box identity.
-pub const HELD_FOREIGN: &str = "A paid message saved on this Mac belongs to another box. Pair this Mac with that box again to deliver it or stop retrying it. This was not sent. Nothing was paid.";
+pub const HELD_FOREIGN: &str = "A paid message saved on this Mac belongs to another box, so nothing new is sent or paid from this Mac. Its money is in that box's book, not this one's. You can still read and receive messages here. Ask for help to end it. This was not sent. Nothing was paid.";
 
 /// What the slot holds while records are parked and it has none of its own: a
 /// record an older app reads as an open, unknown spend with no receipt, so it
@@ -375,28 +377,32 @@ fn peer_of(p: &Pending) -> Option<String> {
 /// belongs to another box identity, there are too many, or the sentinel does
 /// not match: then nothing new passes. A copy whose record is in the slot is
 /// the slot's (the slot is newer) and is left out.
-pub struct Parked { pub records: Vec<Pending>, pub hold_all: bool }
+pub struct Parked { pub records: Vec<Pending>, pub hold_all: bool, unreadable: bool }
 
 impl Parked {
-    /// Why everything is held: a record of another box, or one that cannot be read.
+    /// Why everything is held: a record of another box, one that cannot be
+    /// read, or records missing or more than six.
     pub fn held(&self, node_id: &str) -> &'static str {
-        if self.records.iter().any(|p| p.node_id != node_id) { HELD_FOREIGN } else { HELD_UNREADABLE }
+        if self.records.iter().any(|p| p.node_id != node_id) { HELD_FOREIGN }
+        else if self.unreadable { HELD_UNREADABLE }
+        else { HELD_MISSING }
     }
 }
 
 pub fn read_parked(dir: &Path, node_id: Option<&str>) -> Result<Parked, ActionError> {
     let slot = read_slot(dir)?;
-    let mut parked = Parked { records: Vec::new(), hold_all: false };
+    let mut parked = Parked { records: Vec::new(), hold_all: false, unreadable: false };
     let names = parked_names(dir)?;
     for name in &names {
         let id = name.strip_suffix(".json").filter(|id| fresh_name(id));
         let record = id.and_then(|id| read_file(dir, &parked_path(dir, id)).ok()
             .and_then(|b| serde_json::from_slice::<Pending>(&b).ok()).filter(|p| p.id == id));
         match record {
-            None => parked.hold_all = true,
+            None => (parked.hold_all, parked.unreadable) = (true, true),
             Some(p) if slot.as_ref().is_some_and(|s| s.id == p.id) => {}
             Some(p) => {
-                if node_id.is_some_and(|n| n != p.node_id) || peer_of(&p).is_none() { parked.hold_all = true; }
+                if node_id.is_some_and(|n| n != p.node_id) { parked.hold_all = true; }
+                if peer_of(&p).is_none() { (parked.hold_all, parked.unreadable) = (true, true); }
                 parked.records.push(p);
             }
         }
@@ -410,12 +416,12 @@ pub fn read_parked(dir: &Path, node_id: Option<&str>) -> Result<Parked, ActionEr
     Ok(parked)
 }
 
-/// What a parked record lets through: only a 1:1 message or call signal to a
-/// contact no parked record is for. Refused before anything is saved, sent or paid.
 fn sentinel_count(p: &Pending) -> Option<usize> {
     p.id.strip_prefix(SENTINEL)?.parse().ok()
 }
 
+/// What a parked record lets through: only a 1:1 message or call signal to a
+/// contact no parked record is for. Refused before anything is saved, sent or paid.
 pub fn fence_for(dir: &Path, node_id: &str, path: &str, body: &serde_json::Value) -> Result<(), ActionError> {
     let parked = read_parked(dir, Some(node_id))?;
     if parked.hold_all { return Err(ActionError::new("not_dispatched", parked.held(node_id))); }

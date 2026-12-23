@@ -8048,7 +8048,7 @@ async fn do_spend_reconcile(state: &NodeState) -> Result<String, ActionError> {
         if let Some(paid) = pending.accounting_msat {
             close_charge(state, pending.charge_id(), Some(paid), pending.target.as_ref())?;
             // The box keeps resending a paid message by itself: ask whether it arrived.
-            if let Some(done) = delivered_by_box(state, &journal, &pending, undelivered, paid, false).await? {
+            if let Asked::Done(done) = delivered_by_box(state, &journal, &pending, undelivered, paid, false).await? {
                 return Ok(done);
             }
         }
@@ -8137,38 +8137,48 @@ const DELIVERED_BY_BOX: &str = "Delivered: your box delivered the paid message b
 /// delivered it. Only a read. Delivered for the same payment and no more than
 /// was booked: the record ends as settled, and nothing is booked again. Any
 /// other answer, or none, leaves the record as it was.
-async fn delivered_by_box(state: &NodeState, journal: &Journal, pending: &spend_journal::Pending, undelivered: &spend_journal::Undelivered, paid: u64, parked: bool) -> Result<Option<String>, ActionError> {
+async fn delivered_by_box(state: &NodeState, journal: &Journal, pending: &spend_journal::Pending, undelivered: &spend_journal::Undelivered, paid: u64, parked: bool) -> Result<Asked, ActionError> {
     use spend_journal::{Outcome, OperationState as OpState};
-    let Some(id) = pending.operation_id.as_deref() else { return Ok(None) };
-    let Ok((status, text)) = call_api(state, reqwest::Method::GET, &format!("/messages/operations/{id}"), None).await else { return Ok(None) };
-    if !status.is_success() { return Ok(None); }
-    let Ok(reply) = serde_json::from_str::<act::SendReply>(&text) else { return Ok(None) };
+    let Some(id) = pending.operation_id.as_deref() else { return Ok(Asked::Waiting) };
+    let Ok((status, text)) = call_api(state, reqwest::Method::GET, &format!("/messages/operations/{id}"), None).await else { return Ok(Asked::NoAnswer) };
+    if !status.is_success() { return Ok(Asked::NoAnswer); }
+    let Ok(reply) = serde_json::from_str::<act::SendReply>(&text) else { return Ok(Asked::Waiting) };
     let whole = reply.amount_msat.saturating_add(reply.readmission_msat.unwrap_or(0));
     // What it cost at most, fee included: the fee the box proves, or, when it does
     // not say one, the fee ceiling it names. Neither said: not shown within the booking.
     let ceiling = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v["max_routing_fee_msat"].as_u64());
-    let Some(cost) = reply.fee_paid_msat.or(ceiling).and_then(|fee| whole.checked_add(fee)) else { return Ok(None) };
+    let Some(cost) = reply.fee_paid_msat.or(ceiling).and_then(|fee| whole.checked_add(fee)) else { return Ok(Asked::Waiting) };
     // Both must name it: two records that name no payment are not the same payment.
     let same_payment = reply.payment_hash.is_some() && reply.payment_hash == undelivered.payment_hash;
     // Within what was booked for it in all, fee included (a free Deliver again books
     // nothing more), or the record stays for the person's Check.
     if reply.operation_id.as_deref() != Some(id) || !same_payment || whole > undelivered.paid_msat || cost > booked_in_all(state, pending, paid)?
         || !matches!(operation_reply_outcome(&reply), Outcome::Accepted | Outcome::Sent) {
-        return Ok(None);
+        return Ok(Asked::Waiting);
     }
     // Still this record, unchanged, under the money lock: never another one.
     let current = if parked {
-        if journal.pending()?.is_some() { return Ok(None); }
+        if journal.pending()?.is_some() { return Ok(Asked::Waiting); }
         journal.parked(&pending.node_id)?.records.into_iter().find(|p| p.id == pending.id)
     } else { journal.pending()? };
     if current.as_ref().is_none_or(|c| c.id != pending.id || c.accounting_msat != Some(paid)
         || c.undelivered.as_ref().is_none_or(|u| u.in_flight)) {
-        return Ok(None);
+        return Ok(Asked::Waiting);
     }
     let evidence: serde_json::Value = serde_json::from_str(&text).map_err(spend_journal::unknown)?;
     journal.record_outcome(pending, OpState::Settled, Some(&evidence))?;
     if parked { journal.end_parked(&pending.id)?; } else { journal.clear()?; }
-    Ok(Some(DELIVERED_BY_BOX.into()))
+    Ok(Asked::Done(DELIVERED_BY_BOX.into()))
+}
+
+/// What asking the box about a paid, undelivered message found.
+enum Asked {
+    /// Delivered: the record ended; the answer for the page.
+    Done(String),
+    /// The box answered: not delivered (or not shown to be, for this payment).
+    Waiting,
+    /// The box did not answer.
+    NoAnswer,
 }
 
 /// What the book holds for this message in all: its first attempt's row and
@@ -8182,30 +8192,40 @@ fn booked_in_all(state: &NodeState, pending: &spend_journal::Pending, paid: u64)
         .filter(|e| e.settled).map_or(0, |e| e.msat)).sum::<u64>().max(paid)))
 }
 
-/// The slot is free: the oldest parked record of this box is the one checked.
-/// Delivered by the box: it ends. Otherwise it is named, as a slot record is.
+/// The slot is free: one parked record of this box is asked about, so the
+/// money lock is held for one request only. A round asks each in turn, oldest
+/// first (`pay_watch.asked` holds the ids asked so far), and stops at the first
+/// ask the box did not answer. Delivered by the box: it ends. Otherwise it is
+/// named, as a slot record is.
 async fn check_parked(state: &NodeState, journal: &Journal) -> Result<String, ActionError> {
     let Some(node_id) = state.node_id.lock().unwrap().clone() else { return Ok(NO_PENDING_SPEND.into()) };
     let parked = journal.parked(&node_id)?;
     if parked.hold_all { return Err(spend_journal::unknown(parked.held(&node_id))); }
-    // Each in turn, oldest first, one request at a time: the first the box
-    // delivered ends and is the answer; else the oldest is still waiting.
-    let mut waiting = None;
-    for p in parked.records {
-        let (Some(u), Some(paid)) = (p.undelivered.clone(), p.accounting_msat) else { return Err(spend_journal::unknown(spend_journal::HELD_UNREADABLE)) };
-        let asked = delivered_by_box(state, journal, &p, &u, paid, true).await;
-        match asked {
-            Ok(Some(done)) => return act::with_op(Active(p.operation_id.as_deref()), Ok(done)),
-            Ok(None) => {}
-            Err(e) => return act::with_op(Active(p.operation_id.as_deref()), Err(e)),
-        }
-        waiting.get_or_insert((p, u));
+    let mut asked = state.pay_watch.asked.lock().unwrap().clone();
+    asked.retain(|id| parked.records.iter().any(|p| &p.id == id));
+    if parked.records.iter().all(|p| asked.contains(&p.id)) { asked.clear(); }
+    let Some(p) = parked.records.into_iter().find(|p| !asked.contains(&p.id)) else {
+        state.pay_watch.asked.lock().unwrap().clear();
+        return Ok(NO_PENDING_SPEND.into());
+    };
+    let (Some(u), Some(paid)) = (p.undelivered.clone(), p.accounting_msat) else { return Err(spend_journal::unknown(spend_journal::HELD_UNREADABLE)) };
+    let said = delivered_by_box(state, journal, &p, &u, paid, true).await;
+    match &said {
+        Ok(Asked::Waiting) => asked.push(p.id.clone()),
+        Ok(Asked::Done(_)) => {}
+        // The round ends: the next one starts again at the oldest.
+        Ok(Asked::NoAnswer) | Err(_) => asked.clear(),
     }
-    let Some((p, u)) = waiting else { return Ok(NO_PENDING_SPEND.into()) };
-    act::with_op(Active(p.operation_id.as_deref()), Err(ActionError::new("undelivered_pending", format!(
-        "Accounted: {} msat paid, and the message is still not delivered. Nothing was dispatched again. Deliver again from its card, or stop retrying it.",
-        u.paid_msat
-    )).for_pending(&p.id)))
+    *state.pay_watch.asked.lock().unwrap() = asked;
+    let result = match said {
+        Ok(Asked::Done(done)) => Ok(done),
+        Ok(_) => Err(ActionError::new("undelivered_pending", format!(
+            "Accounted: {} msat paid, and the message is still not delivered. Nothing was dispatched again. Deliver again from its card, or stop retrying it.",
+            u.paid_msat
+        )).for_pending(&p.id)),
+        Err(e) => Err(e),
+    };
+    act::with_op(Active(p.operation_id.as_deref()), result)
 }
 
 const NOTHING_PAID: &str = "Not sent - nothing was paid: your node reports no payment for this message. Nothing was dispatched again.";
@@ -8627,6 +8647,14 @@ async fn reconcile_operation_with_reply(state: &NodeState, journal: &Journal, mu
 /// The owner stops retrying a paid, undelivered message. Only a record whose
 /// money is fully known (no retry in flight, within its bound) is released,
 /// after its accounting is written. Nothing is dispatched.
+/// A Stop that failed after a parked record came back to the slot: while its
+/// copy is still parked and the slot still holds it, the slot is freed again.
+fn undo_swap(journal: &Journal, pending_id: &str) {
+    if journal.keeps_parked(pending_id) && journal.pending().ok().flatten().is_some_and(|p| p.id == pending_id) {
+        let _ = journal.free_slot();
+    }
+}
+
 fn do_spend_dismiss_undelivered(state: &NodeState, pending_id: &str) -> Result<String, ActionError> {
     let mut existing_operation = pending_operation_id(state).unwrap_or_default();
     let result = (|| {
@@ -8646,8 +8674,9 @@ fn do_spend_dismiss_undelivered(state: &NodeState, pending_id: &str) -> Result<S
             let node_id = state.node_id.lock().unwrap().clone().ok_or_else(gone)?;
             // Only this box's own: another identity's record is never brought into this slot.
             let p = journal.parked(&node_id)?.records.into_iter().find(|p| p.id == pending_id && p.node_id == node_id).ok_or_else(gone)?;
-            journal.save(&p)?;
             swapped = true;
+            // A save that moved the record in and then failed (its folder not flushed) is undone too.
+            if let Err(e) = journal.save(&p) { undo_swap(&journal, pending_id); return Err(e); }
             p
         }
     };
@@ -8671,7 +8700,7 @@ fn do_spend_dismiss_undelivered(state: &NodeState, pending_id: &str) -> Result<S
     Ok(format!("Stopped retrying. {} msat was paid and the message was not delivered; nothing more will be paid for it.", undelivered.paid_msat))
     })();
     // A Stop that failed leaves a parked record parked: the copy is still there, so the slot is freed again.
-    if result.is_err() && swapped && journal.keeps_parked(pending_id) { let _ = journal.free_slot(); }
+    if result.is_err() && swapped { undo_swap(&journal, pending_id); }
     act::with_op(Active(operation_id.as_deref()), result)
     })();
     act::with_op(Fallback(existing_operation.as_deref()), result)
@@ -13337,7 +13366,9 @@ fn budget_view(state: &NodeState) -> Result<budget::BudgetView, ActionError> {
         (Some(Err(_)), _) => Some(String::new()),
     };
     // Each holds only its own contact.
-    let parked = parked.and_then(Result::ok).map(|p| p.records.into_iter().filter_map(|r| {
+    // Only this box's own: another box's record holds through `open_record`, and a card for it could only fail.
+    let own = state.node_id.lock().unwrap().clone();
+    let parked = parked.and_then(Result::ok).map(|p| p.records.into_iter().filter(|r| own.as_deref() == Some(r.node_id.as_str())).filter_map(|r| {
         let u = r.undelivered?;
         Some(budget::ParkedView { id: r.id, peer: u.peer, paid_msat: u.paid_msat })
     }).collect());

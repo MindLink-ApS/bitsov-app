@@ -358,6 +358,8 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
       await vi.waitFor(() => expect($('[data-artifact="undelivered"]')).not.toBeNull());
       expect($('[data-artifact="undelivered"]')!.getAttribute('data-paid-msat')).toBe('2000');
       expect($('[data-retry-delivery]')).toBeNull();
+      // 543 P3: it says why there is no Deliver again.
+      expect($('[data-undelivered-from-host]')?.textContent).toMatch(/keeps no message text, so it cannot resend it/);
       $<HTMLButtonElement>('[data-stop-retrying]')!.click();
       await vi.waitFor(() => expect(host.used('spend_dismiss_undelivered').map((c) => c.args)).toEqual([{ pending_id: 'rec-9' }]));
       await vi.waitFor(() => expect($('[data-artifact="undelivered"]')).toBeNull());
@@ -1067,7 +1069,7 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
     });
     await sendUndelivered(host);
     // Before the tap, the card says what stopping does to the money: the paid amount stays paid.
-    expect($('[data-stop-retrying-means]')!.textContent).toBe('Stop: the 2 sats are paid, the message was not delivered, and nothing more is paid for it.');
+    expect($('[data-stop-retrying-means]')!.textContent).toBe('Stop: the 2 sats are paid, the message was not delivered when you stopped, and nothing more is paid for it. If your box delivers it later, you will not be told.');
     $<HTMLButtonElement>('[data-stop-retrying]')!.click();
     await vi.waitFor(() => expect($('[data-artifact="undelivered"]')).toBeNull());
     expect(host.used('spend_dismiss_undelivered').map((c) => c.args)).toEqual([{ pending_id: 'rec-1' }]);

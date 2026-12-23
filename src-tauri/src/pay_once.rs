@@ -1048,6 +1048,8 @@ pub(crate) fn before_asking(state: &NodeState) -> Result<(String, (DeviceSigning
 pub(crate) struct Watch {
     nudge: tokio::sync::Notify,
     sent: std::sync::atomic::AtomicBool,
+    /// The parked records asked about in this round, one per check.
+    pub(crate) asked: std::sync::Mutex<Vec<String>>,
 }
 
 impl Watch {
@@ -1167,6 +1169,16 @@ fn own_ids(state: &NodeState) -> Vec<String> {
     slot.into_iter().chain(parked.into_iter().filter(|p| p.node_id == node).map(|p| p.id)).collect()
 }
 
+/// Whether this round has parked records of this box it has not asked about yet.
+fn round_open(state: &NodeState) -> bool {
+    let Some(node) = state.node_id.lock().unwrap().clone() else { return false };
+    let Some(dir) = app_files_dir(state).map(|d| d.join("app-spend")) else { return false };
+    if spend_journal::read_pending(&dir).ok().flatten().is_some() { return false; }
+    let asked = state.pay_watch.asked.lock().unwrap().clone();
+    let Ok(parked) = spend_journal::read_parked(&dir, Some(&node)) else { return false };
+    !asked.is_empty() && !parked.hold_all && parked.records.iter().any(|p| !asked.contains(&p.id))
+}
+
 /// How long [`watch`] rests before it looks again. A box that is not ready is
 /// looked at once per `look`, also when an ask is long due: never without a rest.
 fn rest(open: bool, ready: bool, until_due: Option<std::time::Duration>, pace: Pace) -> std::time::Duration {
@@ -1233,8 +1245,9 @@ pub(crate) async fn watch(state: &NodeState, pace: Pace, mut told: impl FnMut(Re
                     let ended = (gone.len() == 1).then(|| gone[0].clone());
                     match own_open(state) {
                         Some((now_id, _)) if now_id == *id && !gone.is_empty() => {
+                            // Only the box's delivery is named: a Stop or send that got in between is not.
                             if let (Some(ended), Ok(text)) = (&ended, &said) {
-                                if text != NO_PENDING_SPEND { told(said.clone(), ended, &of_box); }
+                                if text == DELIVERED_BY_BOX { told(said.clone(), ended, &of_box); }
                             }
                             // The rest are asked again at once: one request at a time.
                             due = Some(Instant::now());
@@ -1243,7 +1256,8 @@ pub(crate) async fn watch(state: &NodeState, pace: Pace, mut told: impl FnMut(Re
                             // Known now as paid, not delivered: the page hears what it is.
                             if now_kind != *kind { told(said, id, &of_box); }
                             step += 1;
-                            due = Some(Instant::now() + wait(now_kind, step));
+                            // A round of parked records goes on at once, one per check; then the pace.
+                            due = Some(Instant::now() + if round_open(state) { std::time::Duration::ZERO } else { wait(now_kind, step) });
                         }
                         _ => {
                             // A press on Check that came first has told the page already.
@@ -1251,7 +1265,8 @@ pub(crate) async fn watch(state: &NodeState, pace: Pace, mut told: impl FnMut(Re
                                 told(said, id, &of_box);
                             }
                             step = 0;
-                            due = None;
+                            // One ended: another still open is asked at once, not a whole wait later.
+                            due = own_open(state).map(|_| Instant::now());
                         }
                     }
                 }

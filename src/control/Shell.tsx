@@ -7842,6 +7842,9 @@ function UndeliveredView(props: {
       <Show when={!showingAsk() ? copy().messageDue : undefined}>
         {(line) => <span class="hint" data-undelivered-message-due>{line()}</span>}
       </Show>
+      <Show when={props.a.fromHost}>
+        <span class="hint" data-undelivered-from-host>{tr('undeliveredFromHostNote')}</span>
+      </Show>
       <details class="quiet-detail" data-undelivered-detail>
         <summary>{tr('uiDetails')}</summary>
         <p>{copy().detail}</p>

@@ -276,6 +276,8 @@ async fn parked_of_other_identity_holds_all_and_never_books() {
     assert!(do_spend_reconcile(&state).await.is_err());
     assert_eq!(do_spend_dismiss_undelivered(&state, &record.id).unwrap_err().code, "retry_unavailable");
     assert_eq!(budget_view(&state).unwrap().open_record, Some(String::new()));
+    // 543 P2-2: no card the page could only fail to stop.
+    assert_eq!(budget_view(&state).unwrap().parked, Some(vec![]), "another box's record is not listed");
     assert_eq!(parked_ids(&node), [record.id], "kept, for its own box");
 }
 
@@ -490,9 +492,11 @@ async fn a_stop_while_a_parked_record_ends_heals_by_itself() {
             let e = do_message_send(&node.state, C, false, "again", 14000, None).await.unwrap_err();
             assert_eq!(e.message, spend_journal::HELD_FOR_CONTACT);
         }
-        // The next check ends A for good, once.
+        // The next check ends A for good, once: ending it twice books nothing more.
+        let booked = whole_book(&node);
         let _ = do_spend_reconcile(&node.state).await;
         let _ = do_spend_reconcile(&node.state).await;
+        assert_eq!(whole_book(&node), booked, "{stop} others={others}: booked once");
         assert!(!parked_ids(&node).contains(&a.id), "{stop} others={others}");
         assert_eq!(ledger_record(&node, a.operation_id.as_ref().unwrap())["state"], "settled");
         assert_eq!(slot_raw(&node).map(|v| v["id"].clone()), others.then(|| serde_json::json!("parked-v2:1")), "{stop} others={others}");
@@ -505,7 +509,7 @@ async fn a_vanished_parked_folder_holds_all() {
     let (node, _ops, _) = a_asleep().await;
     std::fs::remove_dir_all(parked_dir(&node)).unwrap();
     let e = do_message_send(&node.state, C, false, "hi", 14000, None).await.unwrap_err();
-    assert_eq!(e.message, spend_journal::HELD_UNREADABLE);
+    assert_eq!(e.message, spend_journal::HELD_MISSING, "it names no file that is not there");
 }
 
 /// A file the app never writes (Finder's `.DS_Store`) is not a record.
@@ -523,6 +527,9 @@ async fn a_stray_dot_file_in_parked_is_ignored() {
 async fn two_parked_the_second_delivered_ends_without_the_first() {
     let (node, ops, a, c) = two_parked().await;
     box_delivers(&ops, c.operation_id.as_ref().unwrap());
+    // One record per check: A first (still waiting), then C (delivered).
+    let said = do_spend_reconcile(&node.state).await.unwrap_err();
+    assert_eq!((said.code, said.pending_id.as_deref()), ("undelivered_pending", Some(a.id.as_str())));
     assert_eq!(do_spend_reconcile(&node.state).await.unwrap(), DELIVERED_BY_BOX);
     assert_eq!(parked_ids(&node), [a.id.clone()]);
     let said = do_spend_reconcile(&node.state).await.unwrap_err();
@@ -574,4 +581,77 @@ async fn a_failed_stop_leaves_the_record_parked() {
     assert_eq!(parked_ids(&node), [record.id.clone()]);
     do_message_send(&node.state, C, false, "hi", 14000, None).await.unwrap();
     do_spend_dismiss_undelivered(&node.state, &record.id).unwrap();
+}
+
+/// Two parked records on a box whose answers are counted: the operation ids
+/// asked, in order. `answers`: false = the box fails every ask.
+async fn two_parked_counted(answers: bool) -> (Fake, Arc<Mutex<OpsNode>>, spend_journal::Pending, spend_journal::Pending, Arc<Mutex<Vec<String>>>) {
+    let (routes, ops) = ops_node();
+    { let mut n = ops.lock().unwrap(); n.script = vec![("paid", false), ("paid", false)]; n.settled_incomplete = true; }
+    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (seen, failing) = (asked.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let fail = failing.clone();
+    let mut node = fake(AuthMode::Local, Arc::new(move |m, p, b| {
+        if let Some(id) = p.strip_prefix("/messages/operations/").filter(|_| m == "GET") {
+            seen.lock().unwrap().push(id.to_string());
+            if fail.load(std::sync::atomic::Ordering::SeqCst) { return (503, "{}".into()); }
+        }
+        routes(m, p, b)
+    }));
+    node.state.spend_timeout = Duration::from_millis(60);
+    spend_advance(&node.state, true).await.unwrap();
+    do_message_send(&node.state, A, false, "gm", 14000, None).await.unwrap_err();
+    do_message_send(&node.state, C, false, "gm", 14000, None).await.unwrap_err();
+    let parked = spend_journal(&node.state).unwrap().parked(OWN).unwrap().records;
+    let of = |to: &str| parked.iter().find(|p| p.undelivered.as_ref().unwrap().peer == to).unwrap().clone();
+    let (a, c) = (of(A), of(C));
+    failing.store(!answers, std::sync::atomic::Ordering::SeqCst);
+    asked.lock().unwrap().clear();
+    (node, ops, a, c, asked)
+}
+
+/// 543 P2-1: one check asks one parked record, so the money lock is held for
+/// one request at a time; the next check asks the next one, then a new round.
+#[tokio::test]
+async fn one_check_asks_one_parked_record() {
+    let (node, _ops, a, c, asked) = two_parked_counted(true).await;
+    let op = |p: &spend_journal::Pending| p.operation_id.clone().unwrap();
+    for _ in 0..3 { let _ = do_spend_reconcile(&node.state).await; }
+    assert_eq!(*asked.lock().unwrap(), [op(&a), op(&c), op(&a)]);
+}
+
+/// The round stops at the first ask the box did not answer: the next check starts again at the oldest.
+#[tokio::test]
+async fn a_failed_ask_ends_the_round() {
+    let (node, _ops, a, _c, asked) = two_parked_counted(false).await;
+    for _ in 0..2 { let _ = do_spend_reconcile(&node.state).await; }
+    let op = a.operation_id.clone().unwrap();
+    assert_eq!(*asked.lock().unwrap(), [op.clone(), op]);
+}
+
+/// 543 P3: after the watch ends one record (or asks one still waiting) it asks
+/// about the next at once, not a slow wait later.
+#[tokio::test]
+async fn the_watch_after_an_end_asks_the_next_at_once() {
+    for first_waits in [false, true] {
+    let (node, ops, a, c) = two_parked().await;
+    if !first_waits { box_delivers(&ops, a.operation_id.as_ref().unwrap()); }
+    box_delivers(&ops, c.operation_id.as_ref().unwrap());
+    let state = state_of(&node);
+    *state.ready.lock().unwrap() = true;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let slow = pay_once::Pace { slow: Duration::from_secs(60), ..QUICK };
+    let task = tokio::spawn(async move { pay_once::watch(&state, slow, move |said, id, _| { let _ = tx.send((said, id.to_string())); }).await });
+    let mut told = Vec::new();
+    for _ in 0..if first_waits { 1 } else { 2 } {
+        let (said, id) = tokio::time::timeout(Duration::from_secs(3), rx.recv()).await.expect("told at once").unwrap();
+        assert_eq!(said.unwrap(), DELIVERED_BY_BOX);
+        told.push(id);
+    }
+    task.abort();
+    told.sort();
+    let mut want = if first_waits { vec![c.id] } else { vec![a.id, c.id] };
+    want.sort();
+    assert_eq!(told, want);
+    }
 }
