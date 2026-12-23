@@ -1,0 +1,495 @@
+// A paid, booked, undelivered message holds only its own contact (`parked/`).
+// Included in `control_act_tests`: its helpers are used as they are.
+
+use std::sync::atomic::AtomicUsize;
+
+fn parked_dir(node: &Fake) -> PathBuf { node._dir.path().join("app-spend").join("parked") }
+
+fn parked_ids(node: &Fake) -> Vec<String> {
+    spend_journal(&node.state).unwrap().parked(OWN).unwrap().records.into_iter().map(|p| p.id).collect()
+}
+
+/// The slot file as it is on disk, the sentinel included.
+fn slot_raw(node: &Fake) -> Option<serde_json::Value> {
+    std::fs::read(journal_file(node)).ok().map(|b| serde_json::from_slice(&b).unwrap())
+}
+
+fn peer(n: u8) -> String { format!("{n:02x}").repeat(32) }
+
+fn row(node: &Fake, id: &str) -> Option<budget::Entry> {
+    with_book(&node.state, false, |b| Ok(b.ledger.iter().rev().find(|e| e.id == id).cloned())).unwrap()
+}
+
+/// A asleep: the record is parked, the slot holds the sentinel, the row is settled.
+#[tokio::test]
+async fn a_paid_booked_undelivered_first_attempt_parks() {
+    let (node, _ops, record) = a_asleep().await;
+    assert!(slot(&node).is_none());
+    assert_eq!(parked_ids(&node), [record.id.clone()]);
+    assert_eq!(slot_raw(&node).unwrap()["id"], "parked-v2:1");
+    let r = row(&node, record.charge_id()).unwrap();
+    assert!(r.settled && Some(r.msat) == record.accounting_msat);
+}
+
+#[tokio::test]
+async fn park_then_other_recipient_sends_and_clears_only_its_own() {
+    let (node, _ops, record) = a_asleep().await;
+    let receipt = do_message_send(&node.state, C, false, "hi B", 14000, None).await.unwrap();
+    assert!(receipt.delivered);
+    assert_eq!(serde_json::to_value(pending(&node).unwrap()).unwrap(), serde_json::to_value(&record).unwrap(), "A's record is untouched");
+    assert_eq!(parked_ids(&node), [record.id.clone()]);
+}
+
+/// P1-1: an ordinary send's clear() must leave the sentinel while anything is parked.
+#[tokio::test]
+async fn clear_after_other_send_leaves_sentinel_while_parked_exists() {
+    let (node, _ops, _) = a_asleep().await;
+    for text in ["hi B", "again B"] {
+        do_message_send(&node.state, C, false, text, 14000, None).await.unwrap();
+        let raw = slot_raw(&node).expect("the slot file is never absent while a record is parked");
+        assert_eq!(raw["id"], "parked-v2:1");
+        assert_eq!(raw["over_budget"], true);
+        assert!(raw["operation_id"].is_null());
+    }
+}
+
+#[tokio::test]
+async fn park_then_same_recipient_new_text_holds_zero_posts() {
+    let (node, _ops, record) = a_asleep().await;
+    let before = (whole_book(&node), node.posts().len());
+    for to in [A.to_string(), A.to_ascii_uppercase(), format!(" {A} ")] {
+        for text in ["gm", "something else"] {
+            let err = do_message_send(&node.state, &to, false, text, 14000, None).await.unwrap_err();
+            assert_eq!((err.code, err.message.as_str()), ("not_dispatched", spend_journal::HELD_FOR_CONTACT), "{to} {text}");
+        }
+    }
+    assert_eq!((whole_book(&node), node.posts().len()), before, "nothing posted or booked");
+    assert_eq!(parked_ids(&node), [record.id]);
+}
+
+/// Every way a new record is made meets the fence: begin (porch), begin_operation
+/// (every money_post_with send) and unsaved (pay once), and pay once's preflight.
+#[tokio::test]
+async fn every_sender_path_hits_fence_for() {
+    let (node, _ops, _) = a_asleep().await;
+    let journal = spend_journal(&node.state).unwrap();
+    let compose = |to: &str, kind: u64, room: bool| serde_json::json!({"recipient": to, "kind": kind, "is_room": room, "plaintext": "x"});
+    let cases: Vec<(&str, serde_json::Value, Option<&str>)> = vec![
+        ("/messages/compose", compose(C, 1, false), None),
+        ("/messages/compose", compose(C, 400, false), None),
+        ("/messages/compose", compose(C, 401, false), None),
+        ("/messages/compose", compose(C, 403, false), None),
+        ("/messages/compose", compose(C, 404, false), None),
+        ("/messages/compose", compose(A, 1, false), Some(spend_journal::HELD_FOR_CONTACT)),
+        ("/messages/compose", compose(A, 400, false), Some(spend_journal::HELD_FOR_CONTACT)),
+        ("/messages/compose", compose("0e1f2a3b-0000-4000-8000-000000000000", 1, true), Some(spend_journal::HELD_BY_UNDELIVERED)),
+        ("/messages/compose", compose(C, 1, true), Some(spend_journal::HELD_BY_UNDELIVERED)),
+        ("/payments/pay", serde_json::json!({"invoice": "lnbc1"}), Some(spend_journal::HELD_BY_UNDELIVERED)),
+        ("/payments/keysend", serde_json::json!({"destination": C}), Some(spend_journal::HELD_BY_UNDELIVERED)),
+        (porch::ROUTE, serde_json::json!({"node_id": C}), Some(spend_journal::HELD_BY_UNDELIVERED)),
+        ("/files/send", serde_json::json!({"recipient": C}), Some(spend_journal::HELD_BY_UNDELIVERED)),
+    ];
+    for (path, body, refused) in cases {
+        let begun = journal.begin_operation(OWN, path, &body, 1000, None).map(|_| ());
+        // A record begun here holds no payment; free the slot for the next check.
+        if journal.pending().unwrap().is_some() { journal.free_slot().unwrap(); }
+        let unsaved = journal.unsaved(OWN, path, &body, 1000).map(|_| ());
+        for (how, got) in [("begin", begun), ("unsaved", unsaved)] {
+            match refused {
+                None => assert!(got.is_ok(), "{how} {path} {body}: {got:?}"),
+                Some(words) => {
+                    let e = got.unwrap_err();
+                    assert_eq!((e.code, e.message.as_str()), ("not_dispatched", words), "{how} {path} {body}");
+                }
+            }
+        }
+    }
+    drop(journal);
+    let held = pay_once::before_asking(&node.state).err().expect("pay once is held before anything is asked");
+    assert_eq!(ActionError::from(held).message, spend_journal::HELD_BY_UNDELIVERED);
+}
+
+/// Deliver again for a parked record: found under the money lock, the same
+/// operation, the row booked at park untouched; a send to B holding the lock
+/// first is waited for, and the two never share the slot.
+#[tokio::test]
+async fn retry_of_parked_finds_it_inside_the_lock_and_other_send_cannot_interleave() {
+    let (node, ops, record) = a_asleep().await;
+    let booked = row(&node, record.charge_id()).unwrap();
+    let (arrived, release) = pause_points::arm(&node.state.api_base, "before_dispatch");
+    let (to_b, receipt) = tokio::join!(do_message_send(&node.state, C, false, "hi B", 14000, None), async {
+        tokio::time::timeout(Duration::from_secs(10), arrived.notified()).await.expect("B's send reached its POST");
+        // Read from the snapshot: B's send holds the journal.
+        assert_ne!(slot_raw(&node).unwrap()["id"], serde_json::json!(record.id), "B's record holds the slot");
+        let again = do_message_retry(&node.state, A, "gm", None);
+        tokio::pin!(again);
+        tokio::select! {
+            _ = &mut again => panic!("Deliver again must wait for the money lock"),
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+        }
+        release.notify_one();
+        again.await
+    });
+    to_b.unwrap();
+    let receipt = receipt.unwrap();
+    assert!(receipt.delivered);
+    let ids = op_ids(&node);
+    assert_eq!(ids.len(), 3);
+    assert_eq!(ids[2], record.operation_id, "the same operation, never a new one");
+    assert_eq!(ops.lock().unwrap().pays, 2, "A once, B once");
+    assert_eq!(row(&node, record.charge_id()).unwrap().paid, booked.paid, "the parked row's evidence is kept");
+    assert!(pending(&node).is_none() && slot_raw(&node).is_none() && parked_ids(&node).is_empty());
+}
+
+/// A retry refused before it pays: the record is parked again exactly as it was.
+#[tokio::test]
+async fn retry_refused_before_paying_leaves_p_parked() {
+    let (routes, ops) = ops_node();
+    { let mut n = ops.lock().unwrap(); n.script = vec![("paid", false)]; n.settled_incomplete = true; }
+    let composes = Arc::new(AtomicUsize::new(0));
+    let c = composes.clone();
+    let mut node = fake(AuthMode::Local, Arc::new(move |m, p, b| {
+        if p == "/messages/compose" && c.fetch_add(1, Ordering::SeqCst) == 1 {
+            return (400, serde_json::json!({"code": "not_dispatched", "error": "not now"}).to_string());
+        }
+        routes(m, p, b)
+    }));
+    node.state.spend_timeout = Duration::from_millis(60);
+    spend_advance(&node.state, true).await.unwrap();
+    do_message_send(&node.state, A, false, "gm", 14000, None).await.unwrap_err();
+    let record = pending(&node).unwrap();
+    let file = parked_dir(&node).join(format!("{}.json", record.id));
+    let bytes = std::fs::read(&file).unwrap();
+    assert_eq!(do_message_retry(&node.state, A, "gm", None).await.unwrap_err().code, "not_dispatched");
+    assert_eq!(std::fs::read(&file).unwrap(), bytes, "the parked copy is untouched");
+    assert!(slot(&node).is_none());
+    assert_eq!(slot_raw(&node).unwrap()["id"], "parked-v2:1");
+    do_message_send(&node.state, C, false, "hi B", 14000, None).await.unwrap();
+}
+
+/// A retry that ends undelivered again stays in the slot (no re-park): it holds
+/// everything, as before.
+#[tokio::test]
+async fn retry_undelivered_again_stays_in_slot() {
+    let (routes, ops) = ops_node();
+    { let mut n = ops.lock().unwrap(); n.script = vec![("paid", false)]; n.settled_incomplete = true; }
+    let composes = Arc::new(AtomicUsize::new(0));
+    let c = composes.clone();
+    let mut node = fake(AuthMode::Local, Arc::new(move |m, p, b| {
+        if p == "/messages/compose" && c.fetch_add(1, Ordering::SeqCst) == 1 {
+            let id = serde_json::from_str::<serde_json::Value>(b).unwrap()["operation_id"].clone();
+            return (502, serde_json::json!({"error": "payment settled but send did not complete", "code": "payment_settled_send_incomplete",
+                "amount_msat": 0, "operation_id": id, "state": "paid", "payment_hash": OP_HASH, "accepted": false, "retry_allowed": true}).to_string());
+        }
+        routes(m, p, b)
+    }));
+    node.state.spend_timeout = Duration::from_millis(60);
+    spend_advance(&node.state, true).await.unwrap();
+    do_message_send(&node.state, A, false, "gm", 14000, None).await.unwrap_err();
+    let record = pending(&node).unwrap();
+    assert_eq!(do_message_retry(&node.state, A, "gm", None).await.unwrap_err().code, "payment_settled_undelivered");
+    assert_eq!(slot(&node).unwrap().id, record.id, "back in the slot");
+    assert!(parked_ids(&node).is_empty(), "its older copy is never listed while the slot holds it");
+    assert_eq!(do_message_send(&node.state, C, false, "hi B", 14000, None).await.unwrap_err().code, "spend_unknown");
+    drop(ops);
+}
+
+/// The #1029 P2: after a free Deliver again that did not deliver, the box's
+/// own later delivery ends the record, compared with all it booked.
+#[tokio::test]
+async fn a_delivery_after_a_free_deliver_again_ends_the_record() {
+    for (fee, ends) in [(0u64, true), (20_000, false)] {
+        let (routes, ops) = ops_node();
+        { let mut n = ops.lock().unwrap(); n.script = vec![("paid", false)]; n.settled_incomplete = true; }
+        let composes = Arc::new(AtomicUsize::new(0));
+        let c = composes.clone();
+        let o = ops.clone();
+        let mut node = fake(AuthMode::Local, Arc::new(move |m, p, b| {
+            if p == "/messages/compose" && c.fetch_add(1, Ordering::SeqCst) == 1 {
+                let id = serde_json::from_str::<serde_json::Value>(b).unwrap()["operation_id"].clone();
+                return (502, serde_json::json!({"error": "payment settled but send did not complete", "code": "payment_settled_send_incomplete",
+                    "amount_msat": 0, "operation_id": id, "state": "paid", "payment_hash": OP_HASH, "accepted": false, "retry_allowed": true}).to_string());
+            }
+            let (code, reply) = routes(m, p, b);
+            if m == "GET" && p.starts_with("/messages/operations/") && o.lock().unwrap().ops.values().any(|v| v.1 == "acked") {
+                let mut v: serde_json::Value = serde_json::from_str(&reply).unwrap();
+                v["fee_paid_msat"] = fee.into();
+                return (code, v.to_string());
+            }
+            (code, reply)
+        }));
+        node.state.spend_timeout = Duration::from_millis(60);
+        spend_advance(&node.state, true).await.unwrap();
+        do_message_send(&node.state, A, false, "gm", 14000, None).await.unwrap_err();
+        do_message_retry(&node.state, A, "gm", None).await.unwrap_err();
+        let record = slot(&node).unwrap();
+        assert_eq!(record.accounting_msat, Some(0), "the free retry booked nothing");
+        box_delivers(&ops, record.operation_id.as_ref().unwrap());
+        let said = do_spend_reconcile(&node.state).await;
+        if ends {
+            assert_eq!(said.unwrap(), DELIVERED_BY_BOX);
+            assert!(pending(&node).is_none());
+        } else {
+            assert_eq!(said.unwrap_err().code, "undelivered_pending", "a cost above all it booked stays");
+        }
+    }
+}
+
+#[tokio::test]
+async fn dismiss_parked_ends_only_it() {
+    let (node, _ops, record) = a_asleep().await;
+    let booked = whole_book(&node);
+    do_spend_dismiss_undelivered(&node.state, &record.id).unwrap();
+    assert!(pending(&node).is_none() && slot_raw(&node).is_none());
+    assert_eq!(std::fs::read_dir(parked_dir(&node)).unwrap().count(), 0);
+    assert_eq!(whole_book(&node), booked, "nothing booked again");
+    assert_eq!(ledger_record(&node, record.operation_id.as_ref().unwrap())["state"], "settled");
+    assert_eq!(do_spend_dismiss_undelivered(&node.state, &record.id).unwrap_err().code, "retry_unavailable");
+}
+
+/// After a restart the page learns the parked record from a check.
+#[tokio::test]
+async fn check_with_empty_slot_names_the_parked_record() {
+    let (node, _ops, record) = a_asleep().await;
+    let state = state_of(&node);
+    let err = do_spend_reconcile(&state).await.unwrap_err();
+    assert_eq!((err.code, err.pending_id.as_deref()), ("undelivered_pending", Some(record.id.as_str())));
+    assert_eq!(parked_ids(&node), [record.id]);
+}
+
+#[tokio::test]
+async fn watch_then_press_deliver() {
+    let (node, ops, record) = a_asleep().await;
+    let booked = whole_book(&node);
+    box_delivers(&ops, record.operation_id.as_ref().unwrap());
+    let (mut rx, task) = watching(state_of(&node));
+    let (said, told) = heard(&mut rx).await;
+    task.abort();
+    assert_eq!((said.unwrap().as_str(), told.as_str()), (DELIVERED_BY_BOX, record.id.as_str()));
+    assert!(pending(&node).is_none() && slot_raw(&node).is_none());
+    let posts = node.posts().len();
+    assert_eq!(do_message_retry(&node.state, A, "gm", None).await.unwrap_err().code, "retry_unavailable");
+    assert_eq!(node.posts().len(), posts, "nothing sent");
+    assert_eq!(whole_book(&node), booked, "booked once");
+}
+
+#[tokio::test]
+async fn press_deliver_then_watch() {
+    let (node, ops, record) = a_asleep().await;
+    do_message_retry(&node.state, A, "gm", None).await.unwrap();
+    assert!(pending(&node).is_none());
+    let (mut rx, task) = watching(state_of(&node));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    task.abort();
+    assert!(rx.try_recv().is_err(), "nothing left to tell");
+    assert_eq!(ops.lock().unwrap().pays, 1);
+    assert_eq!(ledger_record(&node, record.operation_id.as_ref().unwrap())["state"], "settled");
+}
+
+/// P2-1: a book write long after keeps the parked record's settled row.
+#[tokio::test]
+async fn parked_b_row_survives_a_book_write_after_two_days() {
+    let (node, _ops, record) = a_asleep().await;
+    with_book(&node.state, true, |b| {
+        for e in b.ledger.iter_mut() { e.at_ms = e.at_ms.saturating_sub(2 * 24 * 3600 * 1000); }
+        Ok(())
+    }).unwrap();
+    do_message_send(&node.state, C, false, "hi B", 14000, None).await.unwrap();
+    let r = row(&node, record.charge_id()).expect("kept while parked");
+    assert!(r.settled && Some(r.msat) == record.accounting_msat);
+    // Once it ends, the next book write may let it go into the week's total.
+    do_spend_dismiss_undelivered(&node.state, &record.id).unwrap();
+    do_message_send(&node.state, C, false, "and again", 14000, None).await.unwrap();
+    assert!(row(&node, record.charge_id()).is_none());
+}
+
+/// P2-3: a parked record of another box identity holds everything and is never touched.
+#[tokio::test]
+async fn parked_of_other_identity_holds_all_and_never_books() {
+    let (node, _ops, record) = a_asleep().await;
+    let other = peer(0x22);
+    let state = restarted(&node);
+    *state.node_id.lock().unwrap() = Some(other.clone());
+    let journal = spend_journal(&state).unwrap();
+    let e = journal.begin_operation(&other, "/messages/compose", &serde_json::json!({"recipient": C, "is_room": false, "kind": 1}), 1000, None).unwrap_err();
+    assert_eq!(e.message, spend_journal::HELD_UNREADABLE);
+    drop(journal);
+    assert!(do_spend_reconcile(&state).await.is_err());
+    assert_eq!(do_spend_dismiss_undelivered(&state, &record.id).unwrap_err().code, "retry_unavailable");
+    assert_eq!(budget_view(&state).unwrap().open_record, Some(String::new()));
+    assert_eq!(parked_ids(&node), [record.id], "kept, for its own box");
+}
+
+/// One more than six stays in the slot and holds everything, as before.
+#[tokio::test]
+async fn seventh_parked_holds_globally() {
+    let (node, _ops) = ops_fake(|n| { n.script = vec![("paid", false); 7]; n.settled_incomplete = true; });
+    spend_advance(&node.state, true).await.unwrap();
+    for n in 0..7u8 {
+        let err = do_message_send(&node.state, &peer(0xd0 + n), false, "gm", 14000, None).await.unwrap_err();
+        assert_eq!(err.code, "payment_settled_undelivered", "{n}: {}", err.message);
+    }
+    assert_eq!(parked_ids(&node).len(), spend_journal::MAX_PARKED);
+    assert!(slot(&node).is_some(), "the seventh stays in the slot");
+    assert_eq!(do_message_send(&node.state, C, false, "hi", 14000, None).await.unwrap_err().code, "spend_unknown");
+}
+
+#[tokio::test]
+async fn damaged_parked_file_holds_all_and_is_kept() {
+    let (node, _ops, _) = a_asleep().await;
+    let bad = parked_dir(&node).join(format!("{}.json", "0f".repeat(32)));
+    std::fs::write(&bad, "not a record").unwrap();
+    let err = do_message_send(&node.state, C, false, "hi", 14000, None).await.unwrap_err();
+    assert_eq!((err.code, err.message.as_str()), ("not_dispatched", spend_journal::HELD_UNREADABLE));
+    assert!(bad.exists());
+    assert_eq!(budget_view(&node.state).unwrap().open_record, Some(String::new()));
+}
+
+#[tokio::test]
+async fn close_charge_never_runs_on_a_parked_copy() {
+    let (node, _ops, record) = a_asleep().await;
+    let before = whole_book(&node);
+    for paid in [record.accounting_msat, Some(1), None] {
+        assert!(close_charge(&node.state, record.charge_id(), paid, record.target.as_ref()).is_err());
+    }
+    assert_eq!(whole_book(&node), before);
+}
+
+/// Kinds that never park: they stay in the slot and hold everything.
+#[tokio::test]
+async fn only_paid_booked_undelivered_first_attempts_park() {
+    let (node, _ops, record) = a_asleep().await;
+    let journal = spend_journal(&node.state).unwrap();
+    assert!(!journal.may_park(&record, OWN).unwrap(), "one per contact");
+    let mut fresh = record.clone();
+    fresh.undelivered.as_mut().unwrap().peer = C.into();
+    assert!(journal.may_park(&fresh, OWN).unwrap(), "another contact may park");
+    type Edit = fn(&mut spend_journal::Pending);
+    for (what, edit) in [
+        ("over budget", (|p: &mut spend_journal::Pending| p.over_budget = true) as Edit),
+        ("in flight", |p| p.undelivered.as_mut().unwrap().in_flight = true),
+        ("not accounted", |p| p.accounting_msat = None),
+        ("evidence", |p| p.evidence_reservation_msat = Some(1)),
+        ("approval payment", |p| p.approval_op = Some("x".into())),
+        ("a call", |p| p.operation_record.as_mut().unwrap().kind = "call_offer".into()),
+        ("no operation record", |p| p.operation_record = None),
+        ("unbudgeted", |p| p.budgeted = false),
+        ("no operation id", |p| p.operation_id = None),
+        ("resumable", |p| p.resumable = true),
+        ("another box", |p| p.node_id = peer(0x33)),
+    ] {
+        let mut p = fresh.clone();
+        edit(&mut p);
+        assert!(!journal.may_park(&p, OWN).unwrap(), "{what}");
+    }
+}
+
+/// B1/B2: a stop between the parked copy and the slot's sentinel: the slot wins.
+#[tokio::test]
+async fn crash_between_park_file_and_slot_clear() {
+    for step in ["park_file", "park_scratch"] {
+        spend_journal::STOP_AT.with(|s| s.set(Some(step)));
+        let (node, _ops) = ops_fake(|n| { n.script = vec![("paid", false)]; n.settled_incomplete = true; });
+        spend_advance(&node.state, true).await.unwrap();
+        let err = do_message_send(&node.state, A, false, "gm", 14000, None).await.unwrap_err();
+        spend_journal::STOP_AT.with(|s| s.set(None));
+        assert_eq!(err.code, "payment_settled_undelivered", "{step}");
+        let record = slot(&node).expect("still in the slot");
+        assert!(parked_ids(&node).is_empty(), "{step}: a copy of the slot's record is the slot's");
+        assert_eq!(do_message_send(&node.state, C, false, "hi", 14000, None).await.unwrap_err().code, "spend_unknown", "{step}");
+        do_spend_dismiss_undelivered(&node.state, &record.id).unwrap();
+        assert!(slot_raw(&node).is_none(), "{step}");
+        assert!(std::fs::read_dir(parked_dir(&node)).unwrap().all(|e| e.unwrap().file_name().to_string_lossy().ends_with(".next")), "{step}");
+        do_message_send(&node.state, C, false, "hi", 14000, None).await.unwrap();
+    }
+}
+
+/// B3-B5, and a stop between dropping the older copy and freeing the slot, at
+/// each point: a record that ended (settled) never comes back as undelivered
+/// after a restart; one copy, one settlement.
+#[tokio::test]
+async fn crash_after_swap_in_before_unpark_delete() {
+    // A lost Deliver again: the slot holds it in flight, its older copy waits behind.
+    let (node, ops, record) = a_asleep().await;
+    ops.lock().unwrap().drop_next = true;
+    assert_eq!(do_message_retry(&node.state, A, "gm", None).await.unwrap_err().code, "spend_unknown");
+    assert!(slot(&node).unwrap().undelivered.unwrap().in_flight);
+    assert!(parked_ids(&node).is_empty(), "the older copy is never listed");
+    assert!(parked_dir(&node).join(format!("{}.json", record.id)).exists());
+    // It did arrive. The check ends it, stopping after the older copy is dropped.
+    box_delivers(&ops, record.operation_id.as_ref().unwrap());
+    for stop in [Some("shadow_dropped"), None] {
+        spend_journal::STOP_AT.with(|s| s.set(stop));
+        let said = do_spend_reconcile(&restarted(&node)).await;
+        spend_journal::STOP_AT.with(|s| s.set(None));
+        assert!(!parked_dir(&node).join(format!("{}.json", record.id)).exists(), "{stop:?}: the older copy goes first");
+        assert!(parked_ids(&node).is_empty(), "{stop:?}");
+        if stop.is_some() { assert!(said.is_err()); assert!(slot(&node).is_some(), "the slot still has it"); }
+        else { said.unwrap(); }
+    }
+    let state = restarted(&node);
+    assert_eq!(do_spend_reconcile(&state).await.unwrap(), NO_PENDING_SPEND, "it never comes back as undelivered");
+    assert_eq!(ledger_record(&node, record.operation_id.as_ref().unwrap())["state"], "settled");
+    assert_eq!(ops.lock().unwrap().pays, 1);
+}
+
+/// The same with another record still parked: the stop between dropping the
+/// copy and writing the sentinel leaves the other parked and fenced.
+#[tokio::test]
+async fn crash_between_shadow_drop_and_sentinel_keeps_the_other_parked() {
+    let (node, ops) = ops_fake(|n| { n.script = vec![("paid", false), ("paid", false)]; n.settled_incomplete = true; });
+    spend_advance(&node.state, true).await.unwrap();
+    do_message_send(&node.state, A, false, "gm", 14000, None).await.unwrap_err();
+    do_message_send(&node.state, C, false, "gm", 14000, None).await.unwrap_err();
+    let ids = parked_ids(&node);
+    assert_eq!(ids.len(), 2);
+    let first = spend_journal(&node.state).unwrap().parked(OWN).unwrap().records.remove(0);
+    // Delivered again by a press; the clear stops after the copy is dropped.
+    spend_journal::STOP_AT.with(|s| s.set(Some("shadow_dropped")));
+    let pressed = do_message_retry(&node.state, &first.undelivered.as_ref().unwrap().peer, "gm", None).await;
+    spend_journal::STOP_AT.with(|s| s.set(None));
+    assert!(pressed.is_err());
+    assert_eq!(parked_ids(&node).len(), 1, "only the other is parked");
+    assert_eq!(slot(&node).unwrap().id, first.id, "the delivered one is still in the slot, settled");
+    let state = restarted(&node);
+    do_spend_reconcile(&state).await.unwrap();
+    assert_eq!(slot_raw(&node).unwrap()["id"], "parked-v2:1");
+    assert_eq!(parked_ids(&node).len(), 1);
+    assert_eq!(ops.lock().unwrap().pays, 2);
+}
+
+/// C: the sentinel is a record the 630a8c6c struct reads, with every field the
+/// older code checks set so that it refuses to send and never clears it. Its
+/// twin under an ordinary id runs today's (unchanged) code for such a record.
+#[tokio::test]
+async fn sentinel_parses_with_the_old_struct_and_old_reconcile_refuses() {
+    let (node, _ops, _) = a_asleep().await;
+    let raw = slot_raw(&node).unwrap();
+    // The 630a8c6c field list, exactly: no field was added to the record.
+    let fields: std::collections::BTreeSet<&str> = ["id", "rollback_charge_id", "node_id", "request_hash", "max_msat", "target",
+        "over_budget", "accounting_msat", "evidence_reservation_msat", "paid", "undelivered", "charge_id", "budgeted", "all_in",
+        "operation_id", "dispatched_at", "op", "peer", "resumable", "non_dispatch_proven", "admission_resume", "compose_fee_msat",
+        "first_contact_msat", "failure_final_on", "operation_record", "direct", "unpaid_release", "approval_op"].into();
+    assert!(raw.as_object().unwrap().keys().all(|k| fields.contains(k.as_str())), "{raw}");
+    let sentinel: spend_journal::Pending = serde_json::from_value(raw.clone()).unwrap();
+    assert!(sentinel.over_budget && !sentinel.resumable && !sentinel.admission_resume);
+    assert!(sentinel.operation_id.is_none() && sentinel.target.is_none() && sentinel.undelivered.is_none()
+        && sentinel.accounting_msat.is_none() && sentinel.direct.is_none() && sentinel.approval_op.is_none()
+        && sentinel.unpaid_release.is_none() && sentinel.evidence_reservation_msat.is_none());
+    assert_eq!(sentinel.node_id, OWN);
+    assert!(pay_once::watched(&sentinel).is_none(), "never asked about");
+    // The twin, as an older app sees the sentinel: every send refused, the check never clears it.
+    std::fs::remove_dir_all(parked_dir(&node)).unwrap();
+    let mut twin = sentinel.clone();
+    twin.id = "f".repeat(64);
+    twin.request_hash = twin.id.clone();
+    spend_journal(&node.state).unwrap().save(&twin).unwrap();
+    let posts = node.posts().len();
+    assert_eq!(do_message_send(&node.state, C, false, "hi", 14000, None).await.unwrap_err().code, "spend_unknown");
+    assert_eq!(do_message_send(&node.state, A, false, "gm", 14000, None).await.unwrap_err().code, "spend_unknown");
+    let said = do_spend_reconcile(&node.state).await.unwrap_err();
+    assert!(said.message.contains("No node-issued receipt ID"), "{}", said.message);
+    assert_eq!(do_spend_dismiss_undelivered(&node.state, &twin.id).unwrap_err().code, "spend_unknown");
+    assert_eq!(slot(&node).unwrap().id, twin.id, "still there");
+    assert_eq!(node.posts().len(), posts);
+}

@@ -1022,6 +1022,9 @@ pub(crate) fn before_asking(state: &NodeState) -> Result<(String, (DeviceSigning
     if spend_journal::read_pending(&dir.join("app-spend"))?.is_some_and(|p| !p.resumable) {
         return Err(ActionError::new("not_dispatched", spend_journal::HELD_BY_PAYMENT).into());
     }
+    // A parked paid message holds payments too (`unsaved` decides again under the lock).
+    let node_id = state.node_id.lock().unwrap().clone().unwrap_or_default();
+    spend_journal::fence_for(&dir.join("app-spend"), &node_id, "/payments/pay", &serde_json::Value::Null)?;
     let client = client(state)?;
     Ok((client, owner_approval::registered_key(state)?))
 }
@@ -1143,7 +1146,12 @@ pub(crate) fn watched(open: &spend_journal::Pending) -> Option<(Watched, bool)> 
 /// any call of this box may still be running.
 fn own_open(state: &NodeState) -> Option<(String, Watched)> {
     let node = state.node_id.lock().unwrap().clone()?;
-    let open = spend_journal::read_pending(&app_files_dir(state)?.join("app-spend")).ok()??;
+    let dir = app_files_dir(state)?.join("app-spend");
+    // The slot's record, else the oldest parked one (the one a check asks about).
+    let open = match spend_journal::read_pending(&dir).ok()? {
+        Some(open) => open,
+        None => spend_journal::read_parked(&dir, Some(&node)).ok().filter(|p| !p.hold_all)?.records.into_iter().next()?,
+    };
     if open.node_id != node { return None; }
     let (kind, call) = watched(&open)?;
     if call && state.call_consents.lock().unwrap().pinned_count(&node) > 0 { return None; }
