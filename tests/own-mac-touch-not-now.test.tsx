@@ -35,7 +35,8 @@ it('a key this Mac no longer has: only on its own box, and only where the box co
   expect(ownMacOff({ ...at, device: { ...at.device, owner_device_count: 0 } })).toBeNull();
   expect(ownMacOff({ ...at, device: { ...at.device, owner_device_count: null } })).toBeNull();
   const [line, step] = OWN_MAC_OFF_LINES.key_gone;
-  expect(`${controlDa[line]} ${controlDa[step]}`).toBe('Denne Macs nøgle til at godkende virker ikke længere. Det sker, når fingeraftrykkene på Mac’en er ændret. Intet er betalt. Boksen modtager stadig beskeder og penge. Slet ikke BitSov, og begynd ikke forfra. Kopiér oplysningerne, og send dem til den, der hjælper dig.');
+  expect(`${controlDa[line]} ${controlDa[step]}`).toBe('Denne Macs nøgle til at godkende virker ikke længere. Det sker, når fingeraftrykkene på Mac’en er ændret. Intet er betalt. Boksen modtager stadig beskeder og penge. Slet ikke BitSov, og begynd ikke forfra. Kopiér oplysningerne, og send dem til den, der hjælper dig. Afslut ikke BitSov, og genstart ikke Mac’en, før du har talt med den, der hjælper dig: Boksen kan måske ikke starte igen.');
+  expect(controlEn[step]).toMatch(/before you have spoken to the person who helps you: the box may not start again\.$/);
 });
 
 it('the host\'s own refusal at Touch ID says the same steps in Danish', () => {
