@@ -377,7 +377,12 @@ export const LIVE_EVENT = 'node-live';
 /** The host's own check of an open payment by one approval (`pay_once_watch`). */
 export const PAY_ONCE_SETTLED_EVENT = 'pay-once-settled';
 /** What that check answered, as a press on Check would have. */
-export type PaySettled = { ok: true; value: string } | { ok: false; error: ActionError };
+export type PaySettled = ({ ok: true; value: string } | { ok: false; error: ActionError }) & {
+  /** The host record the check was about (`pay_once_watch`). */
+  pending_id?: string;
+  /** The box that record belongs to. */
+  node_id?: string | null;
+};
 
 export const hostSource: Source = {
   mode: 'node',

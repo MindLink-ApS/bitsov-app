@@ -47,7 +47,7 @@ export function RequestCard(props: {
   const hash = () => props.inv.payment_hash;
   const state = () => payerState({
     settled: props.records?.settled(hash()) ?? null, record: props.records?.record(hash()), tried: props.records?.tried(hash()) ?? false,
-    unknown: props.records?.unknown?.(hash()) ?? false,
+    unknown: props.records?.unknown?.(hash()) ?? false, paying: props.records?.paying?.(hash()) ?? false,
     // By the box's clock from its last read, where it gave one; else this computer's.
     session: props.session?.status, expired: props.inv.expires_at_ms <= (props.records?.boxNow?.(props.now) ?? props.now),
   });
@@ -77,6 +77,7 @@ export function RequestCard(props: {
       <Switch>
         <Match when={state() === 'settled'}><span class="request-paid" role="status" data-request-paid>{paidWhen(paidAt(), props.now)}</span></Match>
         <Match when={state() === 'unknown'}><span class="request-paid" role="status" data-request-unknown>{tr('payUnknownFinal')}</span></Match>
+        <Match when={state() === 'paying'}><span class="hint" role="status" data-request-paying>{tr('chatRequestPaying')}</span></Match>
         <Match when={state() === 'unresolved'}>
           <span class="request-paid" role="status" data-request-unresolved>{tr('chatPaymentNotResolved')}</span>
           <Show when={props.holdsOthers && props.records?.tried(hash())}>

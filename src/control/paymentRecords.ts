@@ -91,6 +91,38 @@ function change(box: string, edit: (book: Book) => void) {
   try { globalThis.localStorage?.setItem(KEY, JSON.stringify(all)); } catch { saves = false; /* kept for this session */ }
 }
 
+/** The requests this page is paying right now, by box and hash, with how many presses are out on each: from the press until the host has answered. Never saved. */
+const [payingHere, setPayingHere] = createRoot(() => createSignal<ReadonlyMap<string, number>>(new Map()));
+/**
+ * Longest the calm "being paid" line stays for one press with no answer: past the host's own
+ * limit for a payment's request (120 s), with room. After it the card says what it says of
+ * any payment with no result yet.
+ */
+export const PAYING_LONGEST_MS = 180_000;
+/**
+ * This page's own payment of a request has begun; call the result once its answer is on the
+ * page (thrown included). Each press counts once: a second press on the same request keeps
+ * the line until its own answer, and an answer that never comes ends it after {@link PAYING_LONGEST_MS}.
+ */
+export function payingNow(box: string, hash: string): () => void {
+  const key = seenKey(box, hash);
+  setPayingHere((old) => new Map(old).set(key, (old.get(key) ?? 0) + 1));
+  let done = false;
+  const end = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(limit);
+    setPayingHere((old) => {
+      const left = new Map(old);
+      const n = (left.get(key) ?? 0) - 1;
+      if (n > 0) left.set(key, n); else left.delete(key);
+      return left;
+    });
+  };
+  const limit = setTimeout(end, PAYING_LONGEST_MS);
+  return end;
+}
+
 /** The last "none" or "failed" read of each request, by box and hash. */
 const seen = new Map<string, NonNullable<Attempt['before']>>();
 const seenKey = (box: string, hash: string) => `${box.toLowerCase()} ${hash}`;
@@ -245,6 +277,8 @@ export type ChatRequest = { bolt11: string; hash: string; own: boolean; expiresA
 export type PaymentRecords = {
   settled: (hash: string) => Settled | null;
   tried: (hash: string) => boolean;
+  /** This page's own payment of it is under way: the host has not answered yet. */
+  paying?: (hash: string) => boolean;
   /** The box's final word on a payment of it here was "unknown". */
   unknown?: (hash: string) => boolean;
   /** The last read this session, or "none" for one that closed unpaid; undefined before the box has answered. */
@@ -380,6 +414,7 @@ export function createPaymentRecords(opts: {
   return {
     settled: settledOf,
     tried: (hash) => book().tried[hash] !== undefined,
+    paying: (hash) => (payingHere().get(seenKey(opts.box(), hash)) ?? 0) > 0,
     unknown: (hash) => book().unknown[hash] !== undefined,
     record: (hash) => records()[hash]
       ?? (book().closed[hash] ? { payment_hash: hash, direction: null, state: 'none', amount_msat: null, at_ms: null } : undefined),
@@ -393,20 +428,23 @@ export function createPaymentRecords(opts: {
   };
 }
 
-export type PayerState = 'settled' | 'unknown' | 'unresolved' | 'untold' | 'checking' | 'expired' | 'unread' | 'payable';
+export type PayerState = 'settled' | 'unknown' | 'paying' | 'unresolved' | 'untold' | 'checking' | 'expired' | 'unread' | 'payable';
 /**
  * What the card of a request someone sent the owner may say and offer.
  * `session`: the box's reply to a payment made here since the app started.
+ * `paying`: this page's own payment is under way, and the host has not answered. Nothing is unclear yet, and
+ * Pay is not offered.
  * `untold`: tried, expired, and the box has no word of how it ended.
  * Pay is offered only when the box has no payment for it, or one that failed
  * for good; a session that may not read payments (`hidden`) keeps the box's own
  * refusal of a second payment as its guard.
  */
-export function payerState(o: { settled: Settled | null; record: PaymentRecord | undefined; tried: boolean; session: string | undefined; expired: boolean; unknown?: boolean }): PayerState {
+export function payerState(o: { settled: Settled | null; record: PaymentRecord | undefined; tried: boolean; session: string | undefined; expired: boolean; unknown?: boolean; paying?: boolean }): PayerState {
   const sent = o.record?.direction === 'sent' ? o.record.state : null;
   if (o.settled?.direction === 'sent' || sent === 'settled' || o.session === 'settled') return 'settled';
   // The box's final "unknown": no Pay, whatever the wallet says or does not say.
   if (o.unknown) return 'unknown';
+  if (o.paying) return 'paying';
   if (sent === 'open') return 'unresolved';
   // An attempt without an answer outranks "none" (the box may have stopped before it wrote
   // its record) and "failed" (that may be an earlier attempt's).

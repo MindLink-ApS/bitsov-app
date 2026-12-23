@@ -103,7 +103,7 @@ for (const phone of [true, false]) {
         expect($<HTMLInputElement>('[data-pay-amount]')!.value, 'what was typed is kept').toBe('400');
       } else {
         expect(cards(), 'a card in the chat').toBe(before + 1);
-        expect(mode(), 'a phone shows the chat').toBe(phone ? 'message' : 'pay');
+        expect(mode(), 'done, or a phone, which shows the chat').toBe(phone || _name === 'settled' ? 'message' : 'pay');
         const all = document.querySelectorAll('[data-artifact="payment"], [data-artifact="failed"]');
         const card = all[all.length - 1];
         if (want === 'receipt') expect(card.querySelector('[data-pay-settled]')).not.toBeNull();
@@ -169,6 +169,18 @@ for (const phone of [true, false]) {
       expect($('[data-composer-paying]')).toBeNull();
       expect($('[data-pay-settled]')).not.toBeNull();
       expect(pay).toHaveBeenCalledTimes(1);
+    });
+
+    it('a settled payment leaves the panel to somebody who typed in it meanwhile', async () => {
+      let answer!: (r: PaymentReceipt) => void;
+      await confirm(phone, () => new Promise((r) => { answer = r; }));
+      fill('[data-pay-amount]', '70');
+      answer({ method: 'keysend', amount_msat: 400_000, status: 'settled', paid_at_ms: Date.now() });
+      await tick(50);
+      expect($('[data-pay-settled]')).not.toBeNull();
+      // A phone steps aside so its card is seen, as before; what was typed waits there too.
+      expect(mode()).toBe(phone ? 'message' : 'pay');
+      if (!phone) expect($<HTMLInputElement>('[data-pay-amount]')!.value).toBe('70');
     });
 
     it('is said too when the form was edited, the panel closed, or another chat opened meanwhile', async () => {

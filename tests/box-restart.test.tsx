@@ -62,6 +62,12 @@ describe('the start page', () => {
     expect($('[data-app-quit]')).not.toBeNull();
   });
 
+  it('its title is the line\'s own: one that ended is not running, one that never came up did not start', async () => {
+    const title = async (end: BoxEnd) => { await open(end); const said = $('[data-box-starting] h1')!.textContent; dispose?.(); dispose = undefined; return said; };
+    for (const end of ['closed', 'tries'] as const) expect(await title(end), end).toBe('Din boks kører ikke');
+    for (const end of ['not_started', 'not_opened', 'data', 'disk'] as const) expect(await title(end), end).toBe('Din boks startede ikke');
+  });
+
   it.each(START)('%s: one button, which asks the host once', async (end) => {
     await open(end);
     expect(said()).toBe(boxEndLine(end));

@@ -1173,10 +1173,11 @@ describe('the call engine with paid minutes', () => {
     expect(shell.match(/[^.\w]placeInView\(m\)/g)).toHaveLength(1);
     expect(shell.match(/[^.\w]place\(media\)/g)).toHaveLength(1);
     // Ring also waits while the node's 10-minute spending window cannot take the call (a stricter check, never a looser one),
-    // and is not there at all while the call does not fit yet (the card says when it will). A contact budget too small for
+    // and is not there at all while the call does not fit yet (the card says when it will), or while the press can only
+    // fail for want of an approval nobody can give now (the card says why). A contact budget too small for
     // the call no longer holds Ring: the press asks one approval sized for the call (`ringCall`).
-    expect(shell).toContain('<Show when={!waits()}>');
-    expect(shell).toContain('data-call-confirm={media()} disabled={off() || !priceReady() || velocity()} onClick={() => { if (off() || !priceReady() || velocity() || waits()) return; const m = media(); setArmed(null); placeInView(m); }}');
+    expect(shell).toContain('<Show when={!waits() && !cannotRing()}>');
+    expect(shell).toContain('data-call-confirm={media()} disabled={off() || !priceReady() || velocity()} onClick={() => { if (off() || !priceReady() || velocity() || waits() || cannotRing()) return; const m = media(); setArmed(null); placeInView(m); }}');
     expect(shell).toContain('if (contactShortFor(peer, q)) {');
   });
 
@@ -2575,6 +2576,35 @@ describe('the shell: consent, running cost, stop states and summary', () => {
       expect($('[data-call-ready]')!.getAttribute('data-call-ready')).toBe('not-ready');
     }
     expect(visibleText($('[data-call-confirm-box]')!)).not.toMatch(/konsensus\s|--op\b|--config\b|Terminal/);
+  });
+
+  const LOCKED = { state: 'locked', basis: null, open_until_ms: null, pending: null, window_ms: 600_000 } as SpendView;
+  it.each([
+    ['da', 'Ring beder først om en godkendelse fra din boks. Tryk Ring igen, når den er givet.'],
+    ['en', 'Ring first asks for an approval from your box. When it is given, press Ring again.'],
+  ] as const)('no approval yet (%s): the card says what Ring leads to, and Ring leads there', async (lang, said) => {
+    const host = stubHost({ grant: { ...SHORT(), expires_at_ms: Date.now() - 1_000 }, spend: LOCKED, replies: { node_overview: OVERVIEW(['call_continuity_v1']) },
+      offer: () => { throw { code: 'spend_locked', message: 'x' }; } });
+    await openShell(); setLanguagePref(lang);
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($('[data-call-ready]')?.textContent).toBe(said));
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+    await vi.waitFor(() => expect($('[data-call-approval]')).not.toBeNull());
+    expect(host.used('call_block')).toHaveLength(0);
+  });
+  it('an approval nobody can give now (Touch ID on the box\'s own Mac): the reason and the step, and no Ring to press', async () => {
+    const host = stubHost({ grant: { ...SHORT(), expires_at_ms: Date.now() - 1_000 }, spend: LOCKED, replies: { node_overview: OVERVIEW(['call_continuity_v1']),
+      node_status: () => ({ ready: true, node_id: OWN, error: null, local_owner: true, box_started_here: true }),
+      device_key_status: () => ({ available: false, state: 'unavailable', fingerprint: null, owner_action: null, expires_at_ms: null }) } });
+    await openShell(); setLanguagePref('da');
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect($('[data-call-ready]')?.textContent).toMatch(/^Touch ID kan ikke bruges lige nu\. Åbn låget/));
+    expect($('[data-call-confirm="audio"]')).toBeNull();
+    expect($('[data-call-confirm-cancel]')).not.toBeNull();
+    // Nothing on the card speaks of a price "before you press Ring" either.
+    expect(visibleText($('[data-call-confirm-box]')!)).not.toMatch(/trykker Ring|sats/);
+    expect(host.used('call_signal')).toHaveLength(0);
   });
 
   // The box's call limit is unknown until its first hold: assume the most any node allows (240 min).

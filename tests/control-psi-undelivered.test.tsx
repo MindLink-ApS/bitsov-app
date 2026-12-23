@@ -92,7 +92,12 @@ function stubHost(overrides: Record<string, Reply> = {}) {
     callbacks.get(listen!.args!.handler as number)!({ event: 'node-live', id: 1, payload });
   };
   const used = (cmd: string) => calls.filter((c) => c.cmd === cmd);
-  return { calls, emitLive, spend, used };
+  /** The host's own check told the page (pay_once_watch), naming its record. */
+  const emitSettled = (payload: unknown) => {
+    const listen = calls.filter((c) => c.cmd === 'plugin:event|listen' && c.args!.event === 'pay-once-settled').pop();
+    callbacks.get(listen!.args!.handler as number)!({ event: 'pay-once-settled', id: 9, payload });
+  };
+  return { calls, emitLive, emitSettled, spend, used };
 }
 
 const UNDELIVERED = (paid_msat: number, retry: boolean, pending_id = 'rec-1') => ({
@@ -303,6 +308,122 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
       expect(host.used('message_send')).toHaveLength(1);
     });
 
+    // The box kept resending it and delivered it by itself (the friend's Mac woke): the host's own
+    // check ends the record and says so. The card, the link and the hold go with no press.
+    it.each(['here', 'to someone else'] as const)('the box delivered it by itself: card, link and hold go with no press, and a message %s goes', async (where) => {
+      let n = 0;
+      const host = hostLike(true, { message_send: (args) => {
+        n += 1; if (n === 1) throw UNDELIVERED(2000, true);
+        return { message_id: `sent-${n}`, recipient: args!.recipient, is_room: false, delivered: true, amount_msat: 2000, sent_at_ms: Date.now() };
+      } });
+      await sendUndelivered(host);
+      await retype('and one more');
+      expect($('[data-paid-waiting]')).not.toBeNull();
+      host.emitSettled({ ok: true, value: 'Delivered: your box delivered the paid message by itself. It was paid once; nothing was paid or sent again.', pending_id: 'rec-1' });
+      await vi.waitFor(() => expect($('[data-artifact="undelivered"]')).toBeNull());
+      await vi.waitFor(() => expect($('[data-paid-waiting]')).toBeNull());
+      expect($('[data-retry-delivery]')).toBeNull();
+      expect(host.used('message_retry')).toHaveLength(0);
+      expect(host.used('spend_reconcile')).toHaveLength(0);
+      if (where === 'to someone else') {
+        $<HTMLElement>(`[data-track="peer:${B}"]`)!.click();
+        await vi.waitFor(() => expect($(`[data-track="peer:${B}"]`)?.getAttribute('aria-current')).toBe('true'));
+      }
+      type('[data-composer] textarea', 'and one more');
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      submit();
+      await vi.waitFor(() => expect(host.used('message_send')).toHaveLength(2));
+      expect(host.used('message_send')[1].args!.recipient).toBe(where === 'here' ? A : B);
+    });
+
+    // A late word about an older record, or about another box's record, ends only what it
+    // names: the hold of the record this page holds stays until the word about that one.
+    it.each([
+      ['an older record of this box', { pending_id: 'rec-0' }],
+      ['this record, from another box', { pending_id: 'rec-1', node_id: '03' + 'ab'.repeat(32) }],
+    ] as const)('a late word about %s keeps the hold; the word about this one ends it', async (_, about) => {
+      let n = 0;
+      const host = hostLike(true, { message_send: (args) => {
+        n += 1; if (n === 1) throw UNDELIVERED(2000, true);
+        return { message_id: `sent-${n}`, recipient: args!.recipient, is_room: false, delivered: true, amount_msat: 2000, sent_at_ms: Date.now() };
+      } });
+      await sendUndelivered(host);
+      await retype('and one more');
+      expect($('[data-paid-waiting]')).not.toBeNull();
+      host.emitSettled({ ok: true, value: 'Previous action accounted for. Nothing was dispatched again.', ...about });
+      await new Promise((r) => setTimeout(r, 30));
+      expect($('[data-paid-waiting]')).not.toBeNull();
+      expect($('[data-artifact="undelivered"]')).not.toBeNull();
+      expect(host.used('message_send')).toHaveLength(1);
+      host.emitSettled({ ok: true, value: 'Delivered: your box delivered the paid message by itself. It was paid once; nothing was paid or sent again.', pending_id: 'rec-1' });
+      await vi.waitFor(() => expect($('[data-paid-waiting]')).toBeNull());
+      await vi.waitFor(() => expect($('[data-artifact="undelivered"]')).toBeNull());
+    });
+
+    // A send whose answer was lost: the page holds without knowing the record. The host's own
+    // word about this box's record is taken as the page's own once the host says which record it
+    // holds: ended (the thread is read again and Send goes), or found paid and not delivered (the
+    // line and the hold), or another, newer record (the hold stays, nothing changes).
+    const unknownView = (open_record: string | null) => ({
+      paused: false, waiting_for_owner: false, ceiling_msat: 25_000_000, max_daily_msat: 100_000_000, spent_msat: 0, unsettled_msat: 0,
+      preset: 'careful', presets: [{ id: 'careful', contact_msat: 50_000, room_msat: 100_000, ceiling_msat: 500_000 }], rows: [],
+      autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null }, window_ms: WINDOW, node_grant: null, open_record,
+    });
+    it.each([
+      ['ended', null, { ok: true, value: 'Accepted: your node accepted it. Nothing was dispatched again.', pending_id: 'rec-9' }],
+      ['found paid, not delivered', 'rec-9', { ok: false, error: { code: 'undelivered_pending', message: 'Accounted: 2000 msat paid, and the message is still not delivered. Nothing was dispatched again. Deliver again from its card, or stop retrying it.', pending_id: 'rec-9' }, pending_id: 'rec-9' }],
+      ['about an older record, a newer one held', 'rec-10', { ok: true, value: 'Accepted: your node accepted it. Nothing was dispatched again.', pending_id: 'rec-9' }],
+    ] as const)('a lost answer, then the host\'s own word (%s)', async (what, open, said) => {
+      let held: string | null = 'rec-9';
+      // Budget reads say nothing until the send went (the price shows as it always does).
+      let sent = false;
+      let n = 0;
+      const host = stubHost({
+        peers_list: () => [{ node_id: A, addr: null, label: 'Robin', connected: true, fingerprint: null }],
+        message_send: (args) => {
+          n += 1;
+          if (n === 1) throw { code: 'payment_unknown', message: 'Payment unknown: the original send may still reach your node. Another spend is blocked; check again in a few minutes. Nothing was dispatched again.' };
+          return { message_id: `sent-${n}`, recipient: args!.recipient, is_room: false, delivered: true, amount_msat: 2000, sent_at_ms: Date.now() };
+        },
+        budget_status: () => { if (!sent) throw { code: 'budget_unreadable', message: 'busy' }; return unknownView(held); },
+      });
+      host.spend.v = openView();
+      await openShell();
+      type('[data-composer] textarea', 'hello Robin');
+      submit();
+      await vi.waitFor(() => expect(host.used('message_send')).toHaveLength(1));
+      await new Promise((r) => setTimeout(r, 30));
+      const threadReads = host.used('messages_list').length;
+      const budgetReads = host.used('budget_status').length;
+      const opReads = host.used('op_list').length;
+      sent = true;
+      held = open;
+      host.emitSettled(said);
+      if (what === 'older record, a newer one held' as string || open === 'rec-10') {
+        // Not this page's record: nothing is read again for it, and nothing ends.
+        await vi.waitFor(() => expect(host.used('budget_status').length).toBeGreaterThan(budgetReads));
+        await new Promise((r) => setTimeout(r, 50));
+        expect(host.used('messages_list').length).toBe(threadReads);
+        expect(host.used('op_list').length).toBe(opReads);
+      } else {
+        // The page's own record: read again as after a press on Check (the thread and its records).
+        await vi.waitFor(() => expect(host.used('messages_list').length).toBeGreaterThan(threadReads));
+        await vi.waitFor(() => expect(host.used('op_list').length).toBeGreaterThan(opReads));
+      }
+      expect(host.used('message_send')).toHaveLength(1);
+      expect(host.used('spend_reconcile')).toHaveLength(0);
+    });
+
+    it('a check by itself that finds it still undelivered keeps the card and the hold', async () => {
+      const host = hostLike(true);
+      await sendUndelivered(host);
+      host.emitSettled({ ok: false, error: { code: 'undelivered_pending', message: 'Accounted: 2000 msat paid, and the message is still not delivered.', pending_id: 'rec-1' }, pending_id: 'rec-1' });
+      await new Promise((r) => setTimeout(r, 30));
+      expect($('[data-artifact="undelivered"]')).not.toBeNull();
+      await retype('and one more');
+      expect(host.used('message_send')).toHaveLength(1);
+    });
+
     // An answer missed while the box was away: back on the link, the page reads the host's
     // own word on whether it holds a record. None: the hold ends with no press. One: it stays.
     const budgetView = (open_record: string | null) => ({
@@ -310,6 +431,26 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
       preset: 'careful', presets: [], rows: [], autopay: { state: 'open', open_until_ms: Date.now() + WINDOW, ceiling_msat: 25_000_000, basis: 'node_grant' },
       window_ms: WINDOW, node_grant: null, open_record,
     });
+    // The box delivered it by itself while the page was away and missed the host's word:
+    // back on the link the host holds no record, so its Deliver again card goes too.
+    it('the box delivered it while the page was away: back on the link, card and hold go with no press', async () => {
+      let held: string | null = 'rec-1';
+      let back = false;
+      const host = hostLike(true, { budget_status: () => { if (!back) throw { code: 'budget_unreadable', message: 'busy' }; return budgetView(held); } });
+      await sendUndelivered(host);
+      await retype('and one more');
+      expect($('[data-artifact="undelivered"]')).not.toBeNull();
+      host.emitLive({ type: 'link', state: 'closed', detail: null });
+      held = null;
+      back = true;
+      host.emitLive({ type: 'link', state: 'open', detail: null });
+      await vi.waitFor(() => expect($('[data-paid-waiting]')).toBeNull());
+      await vi.waitFor(() => expect($('[data-artifact="undelivered"]')).toBeNull());
+      expect($('[data-retry-delivery]')).toBeNull();
+      expect(host.used('message_retry')).toHaveLength(0);
+      expect(host.used('spend_reconcile')).toHaveLength(0);
+    });
+
     it.each([[null, 'ends'], ['rec-1', 'stays']] as const)('back on the link, the host holding %s: the hold %s', async (open, what) => {
       let held: string | null = 'rec-1';
       // This host's budget reads fail until the box is back: the page learns nothing from them before.

@@ -48,6 +48,8 @@ export function BoxStarting(props: {
     : props.stopped || props.end !== null || (props.error !== null && !props.signInFailed) || (props.remote && props.signInFailed) ? 'failed' as const
     : props.signInFailed ? 'sign-in' as const
     : verySlow() || late() ? 'slow' as const : 'starting' as const;
+  /** It ended after it had started, as the line under the title says: never titled as one that did not start. */
+  const ran = () => props.end === 'closed' || props.end === 'tries';
   let title!: HTMLHeadingElement;
   // A change for the worse is read out; the first page is not pulled into focus.
   createEffect((before: string | undefined) => {
@@ -57,7 +59,7 @@ export function BoxStarting(props: {
   });
   return (
     <section class="box-starting" data-box-starting={state()} aria-label={t('startTitle')}>
-      <h1 ref={title} tabindex="-1">{t(state() === 'failed' ? (props.remote ? 'startStoppedTitleRemote' : 'startStoppedTitle') : state() === 'sign-in' ? 'startSignInTitle' : props.remote ? 'startTitleRemote' : 'startTitle')}</h1>
+      <h1 ref={title} tabindex="-1">{t(state() === 'failed' ? (props.remote ? 'startStoppedTitleRemote' : ran() ? 'startEndedTitle' : 'startStoppedTitle') : state() === 'sign-in' ? 'startSignInTitle' : props.remote ? 'startTitleRemote' : 'startTitle')}</h1>
       <p role="status">{props.end !== null && (state() === 'failed' || props.end === 'again') ? boxEndLine(props.end) : t(state() === 'failed' ? (props.linkUnreadable ? 'startLinkUnreadable' : props.remote ? 'startStoppedRemote' : 'startStopped') : state() === 'sign-in' ? 'startSignIn' : state() === 'slow' ? (verySlow() && !props.remote ? 'startVerySlow' : 'startSlow') : 'startSoon')}</p>
       <Show when={state() === 'starting' || state() === 'slow'}><DelayedSpinner /></Show>
       <Show when={state() !== 'starting'}><HelpStatusLine /></Show>

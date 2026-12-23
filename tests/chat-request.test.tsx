@@ -502,6 +502,10 @@ describe('a request in chat', () => {
     expect(host.used('invoice_amount')[0].args).toEqual({ bolt11 });
     expect(text('[data-review-amount]')).toBe('21 sats');
     expect(host.used('payment_pay')).toHaveLength(0);
+    // Every part the review is described by is on the page: an invoice has no note.
+    const described = $('.pay-review')!.getAttribute('aria-describedby')!.split(' ');
+    expect(described.length).toBeGreaterThan(0);
+    for (const id of described) expect(document.getElementById(id), id).not.toBeNull();
 
     // Back: nothing paid. Pay on the card again: the review again.
     $<HTMLButtonElement>('[data-pay-back]')!.click();
@@ -771,8 +775,8 @@ describe('a request in chat', () => {
     expect(text('[data-message="out-1"] [data-own-request]')).toMatch(/^Your payment request to Robin21 sats.*For: dinner/);
     expect(text('[data-message="out-1"]')).not.toContain('lnbcrt');
     expect($('[data-message="out-1"] [data-request-plain]')).toBeNull();
-    // Only the bodies that passed the shape filter were read by the host.
-    expect(host.used('invoice_amount').map((c) => c.args)).toEqual([{ bolt11: expired }, { bolt11: hostile }]);
+    // Only the bodies that passed the shape filter were read by the host: exactly these two, side by side, so in either order.
+    expect(host.used('invoice_amount').map((c) => (c.args as { bolt11: string }).bolt11).sort()).toEqual([expired, hostile].sort());
     expect(host.used('payment_pay')).toHaveLength(0);
   });
 
@@ -923,6 +927,47 @@ describe('a request in chat', () => {
     await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
     await new Promise((r) => setTimeout(r, 0));
     expect(Object.keys(tried()[hash] ?? {})).toHaveLength(1);
+  });
+
+  it.each([
+    ['inflight', 'unresolved', 'Betalingen er ikke afklaret. Betal ikke igen.'],
+    ['settled', 'settled', null],
+    ['failed', 'payable', null],
+  ] as const)('its own payment under way is said calmly until the host has answered (%s), and Pay never comes back in between', async (status, end, line) => {
+    const bolt11 = invoice({ purpose: 'tacos' });
+    const hash = hostDecode(bolt11).payment_hash;
+    let answer!: () => void;
+    // The box already lists the payment as open: still this page's own, and not unclear.
+    const host = stubHost(oneMac(['owner_device_approval_v1', PAY_CAP], {
+      messages_list: () => [msg('in-1', bolt11)],
+      payment_records: () => [{ payment_hash: hash, direction: status === 'inflight' && host.used('payment_pay_once').length ? 'sent' : null, state: status === 'inflight' && host.used('payment_pay_once').length ? 'open' : 'none', amount_msat: 21_000, at_ms: null }],
+      payment_pay_once: (args) => new Promise((r) => { answer = () => r({ method: 'invoice', amount_msat: args!.amount_msat, max_routing_fee_msat: 5000, status, paid_at_ms: Date.now() }); }),
+    }));
+    await openShell();
+    setLanguagePref('da');
+    const card = () => $('[data-message="in-1"] [data-request-card]')!;
+    const states: string[] = [];
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-pay]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-message="in-1"] [data-request-pay]')!.click();
+    await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
+    const seen = new MutationObserver(() => states.push(card().getAttribute('data-request-status')!));
+    seen.observe(card(), { attributes: true, childList: true, subtree: true });
+    $<HTMLButtonElement>('[data-pay-confirm]')!.click();
+    await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
+    await vi.waitFor(() => expect(card().getAttribute('data-request-status')).toBe('paying'));
+    expect(card().querySelector('[data-request-paying]')!.textContent).toBe('Betalingen er i gang. Din boks svarer om lidt.');
+    expect(card().querySelector('button')).toBeNull();
+    window.dispatchEvent(new Event('focus'));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(card().getAttribute('data-request-status')).toBe('paying');
+    answer();
+    await vi.waitFor(() => expect(card().getAttribute('data-request-status')).toBe(end));
+    if (line) expect(card().querySelector('[data-request-unresolved]')!.textContent).toBe(line);
+    seen.disconnect();
+    // From the press on: paying, then the end. Never unclear, and never Pay, in between.
+    expect([...new Set(states)].filter((s) => s !== 'payable' && s !== 'paying' && s !== end)).toEqual([]);
+    if (end !== 'payable') expect(states.slice(states.indexOf('paying'))).not.toContain('payable');
+    setLanguagePref('en');
   });
 
   it('a refusal proven unpaid takes this attempt away: the card offers Pay again', async () => {

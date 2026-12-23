@@ -101,3 +101,45 @@ for (const phone of [true, false]) {
     });
   });
 }
+
+test.describe('a low window on a Mac', () => {
+  test.use({ hasTouch: false, isMobile: false, viewport: { width: 900, height: 650 } });
+  /** The whole element is drawn: inside the window, and nothing covers its top or bottom line. */
+  const whole = (page: Page, sel: string) => page.locator(sel).first().evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return r.height > 0 && r.top >= 0 && r.bottom <= innerHeight && [r.top + 2, r.bottom - 2].every((y) => {
+      const hit = document.elementFromPoint(r.left + r.width / 2, y);
+      return !!hit && (hit === el || el.contains(hit) || hit.contains(el) && !hit.matches('body, html'));
+    });
+  });
+  test('what is paid and the buttons are whole, wherever the review is scrolled, and so is You in the list', async ({ page }) => {
+    await page.goto('/tests/fixtures/payment-cards.html?phone=0&who=payer&lang=da');
+    await page.locator(`[data-track="peer:${KIM}"]`).click();
+    expect(await whole(page, '.rail-foot > :last-child'), 'You').toBe(true);
+    // The foot reaches the window's edge: no row of the list shows below You, at either end of the list.
+    for (const top of [0, 10_000]) {
+      await page.locator('.rail').evaluate((el, to) => { el.scrollTop = to; }, top);
+      const edge = await page.locator('.rail').evaluate((rail) => {
+        const foot = rail.querySelector<HTMLElement>(':scope > .rail-foot')!;
+        const r = foot.getBoundingClientRect();
+        const below = document.elementFromPoint(r.left + r.width / 2, innerHeight - 2);
+        return { overflows: rail.scrollHeight > rail.clientHeight, gap: Math.round(innerHeight - r.bottom), underFoot: !!below && foot.contains(below) || below === foot };
+      });
+      if (edge.overflows) expect(edge.gap, `foot to the window edge at ${top}`).toBeLessThanOrEqual(1);
+      expect(edge.underFoot, `nothing below the foot at ${top}`).toBe(true);
+    }
+    // The list's last row scrolls free of the foot.
+    expect(await whole(page, '.rail .track-link >> nth=-1'), 'the last row').toBe(true);
+    await page.locator('[data-request-pay]').click();
+    await page.waitForSelector('[data-pay-review]');
+    await page.waitForTimeout(600);
+    for (const top of [0, 10_000]) {
+      await page.locator('[data-pay-body]').evaluate((el, to) => { el.scrollTop = to; }, top);
+      for (const sel of ['[data-review-amount]', '[data-review-fee]', '[data-review-total]', '[data-pay-confirm]', '[data-pay-back]']) expect(await whole(page, sel), `${sel} at ${top}`).toBe(true);
+    }
+    // Paid: the panel closes, and the card says so.
+    await page.locator('[data-pay-confirm]').click();
+    await expect(page.locator('[data-request-paid]')).toBeVisible();
+    await expect(page.locator('[data-composer-panel="pay"]')).toHaveCount(0);
+  });
+});

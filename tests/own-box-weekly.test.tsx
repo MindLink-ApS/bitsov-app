@@ -120,6 +120,22 @@ it('a first call with no weekly budget shows its card in the call approval, not 
   expect(source.spendRequest).not.toHaveBeenCalled();
 });
 
+it('on a call through the box the Ring card says that Ring asks for the weekly budget first, and it does', async () => {
+  vi.stubEnv('VITE_CALL_MEDIA', 'node');
+  try {
+    const source = setup();
+    const quote = source.callQuote.bind(source);
+    source.callQuote = async (peer) => ({ ...await quote(peer), block_msat: 15_000, block_max_routing_fee_msat: 5_000, reservation_max_msat: 300_000, minutes_payable: true }) as never;
+    source.callSignal = vi.fn(async () => { throw { code: 'spend_locked', message: 'x' }; }) as never;
+    await vi.waitFor(() => expect($('[data-call="audio"]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-call="audio"]')!.click();
+    await vi.waitFor(() => expect(text('[data-call-ready]')).toBe('Ring first asks you to approve your weekly budget. Then press Ring again.'));
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+    await vi.waitFor(() => expect($('[data-call-weekly] [data-weekly-ask]')).not.toBeNull());
+  } finally { vi.unstubAllEnvs(); }
+});
+
 it('the weekly button promises Touch ID only when the host says a sheet will come', async () => {
   for (const prompts of [true, false]) {
     const source = setup();
