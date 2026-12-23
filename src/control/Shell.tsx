@@ -2928,6 +2928,8 @@ export function ControlCenter(props: Props) {
     batch(() => {
       setReconciled((v) => v + 1);
       setHostPending(null);
+      // Its Deliver again cards name a record the host no longer holds.
+      if (before.held) dropUndeliveredCards(before.held);
     });
     // The record this page held ended without a word to it: the book may now know its payment.
     void checkPaymentOutcomes();

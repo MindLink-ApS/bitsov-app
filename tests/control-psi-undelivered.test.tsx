@@ -353,6 +353,26 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
       preset: 'careful', presets: [], rows: [], autopay: { state: 'open', open_until_ms: Date.now() + WINDOW, ceiling_msat: 25_000_000, basis: 'node_grant' },
       window_ms: WINDOW, node_grant: null, open_record,
     });
+    // The box delivered it by itself while the page was away and missed the host's word:
+    // back on the link the host holds no record, so its Deliver again card goes too.
+    it('the box delivered it while the page was away: back on the link, card and hold go with no press', async () => {
+      let held: string | null = 'rec-1';
+      let back = false;
+      const host = hostLike(true, { budget_status: () => { if (!back) throw { code: 'budget_unreadable', message: 'busy' }; return budgetView(held); } });
+      await sendUndelivered(host);
+      await retype('and one more');
+      expect($('[data-artifact="undelivered"]')).not.toBeNull();
+      host.emitLive({ type: 'link', state: 'closed', detail: null });
+      held = null;
+      back = true;
+      host.emitLive({ type: 'link', state: 'open', detail: null });
+      await vi.waitFor(() => expect($('[data-paid-waiting]')).toBeNull());
+      await vi.waitFor(() => expect($('[data-artifact="undelivered"]')).toBeNull());
+      expect($('[data-retry-delivery]')).toBeNull();
+      expect(host.used('message_retry')).toHaveLength(0);
+      expect(host.used('spend_reconcile')).toHaveLength(0);
+    });
+
     it.each([[null, 'ends'], ['rec-1', 'stays']] as const)('back on the link, the host holding %s: the hold %s', async (open, what) => {
       let held: string | null = 'rec-1';
       // This host's budget reads fail until the box is back: the page learns nothing from them before.
