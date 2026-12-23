@@ -13133,7 +13133,14 @@ fn budget_view(state: &NodeState) -> Result<budget::BudgetView, ActionError> {
     let kept = kept_bounds(state);
     let spend_bounds = budget::SpendBoundsView::kept(kept.as_ref().and_then(|k| k.bounds), kept.is_some_and(|k| k.old));
     let box_budget = box_week(state);
-    with_book(state, false, |book| Ok(budget::BudgetView { armed_by_request, node_grant, spend_bounds, box_budget, ..budget::view(book, autopay, waiting, now) }))
+    // A record that cannot be read holds, as the journal does: named by an empty id.
+    let open_record = match app_files_dir(state).map(|dir| spend_journal::read_pending(&dir.join("app-spend"))) {
+        None | Some(Ok(None)) => None,
+        Some(Ok(Some(p))) if p.resumable => None,
+        Some(Ok(Some(p))) => Some(p.id),
+        Some(Err(_)) => Some(String::new()),
+    };
+    with_book(state, false, |book| Ok(budget::BudgetView { armed_by_request, node_grant, spend_bounds, box_budget, open_record, ..budget::view(book, autopay, waiting, now) }))
 }
 
 fn budget_target(target: &str, room: bool) -> Result<String, ActionError> {
@@ -19350,6 +19357,27 @@ mod control_act_tests {
         do_spend_dismiss_undelivered(&node.state, &record.id).unwrap();
         do_message_send(&node.state, A, false, "something else", 14000, None).await.unwrap();
         assert_eq!(compose_bodies(&node).len(), 2);
+    }
+
+    /// The budget read says whether the host holds a record that holds new
+    /// sends, from the journal's snapshot, and changes nothing.
+    #[tokio::test]
+    async fn the_budget_read_names_the_open_record_and_only_one_that_holds() {
+        let node = fake(AuthMode::Local, compose_script(vec![psi_502(2000, 0, 2000, PSI_TIMEOUT)]));
+        assert_eq!(budget_view(&node.state).unwrap().open_record, None);
+        let record = psi_first(&node).await;
+        let before = (pending(&node).map(|p| serde_json::to_value(p).unwrap()), book(&node));
+        assert_eq!(budget_view(&node.state).unwrap().open_record, Some(record.id.clone()));
+        assert_eq!((pending(&node).map(|p| serde_json::to_value(p).unwrap()), book(&node)), before, "a read changes nothing");
+        let journal = spend_journal(&node.state).unwrap();
+        let mut resumable = journal.pending().unwrap().unwrap();
+        resumable.resumable = true;
+        resumable.undelivered = None;
+        journal.save(&resumable).unwrap();
+        drop(journal);
+        assert_eq!(budget_view(&node.state).unwrap().open_record, None, "a resumable record holds nothing");
+        std::fs::write(journal_file(&node), b"not json").unwrap();
+        assert_eq!(budget_view(&node.state).unwrap().open_record, Some(String::new()), "an unreadable record holds");
     }
 
     // ---- exactly-once slice 3: operation_id journal and reconcile ----------------

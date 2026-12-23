@@ -536,6 +536,8 @@ export type Actions = {
   pay: (t: TrackRef, bolt11: string, msat: number, maxMsat?: number, payee?: string) => Promise<Outcome<PaymentReceipt>>;
   /** How a request is paid from here (payOnce.ts); absent keeps today's path. */
   payPath?: () => PayPath;
+  /** The host holds an open spend record (its budget read says so); undefined until it says. */
+  hostHolds?: () => boolean | undefined;
   /** Why a request cannot be paid from here, when `payPath` says it cannot. */
   payCannotText?: () => string;
   /** This app runs its box on this Mac (payOnce.ts): only what that box can do is offered. */
@@ -1717,7 +1719,7 @@ export function ControlCenter(props: Props) {
             if (event.type === 'link') {
               if (mine !== generation) return;
               const prevLink = link();
-              if (event.state === 'open' && prevLink !== null && prevLink !== 'open') reconcileCallHistory();
+              if (event.state === 'open' && prevLink !== null && prevLink !== 'open') { reconcileCallHistory(); void readHeldTruth(); }
               if (event.state === 'open' && prevLink !== 'open') deliveryChecks.catchUp();
               setLink(event.state);
               if (event.state !== 'open') {
@@ -2886,7 +2888,33 @@ export function ControlCenter(props: Props) {
     void source.onPaySettled?.((r) => {
       void checkPaymentOutcomes();
       afterCheck(r);
-    }).then((off) => { if (shellGone) off(); else offPaySettled = off; }, () => { paySettledAsked = false; });
+    }).then((off) => {
+      if (shellGone) { off(); return; }
+      offPaySettled = off;
+      // The host asks at once at its start: its answer may have come before this stood.
+      void readHeldTruth();
+    }, () => { paySettledAsked = false; });
+  };
+  /**
+   * An answer the page may have missed (before it listened, or while the box was away):
+   * read the truth again, read only. The hold ends only when the host itself says it holds
+   * no record and nothing else changed meanwhile; then the book is read for the cards it
+   * held. Nothing is checked, sent or paid, and nothing is said.
+   */
+  const readHeldTruth = async () => {
+    const before = { held: hostPending(), first: checkFirst(), revision: pendingRevision() };
+    await loadBudget();
+    const view = budget();
+    // An older host does not say (undefined); a record still open keeps the hold.
+    if (shellGone || !view || view.open_record !== null) return;
+    if (before.held === null && !before.first) return;
+    if (hostPending() !== before.held || checkFirst() !== before.first || pendingRevision() !== before.revision) return;
+    batch(() => {
+      setReconciled((v) => v + 1);
+      setHostPending(null);
+    });
+    // The record this page held ended without a word to it: the book may now know its payment.
+    void checkPaymentOutcomes();
   };
   onCleanup(() => { shellGone = true; offPaySettled?.(); });
   const actions: Actions = {
@@ -3145,6 +3173,7 @@ export function ControlCenter(props: Props) {
     },
     weeklyNeeded,
     // The box takes this Mac's own approval of a payment only while it is the box's one owner device.
+    hostHolds: () => { const r = budget()?.open_record; return r === undefined ? undefined : r !== null; },
     payPath: () => { const p = payPath(overview()?.capabilities, props.localOwner === true && props.remote !== true); return p === 'one_approval' && notOnlyOwner() ? 'cannot' : p; },
     payCannotText: () => (notOnlyOwner() ? tr('payCannotNotOnlyOwner') : tr('payCannotYet')),
     oneMac: () => props.localOwner === true && props.remote !== true,
@@ -5319,7 +5348,7 @@ function Conversation(props: {
                         paidInvoices={paidInvoices()}
                         payCannot={props.actions.payPath?.() === 'cannot'}
                         payCannotWhy={props.actions.payCannotText?.()}
-                        payHolds={props.actions.payPath?.() === 'one_approval'}
+                        payHolds={props.actions.payPath?.() === 'one_approval' && props.actions.hostHolds?.() !== false}
                         records={records}
                         callActions={props.actions}
                         voiceUrl={props.actions.voiceUrl}

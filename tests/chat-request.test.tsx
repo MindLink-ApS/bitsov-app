@@ -405,14 +405,15 @@ describe('a request in chat', () => {
     el.dispatchEvent(new Event('input', { bubbles: true }));
   };
 
-  async function openShell() {
+  /** `cost`: wait for the message price too (a box read with a budget shows it its own way). */
+  async function openShell(cost = true) {
     mount = document.createElement('div');
     document.body.appendChild(mount);
     dispose = render(() => <App />, mount);
     await vi.waitFor(() => expect([...mount.querySelectorAll('button')].some((b) => b.textContent?.includes('I understand'))).toBe(true));
     [...mount.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('I understand'))!.click();
     await vi.waitFor(() => expect($(`[data-track="peer:${A}"]`)?.getAttribute('aria-current')).toBe('true'));
-    await vi.waitFor(() => expect($('[data-cost-msat]')?.getAttribute('data-cost-msat')).toBe('2000'));
+    if (cost) await vi.waitFor(() => expect($('[data-cost-msat]')?.getAttribute('data-cost-msat')).toBe('2000'));
   }
 
   it('Send in chat sends the invoice as an ordinary paid message at the message price', async () => {
@@ -1033,6 +1034,72 @@ describe('a request in chat', () => {
     expect(host.used('message_send')[0].args!.recipient).toBe(A);
   });
 
+  // The host asks at once when it starts and says what it found once. An answer that came
+  // before the page listened is not lost: once it listens, the page reads the truth itself
+  // (read only: the box's records and the host's own word on whether it holds a record).
+  const budgetView = (open_record: string | null) => ({
+    paused: false, waiting_for_owner: false, ceiling_msat: 25_000_000, max_daily_msat: 100_000_000, spent_msat: 0, unsettled_msat: 0,
+    preset: 'careful', presets: [{ id: 'careful', contact_msat: 50_000, room_msat: 100_000, ceiling_msat: 500_000 }], rows: [],
+    autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null }, window_ms: WINDOW, node_grant: null, open_record,
+  });
+  it.each([
+    ['settled', 'settled' as const, null, 'settled'],
+    ['failed', 'failed' as const, null, 'payable'],
+    ['unknown', 'none' as const, null, 'unresolved'],
+    ['still open', 'open' as const, 'rec-1', 'unresolved'],
+  ])('ended before the page listened (%s): after a restart the card follows the box and the host, with no press', async (_, after, held, shown) => {
+    const bolt11 = invoice({ purpose: 'tacos' });
+    const hash = hostDecode(bolt11).payment_hash;
+    let box: PaymentRecord['state'] = 'none';
+    let open: string | null = null;
+    const listens = () => host.used('plugin:event|listen').filter((c) => c.args!.event === 'pay-once-settled').length;
+    // The host's answer comes before the second shell listens: until then the box is read as it was.
+    let restarted = false;
+    const seen = (): PaymentRecord['state'] => (restarted && listens() < 2 ? 'open' : box);
+    const host = stubHost(oneMac(['owner_device_approval_v1', PAY_CAP], {
+      messages_list: () => [msg('in-1', bolt11)],
+      payment_pay_once: (args) => {
+        box = 'open';
+        open = 'rec-1';
+        return { method: 'invoice', amount_msat: args!.amount_msat, max_routing_fee_msat: 5000, fee_paid_msat: null, status: 'inflight', paid_at_ms: Date.now() };
+      },
+      payment_records: () => { const st = seen(); return [{ payment_hash: hash, direction: st === 'none' ? null : 'sent', state: st, amount_msat: 21_000, at_ms: st === 'open' ? null : Date.now() }]; },
+      budget_status: () => budgetView(open),
+    }));
+    host.spend.v = openView();
+    await openShell(false);
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-pay]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-message="in-1"] [data-request-pay]')!.click();
+    await vi.waitFor(() => expect($('[data-pay-review]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-pay-confirm]')!.click();
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-card]')!.getAttribute('data-request-status')).toBe('unresolved'));
+    // The host ended (or kept) its record while the app restarted.
+    box = after;
+    open = held;
+    restarted = true;
+    await restart(false);
+    await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-card]')!.getAttribute('data-request-status')).toBe(shown));
+    await new Promise((r) => setTimeout(r, 30));
+    expect($('[data-message="in-1"] [data-request-card]')!.getAttribute('data-request-status')).toBe(shown);
+    if (held) expect(text('[data-message="in-1"] [data-request-held]')).toContain('wait too');
+    else expect($('[data-message="in-1"] [data-request-held]')).toBeNull();
+    // Read only: nothing was checked, paid again or said.
+    expect(host.used('spend_reconcile')).toHaveLength(0);
+    expect(host.used('payment_pay_once')).toHaveLength(1);
+  });
+
+  it('nothing open: reading the truth after listening changes nothing and says nothing', async () => {
+    const host = stubHost({ budget_status: () => budgetView(null) });
+    host.spend.v = openView();
+    await openShell(false);
+    await vi.waitFor(() => expect(host.used('plugin:event|listen').some((c) => c.args!.event === 'pay-once-settled')).toBe(true));
+    await vi.waitFor(() => expect(host.used('budget_status').length).toBeGreaterThan(0));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(host.used('spend_reconcile')).toHaveLength(0);
+    expect($('[data-spend-reconcile]')).toBeNull();
+    expect(mount.textContent).not.toMatch(/No payment waiting|No pending spend|accounted/i);
+  });
+
   async function payCard(bolt11: string, fail: { code: string; message: string }) {
     const host = stubHost(oneMac(['owner_device_approval_v1', PAY_CAP], {
       messages_list: () => [msg('in-1', bolt11)],
@@ -1045,10 +1112,10 @@ describe('a request in chat', () => {
     $<HTMLButtonElement>('[data-pay-confirm]')!.click();
     await vi.waitFor(() => expect(host.used('payment_pay_once')).toHaveLength(1));
   }
-  async function restart() {
+  async function restart(cost = true) {
     dispose?.();
     mount.remove();
-    await openShell();
+    await openShell(cost);
   }
 
   // The connection to the box dropped during the ask or the read after it: nothing was
