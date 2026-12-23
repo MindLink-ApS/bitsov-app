@@ -128,14 +128,52 @@ describe('the answers name what the app really has', () => {
     const shell = readFileSync(join(__dirname, '../src/control/Shell.tsx'), 'utf8');
     expect(shell).toContain("<span class={`dot ${p.connected ? 'ok' : ''}`}");
   });
-  it('who can see: says no server keeps it, and nothing it cannot show', () => {
-    expect(EN.helpQWhoSees).toContain('No server in the middle keeps it.');
-    expect(DA.helpQWhoSees).toContain('Ingen server i midten gemmer den.');
+  it('who can see: no server keeps it; the starter box sees what the hub card says it sees; Tailscale sees which Macs', () => {
+    expect(EN.helpQWhoSees).toContain('no server keeps it');
+    expect(DA.helpQWhoSees).toContain('ingen server gemmer den');
+    // The hub card's own words: amount, time and the next hop, which on a two-friend test is the friend.
+    expect(EN.hubSees).toContain('amount, time and the next hop');
+    expect(EN.helpQWhoSees).toContain('amount, time and the next hop, which can be your friend');
+    expect(DA.hubSees).toContain('beløb, tidspunkt og næste hop');
+    expect(DA.helpQWhoSees).toContain('beløb, tidspunkt og næste led, som kan være din ven');
+    expect(EN.helpQWhoSees + DA.helpQWhoSees).toMatch(/Tailscale sees which Macs connect.*Tailscale ser, hvilke Macs der forbinder/);
   });
-  it('24 words: the same word the setup uses, and never to be sent to the helper', () => {
+  it('24 words: the wallet on a new Mac, not contacts or messages, only when the old Mac is gone, never two boxes', () => {
     expect(DA.helpQWords).toContain('gendannelsessætning');
     expect(EN.helpQWords).toContain('recovery phrase');
     expect(DA.helpQWords).toMatch(/send dem aldrig til nogen, heller ikke til den, der hjælper dig/);
+    expect(EN.helpQWords).toContain('They bring back your wallet on a new Mac, not your contacts or messages');
+    expect(DA.helpQWords).toContain('De henter din tegnebog tilbage på en ny Mac, ikke dine kontakter eller beskeder');
+    expect(EN.helpQWords).toContain('Use them only if the old Mac is gone, and never run two boxes with the same words.');
+    expect(DA.helpQWords).toContain('Brug dem kun, hvis den gamle Mac er væk, og kør aldrig to bokse med de samme ord.');
+    // Channel money: no promise, the same as the new-box answer says (it needs a helper).
+    expect(EN.helpQWords).toContain('money in a channel may need help');
+    expect(EN.helpNewBox).toContain('Money in open payment channels needs a helper');
+    expect(EN.helpQWordsTitle).toBe('Where are my 24 words, and what can they bring back?');
+    expect(DA.helpQWordsTitle).toBe('Hvor er mine 24 ord, og hvad kan de hente tilbage?');
+  });
+  it('call: costs test money (a signet box), and a pause or no money stops it', () => {
+    expect(readFileSync(join(__dirname, '../src-tauri/src/bootstrap-product.toml'), 'utf8')).toMatch(/\nnetwork = "signet"\n/);
+    expect(EN.helpQCall).toContain('Calls cost test money');
+    expect(DA.helpQCall).toContain('Opkald koster testpenge');
+  });
+  it('delivered: the chat\'s own words for waiting and for not sent, nothing paid', () => {
+    for (const w of [EN, DA]) {
+      expect(w.helpQDelivered).toContain(w.chatQueued);
+      expect(w.helpQDelivered).toContain(w.chatNotSentNothingWasPaid.split('.')[0]);
+    }
+  });
+  it('test money: the same 30 minutes after which the app itself calls it late', async () => {
+    const { STARTER_LATE_MS } = await import('../src/control/starterWait');
+    expect(STARTER_LATE_MS).toBe(30 * 60 * 1000);
+    expect(EN.helpQTestMoney).toContain('after 30 minutes');
+    expect(DA.helpQTestMoney).toContain('efter 30 minutter');
+  });
+  it('stop: the menu bar item stops the box; Cmd-Q only when BitSov is in front; the channel waits about a day', () => {
+    expect(EN.helpQStop).toContain('Quit BitSov in the menu bar stops your box; Cmd-Q works when BitSov is in front.');
+    expect(DA.helpQStop).toContain('Afslut BitSov i menulinjen stopper din boks; Cmd-Q virker, når BitSov er forrest.');
+    expect(EN.helpQStop).toContain('within about a day'); expect(EN.hubOffMac).toContain('within about a day');
+    expect(DA.helpQStop).toContain('inden for omkring et døgn'); expect(DA.hubOffMac).toContain('inden for omkring et døgn');
   });
 });
 
