@@ -36,6 +36,16 @@ form.composer[data-composer][data-pay-step='review'] > .composer-panel { min-hei
 .pay-review dl > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 var(--s-4); }
 .pay-review dl dd { max-width: 100%; margin-left: auto; overflow-wrap: break-word; }
 .pay-review > .basis { flex: none; }
+/* On a computer what is paid is always whole above the buttons: in a low window the lines around it scroll, never
+   the sums. Something scrolled into view stops above them. (On a phone the panel has the whole chat's height.) */
+.cc:not([data-phone-shell='true']) .pay-sums { position: sticky; bottom: calc(-1 * var(--s-2)); background: var(--surface); }
+/* The payer's own note stays the next row of the same list. */
+.cc:not([data-phone-shell='true']) .composer .pay-sums + dl { margin-top: calc(-1 * var(--s-2)); }
+.cc:not([data-phone-shell='true']) .composer[data-pay-step='review'] .pay-body { scroll-padding-bottom: 6rem; }
+/* A low window gives the review more of its height, so it seldom has to scroll at all. */
+@media (max-height: 700px) {
+  .cc:not([data-phone-shell='true']) form.composer[data-composer][data-pay-step='review'] { max-height: calc(var(--visible-height, 100dvh) * .65); }
+}
 
 /* A pasted id longer than its field ends in a sign that there is more. */
 [data-pay-pubkey] { text-overflow: ellipsis; }

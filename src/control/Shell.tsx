@@ -135,7 +135,7 @@ import { initials, lastLine } from './trackPreview';
 import { hostReadProblem, invoicePaymentHash, NOT_PAYABLE_NOTE, type NotPayable, payeeKnown, plainName, readChatInvoice, requestIn, shortPayee } from './bolt11';
 import { provenKeyOf, setProvenKeys } from './provenKeys';
 import { CopyInvoice, OwnRequestCard, OwnText, RequestCard, requestFinal } from './RequestCards';
-import { boxNowMs, boxOffsetOf, type ChatRequest, createPaymentRecords, endAttempt, heldPayment, heldText, heldWhen, markTriedUnknown, noteAttemptFrom, startAttempt, type PaymentRecords } from './paymentRecords';
+import { boxNowMs, boxOffsetOf, type ChatRequest, createPaymentRecords, endAttempt, heldPayment, heldText, heldWhen, markTriedUnknown, noteAttemptFrom, payingNow, startAttempt, type PaymentRecords } from './paymentRecords';
 import { safeImageMime, looksLikeSafeImageName, dataImageUrl } from './frontDoorMedia';
 import { personCode } from './personCode';
 import type { OpenInvite, InviteOwnAsk, InviteOwnDone, InviteOwnRequest, PaymentReceipt, PaymentRecord, FileSaveResult, InvoiceAmount, InvoiceView, VoiceBlob, OpList, OpView, OperationState, NodeGrantSummary } from './types';
@@ -566,6 +566,8 @@ export type Actions = {
   callActive: () => boolean;
   /** Read-only, display only: the current node grant for the call confirm's contact-budget line; null when unknown or stale. */
   callGrant?: () => NodeGrantSummary | null;
+  /** Display only: without a grant for calls, what a Ring press leads to (`live`), or why it can only fail. Null when not known. */
+  callAsks?: () => { words: string; live: boolean } | null;
   /** Display only: the call limit (minutes) this box pinned on a reservation earlier this session; null when not seen. */
   callLimitMinutes?: () => number | null;
   /** The same route reading the call engine uses: true on a known direct channel, false routed, null unknown. */
@@ -2377,6 +2379,16 @@ export function ControlCenter(props: Props) {
   const callDirect = (peer: string, q: CallQuote) => directChannelTo(peerById().get(peer.toLowerCase()), wallet()?.channels ?? null, q);
   /** The node grant as the call confirm shows it; null when unknown or stale. */
   const shownCallGrant = () => grantUnknown() || (budget() !== null && (!budgetConfirmed() || !!errors.budgetPoll)) ? null : budget()?.node_grant ?? null;
+  const callAsks = (): { words: string; live: boolean } | null => {
+    if (!budget() || grantUnknown() || !budgetConfirmed()) return null;
+    if (budget()!.paused) return { words: tr('caPaymentsArePausedResumeThemFirst'), live: false };
+    if (roomCanSpend()) return null;
+    const off = actions.ownMacOff?.() ?? null;
+    if (off) return { words: OWN_MAC_OFF_LINES[off].map((k) => tr(k)).join(' '), live: false };
+    if (weeklyNeeded()) return { words: tr('caCallAsksWeekly'), live: true };
+    if (spend()?.state === 'unavailable') return { words: `${tr('uiThisNodeCannotGrantSpendingToTheApp')}.`.replace('..', '.'), live: false };
+    return { words: tr('caCallAsksApproval'), live: true };
+  };
   /**
    * Why Ring would be refused before anything is reserved, or null. Every way of placing
    * a call (the header's confirm, Call again, a missed call, a banner) goes through
@@ -2959,6 +2971,7 @@ export function ControlCenter(props: Props) {
     // The same answer the call engine goes by (`holdRenew`): no renewals in the beta, so its card never says them.
     callHoldRenew: () => !betaSpendLimitsEnabled() && holdRenewal(overview()?.capabilities),
     callGrant: shownCallGrant,
+    callAsks: () => callAsks(),
     spendBounds: () => budget()?.spend_bounds ?? null,
     contactUntil: (peer, q) => contactUntil(peer, q),
     ringAgainFor: () => ringAgain(),
@@ -3451,27 +3464,31 @@ export function ControlCenter(props: Props) {
       // Before it leaves: a restart in the middle never offers this request again as unpaid.
       const expiresAtMs = requestIn(bolt11)?.expiresAtMs;
       const attempt = hash && box ? startAttempt(box, hash, undefined, typeof expiresAtMs === 'number' ? { msat, expiresAtMs } : undefined) : null;
-      const payOnce = source.payOnce;
-      const who = payWho(t, payee ?? null);
-      let r = await act(() => path === 'one_approval' && payOnce ? payOnce(bolt11, msat, maxMsat ?? allIn(msat), who) : source.pay(bolt11, msat, maxMsat ?? allIn(msat)));
-      // The box's key was replaced recently: the app's own words, with when paying opens again if the box says.
-      if (!r.ok && r.error.code === 'approval_key_cooldown') r = { ok: false, error: { ...r.error, message: await keyChangedText(() => source.deviceKeys(), boxNowMs(box), actions.oneMac?.() === true) } };
-      // An earlier payment with no final result holds this one back: what it was, and until when.
-      if (!r.ok && r.error.code === 'pay_refused' && r.error.reason === 'payment_unresolved' && box) r = { ok: false, error: { ...r.error, message: heldRefusalText(box, hash, r.error) } };
-      // Not final yet: the box's own word on from when it can end as unknown.
-      if (r.ok && typeof r.value.unknown_from_ms === 'number' && hash && box && attempt) noteAttemptFrom(box, hash, attempt, r.value.unknown_from_ms);
-      // Proof about this attempt only: another window's try at the same request keeps its own mark.
-      // On one approval, Touch ID that never signed also proves this attempt unpaid: nothing was saved or sent.
-      const unpaid = (code: string) => provenUnpaid(code) || (path === 'one_approval' && unsignedOnOneApproval(code));
-      if (hash && box && attempt) endAttempt(box, hash, attempt, !r.ok && r.error.code === PAYMENT_UNKNOWN_FINAL ? 'unknown' : (r.ok ? r.value.status === 'failed' : unpaid(r.error.code)) ? 'not_paid' : 'open');
-      void loadBudget();
-      if (r.ok) {
-        addArtifact(t, { type: 'payment', receipt: r.value, invoice: bolt11, at: r.value.paid_at_ms });
-        void loadWallet();
-      }
-      if (r.ok && r.value.status === 'failed') paymentFailures++;
-      holdIfOpen(r);
-      return recordFailure(t, tr('caPaymentNotSent'), tr('failedNotSurePaymentSent'), r, undefined, true);
+      // Until the answer is on the page, its card says calmly that it is being paid.
+      const answered = hash && box ? payingNow(box, hash) : () => {};
+      try {
+        const payOnce = source.payOnce;
+        const who = payWho(t, payee ?? null);
+        let r = await act(() => path === 'one_approval' && payOnce ? payOnce(bolt11, msat, maxMsat ?? allIn(msat), who) : source.pay(bolt11, msat, maxMsat ?? allIn(msat)));
+        // The box's key was replaced recently: the app's own words, with when paying opens again if the box says.
+        if (!r.ok && r.error.code === 'approval_key_cooldown') r = { ok: false, error: { ...r.error, message: await keyChangedText(() => source.deviceKeys(), boxNowMs(box), actions.oneMac?.() === true) } };
+        // An earlier payment with no final result holds this one back: what it was, and until when.
+        if (!r.ok && r.error.code === 'pay_refused' && r.error.reason === 'payment_unresolved' && box) r = { ok: false, error: { ...r.error, message: heldRefusalText(box, hash, r.error) } };
+        // Not final yet: the box's own word on from when it can end as unknown.
+        if (r.ok && typeof r.value.unknown_from_ms === 'number' && hash && box && attempt) noteAttemptFrom(box, hash, attempt, r.value.unknown_from_ms);
+        // Proof about this attempt only: another window's try at the same request keeps its own mark.
+        // On one approval, Touch ID that never signed also proves this attempt unpaid: nothing was saved or sent.
+        const unpaid = (code: string) => provenUnpaid(code) || (path === 'one_approval' && unsignedOnOneApproval(code));
+        if (hash && box && attempt) endAttempt(box, hash, attempt, !r.ok && r.error.code === PAYMENT_UNKNOWN_FINAL ? 'unknown' : (r.ok ? r.value.status === 'failed' : unpaid(r.error.code)) ? 'not_paid' : 'open');
+        void loadBudget();
+        if (r.ok) {
+          addArtifact(t, { type: 'payment', receipt: r.value, invoice: bolt11, at: r.value.paid_at_ms });
+          void loadWallet();
+        }
+        if (r.ok && r.value.status === 'failed') paymentFailures++;
+        holdIfOpen(r);
+        return recordFailure(t, tr('caPaymentNotSent'), tr('failedNotSurePaymentSent'), r, undefined, true);
+      } finally { answered(); }
     },
     keysend: async (t, pubkey, msat, memo, maxMsat) => {
       paymentGeneration++;
@@ -5756,6 +5773,12 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
     return priceReady() && nodeRoutedAudio() && q ? callFit(q, props.actions.callLimitMinutes?.() ?? null, props.actions.callGrant?.() ?? null, props.actions.spendBounds?.() ?? null, Date.now(), routeDirect(), props.actions.contactUntil?.(props.peer, q) ?? null) : null;
   };
   const waits = () => { const f = fit(); return f && f.untilMs !== null ? f : null; };
+  /** No grant can carry a call: what the press leads to, said on the card; one that can only fail has no Ring to press. */
+  const asks = () => {
+    const r = callReadiness({ grant: props.actions.callGrant?.() ?? null, now: Date.now(), continuity: props.actions.callContinuity?.() === true, limitMinutes: props.actions.callLimitMinutes?.() ?? null });
+    return nodeRoutedAudio() && !r.ready && r.reason === 'no_grant' ? props.actions.callAsks?.() ?? null : null;
+  };
+  const cannotRing = () => asks()?.live === false;
   // Offline: the phone icon still answers a press, with why and what to do, instead of doing nothing.
   const offlineOnly = () => props.offline === true && phoneGate() === null && !props.blocked && !props.actions.callActive();
   const [offlineSaid, setOfflineSaid] = createSignal(false);
@@ -5860,7 +5883,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   });
   const confirmHeading = (media: CallMedia) => tr(media === 'video' ? 'callConfirmVideo' : 'callConfirmAudio', props.name);
   // The cost lines carry their own Details on a node-routed call with a price: the route line goes in there.
-  const costShown = () => priceReady() && nodeRoutedAudio() && quote()?.block_msat != null;
+  const costShown = () => priceReady() && !cannotRing() && nodeRoutedAudio() && quote()?.block_msat != null;
   const stunLine = () => <p class="hint" data-call-stun-source>{callStunLabel()}</p>;
   return (
     <>
@@ -5935,9 +5958,9 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
             </p>
             <Show when={!priceReady() || fetching()}><p class="hint" role="status" data-call-fetching={fetching() ? '' : undefined}>{why() ?? tr('callFetchingPrice')}</p></Show>
             <Show when={nodeRoutedAudio()}>
-              <CallReadyLine grant={props.actions.callGrant?.() ?? null} continuity={props.actions.callContinuity?.() === true} limitMinutes={props.actions.callLimitMinutes?.() ?? null} />
+              <CallReadyLine asks={asks()} grant={props.actions.callGrant?.() ?? null} continuity={props.actions.callContinuity?.() === true} limitMinutes={props.actions.callLimitMinutes?.() ?? null} />
             </Show>
-            <Show when={priceReady() && nodeRoutedAudio() && quote()?.block_msat != null ? quote() : null}>{(q) => <>
+            <Show when={priceReady() && !cannotRing() && nodeRoutedAudio() && quote()?.block_msat != null ? quote() : null}>{(q) => <>
               <MinutesConsent quote={q()} ringMsat={cost()} limitMinutes={props.actions.callLimitMinutes?.() ?? null} renews={props.actions.callHoldRenew?.() === true}
                 oneLine={betaSpendLimitsEnabled() ? fit() : null} more={stunLine} />
               <Show when={contactShort() && !waits()}><p class="hint" role="note" data-call-contact-approve>{tr('callContactApproveFirst', props.name)}</p></Show>
@@ -5945,7 +5968,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
             <Show when={waits()} fallback={<Show when={velocity()}><p class="hint" role="status" data-call-velocity>{tr('caCallVelocityBeforeRing')}</p></Show>}>
               {(w) => <p class="hint" role="status" data-call-wait={w().why ?? ''}>{callWaitText(w(), props.name)}</p>}
             </Show>
-            <Show when={priceReady() && !waits() && micLineFirst()}><p class="hint" data-call-mic-first>{tr('callMicFirst')}</p></Show>
+            <Show when={priceReady() && !waits() && !cannotRing() && micLineFirst()}><p class="hint" data-call-mic-first>{tr('callMicFirst')}</p></Show>
             {/* The route finder's address is technical: only under Details, the cost's own when the card has one, so it shows one Details. */}
             <Show when={!costShown()}>
               <details class="quiet-detail" data-call-stun-detail>
@@ -5956,8 +5979,8 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
             <div class="call-confirm-actions">
               <button type="button" class="soft" data-call-confirm-cancel onClick={() => disarm()}>{tr('uiCancel')}</button>
               {/* A call that does not fit yet has no Ring to press: the line above says when it will. */}
-              <Show when={!waits()}>
-                <button ref={ringBtn} type="button" class="primary soft money" data-call-confirm={media()} disabled={off() || !priceReady() || velocity()} onClick={() => { if (off() || !priceReady() || velocity() || waits()) return; const m = media(); setArmed(null); placeInView(m); }}>{tr('uiRing')}</button>
+              <Show when={!waits() && !cannotRing()}>
+                <button ref={ringBtn} type="button" class="primary soft money" data-call-confirm={media()} disabled={off() || !priceReady() || velocity()} onClick={() => { if (off() || !priceReady() || velocity() || waits() || cannotRing()) return; const m = media(); setArmed(null); placeInView(m); }}>{tr('uiRing')}</button>
               </Show>
             </div>
           </div>
@@ -5989,13 +6012,13 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
 
 /** Not ready for calls without a live grant that can carry one (`callReadiness`); never ready from a capability alone.
  *  Ready says nothing: the card's Ring is the sign, so the line shows only when it has a reason to give. */
-function CallReadyLine(props: { grant: NodeGrantSummary | null; continuity: boolean; limitMinutes: number | null }) {
+function CallReadyLine(props: { asks: { words: string } | null; grant: NodeGrantSummary | null; continuity: boolean; limitMinutes: number | null }) {
   const readiness = () => callReadiness({ grant: props.grant, now: Date.now(), continuity: props.continuity, limitMinutes: props.limitMinutes });
   const text = () => {
     const r = readiness();
     if (r.ready) return null;
     return r.reason === 'window_short' ? tr('caCallNotReadyWindowShort', r.minutesLeft)
-      : r.reason === 'call_limit' ? tr('caCallNotReadyCallLimit') : tr('caCallNotReadyNoGrant');
+      : r.reason === 'call_limit' ? tr('caCallNotReadyCallLimit') : props.asks?.words ?? tr('caCallNotReadyNoGrant');
   };
   return <Show when={text()}>{(t) => <p class="hint" role="status" data-call-ready="not-ready">{t()}</p>}</Show>;
 }
@@ -10582,6 +10605,8 @@ function Composer(props: {
       ? props.actions.pay(t, rv.bolt11, rv.msat, undefined, rv.payee)
       : props.actions.keysend(t, rv.pubkey, rv.msat, rv.memo)
     ).finally(() => setPaying(null));
+    // Settled, and nothing was changed here since the press: this panel is done, on a Mac as on a phone.
+    const done = r.ok && r.value.status === 'settled' && composerRevision === submittedRevision;
     if (composerRevision === submittedRevision) {
       if (r.ok) {
         setBolt11('');
@@ -10596,7 +10621,7 @@ function Composer(props: {
     if (r.ok || paymentRefusalHasCard(r.error)) {
       // On a phone the panel covers the chat: step aside, so that card is seen.
       // What was typed for a payment that did not go through stays for a return.
-      if (here && payOpen() && composerForm?.closest('[data-phone-shell="true"]')) closePay();
+      if (here && payOpen() && (done || composerForm?.closest('[data-phone-shell="true"]'))) closePay();
       else if (here) refocusPay();
     } else if (here) {
       setNote(paymentRefusalLine(r.error));
@@ -11124,7 +11149,7 @@ function Composer(props: {
                   // Whoever sent or pasted the invoice need not be who it pays, and a typed pubkey is not bound to this chat's contact either.
                   const payee = () => { const r = rv(); return r.kind === 'invoice' ? r.payee : r.pubkey.toLowerCase(); };
                   return (
-                    <div class="pay-review" ref={(el) => { reviewBox = el; }} tabindex="-1" role="group" aria-labelledby={`${reviewId}-title`} aria-describedby={`${reviewId}-payee ${reviewId}-sums`}
+                    <div class="pay-review" ref={(el) => { reviewBox = el; }} tabindex="-1" role="group" aria-labelledby={`${reviewId}-title`} aria-describedby={`${reviewId}-payee ${reviewId}-sums ${reviewId}-note`}
                       data-pay-review data-review-msat={rv().msat} data-review-max-msat={allIn(rv().msat)}>
                       <p class="pay-review-title" id={`${reviewId}-title`}>{rv().kind === 'invoice' ? tr('uiPayThisLightningInvoice') : tr('uiPayALightningNodeDirectly')}</p>
                       <div class="pay-review-payee">
@@ -11136,14 +11161,15 @@ function Composer(props: {
                         {(d) => <p class="hint" data-review-description>{payeeWrites(payee(), d() as string)}</p>}
                       </Show>
                       <TestMoneyMark />
-                      <dl id={`${reviewId}-sums`}>
+                      <dl class="pay-sums" id={`${reviewId}-sums`}>
                         <div><dt>{tr('uiAmount')}</dt><dd data-review-amount>{fmtAmount(rv().msat, 'up')}</dd></div>
                         <div><dt>{tr('uiNetworkFee')}</dt><dd data-review-fee>{tr('uiUpTo178')} {fmtAmount(routingFee(rv().msat), 'up')}</dd></div>
                         <div><dt>{tr('uiTotalAtMost')}</dt><dd data-review-total>{shownTotal(allIn(rv().msat), [rv().msat, routingFee(rv().msat)])}</dd></div>
-                        <Show when={rv().kind === 'keysend' && (rv() as { memo: string }).memo.trim()}>
-                          <div><dt>{tr('uiNote')}</dt><dd data-review-note>{(rv() as { memo: string }).memo.trim()}</dd></div>
-                        </Show>
                       </dl>
+                      {/* Apart from the sums, which stay whole while a long note scrolls. */}
+                      <Show when={rv().kind === 'keysend' && (rv() as { memo: string }).memo.trim()}>
+                        <dl id={`${reviewId}-note`}><div><dt>{tr('uiNote')}</dt><dd data-review-note>{(rv() as { memo: string }).memo.trim()}</dd></div></dl>
+                      </Show>
                       <span class="basis">{tr('uiYouPayTheRealFeeNeverAboveThis')}</span>
                       {/* Said once, quietly: a payment cannot be pulled back. */}
                       <p class="hint" data-review-no-take-back>{tr('payNoTakeBack')}</p>

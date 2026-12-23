@@ -30,7 +30,7 @@ export function CallReportCopy(props: {
   return (
     <Show when={props.view.phase === 'ended' && props.view.callId !== null}>
       <div class="row" style={{ gap: 'var(--s-2)' }} data-call-report>
-        <button type="button" class="link" data-call-report-copy onClick={() => void copy()}>{tr('uiCopyCallReport')}</button>
+        <button type="button" class="link" style={{ 'padding-inline': '0' }} data-call-report-copy onClick={() => void copy()}>{tr('uiCopyCallReport')}</button>
         <Show when={copied()}>{(c) => <span class="hint" role="status" data-call-report-copied>{c() === 'yes' ? tr('caCopied') : tr('caCouldNotCopy')}</span>}</Show>
       </div>
     </Show>

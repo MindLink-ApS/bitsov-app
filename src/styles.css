@@ -1655,6 +1655,11 @@ html[data-regtest-note]:is([data-platform='ios'], [data-platform='android']) .cc
   .add-device .form-actions > button { flex: 1 1 180px; }
 }
 
+/* A low window: the list scrolls under + New and You, which stay whole at its foot. */
+@media (min-width: 681px) {
+  .rail > .rail-foot { position: sticky; bottom: 0; z-index: 15; margin-bottom: calc(-1 * var(--s-2)); padding-bottom: var(--s-2); background: var(--sunk); }
+}
+
 /* Narrow (rail is a top strip below 680 px): You and + New stay pinned and reachable. */
 @media (max-width: 680px) {
   :root { --bar-h: 60px; }

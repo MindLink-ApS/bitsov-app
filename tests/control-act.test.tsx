@@ -1711,7 +1711,10 @@ describe('acting from the track', () => {
       await confirmPay();
       await waitFor(() => expect(host.used('payment_keysend')[0]?.args).toEqual({ dest_pubkey: PUB, amount_msat: 5000, memo: 'lunch', max_msat: 10000 }));
       expect(host.used('payment_keysend')).toHaveLength(1);
-      await waitFor(() => expect($<HTMLInputElement>('[data-pay-amount]')!.value).toBe(''));
+      // Paid: the panel closes, with nothing left in it for the next time.
+      await waitFor(() => expect($('[data-composer-panel="pay"]')).toBeNull());
+      $<HTMLButtonElement>('[data-composer-mode="pay"]')!.click();
+      expect($<HTMLInputElement>('[data-pay-amount]')?.value ?? '').toBe('');
       expect($('[data-pay-review]')).toBeNull();
     });
 
