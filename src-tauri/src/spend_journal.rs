@@ -319,9 +319,108 @@ pub fn unknown(detail: impl std::fmt::Display) -> ActionError {
     ActionError::new("spend_unknown", format!("Outcome unknown; another spend is blocked until reconciled. {detail}"))
 }
 
+/// Paid, booked, undelivered records that hold only their own contact, in `parked/`.
+const PARKED: &str = "parked";
+/// At most this many; one more stays in the slot and holds everything, as before.
+pub const MAX_PARKED: usize = 6;
+const SENTINEL: &str = "parked-v2:";
+
+/// Refused because a parked record holds this contact.
+pub const HELD_FOR_CONTACT: &str = "A paid message to this contact has not been delivered yet. Deliver it again or stop retrying it first. This was not sent. Nothing was paid.";
+/// Refused because a parked record holds everything but messages to other contacts.
+pub const HELD_BY_UNDELIVERED: &str = "A paid message that has not been delivered yet holds payments, room messages and files until it is delivered or you stop retrying it. This was not sent. Nothing was paid.";
+/// Refused because a parked record cannot be checked.
+pub const HELD_UNREADABLE: &str = "A saved record of a paid message on this Mac cannot be checked, so nothing new is sent or paid. This was not sent. Nothing was paid.";
+
+/// What the slot holds while records are parked and it has none of its own: a
+/// record an older app reads as an open, unknown spend with no receipt, so it
+/// refuses every send and never clears it. This app never shows it.
+fn sentinel(count: usize, node_id: String) -> Pending {
+    let id = format!("{SENTINEL}{count}");
+    serde_json::from_value(serde_json::json!({
+        "id": id, "node_id": node_id, "request_hash": id, "max_msat": 0, "target": null, "over_budget": true,
+    })).expect("sentinel")
+}
+
+fn is_sentinel(p: &Pending) -> bool {
+    p.id.starts_with(SENTINEL) && p.request_hash == p.id && p.over_budget && p.operation_id.is_none() && p.undelivered.is_none()
+}
+
+/// A host-minted record id (64 lowercase hex): the only names in `parked/`.
+fn fresh_name(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+fn parked_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(PARKED).join(format!("{id}.json"))
+}
+
+/// Every name in `parked/` but a scratch `.next`, sorted.
+fn parked_names(dir: &Path) -> Result<Vec<String>, ActionError> {
+    let mut names: Vec<String> = read_entries(dir, &dir.join(PARKED))?.into_iter()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| !n.ends_with(".next")).collect();
+    names.sort();
+    Ok(names)
+}
+
+fn peer_of(p: &Pending) -> Option<String> {
+    crate::control::node_id(&p.undelivered.as_ref()?.peer).ok()
+}
+
+/// Parked records, oldest first. `hold_all`: one cannot be read or named,
+/// belongs to another box identity, there are too many, or the sentinel does
+/// not match: then nothing new passes. A copy whose record is in the slot is
+/// the slot's (the slot is newer) and is left out.
+pub struct Parked { pub records: Vec<Pending>, pub hold_all: bool }
+
+pub fn read_parked(dir: &Path, node_id: Option<&str>) -> Result<Parked, ActionError> {
+    let slot = read_slot(dir)?;
+    let mut parked = Parked { records: Vec::new(), hold_all: false };
+    let names = parked_names(dir)?;
+    for name in &names {
+        let id = name.strip_suffix(".json").filter(|id| fresh_name(id));
+        let record = id.and_then(|id| read_file(dir, &parked_path(dir, id)).ok()
+            .and_then(|b| serde_json::from_slice::<Pending>(&b).ok()).filter(|p| p.id == id));
+        match record {
+            None => parked.hold_all = true,
+            Some(p) if slot.as_ref().is_some_and(|s| s.id == p.id) => {}
+            Some(p) => {
+                if node_id.is_some_and(|n| n != p.node_id) || peer_of(&p).is_none() { parked.hold_all = true; }
+                parked.records.push(p);
+            }
+        }
+    }
+    if parked.records.len() > MAX_PARKED { parked.hold_all = true; }
+    if slot.as_ref().is_some_and(|s| is_sentinel(s) && s.id != format!("{SENTINEL}{}", names.len())) { parked.hold_all = true; }
+    parked.records.sort_by(|a, b| (a.dispatched_at, &a.id).cmp(&(b.dispatched_at, &b.id)));
+    Ok(parked)
+}
+
+/// What a parked record lets through: only a 1:1 message or call signal to a
+/// contact no parked record is for. Refused before anything is saved, sent or paid.
+pub fn fence_for(dir: &Path, node_id: &str, path: &str, body: &serde_json::Value) -> Result<(), ActionError> {
+    let parked = read_parked(dir, Some(node_id))?;
+    if parked.hold_all { return Err(ActionError::new("not_dispatched", HELD_UNREADABLE)); }
+    if parked.records.is_empty() { return Ok(()); }
+    let to = (path == "/messages/compose" && body["is_room"].as_bool() != Some(true))
+        .then(|| body["recipient"].as_str().and_then(|r| crate::control::node_id(r).ok())).flatten();
+    match to {
+        Some(to) if parked.records.iter().any(|p| peer_of(p).as_deref() == Some(to.as_str())) =>
+            Err(ActionError::new("not_dispatched", HELD_FOR_CONTACT)),
+        Some(_) => Ok(()),
+        None => Err(ActionError::new("not_dispatched", HELD_BY_UNDELIVERED)),
+    }
+}
+
 /// Read the atomic journal snapshot for accounting evidence. Spending and
 /// reconciliation still require the Journal's exclusive OS lock.
 pub fn read_pending(dir: &Path) -> Result<Option<Pending>, ActionError> {
+    Ok(read_slot(dir)?.filter(|p| !is_sentinel(p)))
+}
+
+/// The slot as it is on disk, the sentinel included.
+fn read_slot(dir: &Path) -> Result<Option<Pending>, ActionError> {
     match read_file(dir, &dir.join("spend-pending.json")) {
         Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(unknown),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && absent(&dir.join("spend-pending.json")) => Ok(None),
@@ -420,6 +519,7 @@ impl Journal {
     /// disk. Refused while a record that may hold a payment is pending.
     pub fn unsaved(&self, node_id: &str, path: &str, body: &serde_json::Value, max_msat: u64) -> Result<Pending, ActionError> {
         if let Some(open) = self.pending()?.filter(|p| !p.resumable) { return Err(fenced(&open, "Check the previous action first.")); }
+        fence_for(&self.dir, node_id, path, body)?;
         Ok(Pending {
             id: fresh_id()?, rollback_charge_id: None,
             node_id: node_id.to_string(),
@@ -438,6 +538,7 @@ impl Journal {
         let operation_id = operation.as_ref().map(|(id, _)| id.clone());
         logical_write(|| crate::act::with_op(Active(operation_id.as_deref()), (|| {
         if let Some(open) = self.pending()?.filter(|p| !p.resumable) { return Err(fenced(&open, "Check the previous action first.")); }
+        fence_for(&self.dir, node_id, path, body)?;
         let (operation_id, op) = operation.map_or((None, None), |(id, op)| (Some(id), Some(op)));
         let mut pending = Pending {
             id: fresh_id()?, rollback_charge_id: None,
@@ -527,16 +628,105 @@ impl Journal {
         self.ensure_operation(pending)
     }
 
-    #[cfg(not(windows))]
+    /// The slot's record is over. Its parked copy goes first (so a record that
+    /// ended never comes back), then the slot: while anything is still parked
+    /// it holds the sentinel, so an older app on this folder stays fenced.
     pub fn clear(&self) -> Result<(), ActionError> {
+        if let Some(p) = read_slot(&self.dir)?.filter(|p| !is_sentinel(p)) {
+            let copy = parked_path(&self.dir, &p.id);
+            if !absent(&copy) { remove_durably(&copy)?; }
+        }
+        stop_at("shadow_dropped")?;
+        self.free_slot()
+    }
+
+    /// The slot holds no record of its own any more; parked copies stay.
+    pub fn free_slot(&self) -> Result<(), ActionError> {
+        let names = parked_names(&self.dir)?;
+        if let Some(first) = names.first() {
+            let node_id = read_file(&self.dir, &self.dir.join(PARKED).join(first)).ok()
+                .and_then(|b| serde_json::from_slice::<Pending>(&b).ok()).map(|p| p.node_id).unwrap_or_default();
+            return self.save(&sentinel(names.len(), node_id));
+        }
+        self.remove_slot()
+    }
+
+    #[cfg(not(windows))]
+    fn remove_slot(&self) -> Result<(), ActionError> {
         std::fs::remove_file(self.dir.join("spend-pending.json")).map_err(unknown)?;
         self.sync_dir()
     }
 
     /// Windows: delete the verified record by handle, then flush the folder.
     #[cfg(windows)]
-    pub fn clear(&self) -> Result<(), ActionError> {
+    fn remove_slot(&self) -> Result<(), ActionError> {
         remove_durably(&self.dir.join("spend-pending.json"))
+    }
+
+    /// Whether a paid, booked, undelivered first attempt may leave the slot:
+    /// its money is settled in the book, so only its own contact is held by it.
+    pub fn may_park(&self, p: &Pending, node_id: &str) -> Result<bool, ActionError> {
+        let Some(u) = p.undelivered.as_ref() else { return Ok(false) };
+        let simple = !u.in_flight && !p.over_budget && p.budgeted && p.accounting_msat.is_some() && p.operation_id.is_some()
+            && p.evidence_reservation_msat.is_none() && p.unpaid_release.is_none() && p.direct.is_none() && p.approval_op.is_none()
+            && !p.resumable && !p.admission_resume && p.node_id == node_id
+            && p.operation_record.as_ref().is_some_and(|r| r.kind == "message") && fresh_name(&p.id);
+        if !simple { return Ok(false); }
+        let Ok(peer) = crate::control::node_id(&u.peer) else { return Ok(false) };
+        let parked = self.parked(node_id)?;
+        Ok(!parked.hold_all && parked.records.len() < MAX_PARKED && !parked.records.iter().any(|q| peer_of(q).as_deref() == Some(peer.as_str())))
+    }
+
+    /// The record leaves the slot: its copy is written whole first, then the slot is freed.
+    pub fn park(&self, p: &Pending) -> Result<(), ActionError> {
+        if !fresh_name(&p.id) { return Err(unknown("Invalid operation id in the spend journal.")); }
+        let bytes = serde_json::to_vec(p).map_err(unknown)?;
+        self.write_parked(&parked_path(&self.dir, &p.id), &bytes)?;
+        stop_at("park_file")?;
+        self.free_slot()
+    }
+
+    /// A parked record that ended without coming back to the slot (the box delivered it).
+    pub fn end_parked(&self, id: &str) -> Result<(), ActionError> {
+        let copy = parked_path(&self.dir, id);
+        if fresh_name(id) && !absent(&copy) { remove_durably(&copy)?; }
+        stop_at("parked_ended")?;
+        if read_slot(&self.dir)?.is_none_or(|p| is_sentinel(&p)) && present(&self.dir, &self.dir.join("spend-pending.json"))? {
+            self.free_slot()?;
+        }
+        Ok(())
+    }
+
+    /// This box's parked records, oldest first.
+    pub fn parked(&self, node_id: &str) -> Result<Parked, ActionError> {
+        read_parked(&self.dir, Some(node_id))
+    }
+
+    #[cfg(unix)]
+    fn write_parked(&self, path: &Path, bytes: &[u8]) -> Result<(), ActionError> {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        let dir = self.dir.join(PARKED);
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(unknown)?;
+        self.sync_dir()?;
+        let next = path.with_extension("next");
+        let mut file = OpenOptions::new().write(true).create(true).truncate(true)
+            .mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&next).map_err(unknown)?;
+        file.write_all(bytes).map_err(unknown)?;
+        file.sync_all().map_err(unknown)?;
+        stop_at("park_scratch")?;
+        std::fs::rename(next, path).map_err(unknown)?;
+        File::open(dir).and_then(|f| f.sync_all()).map_err(unknown)
+    }
+
+    /// Windows: published through the verified store, as every journal object is (not run on Windows yet).
+    #[cfg(windows)]
+    fn write_parked(&self, path: &Path, bytes: &[u8]) -> Result<(), ActionError> {
+        put_in(&WinStore, &self.dir, path, bytes, |b| serde_json::from_slice::<Pending>(b).is_ok())
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn write_parked(&self, _path: &Path, _bytes: &[u8]) -> Result<(), ActionError> {
+        Err(unknown("private spend journal storage is not supported on this platform"))
     }
 
     fn operation_path(&self, id: &str) -> Result<PathBuf, ActionError> {
@@ -2099,6 +2289,15 @@ mod windows_journal_tests {
         assert!(initialize_history(&link).is_err());
         assert!(initialize_history(&foreign_owned_dir()).is_err());
     }
+}
+
+// Tests only: a crash at a named step between two writes.
+#[cfg(test)]
+thread_local! { pub static STOP_AT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) }; }
+fn stop_at(_step: &'static str) -> Result<(), ActionError> {
+    #[cfg(test)]
+    if STOP_AT.with(|s| s.get()) == Some(_step) { return Err(unknown("stopped (test)")); }
+    Ok(())
 }
 
 #[cfg(test)]

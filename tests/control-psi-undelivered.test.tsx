@@ -336,6 +336,67 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
       expect(host.used('message_send')[1].args!.recipient).toBe(where === 'here' ? A : B);
     });
 
+    // A paid, booked, undelivered record the host has parked holds only its own contact:
+    // the host names it in `parked`, not in `open_record`.
+    const parkedView = (parked: string[]) => ({
+      paused: false, waiting_for_owner: false, ceiling_msat: 25_000_000, max_daily_msat: 100_000_000, spent_msat: 0, unsettled_msat: 0,
+      preset: 'careful', presets: [], rows: [A, B].map((target) => ({ target, room: false, limit_msat: 50_000, spent_msat: 0 })),
+      autopay: { state: 'open', open_until_ms: Date.now() + WINDOW, ceiling_msat: 25_000_000, basis: 'node_grant' },
+      window_ms: WINDOW, node_grant: null, open_record: null, parked,
+    });
+    it('page keeps the Deliver again card while its record is parked', async () => {
+      let back = false;
+      const host = hostLike(true, { budget_status: () => { if (!back) throw { code: 'budget_unreadable', message: 'busy' }; return parkedView(['rec-1']); } });
+      await sendUndelivered(host);
+      host.emitLive({ type: 'link', state: 'closed', detail: null });
+      back = true;
+      const reads = host.used('budget_status').length;
+      host.emitLive({ type: 'link', state: 'open', detail: null });
+      await vi.waitFor(() => expect(host.used('budget_status').length).toBeGreaterThan(reads));
+      await new Promise((r) => setTimeout(r, 30));
+      expect($('[data-artifact="undelivered"]')).not.toBeNull();
+      await retype('and one more');
+      expect($('[data-paid-waiting]')!.getAttribute('data-paid-waiting')).toBe('here');
+      expect(host.used('message_send')).toHaveLength(1);
+    });
+
+    it('a message to another contact is not held by a record parked for this one, and its refusal holds nothing', async () => {
+      let n = 0;
+      let parked = false;
+      const host = hostLike(true, {
+        budget_status: () => { if (!parked) throw { code: 'budget_unreadable', message: 'busy' }; return parkedView(['rec-1']); },
+        message_send: (args) => {
+          n += 1; if (n === 1) throw UNDELIVERED(2000, true);
+          // The host refuses this contact again in words that prove nothing was sent.
+          if (args!.recipient === A) throw { code: 'not_dispatched', message: 'A paid message to this contact has not been delivered yet. Deliver it again or stop retrying it first. This was not sent. Nothing was paid.' };
+          return { message_id: `sent-${n}`, recipient: args!.recipient, is_room: false, delivered: true, amount_msat: 2000, sent_at_ms: Date.now() };
+        },
+      });
+      await sendUndelivered(host);
+      parked = true;
+      const reads = host.used('budget_status').length;
+      host.emitLive({ type: 'link', state: 'closed', detail: null });
+      host.emitLive({ type: 'link', state: 'open', detail: null });
+      await vi.waitFor(() => expect(host.used('budget_status').length).toBeGreaterThan(reads));
+      $<HTMLElement>(`[data-track="peer:${B}"]`)!.click();
+      await vi.waitFor(() => expect($(`[data-track="peer:${B}"]`)?.getAttribute('aria-current')).toBe('true'));
+      type('[data-composer] textarea', 'hi Kim');
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      submit();
+      await vi.waitFor(() => expect(host.used('message_send')).toHaveLength(2));
+      expect(host.used('message_send')[1].args!.recipient).toBe(B);
+      expect($('[data-paid-waiting]')).toBeNull();
+      type('[data-composer] textarea', 'and again');
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      submit();
+      await vi.waitFor(() => expect(host.used('message_send')).toHaveLength(3));
+      // Back with the parked contact, Send is held in words and nothing goes.
+      $<HTMLElement>(`[data-track="peer:${A}"]`)!.click();
+      await vi.waitFor(() => expect($(`[data-track="peer:${A}"]`)?.getAttribute('aria-current')).toBe('true'));
+      await retype('another one');
+      expect(host.used('message_send')).toHaveLength(3);
+    });
+
     // A late word about an older record, or about another box's record, ends only what it
     // names: the hold of the record this page holds stays until the word about that one.
     it.each([

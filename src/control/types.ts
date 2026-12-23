@@ -705,6 +705,8 @@ export type BudgetView = BudgetAccounting & {
   box_budget?: BoxBudgetView;
   /** The host's open spend record that holds new sends; null when none. Absent on older hosts. */
   open_record?: string | null;
+  /** Paid, undelivered records that hold only their own contact (their ids). Absent on older hosts and when none. */
+  parked?: string[];
 };
 
 /** A live weekly budget as the box counts it, msat. `day_left_msat` leaves out what an open approval already holds. */

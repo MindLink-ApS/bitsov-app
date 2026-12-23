@@ -2955,6 +2955,12 @@ export function ControlCenter(props: Props) {
    * no record and nothing else changed meanwhile; then the book is read for the cards it
    * held. Nothing is checked, sent or paid, and nothing is said.
    */
+  /** A parked record holds only its own contact: a message to another one is not held by it. */
+  const heldHere = (t: TrackRef, w: PaidWaiting | null): PaidWaiting | null => {
+    const held = hostPending();
+    if (!w || t.kind !== 'peer' || held === null || !(budget()?.parked ?? []).includes(held)) return w;
+    return w.peer.toLowerCase() === t.id.toLowerCase() ? w : null;
+  };
   /** The host's open record from a budget read begun now or later: its id, null for none, undefined when not known. */
   const hostOpenRecord = async (): Promise<string | null | undefined> => {
     const from = budgetReadSeq;
@@ -2972,6 +2978,8 @@ export function ControlCenter(props: Props) {
     // Judged only from a read begun here or later, never from the view before it.
     // An older host does not say (undefined); a record still open keeps the hold.
     if (shellGone || budgetReadApplied() <= from || !view || view.open_record !== null) return;
+    // Parked, the record still holds its own contact: its cards and the hold stay.
+    if (before.held && view.parked?.includes(before.held)) return;
     if (before.held === null && !before.first) return;
     if (hostPending() !== before.held || checkFirst() !== before.first || pendingRevision() !== before.revision) return;
     batch(() => {
@@ -3241,7 +3249,8 @@ export function ControlCenter(props: Props) {
     },
     weeklyNeeded,
     // The box takes this Mac's own approval of a payment only while it is the box's one owner device.
-    hostHolds: () => { const r = budget()?.open_record; return r === undefined ? undefined : r !== null; },
+    // A parked record holds payments too.
+    hostHolds: () => { const r = budget()?.open_record; return r === undefined ? undefined : r !== null || (budget()?.parked?.length ?? 0) > 0; },
     payPath: () => { const p = payPath(overview()?.capabilities, props.localOwner === true && props.remote !== true); return p === 'one_approval' && notOnlyOwner() ? 'cannot' : p; },
     payCannotText: () => (notOnlyOwner() ? tr('payCannotNotOnlyOwner') : tr('payCannotYet')),
     oneMac: () => props.localOwner === true && props.remote !== true,
@@ -4068,7 +4077,7 @@ export function ControlCenter(props: Props) {
                     members={t().kind === 'room' ? members[(t() as { id: string }).id] ?? null : null}
                     messages={threads.t[trackKey(t())] ?? []}
                     artifacts={[...(artifacts[trackKey(t())] ?? []), ...foldMissed(missedCalls.records().filter(r => t().kind === 'peer' && `peer:${r.peer}` === trackKey(t())))]}
-                    paidWaiting={paidWaitingOf(artifacts, hostPending())}
+                    paidWaiting={heldHere(t(), paidWaitingOf(artifacts, hostPending()))}
                     noChannel={wallet()?.channels.length === 0}
                     spendableSats={spendNow(wallet(), moneyBlocked() || !!errors.wallet, ownId())}
                     fresh={threads.fresh}
