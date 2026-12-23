@@ -1163,7 +1163,7 @@ fn rest(open: bool, ready: bool, until_due: Option<std::time::Duration>, pace: P
 /// Runs until the app quits. `told` hears every check of its own that ended
 /// the open record or changed its kind, with that record's id: what a press
 /// on Check would have answered.
-pub(crate) async fn watch(state: &NodeState, pace: Pace, mut told: impl FnMut(Result<String, ActionError>, &str)) {
+pub(crate) async fn watch(state: &NodeState, pace: Pace, mut told: impl FnMut(Result<String, ActionError>, &str, &str)) {
     use tokio::time::Instant;
     let mut step = 0usize;
     // At the app's start: at once.
@@ -1204,19 +1204,21 @@ pub(crate) async fn watch(state: &NodeState, pace: Pace, mut told: impl FnMut(Re
                     // A send is under way: never beside it.
                     due = Some(now + pace.busy);
                 } else {
+                    // The box whose record this is, taken before the check: a box switched meanwhile never hears of it.
+                    let of_box = seen_node.clone().unwrap_or_default();
                     // Read only, by construction: nothing it tries can send (`reading_only`).
                     let said = reading_only(do_spend_reconcile(state)).await;
                     match own_open(state) {
                         Some((now_id, now_kind)) if now_id == *id => {
                             // Known now as paid, not delivered: the page hears what it is.
-                            if now_kind != *kind { told(said, id); }
+                            if now_kind != *kind { told(said, id, &of_box); }
                             step += 1;
                             due = Some(Instant::now() + wait(now_kind, step));
                         }
                         _ => {
                             // A press on Check that came first has told the page already.
                             if !matches!(&said, Ok(text) if text == NO_PENDING_SPEND) {
-                                told(said, id);
+                                told(said, id, &of_box);
                             }
                             step = 0;
                             due = None;

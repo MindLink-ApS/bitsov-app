@@ -2916,7 +2916,7 @@ export function ControlCenter(props: Props) {
     void source.onPaySettled?.((said) => {
       const { pending_id: ended, node_id: boxOf, ...r } = said;
       // Another box's record: this page's cards and hold are not about it.
-      if (boxOf && props.ownId && boxOf.toLowerCase() !== props.ownId.toLowerCase()) return;
+      if (boxOf && ownId() && boxOf.toLowerCase() !== ownId()!.toLowerCase()) return;
       void checkPaymentOutcomes();
       // About a record other than the one this page holds (an older send's late word):
       // it ends only that record's cards; the hold of the newer one stays.
@@ -2925,10 +2925,18 @@ export function ControlCenter(props: Props) {
         if (r.ok) dropUndeliveredCards(ended);
         return;
       }
-      // The page holds without knowing which record: the host's own word decides (`readHeldTruth`).
+      // The page holds without knowing which record (a send whose answer was lost). The host
+      // says which record it holds (read only): none, and the word ends the page's hold as a press
+      // on Check would; this one, and the word is the page's own (a paid, undelivered send gets its
+      // line); another, newer one, and nothing changes here.
       if (ended && held === null && checkFirst()) {
         if (r.ok) dropUndeliveredCards(ended);
-        void readHeldTruth();
+        const revision = pendingRevision();
+        void hostOpenRecord().then((open) => {
+          if (shellGone || open === undefined || pendingRevision() !== revision || hostPending() !== null || !checkFirst()) return;
+          if (open === null && !r.ok) { void readHeldTruth(); const here = track(); if (here) { loadOps(here); loadThread(here); } return; }
+          if (open === null || open === ended) afterCheck(r);
+        });
         return;
       }
       afterCheck(r);
@@ -2947,6 +2955,13 @@ export function ControlCenter(props: Props) {
    * no record and nothing else changed meanwhile; then the book is read for the cards it
    * held. Nothing is checked, sent or paid, and nothing is said.
    */
+  /** The host's open record from a budget read begun now or later: its id, null for none, undefined when not known. */
+  const hostOpenRecord = async (): Promise<string | null | undefined> => {
+    const from = budgetReadSeq;
+    await loadBudget();
+    while (budgetInFlight) await budgetInFlight.done;
+    return budgetReadApplied() > from ? budget()?.open_record : undefined;
+  };
   const readHeldTruth = async () => {
     const before = { held: hostPending(), first: checkFirst(), revision: pendingRevision() };
     const from = budgetReadSeq;

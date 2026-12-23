@@ -360,6 +360,60 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
       await vi.waitFor(() => expect($('[data-artifact="undelivered"]')).toBeNull());
     });
 
+    // A send whose answer was lost: the page holds without knowing the record. The host's own
+    // word about this box's record is taken as the page's own once the host says which record it
+    // holds: ended (the thread is read again and Send goes), or found paid and not delivered (the
+    // line and the hold), or another, newer record (the hold stays, nothing changes).
+    const unknownView = (open_record: string | null) => ({
+      paused: false, waiting_for_owner: false, ceiling_msat: 25_000_000, max_daily_msat: 100_000_000, spent_msat: 0, unsettled_msat: 0,
+      preset: 'careful', presets: [{ id: 'careful', contact_msat: 50_000, room_msat: 100_000, ceiling_msat: 500_000 }], rows: [],
+      autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null }, window_ms: WINDOW, node_grant: null, open_record,
+    });
+    it.each([
+      ['ended', null, { ok: true, value: 'Accepted: your node accepted it. Nothing was dispatched again.', pending_id: 'rec-9' }],
+      ['found paid, not delivered', 'rec-9', { ok: false, error: { code: 'undelivered_pending', message: 'Accounted: 2000 msat paid, and the message is still not delivered. Nothing was dispatched again. Deliver again from its card, or stop retrying it.', pending_id: 'rec-9' }, pending_id: 'rec-9' }],
+      ['about an older record, a newer one held', 'rec-10', { ok: true, value: 'Accepted: your node accepted it. Nothing was dispatched again.', pending_id: 'rec-9' }],
+    ] as const)('a lost answer, then the host\'s own word (%s)', async (what, open, said) => {
+      let held: string | null = 'rec-9';
+      // Budget reads say nothing until the send went (the price shows as it always does).
+      let sent = false;
+      let n = 0;
+      const host = stubHost({
+        peers_list: () => [{ node_id: A, addr: null, label: 'Robin', connected: true, fingerprint: null }],
+        message_send: (args) => {
+          n += 1;
+          if (n === 1) throw { code: 'payment_unknown', message: 'Payment unknown: the original send may still reach your node. Another spend is blocked; check again in a few minutes. Nothing was dispatched again.' };
+          return { message_id: `sent-${n}`, recipient: args!.recipient, is_room: false, delivered: true, amount_msat: 2000, sent_at_ms: Date.now() };
+        },
+        budget_status: () => { if (!sent) throw { code: 'budget_unreadable', message: 'busy' }; return unknownView(held); },
+      });
+      host.spend.v = openView();
+      await openShell();
+      type('[data-composer] textarea', 'hello Robin');
+      submit();
+      await vi.waitFor(() => expect(host.used('message_send')).toHaveLength(1));
+      await new Promise((r) => setTimeout(r, 30));
+      const threadReads = host.used('messages_list').length;
+      const budgetReads = host.used('budget_status').length;
+      const opReads = host.used('op_list').length;
+      sent = true;
+      held = open;
+      host.emitSettled(said);
+      if (what === 'older record, a newer one held' as string || open === 'rec-10') {
+        // Not this page's record: nothing is read again for it, and nothing ends.
+        await vi.waitFor(() => expect(host.used('budget_status').length).toBeGreaterThan(budgetReads));
+        await new Promise((r) => setTimeout(r, 50));
+        expect(host.used('messages_list').length).toBe(threadReads);
+        expect(host.used('op_list').length).toBe(opReads);
+      } else {
+        // The page's own record: read again as after a press on Check (the thread and its records).
+        await vi.waitFor(() => expect(host.used('messages_list').length).toBeGreaterThan(threadReads));
+        await vi.waitFor(() => expect(host.used('op_list').length).toBeGreaterThan(opReads));
+      }
+      expect(host.used('message_send')).toHaveLength(1);
+      expect(host.used('spend_reconcile')).toHaveLength(0);
+    });
+
     it('a check by itself that finds it still undelivered keeps the card and the hold', async () => {
       const host = hostLike(true);
       await sendUndelivered(host);

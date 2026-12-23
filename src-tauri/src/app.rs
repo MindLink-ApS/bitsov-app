@@ -8118,9 +8118,14 @@ async fn delivered_by_box(state: &NodeState, journal: &Journal, pending: &spend_
     if !status.is_success() { return Ok(None); }
     let Ok(reply) = serde_json::from_str::<act::SendReply>(&text) else { return Ok(None) };
     let whole = reply.amount_msat.saturating_add(reply.readmission_msat.unwrap_or(0));
+    // What it cost at most, fee included: the fee the box proves, or, when it does
+    // not say one, the fee ceiling it names. Neither said: not shown within the booking.
+    let ceiling = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v["max_routing_fee_msat"].as_u64());
+    let Some(cost) = reply.fee_paid_msat.or(ceiling).and_then(|fee| whole.checked_add(fee)) else { return Ok(None) };
     // Both must name it: two records that name no payment are not the same payment.
     let same_payment = reply.payment_hash.is_some() && reply.payment_hash == undelivered.payment_hash;
-    if reply.operation_id.as_deref() != Some(id) || !same_payment || whole > undelivered.paid_msat
+    // Within what was booked, fee included, or the record stays for the person's Check.
+    if reply.operation_id.as_deref() != Some(id) || !same_payment || whole > undelivered.paid_msat || cost > paid
         || !matches!(operation_reply_outcome(&reply), Outcome::Accepted | Outcome::Sent) {
         return Ok(None);
     }
@@ -14514,9 +14519,9 @@ const PAY_ONCE_SETTLED_EVENT: &str = "pay-once-settled";
 /// when its answer ended the record or showed what it is.
 async fn pay_once_watch(app: AppHandle) {
     let state = app.state::<NodeState>();
-    pay_once::watch(&state, pay_once::Pace::LIVE, |said, pending_id| {
-        // The box whose record it was: a page showing another box leaves its own hold alone.
-        let node_id = state.node_id.lock().unwrap().clone();
+    pay_once::watch(&state, pay_once::Pace::LIVE, |said, pending_id, node_id| {
+        // The box whose record it was, as the watch took it before its check:
+        // a page showing another box leaves its own hold alone.
         let payload = match said {
             Ok(text) => serde_json::json!({"ok": true, "value": text, "pending_id": pending_id, "node_id": node_id}),
             Err(error) => serde_json::json!({"ok": false, "error": error, "pending_id": pending_id, "node_id": node_id}),
@@ -20127,7 +20132,7 @@ mod control_act_tests {
         *state.ready.lock().unwrap() = true;
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let task = tokio::spawn(async move {
-            pay_once::watch(&state, QUICK, move |said, id| { let _ = tx.send((said, id.to_string())); }).await
+            pay_once::watch(&state, QUICK, move |said, id, _| { let _ = tx.send((said, id.to_string())); }).await
         });
         (rx, task)
     }
@@ -20199,6 +20204,9 @@ mod control_act_tests {
             ("still resending", |v| v["state"] = "rejected_retryable".into()),
             ("unreadable", |v| *v = serde_json::json!("busy")),
             ("neither names a payment", |v| v["payment_hash"] = serde_json::Value::Null),
+            ("a fee above what was booked", |v| v["fee_paid_msat"] = 1_000_000.into()),
+            ("no fee and no fee ceiling said", |v| { v.as_object_mut().unwrap().remove("max_routing_fee_msat"); }),
+            ("a fee ceiling above what was booked", |v| v["max_routing_fee_msat"] = 1_000_000.into()),
         ] {
             let (routes, ops) = ops_node();
             ops.lock().unwrap().script = vec![("paid", false)];
@@ -20363,7 +20371,7 @@ mod control_act_tests {
         let watched = state.clone();
         let lazy = pay_once::Pace { idle: Duration::from_secs(3600), ..QUICK };
         let task = tokio::spawn(async move {
-            pay_once::watch(&watched, lazy, move |said, id| { let _ = tx.send((said, id.to_string())); }).await
+            pay_once::watch(&watched, lazy, move |said, id, _| { let _ = tx.send((said, id.to_string())); }).await
         });
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(rx.try_recv().is_err(), "nothing is asked without an identity");

@@ -1469,7 +1469,7 @@ type Told = tokio::sync::mpsc::UnboundedReceiver<Result<String, ActionError>>;
 fn watching(state: &Arc<NodeState>) -> (Told, tokio::task::JoinHandle<()>) {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let s = state.clone();
-    let task = tokio::spawn(async move { watch(&s, FAST, move |said, _| { let _ = tx.send(said); }).await });
+    let task = tokio::spawn(async move { watch(&s, FAST, move |said, _, _| { let _ = tx.send(said); }).await });
     (rx, task)
 }
 

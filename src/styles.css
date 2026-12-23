@@ -1655,9 +1655,12 @@ html[data-regtest-note]:is([data-platform='ios'], [data-platform='android']) .cc
   .add-device .form-actions > button { flex: 1 1 180px; }
 }
 
-/* A low window: the list scrolls under + New and You, which stay whole at its foot. */
-@media (min-width: 681px) {
-  .rail > .rail-foot { position: sticky; bottom: 0; z-index: 15; margin-bottom: calc(-1 * var(--s-2)); padding-bottom: var(--s-2); background: var(--sunk); }
+/* A low window: the list scrolls under + New and You, which stay whole at its foot. A row
+   reached by Tab or scrolled to is never left under them, and the list's last row scrolls free. */
+@media (min-width: 681px) and (max-height: 700px) {
+  /* The foot reaches the window's edge: the rail's own bottom padding moves into it, so no row shows below You. */
+  .rail { scroll-padding-bottom: 7rem; padding-bottom: 0; }
+  .rail > .rail-foot { position: sticky; bottom: 0; z-index: 15; padding-bottom: var(--s-4); background: var(--sunk); }
 }
 
 /* Narrow (rail is a top strip below 680 px): You and + New stay pinned and reachable. */
