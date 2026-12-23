@@ -2908,10 +2908,14 @@ export function ControlCenter(props: Props) {
    */
   const readHeldTruth = async () => {
     const before = { held: hostPending(), first: checkFirst(), revision: pendingRevision() };
+    const from = budgetReadSeq;
     await loadBudget();
+    // Another part of the page may have started a newer read, which takes over: wait for it.
+    while (budgetInFlight) await budgetInFlight.done;
     const view = budget();
+    // Judged only from a read begun here or later, never from the view before it.
     // An older host does not say (undefined); a record still open keeps the hold.
-    if (shellGone || !view || view.open_record !== null) return;
+    if (shellGone || budgetReadApplied() <= from || !view || view.open_record !== null) return;
     if (before.held === null && !before.first) return;
     if (hostPending() !== before.held || checkFirst() !== before.first || pendingRevision() !== before.revision) return;
     batch(() => {
