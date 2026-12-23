@@ -7,7 +7,7 @@ import { usePairingActivity } from '../pairingActivity';
 import { invoke } from '@tauri-apps/api/core';
 import { LocalTrustDisclosure } from './LocalTrustDisclosure';
 import { trustInSetup } from './trustInSetup';
-import { backupRefusal, type NotCommitted } from './backupCheck';
+import { backupRefusal, touchNotReady, type NotCommitted } from './backupCheck';
 import { clearSetupBegun, markSetupBegun, setupBegunBefore } from './setupBegun';
 import { createWordsCover, ScreenSeen, WordsCovered } from './wordsCover';
 import './setupPage.css';
@@ -20,7 +20,8 @@ export interface PendingOwner {
   backup_check: number[]; expires_at: number;
 }
 export interface OwnerApi {
-  create(): Promise<PendingOwner>;
+  /** `withoutTouchId`: the person said this Mac has none, on the page that says what that means. */
+  create(withoutTouchId?: boolean): Promise<PendingOwner>;
   cancel(ceremonyId?: string): Promise<void>;
   finalize(words: string[]): Promise<void>;
   reconcile(): Promise<void>;
@@ -28,7 +29,7 @@ export interface OwnerApi {
   restore(mnemonic: string): Promise<void>;
 }
 export const ownerApi: OwnerApi = {
-  create: () => invoke('local_owner_create'),
+  create: (without) => without ? invoke('local_owner_create', { without_touch_id: true }) : invoke('local_owner_create'),
   cancel: (ceremony_id) => invoke('local_owner_cancel', { ceremony_id }),
   finalize: (backup_words) => invoke('local_owner_finalize', { backup_words }),
   reconcile: () => invoke('local_owner_reconcile'),
@@ -123,6 +124,9 @@ export function LocalOwnerCeremony(props: {
   createEffect(() => { if (sayBegunBefore()) clearSetupBegun(); });
   // Nothing was set up and the time ran out while Touch ID was asking: only the expired page.
   const [lapsed, setLapsed] = createSignal(false);
+  // Touch ID cannot be used now: nothing goes on by itself. `none`: the person said this Mac has none, and
+  // reads what such a box can do before it is made.
+  const [touchAsk, setTouchAsk] = createSignal<null | 'not_ready' | 'none'>(null);
   const wordsCover = createWordsCover(() => step() === 'phrase');
   let words = ['', '', ''];
   let ceremonyId: string | undefined;
@@ -157,13 +161,18 @@ export function LocalOwnerCeremony(props: {
     try { await action(); } catch (e) { if (alive) setError(hostText(String(e))); }
     finally { if (alive) setBusy(false); }
   };
-  const create = () => run(async () => {
+  const create = (withoutTouchId = false) => run(async () => {
     clear();
     expired = false;
-    setMismatch(false); setWordErrors({}); setRefusals(0); setBegunBefore(false); setLapsed(false);
+    setMismatch(false); setWordErrors({}); setRefusals(0); setBegunBefore(false); setLapsed(false); setTouchAsk(null);
     setCreating(true);
     let reply: PendingOwner;
-    try { reply = await api.create(); } catch (e) { if (alive) setCreating(false); throw e; }
+    try { reply = await (withoutTouchId ? api.create(true) : api.create()); } catch (e) {
+      if (alive) setCreating(false);
+      if (!touchNotReady(String(e))) throw e;
+      if (alive) setTouchAsk('not_ready');
+      return;
+    }
     if (alive) {
       ceremonyId = reply.ceremony_id;
       pendingNodeId = reply.node_id?.trim() ? reply.node_id : undefined;
@@ -340,10 +349,32 @@ export function LocalOwnerCeremony(props: {
       {head(t('obSetUpMacTitle'))}
       <p role="status" data-owner-creating>{t('obMakingPhrase')}</p>
     </Show>
-    <Show when={step() === 'start' && !creating()}>
+    <Show when={step() === 'start' && !creating() && touchAsk() === 'not_ready'}>
+      <div data-touch-not-ready>
+        <p role="alert">{t('obTouchNotReady')}</p>
+        <div class="form-actions">
+          <button type="button" class="primary" data-touch-try-again disabled={busy()} onClick={() => void create()}>{t('obTryAgain')}</button>
+          <button type="button" class="quiet" data-touch-none disabled={busy()} onClick={() => setTouchAsk('none')}>{t('obMacHasNoTouchId')}</button>
+        </div>
+      </div>
+    </Show>
+    <Show when={step() === 'start' && !creating() && touchAsk() === 'none'}>
+      <div data-touch-none-ask>
+        <p role="alert">{t('obWithoutTouchId')}</p>
+        <div class="form-actions">
+          <button type="button" class="primary" data-touch-back disabled={busy()} onClick={() => setTouchAsk('not_ready')}>{t('obWithoutTouchIdBack')}</button>
+          {/* It can stand where the button before stood: the second press of a double click never decides this. */}
+          <button type="button" class="quiet" data-touch-go-on disabled={busy()} onClick={(e) => { if (e.detail <= 1) void create(true); }}>{t('obWithoutTouchIdGoOn')}</button>
+        </div>
+      </div>
+    </Show>
+    <Show when={step() === 'start' && !creating() && touchAsk() === null}>
       <Show when={sayBegunBefore()}><p role="note" data-setup-begun-before>{t('obSetupBegunBefore')}</p></Show>
       <p>{t('obCreateIdentityHint')}</p>
-      <button type="button" class="primary" disabled={busy()} onClick={create}>{t('obCreateIdentity')}</button>
+      <button type="button" class="primary" disabled={busy()} onClick={() => void create()}>{t('obCreateIdentity')}</button>
+    </Show>
+    {/* A restore needs no Touch ID: it stays on offer while that is asked about. */}
+    <Show when={step() === 'start' && !creating() && touchAsk() !== 'none'}>
       <p class="hint">{t('obOwnerRestoreHint')}</p>
       <button class="quiet" data-owner-restore-open disabled={busy()} onClick={() => { setError(''); setStep('restore'); }}>
         {t('obRestoreIdentity')}</button>

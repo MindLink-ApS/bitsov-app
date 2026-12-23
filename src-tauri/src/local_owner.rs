@@ -133,10 +133,43 @@ mod tests {
         state.owner.active.store(true, Ordering::SeqCst);
         *state.owner.test_touch_id.lock().unwrap() = Some(false);
         let error = create(&state).await.unwrap_err();
-        assert!(error.contains("Touch ID is not available on this Mac right now"), "{error}");
-        assert!(error.contains("nothing was created"), "{error}");
-        assert!(!error.to_lowercase().contains("seed"));
+        // One fixed code, read by the page (`touchNotReady`): no reason is guessed.
+        assert_eq!(error, "touch_id_not_ready");
         assert!(state.owner.pending.lock().unwrap().is_none());
+    }
+    /// Only the person says that this Mac has no Touch ID. Said while it works, or once the box has its
+    /// identity, it changes nothing; and a box that does not answer leaves the question open.
+    #[tokio::test]
+    async fn without_touch_id_is_the_persons_choice_and_only_before_there_is_an_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("konsensus.toml");
+        let app = tauri::test::mock_builder().manage(NodeState::for_api("http://127.0.0.1:1/api/v1"))
+            .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+        let state = app.state::<NodeState>();
+        state.owner.active.store(true, Ordering::SeqCst);
+        *state.config.lock().unwrap() = Some(config.clone());
+        let chosen = || state.owner.no_touch_id.load(Ordering::SeqCst);
+        // Touch ID works after all: nobody is asked anything, and the Mac is enrolled as usual.
+        *state.owner.test_touch_id.lock().unwrap() = Some(true);
+        choose_without_touch_id(app.handle(), &state).await.unwrap();
+        assert!(!chosen());
+        *state.owner.test_touch_id.lock().unwrap() = Some(false);
+        assert!(choose_without_touch_id(app.handle(), &state).await.is_err(), "nothing listens there");
+        assert!(!chosen(), "not chosen before the box was started that way");
+        let committed = dir.path().join("identity.enc");
+        std::fs::write(&committed, b"x").unwrap();
+        std::fs::write(&config, format!("[identity]\nmnemonic_file = {committed:?}\n")).unwrap();
+        choose_without_touch_id(app.handle(), &state).await.unwrap();
+        assert!(!chosen(), "a box with an identity starts as it was set up");
+    }
+    /// A launch never decides it: a closed lid at the first start is not a Mac without Touch ID.
+    #[test]
+    fn a_launch_never_takes_this_mac_for_one_without_touch_id() {
+        let app = include_str!("app.rs");
+        let start = app.find(&["async fn run_local", "_node("].concat()).unwrap();
+        let body = &app[start..start + app[start..].find("\n}\n").unwrap()];
+        assert!(!body.contains("touch_id_available"));
+        assert!(body.contains("state.owner.no_touch_id.store(false"));
     }
     /// A Touch ID refusal at the confirm is told apart by a fixed code, never by its words:
     /// the setup screen goes back to the three words, and the box still holds the phrase.
@@ -386,11 +419,13 @@ pub fn enabled(dev_sidecar: bool) -> bool {
         )
 }
 /// Shown when this Mac was set up without Touch ID approvals.
-pub const NO_TOUCH_ID_NOTE: &str = "This Mac has no Touch ID that BitSov can use, so it cannot approve spending. Your recovery phrase still controls your identity.";
+pub const NO_TOUCH_ID_NOTE: &str = "This Mac cannot use Touch ID right now, so it cannot approve spending. Your recovery phrase still controls your identity.";
 /// Shown after an in-app restore: the node has the identity, but this Mac was
 /// not enrolled for approvals (a restore enrolls no device).
 pub const RESTORED_NOTE: &str = "Your identity was restored from its recovery phrase. Touch ID approvals are not set up on this Mac, so it cannot approve spending.";
-const TOUCH_ID_GONE: &str = "Touch ID is not available on this Mac right now, so setup did not start and nothing was created. Turn on Touch ID, or quit BitSov (Cmd-Q) and open it again to set up this Mac without Touch ID approvals.";
+/// Read by the setup screen (`src/onboarding/backupCheck.ts`): Touch ID cannot be used now, for
+/// whatever reason, and nothing was created. The person tries again, or says this Mac has none.
+const TOUCH_ID_NOT_READY: &str = "touch_id_not_ready";
 const RESTORE_REFUSED: &str = "The recovery phrase was not accepted. Check that it has all 12 or 24 words, spelled right and in order. Nothing was restored.";
 const RESTORE_CLOSED: &str = "This node is not accepting a restore. Nothing was restored.";
 
@@ -573,13 +608,43 @@ fn metadata(reply: &Pending) -> Result<Metadata, String> {
         submitted: false,
     })
 }
+/// The person says this Mac has no Touch ID: the box waiting for its identity is started again
+/// without enrolling this Mac. Nothing changes if Touch ID works after all, or once there is an
+/// identity. Kept for this run only: the next launch asks again.
+pub async fn choose_without_touch_id(app: &AppHandle<impl tauri::Runtime>, state: &NodeState) -> Result<(), String> {
+    guard(state)?;
+    let _operation = state.owner.operation.lock().await;
+    let config = state.config.lock().unwrap().clone().ok_or("The sidecar config is unavailable.")?;
+    if state.owner.no_touch_id.load(Ordering::SeqCst)
+        || !launch_without_touch_id(true, &config, touch_id_available(state))?
+    {
+        return Ok(());
+    }
+    if bootstrap(state).await?.state != "bootstrap" {
+        return Err("This node is not accepting local owner setup. Nothing was created.".into());
+    }
+    let _changing = box_restart::changing(state);
+    *state.owner.pending.lock().unwrap() = None;
+    *state.ready.lock().unwrap() = false;
+    *state.token.lock().unwrap() = None;
+    state.stop_for_restart(NODE_SHUTDOWN_BUDGET);
+    // Read by the start itself (`spawn_node`). A start that fails leaves the question open.
+    state.owner.no_touch_id.store(true, Ordering::SeqCst);
+    let started = async {
+        spawn_node(app, &config)?;
+        wait_for_setup_box(state, false).await?;
+        reauthenticate(state).await
+    }.await;
+    if started.is_err() { state.owner.no_touch_id.store(false, Ordering::SeqCst); }
+    started
+}
 pub async fn create(state: &NodeState) -> Result<Pending, String> {
     guard(state)?;
     // Checked before any recovery phrase exists: finalize would otherwise
     // refuse only after the words were shown and checked.
     let enroll = !state.owner.no_touch_id.load(Ordering::SeqCst);
     if enroll && !touch_id_available(state) {
-        return Err(TOUCH_ID_GONE.into());
+        return Err(TOUCH_ID_NOT_READY.into());
     }
     let _operation = state.owner.operation.lock().await;
     let state_reply = bootstrap(state).await?;

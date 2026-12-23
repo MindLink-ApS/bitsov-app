@@ -2891,7 +2891,7 @@ export function ControlCenter(props: Props) {
   onCleanup(() => { shellGone = true; offPaySettled?.(); });
   const actions: Actions = {
     approvalsPausedUntil: () => approvalsPausedUntil(),
-    ownMacOff: () => ownMacOff({ remote: props.remote === true, startedHere: props.boxStartedHere, device: device() }),
+    ownMacOff: () => ownMacOff({ remote: props.remote === true, localOwner: props.localOwner === true, startedHere: props.boxStartedHere, device: device(), spending: roomCanSpend() && !spend()?.pending }),
     boxEnd: () => props.boxEnd ?? null,
     startBox: () => startBox(),
     appQuit: () => source.appQuit(),

@@ -3065,14 +3065,9 @@ async fn run_local_node(
         Err(error) => return set_error(state, error),
     };
     state.owner.active.store(owner_enabled, Ordering::SeqCst);
-    // Touch ID is checked before the owner setup starts, never after its words.
-    let no_touch_id = match local_owner::launch_without_touch_id(
-        owner_enabled, config, owner_enabled && local_owner::touch_id_available(state),
-    ) {
-        Ok(no_touch_id) => no_touch_id,
-        Err(error) => return set_error(state, error),
-    };
-    state.owner.no_touch_id.store(no_touch_id, Ordering::SeqCst);
+    // A set-up asks for Touch ID; only the person says that this Mac has none
+    // (`local_owner::choose_without_touch_id`). It may just be a closed lid.
+    state.owner.no_touch_id.store(false, Ordering::SeqCst);
     if !owner_enabled && !config.exists() {
         if let Err(e) = init_node(app, data_dir, dev_sidecar.as_deref()).await {
             return set_error(state, e);
@@ -3080,20 +3075,30 @@ async fn run_local_node(
     }
 
     *state.config.lock().unwrap() = Some(config.to_path_buf());
+    open_own_box(app, state, config).await;
+}
 
+/// Starts this app's own box and signs in to it: at launch, and by a press after a launch that
+/// got no box to run.
+#[cfg(all(desktop, not(feature = "mobile")))]
+async fn open_own_box(app: &AppHandle<impl tauri::Runtime>, state: &NodeState, config: &Path) {
     // A box an earlier, crashed app left behind holds the data: it ends first, or none is started.
+    #[cfg(unix)]
     if !leftover_box::clear(state, config).await {
         state.box_keeper.refused(box_restart::End::Busy);
         return set_error(state, "An earlier box is still running and did not close. Restart your computer, then open BitSov again.");
     }
     if let Err(e) = spawn_node(app, config) {
-        if let Some(end) = box_restart::never_started(&e) { state.box_keeper.refused(end); }
+        // A finished box says why, and can be started again; a set-up not finished has its own page.
+        let end = box_restart::never_started(&e)
+            .or_else(|| (!local_owner::awaiting_identity(config).unwrap_or(true)).then_some(box_restart::End::NotStarted));
+        if let Some(end) = end { state.box_keeper.refused(end); }
         return set_error(state, e);
     }
     if let Err(e) = wait_while_starting(state).await {
         return set_error(state, e);
     }
-    finish_auth(state, data_dir).await;
+    finish_auth(state, config.parent().unwrap_or(config)).await;
 }
 
 /// A phone is a pure client: startup either attaches to the persisted, pinned
@@ -4288,11 +4293,13 @@ async fn remote_owner_setup(window: WebviewWindow<impl tauri::Runtime>) -> Resul
     Err("Remote first-run setup is currently available on Mac.".into())
 }
 
-#[tauri::command]
+/// `without_touch_id`: the person said this Mac has none, on the page that says what that means.
+#[tauri::command(rename_all = "snake_case")]
 #[cfg(all(desktop, not(feature = "mobile")))]
-async fn local_owner_create(window: WebviewWindow<impl tauri::Runtime>, state: State<'_, NodeState>) -> Result<local_owner::Pending, String> {
+async fn local_owner_create(window: WebviewWindow<impl tauri::Runtime>, app: AppHandle<impl tauri::Runtime>, state: State<'_, NodeState>, without_touch_id: Option<bool>) -> Result<local_owner::Pending, String> {
     reject_sealed_window(&window)?;
     drop(window);
+    if without_touch_id == Some(true) { local_owner::choose_without_touch_id(&app, state.inner()).await?; }
     local_owner::create(state.inner()).await
 }
 #[tauri::command(rename_all = "snake_case")]
@@ -12272,10 +12279,15 @@ fn device_error(e: device_key::DeviceKeyError) -> ActionError {
 }
 
 #[cfg(not(target_os = "android"))]
+/// Said on a Mac, whatever stands in the way: the system's answer here does not say which.
+const TOUCH_ID_NOT_NOW: &str = "Touch ID cannot be used right now. Nothing was approved. Open the lid, unlock this Mac with your password, and check that there is a fingerprint in System Settings. Then try again.";
+
+#[cfg(not(target_os = "android"))]
 fn device_error(e: device_key::DeviceKeyError) -> ActionError {
     match e {
         device_key::DeviceKeyError::Cancelled => ActionError::new("device_cancelled", "Biometric approval (Touch ID or Face ID) was cancelled. Nothing was approved."),
         device_key::DeviceKeyError::Unavailable => ActionError::new("device_unavailable", "This device has no Secure Enclave the app can use. Approve on your box instead."),
+        device_key::DeviceKeyError::BiometryUnavailable if cfg!(target_os = "macos") => ActionError::new("device_biometry", TOUCH_ID_NOT_NOW),
         device_key::DeviceKeyError::BiometryUnavailable => ActionError::new("device_biometry", "Touch ID or Face ID is not available on this device right now (not enrolled, or locked out after failed tries). Nothing was approved. Ask the person who set up your box to approve it there instead."),
         device_key::DeviceKeyError::Invalid => ActionError::new("device_invalid", "This device's approval key no longer works (for example, the enrolled fingerprints or face changed). Set up biometric approvals again."),
         device_key::DeviceKeyError::Other(code) => ActionError::new("device_key", format!("The Secure Enclave refused ({code}). Nothing was approved.")),

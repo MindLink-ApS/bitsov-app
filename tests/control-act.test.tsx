@@ -1447,6 +1447,25 @@ describe('acting from the track', () => {
       await waitFor(() => expect($('[data-own-mac-off]') ?? $('[data-approval="pending"]')).not.toBeNull());
     };
 
+    it.each(['da', 'en'] as const)('%s: Touch ID cannot be used now (a closed lid, a lock): the steps, nobody else is asked, and it ends by itself', async (lang) => {
+      let lid: 'closed' | 'open' = 'closed';
+      const host = stubHost({
+        node_status: () => ({ ready: true, node_id: OWN, error: null, local_owner: true, box_started_here: true }),
+        pairing_status: () => ({ ...paired, remote: false }),
+        device_key_status: () => ({ available: lid === 'open', state: lid === 'open' ? 'registered' : 'unavailable', fingerprint: null, owner_action: null, expires_at_ms: null }),
+        spend_cancel: () => (host.spend.v = view('locked')),
+      });
+      await openShell();
+      setLanguagePref(lang);
+      await ring();
+      const card = $('[data-own-mac-off="touch_not_now"]')!;
+      expect(card.textContent).toContain(lang === 'da' ? 'Åbn låget, lås Mac’en op med din adgangskode' : 'Open the lid, unlock the Mac with your password');
+      expect(mount.textContent).not.toMatch(SENDS_AWAY);
+      await waitFor(() => expect(host.used('spend_cancel')).toHaveLength(1));
+      lid = 'open';
+      await waitFor(() => expect($('[data-own-mac-off]')).toBeNull(), { timeout: 20_000 });
+    }, 30_000);
+
     it.each([
       ['en', false, 'seed_password_not_typed', 'not_started_here', 'The box is running, but BitSov did not start it, so it cannot approve with Touch ID.', 'Quit BitSov (Cmd-Q), restart your Mac, and open BitSov again. BitSov then starts the box itself.'],
       ['da', false, 'seed_password_not_typed', 'not_started_here', 'Boksen kører, men er ikke startet af BitSov, og kan derfor ikke godkende med Touch ID.', 'Afslut BitSov (Cmd-Q), genstart din Mac, og åbn BitSov igen. Så starter BitSov selv boksen.'],
