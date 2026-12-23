@@ -2,7 +2,7 @@ import { composingKey } from '../composingKey';
 import { judgeArrivals, seenOf, type ThreadRow, type ThreadSeen } from './threadView';
 import { CallCues, IncomingCallAlerts, OutgoingRingback } from './IncomingCallAlerts';
 import { copyPlainText } from '../assistant/copy';
-import { HelpLink, HelpPage } from './HelpPage';
+import { HelpDetailsCard, HelpLink, HelpPage } from './HelpPage';
 import { helpBoxFacts, noteHelpBoxFacts, noteHelpOverview } from './helpFacts';
 import brandMark from '../assets/bitsov-mark.png';
 import { createMissedCalls } from './missedCalls';
@@ -536,6 +536,8 @@ export type Actions = {
   pay: (t: TrackRef, bolt11: string, msat: number, maxMsat?: number, payee?: string) => Promise<Outcome<PaymentReceipt>>;
   /** How a request is paid from here (payOnce.ts); absent keeps today's path. */
   payPath?: () => PayPath;
+  /** The host holds an open spend record (its budget read says so); undefined until it says. */
+  hostHolds?: () => boolean | undefined;
   /** Why a request cannot be paid from here, when `payPath` says it cannot. */
   payCannotText?: () => string;
   /** This app runs its box on this Mac (payOnce.ts): only what that box can do is offered. */
@@ -1023,6 +1025,8 @@ export function ControlCenter(props: Props) {
     setTrack({ kind: 'peer', id: card.node_id.toLowerCase() });
   };
   const [tab, setTab] = createSignal<'general' | 'body' | 'node' | 'devices' | 'wallet' | 'budget' | 'frontdoor' | 'help'>('body');
+  /** A box this Mac runs and only this Mac can use (the host adds devices only to a remote box): words for that friend. */
+  const ownMac = () => props.remote !== true && !isMobilePlatform() && isMacOS();
   // Help's lost-device cap: read when Help opens, on a phone or iPad only (see the Help match). A failed read is null: no sentence, never a guess.
   const [weeklyRead] = createResource(() => tab() === 'help' && isMobilePlatform(), () => source.weeklyFigure().catch(() => null));
   const weeklyFigure = () => (weeklyRead.error ? null : weeklyRead() ?? null);
@@ -1715,7 +1719,7 @@ export function ControlCenter(props: Props) {
             if (event.type === 'link') {
               if (mine !== generation) return;
               const prevLink = link();
-              if (event.state === 'open' && prevLink !== null && prevLink !== 'open') reconcileCallHistory();
+              if (event.state === 'open' && prevLink !== null && prevLink !== 'open') { reconcileCallHistory(); void readHeldTruth(); }
               if (event.state === 'open' && prevLink !== 'open') deliveryChecks.catchUp();
               setLink(event.state);
               if (event.state !== 'open') {
@@ -1809,6 +1813,7 @@ export function ControlCenter(props: Props) {
               return null;
             }
             unlisten = off;
+            hearPaySettled();
             // The link state comes from the host's socket, replayed on the channel
             // just subscribed: the bridge usually opened before this shell mounted.
             return source.liveLink();
@@ -2123,6 +2128,11 @@ export function ControlCenter(props: Props) {
   // Matched on the host's own answer, before it is put in the app's language: the host gives
   // this refusal no code of its own (`owner_only` is shared), only its fixed English sentence.
   const ownMacContactWords = (raw: unknown, error: ActionError): ActionError => {
+    // "Set up biometric approvals again" is no way back on this Mac's own box: what is true, and no cure named.
+    if (error.code === 'device_invalid' && props.localOwner === true && props.remote !== true) {
+      void loadDevice();
+      return { ...error, message: `${tr('ownMacKeyGone')} ${tr('ownMacKeyGoneStep')}` };
+    }
     const host = raw && typeof raw === 'object' ? raw as { code?: unknown; message?: unknown } : null;
     return host?.code === 'owner_only' && host.message === HOST_APPROVE_CONTACT_FIRST && ownMacContactFirst()
       ? { ...error, message: tr('ownMacContactMessageFirst') }
@@ -2848,9 +2858,77 @@ export function ControlCenter(props: Props) {
   const recheckHoldWhenGone = (r: Outcome<unknown>) => {
     if (!r.ok && r.error.code === 'retry_unavailable' && hostPending() !== null) void actions.reconcile();
   };
+  /** What a check answered, by hand or by the host itself: the cards, the hold and the reads follow it. */
+  const afterCheck = (r: Outcome<string>): Outcome<string> => {
+    const facts = checkFacts(r);
+    // The box's final "unknown" for the payment the host held: kept as unknown, never offered again as unpaid.
+    if (!r.ok && r.error.code === PAYMENT_UNKNOWN_FINAL && props.ownId) markTriedUnknown(props.ownId);
+    setLastCheck({});
+    // Known either way, or the host let go of its record (the box's final "unknown").
+    if (facts.paymentKnown || facts.fenceCleared) {
+      if (facts.fenceCleared) setReconciled((v) => v + 1);
+      setLastReconciliation({ ...facts, text: r.ok ? r.value : r.error.message, pendingId: r.ok ? null : r.error.pending_id ?? null });
+      // The check cleared the host's record (e.g. a lost Deliver again that did arrive): the app hold ends too.
+      if (facts.fenceCleared) setHostPending(null);
+      else if (!r.ok && r.error.pending_id) setHostPending(r.error.pending_id);
+      void loadBudget();
+      void loadWallet();
+    }
+    // The check may have settled an open operation: re-read the host's record
+    // for this chat (which also ends a read card whose first send it was), and
+    // its thread, where a settled send now shows.
+    const here = track();
+    if (here) { loadOps(here); loadThread(here); }
+    return r;
+  };
+  // The host's own check of this Mac's open payment by one approval (pay_once_watch):
+  // the same as a press on Check, so messages, Ring and the card are free without one.
+  // Subscribed once, after the live channel is: that one stays the shell's first listener.
+  let offPaySettled: (() => void) | undefined;
+  let paySettledAsked = false;
+  let shellGone = false;
+  const hearPaySettled = () => {
+    if (paySettledAsked || shellGone) return;
+    paySettledAsked = true;
+    void source.onPaySettled?.((r) => {
+      void checkPaymentOutcomes();
+      afterCheck(r);
+    }).then((off) => {
+      if (shellGone) { off(); return; }
+      offPaySettled = off;
+      // The host asks at once at its start: its answer may have come before this stood.
+      void readHeldTruth();
+    }, () => { paySettledAsked = false; });
+  };
+  /**
+   * An answer the page may have missed (before it listened, or while the box was away):
+   * read the truth again, read only. The hold ends only when the host itself says it holds
+   * no record and nothing else changed meanwhile; then the book is read for the cards it
+   * held. Nothing is checked, sent or paid, and nothing is said.
+   */
+  const readHeldTruth = async () => {
+    const before = { held: hostPending(), first: checkFirst(), revision: pendingRevision() };
+    const from = budgetReadSeq;
+    await loadBudget();
+    // Another part of the page may have started a newer read, which takes over: wait for it.
+    while (budgetInFlight) await budgetInFlight.done;
+    const view = budget();
+    // Judged only from a read begun here or later, never from the view before it.
+    // An older host does not say (undefined); a record still open keeps the hold.
+    if (shellGone || budgetReadApplied() <= from || !view || view.open_record !== null) return;
+    if (before.held === null && !before.first) return;
+    if (hostPending() !== before.held || checkFirst() !== before.first || pendingRevision() !== before.revision) return;
+    batch(() => {
+      setReconciled((v) => v + 1);
+      setHostPending(null);
+    });
+    // The record this page held ended without a word to it: the book may now know its payment.
+    void checkPaymentOutcomes();
+  };
+  onCleanup(() => { shellGone = true; offPaySettled?.(); });
   const actions: Actions = {
     approvalsPausedUntil: () => approvalsPausedUntil(),
-    ownMacOff: () => ownMacOff({ remote: props.remote === true, startedHere: props.boxStartedHere, device: device() }),
+    ownMacOff: () => ownMacOff({ remote: props.remote === true, localOwner: props.localOwner === true, startedHere: props.boxStartedHere, device: device(), spending: roomCanSpend() && !spend()?.pending }),
     boxEnd: () => props.boxEnd ?? null,
     startBox: () => startBox(),
     appQuit: () => source.appQuit(),
@@ -3021,28 +3099,8 @@ export function ControlCenter(props: Props) {
       if (generation !== paymentGeneration || revision !== pendingRevision()) {
         return { ok: false, error: { code: 'spend_unknown', message: tr('caANewerPaymentStartedCheckPendingResultAgain') } };
       }
-      const facts = checkFacts(r);
-      // The box's final "unknown" for the payment the host held: kept as unknown, never offered again as unpaid.
-      if (!r.ok && r.error.code === PAYMENT_UNKNOWN_FINAL && props.ownId) markTriedUnknown(props.ownId);
-      setLastCheck({});
-      // Known either way, or the host let go of its record (the box's final "unknown").
-      if (facts.paymentKnown || facts.fenceCleared) {
-        if (facts.fenceCleared) setReconciled((v) => v + 1);
-        setLastReconciliation({ ...facts, text: r.ok ? r.value : r.error.message, pendingId: r.ok ? null : r.error.pending_id ?? null });
-        // The check cleared the host's record (e.g. a lost Deliver again that did arrive): the app hold ends too.
-        if (facts.fenceCleared) setHostPending(null);
-        else if (!r.ok && r.error.pending_id) setHostPending(r.error.pending_id);
-        void loadBudget();
-        void loadWallet();
-      }
-      // The check may have settled an open operation: re-read the host's record
-      // for this chat (which also ends a read card whose first send it was), and
-      // its thread, where a settled send now shows.
-      const here = track();
-      if (here) { loadOps(here); loadThread(here); }
-      return r;
-    },
-    approveBudget: async (ceilingMsat, preset) => {
+      return afterCheck(r);
+    },    approveBudget: async (ceilingMsat, preset) => {
       clearContactApprovalError();
       setErrors('budget', undefined);
       const from = untrack(ownId);
@@ -3124,6 +3182,7 @@ export function ControlCenter(props: Props) {
     },
     weeklyNeeded,
     // The box takes this Mac's own approval of a payment only while it is the box's one owner device.
+    hostHolds: () => { const r = budget()?.open_record; return r === undefined ? undefined : r !== null; },
     payPath: () => { const p = payPath(overview()?.capabilities, props.localOwner === true && props.remote !== true); return p === 'one_approval' && notOnlyOwner() ? 'cannot' : p; },
     payCannotText: () => (notOnlyOwner() ? tr('payCannotNotOnlyOwner') : tr('payCannotYet')),
     oneMac: () => props.localOwner === true && props.remote !== true,
@@ -4052,7 +4111,7 @@ export function ControlCenter(props: Props) {
         <Switch>
           {/* The weekly figure is this pairing's own: on a phone or iPad it is what that device could spend if lost. On a
               computer it is not the phone's, so no cap sentence shows there. */}
-          <Match when={tab() === 'help'}><HelpPage onDevices={() => { setTab('devices'); setContextOpen(true); }} weeklyMsat={weeklyFigure()} localBox={props.remote !== true && !isMobilePlatform()} liveStoreBackup={isMacOS() ? props.liveStoreBackup ?? null : null} /></Match>
+          <Match when={tab() === 'help'}><HelpPage onDevices={() => { setTab('devices'); setContextOpen(true); }} weeklyMsat={weeklyFigure()} localBox={props.remote !== true && !isMobilePlatform()} liveStoreBackup={isMacOS() ? props.liveStoreBackup ?? null : null} ownMac={ownMac()} /></Match>
           <Match when={tab() === 'general'}>
             <SettingsDisplay own={ownStun()} />
             <Show when={notifications}>{n => <NotificationSettings notifications={n()} />}</Show>
@@ -4083,6 +4142,7 @@ export function ControlCenter(props: Props) {
               nameOf={moneyNameOf}
               onSetpoints={() => setTab('budget')}
               onPauseAll={() => void actions.pauseAll()}
+              pauseLine={ownMac()}
               resumeBlocked={moneyBlocked()}
               onResume={() => void actions.resume()}
               ownMacOff={actions.ownMacOff?.() ?? null}
@@ -4118,7 +4178,7 @@ export function ControlCenter(props: Props) {
                 onRegister={async () => { const r = await act(() => source.deviceKeyRegister()); if (r.ok) setDevice(r.value); else throw r.error.message; }}
                 onCancel={async () => { const r = await act(() => source.deviceKeyCancel()); if (r.ok) setDevice(r.value); else throw r.error.message; }}
               />
-            </>} onForgetRemote={props.remote ? () => source.remoteAccessForget() : undefined} pairAnother={props.remote ? <PairAnotherNode
+            </>} ownMac={ownMac()} onForgetRemote={props.remote ? () => source.remoteAccessForget() : undefined} pairAnother={props.remote ? <PairAnotherNode
               currentNodeId={() => overview()?.node_id ?? props.ownId}
               currentHostedBy={() => props.hostedBy}
               onPreview={link => source.remoteAccessPreview(link)}
@@ -4148,6 +4208,7 @@ export function ControlCenter(props: Props) {
               now={now()}
               nameOf={(id, room) => (room ? rooms().find((r) => r.id.toLowerCase() === id)?.name ?? tr('caRoom') : nameOf(id))}
               actions={actions}
+              pauseLine={ownMac()}
             />
           </Match>
           <Match when={tab() === 'frontdoor'}>
@@ -5296,7 +5357,7 @@ function Conversation(props: {
                         paidInvoices={paidInvoices()}
                         payCannot={props.actions.payPath?.() === 'cannot'}
                         payCannotWhy={props.actions.payCannotText?.()}
-                        payHolds={props.actions.payPath?.() === 'one_approval'}
+                        payHolds={props.actions.payPath?.() === 'one_approval' && props.actions.hostHolds?.() !== false}
                         records={records}
                         callActions={props.actions}
                         voiceUrl={props.actions.voiceUrl}
@@ -7229,7 +7290,8 @@ export function heldRefusalText(box: string, except: string | null | undefined, 
   const tells = typeof said.opens_at_ms === 'number';
   const held = !tells || said.operation_id ? heldPayment(box, except ?? undefined) : null;
   const offset = boxOffsetOf(box);
-  return heldText(held?.msat ?? null, heldWhen(said.opens_at_ms ?? held?.fromBoxMs, held?.expiresAtMs, offset));
+  // The box refused, so this Mac holds no open record of its own: only payments wait.
+  return heldText(held?.msat ?? null, heldWhen(said.opens_at_ms ?? held?.fromBoxMs, held?.expiresAtMs, offset), false);
 }
 
 /** A payment refused after a recent key change, with the end of the pause when the box gives it; never a guessed time. */
@@ -11696,6 +11758,7 @@ function OwnMacCard(props: { spend: SpendView | null; actions: Actions }) {
               <BoxEndButton end={end()} onStart={() => props.actions.startBox?.() ?? Promise.resolve()} onQuit={() => props.actions.appQuit?.() ?? Promise.resolve()} />
             </>}
           </Show>
+          <Show when={why() === 'key_gone'}><HelpDetailsCard /></Show>
           <Show when={withdrawn()}>{(w) => <p class="hint" role="status" data-own-mac-withdrawn={w().phase}>{withdrawLine(w())}</p>}</Show>
         </div>
       )}
@@ -12244,6 +12307,8 @@ function BudgetPanel(props: {
   now: number;
   nameOf: (id: string, room: boolean) => string;
   actions: Actions;
+  /** Beside the pause button: what it stops, and what brings it back. */
+  pauseLine?: boolean;
 }) {
   const [editing, setEditing] = createSignal<string | null>(null);
   const [value, setValue, amountCleared] = createAmountDraft({ unit: () => 'sats', allowZero: true });
@@ -12341,8 +12406,9 @@ function BudgetPanel(props: {
             <Show
               when={b().paused}
               fallback={
-                <button type="button" class="pause-all" data-pause-all onClick={() => void props.actions.pauseAll()}>
+                <><button type="button" class="pause-all" data-pause-all onClick={() => void props.actions.pauseAll()}>
                   {tr('uiPauseAppPayments')}</button>
+                <Show when={props.pauseLine}><p class="hint" data-pause-what>{tr('uiPauseWhatStops')}</p></Show></>
               }
             >
               <button type="button" class="primary money" data-resume disabled={props.actions.moneyBlocked()} onClick={() => void props.actions.resume()}>
@@ -14129,7 +14195,7 @@ function DoorAddContact(props: { id: string }) {
 
 // ---- context panels ---------------------------------------------------------
 
-function NodePanel(props: { stuck?: 'remote' | 'local' | 'stopped' | null; boxEnd?: BoxEnd | null; onStartBox?: () => Promise<void>; onQuit?: () => Promise<void>; peersKnown?: boolean; connection?: JSX.Element; deviceApprovals?: JSX.Element; onForgetRemote?: () => Promise<void>; pairAnother?: JSX.Element; overview: NodeOverview | null; link: LinkState | null; peers: Peer[]; now: number; error?: string; waiting?: boolean; onReconnect: () => Promise<void> }) {
+function NodePanel(props: { ownMac?: boolean; stuck?: 'remote' | 'local' | 'stopped' | null; boxEnd?: BoxEnd | null; onStartBox?: () => Promise<void>; onQuit?: () => Promise<void>; peersKnown?: boolean; connection?: JSX.Element; deviceApprovals?: JSX.Element; onForgetRemote?: () => Promise<void>; pairAnother?: JSX.Element; overview: NodeOverview | null; link: LinkState | null; peers: Peer[]; now: number; error?: string; waiting?: boolean; onReconnect: () => Promise<void> }) {
   const fresh = () => freshness(props.overview?.read_at ?? null, props.now);
   const linkText = () =>
     props.link === 'open' ? tr('callLive') : props.link === 'connecting' ? tr('callConnecting') : props.link === 'closed' ? tr('caReconnecting') : tr('caWaiting');
@@ -14157,7 +14223,7 @@ function NodePanel(props: { stuck?: 'remote' | 'local' | 'stopped' | null; boxEn
       {props.deviceApprovals}
       <Show when={props.onForgetRemote}><LocalNodeSwitch onForget={() => props.onForgetRemote!()} /></Show>
       {props.pairAnother}
-      <HubTrustInfo level={3} />
+      <HubTrustInfo level={3} ownMac={props.ownMac} />
       {props.connection}
       <ChainNotice overview={props.overview} />
       {/* Still getting ready: plain words instead of a spinner, and no figures from an older read. */}

@@ -569,6 +569,9 @@ struct NodeState {
     /// approval or grant simply running out. A call's minutes may outlive
     /// its approval only while this is what it was when the call was offered.
     spend_stops: std::sync::atomic::AtomicU64,
+    /// This Mac's own open payment by one approval, asked about by the host
+    /// itself (`pay_once::watch`).
+    pay_watch: pay_once::Watch,
     /// Calls that may still send their own hangup and reconnect request after
     /// the owner's approval ran out (`held_call_plan`). A leaf lock, like
     /// `call_consents`.
@@ -1310,6 +1313,7 @@ impl NodeState {
             call_seal: Mutex::new(None),
             call_consents: Mutex::new(CallConsents::default()),
             spend_stops: std::sync::atomic::AtomicU64::new(0),
+            pay_watch: pay_once::Watch::default(),
             held_calls: Mutex::new(HeldCalls::default()),
             node_grant: Mutex::new(None),
             spend_bounds: Mutex::new(None),
@@ -3061,14 +3065,9 @@ async fn run_local_node(
         Err(error) => return set_error(state, error),
     };
     state.owner.active.store(owner_enabled, Ordering::SeqCst);
-    // Touch ID is checked before the owner setup starts, never after its words.
-    let no_touch_id = match local_owner::launch_without_touch_id(
-        owner_enabled, config, owner_enabled && local_owner::touch_id_available(state),
-    ) {
-        Ok(no_touch_id) => no_touch_id,
-        Err(error) => return set_error(state, error),
-    };
-    state.owner.no_touch_id.store(no_touch_id, Ordering::SeqCst);
+    // A set-up asks for Touch ID; only the person says that this Mac has none
+    // (`local_owner::choose_without_touch_id`). It may just be a closed lid.
+    state.owner.no_touch_id.store(false, Ordering::SeqCst);
     if !owner_enabled && !config.exists() {
         if let Err(e) = init_node(app, data_dir, dev_sidecar.as_deref()).await {
             return set_error(state, e);
@@ -3076,20 +3075,30 @@ async fn run_local_node(
     }
 
     *state.config.lock().unwrap() = Some(config.to_path_buf());
+    open_own_box(app, state, config).await;
+}
 
+/// Starts this app's own box and signs in to it: at launch, and by a press after a launch that
+/// got no box to run.
+#[cfg(all(desktop, not(feature = "mobile")))]
+async fn open_own_box(app: &AppHandle<impl tauri::Runtime>, state: &NodeState, config: &Path) {
     // A box an earlier, crashed app left behind holds the data: it ends first, or none is started.
+    #[cfg(unix)]
     if !leftover_box::clear(state, config).await {
         state.box_keeper.refused(box_restart::End::Busy);
         return set_error(state, "An earlier box is still running and did not close. Restart your computer, then open BitSov again.");
     }
     if let Err(e) = spawn_node(app, config) {
-        if let Some(end) = box_restart::never_started(&e) { state.box_keeper.refused(end); }
+        // A finished box says why, and can be started again; a set-up not finished has its own page.
+        let end = box_restart::never_started(&e)
+            .or_else(|| (!local_owner::awaiting_identity(config).unwrap_or(true)).then_some(box_restart::End::NotStarted));
+        if let Some(end) = end { state.box_keeper.refused(end); }
         return set_error(state, e);
     }
     if let Err(e) = wait_while_starting(state).await {
         return set_error(state, e);
     }
-    finish_auth(state, data_dir).await;
+    finish_auth(state, config.parent().unwrap_or(config)).await;
 }
 
 /// A phone is a pure client: startup either attaches to the persisted, pinned
@@ -4284,11 +4293,13 @@ async fn remote_owner_setup(window: WebviewWindow<impl tauri::Runtime>) -> Resul
     Err("Remote first-run setup is currently available on Mac.".into())
 }
 
-#[tauri::command]
+/// `without_touch_id`: the person said this Mac has none, on the page that says what that means.
+#[tauri::command(rename_all = "snake_case")]
 #[cfg(all(desktop, not(feature = "mobile")))]
-async fn local_owner_create(window: WebviewWindow<impl tauri::Runtime>, state: State<'_, NodeState>) -> Result<local_owner::Pending, String> {
+async fn local_owner_create(window: WebviewWindow<impl tauri::Runtime>, app: AppHandle<impl tauri::Runtime>, state: State<'_, NodeState>, without_touch_id: Option<bool>) -> Result<local_owner::Pending, String> {
     reject_sealed_window(&window)?;
     drop(window);
+    if without_touch_id == Some(true) { local_owner::choose_without_touch_id(&app, state.inner()).await?; }
     local_owner::create(state.inner()).await
 }
 #[tauri::command(rename_all = "snake_case")]
@@ -6829,6 +6840,7 @@ fn ceiling(price: u64, max_msat: u64) -> Result<(), ActionError> {
 fn no_pending_spend(state: &NodeState) -> Result<(), ActionError> {
     // A resumable record holds no payment; the next send may replace it.
     if let Some(p) = spend_journal(state)?.pending()?.filter(|p| !p.resumable) {
+        if p.approval_op.is_some() { return Err(spend_journal::fenced(&p, "")); }
         return act::with_op(Active(p.operation_id.as_deref()), Err(spend_journal::unknown("Check the pending result before starting another action.")));
     }
     Ok(())
@@ -7305,7 +7317,8 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
         // Holds no payment: this action replaces it, or resumes it below.
         (Some(p), None) if p.resumable && p.node_id == node_id => {}
         (Some(p), Some(u)) if u.retry && !u.in_flight && !p.over_budget && p.node_id == node_id && p.undelivered.as_ref() == Some(u) => {}
-        _ => return Err(spend_journal::unknown("Check the pending result before sending again.")),
+        (Some(p), _) => return Err(spend_journal::fenced(p, "Check the pending result before sending again.")),
+        (None, Some(_)) => return Err(spend_journal::unknown("Check the pending result before sending again.")),
     }
     // Pause all binds every money request, whatever window or approval is open.
     refuse_if_paused(state)?;
@@ -7913,6 +7926,9 @@ async fn do_op_repair_call_index(state: &NodeState, index_id: &str) -> Result<Op
 }
 
 /// Waits for any money POST in flight (`NodeState::money`), then reads its record.
+/// The check found nothing open: someone else's check came first, or nothing was there.
+const NO_PENDING_SPEND: &str = "No pending spend.";
+
 async fn do_spend_reconcile(state: &NodeState) -> Result<String, ActionError> {
     let mut existing_operation = pending_operation_id(state).unwrap_or_default();
     let result = async {
@@ -7920,7 +7936,7 @@ async fn do_spend_reconcile(state: &NodeState) -> Result<String, ActionError> {
     // A failed refresh cannot erase an ID already observed before the wait.
     existing_operation = pending_operation_id(state).unwrap_or_else(|_| existing_operation.clone());
     let journal = locked_spend_journal(state)?;
-    let Some(mut pending) = journal.pending()? else { return Ok("No pending spend.".into()); };
+    let Some(mut pending) = journal.pending()? else { return Ok(NO_PENDING_SPEND.into()); };
     let operation_id = pending.operation_id.clone();
     let result = async {
     if state.node_id.lock().unwrap().as_deref() != Some(pending.node_id.as_str()) {
@@ -11779,7 +11795,7 @@ async fn porch_post(state: &NodeState, auth: Auth, body: serde_json::Value, max_
     match &prior {
         None => {}
         Some(p) if p.resumable && p.node_id == node_id => {}
-        _ => return Err(spend_journal::unknown("Check the pending result before sending again.")),
+        Some(p) => return Err(spend_journal::fenced(p, "Check the pending result before sending again.")),
     }
     let abandon = |journal: &Journal| -> Result<(), ActionError> {
         // Tests only: this step can be made to fail (`fault_points`).
@@ -12263,10 +12279,15 @@ fn device_error(e: device_key::DeviceKeyError) -> ActionError {
 }
 
 #[cfg(not(target_os = "android"))]
+/// Said on a Mac, whatever stands in the way: the system's answer here does not say which.
+const TOUCH_ID_NOT_NOW: &str = "Touch ID cannot be used right now. Nothing was approved. Open the lid, unlock this Mac with your password, and check that there is a fingerprint in System Settings. Then try again.";
+
+#[cfg(not(target_os = "android"))]
 fn device_error(e: device_key::DeviceKeyError) -> ActionError {
     match e {
         device_key::DeviceKeyError::Cancelled => ActionError::new("device_cancelled", "Biometric approval (Touch ID or Face ID) was cancelled. Nothing was approved."),
         device_key::DeviceKeyError::Unavailable => ActionError::new("device_unavailable", "This device has no Secure Enclave the app can use. Approve on your box instead."),
+        device_key::DeviceKeyError::BiometryUnavailable if cfg!(target_os = "macos") => ActionError::new("device_biometry", TOUCH_ID_NOT_NOW),
         device_key::DeviceKeyError::BiometryUnavailable => ActionError::new("device_biometry", "Touch ID or Face ID is not available on this device right now (not enrolled, or locked out after failed tries). Nothing was approved. Ask the person who set up your box to approve it there instead."),
         device_key::DeviceKeyError::Invalid => ActionError::new("device_invalid", "This device's approval key no longer works (for example, the enrolled fingerprints or face changed). Set up biometric approvals again."),
         device_key::DeviceKeyError::Other(code) => ActionError::new("device_key", format!("The Secure Enclave refused ({code}). Nothing was approved.")),
@@ -13124,7 +13145,14 @@ fn budget_view(state: &NodeState) -> Result<budget::BudgetView, ActionError> {
     let kept = kept_bounds(state);
     let spend_bounds = budget::SpendBoundsView::kept(kept.as_ref().and_then(|k| k.bounds), kept.is_some_and(|k| k.old));
     let box_budget = box_week(state);
-    with_book(state, false, |book| Ok(budget::BudgetView { armed_by_request, node_grant, spend_bounds, box_budget, ..budget::view(book, autopay, waiting, now) }))
+    // A record that cannot be read holds, as the journal does: named by an empty id.
+    let open_record = match app_files_dir(state).map(|dir| spend_journal::read_pending(&dir.join("app-spend"))) {
+        None | Some(Ok(None)) => None,
+        Some(Ok(Some(p))) if p.resumable => None,
+        Some(Ok(Some(p))) => Some(p.id),
+        Some(Err(_)) => Some(String::new()),
+    };
+    with_book(state, false, |book| Ok(budget::BudgetView { armed_by_request, node_grant, spend_bounds, box_budget, open_record, ..budget::view(book, autopay, waiting, now) }))
 }
 
 fn budget_target(target: &str, room: bool) -> Result<String, ActionError> {
@@ -13427,6 +13455,8 @@ async fn payment_pay_once(
     // only when the box proved the payee is theirs.
     let who = pay_once::Who { contact, name, lang: pay_once::Lang::from_tag(lang.as_deref()) };
     let result = pay_once::pay(state.inner(), &bolt11, amount_msat, max_msat, &who).await;
+    // Whatever came of it: if it left a record open, the host asks the box about it by itself.
+    state.pay_watch.sent();
     act::with_op(Fallback(existing_operation.as_deref()), result)
 }
 
@@ -14384,6 +14414,25 @@ fn live_link(
 /// node accepts alongside the `bitsov.jwt.` subprotocol); the renderer only sees
 /// parsed [`control::LiveEvent`]s. Waits for the node to be ready, reconnects
 /// with backoff, and stops once the app is quitting.
+/// The page hears here when the host's own check settled this Mac's open
+/// payment by one approval: what a press on Check would have answered.
+const PAY_ONCE_SETTLED_EVENT: &str = "pay-once-settled";
+
+/// The host asks the box about this Mac's own open payment by one approval
+/// by itself, also while the window is hidden, and tells the page when it is
+/// settled, proven unpaid, or finally unknown.
+async fn pay_once_watch(app: AppHandle) {
+    let state = app.state::<NodeState>();
+    pay_once::watch(&state, pay_once::Pace::LIVE, |said| {
+        let payload = match said {
+            Ok(text) => serde_json::json!({"ok": true, "value": text}),
+            Err(error) => serde_json::json!({"ok": false, "error": error}),
+        };
+        let _ = app.emit_to(MAIN_WINDOW_LABEL, PAY_ONCE_SETTLED_EVENT, payload);
+    })
+    .await;
+}
+
 async fn live_bridge(app: AppHandle) {
     let state = app.state::<NodeState>();
     let session_identity = Mutex::new(None::<String>);
@@ -15629,6 +15678,7 @@ fn start_after_ios_setup(app: &AppHandle) {
     *app.state::<NodeState>().error.lock().unwrap() = None;
     tauri::async_runtime::spawn(bootstrap_node(app.clone()));
     tauri::async_runtime::spawn(live_bridge(app.clone()));
+    tauri::async_runtime::spawn(pay_once_watch(app.clone()));
 }
 
 /// The owner's Try again. The `Startup` lock is held across the cleanup and the
@@ -15900,6 +15950,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             tauri::async_runtime::spawn(box_restart::keep_running(handle.clone()));
             tauri::async_runtime::spawn(bootstrap_node(handle));
             tauri::async_runtime::spawn(live_bridge(app.handle().clone()));
+            tauri::async_runtime::spawn(pay_once_watch(app.handle().clone()));
             Ok(())
         })
 }
@@ -19318,6 +19369,27 @@ mod control_act_tests {
         do_spend_dismiss_undelivered(&node.state, &record.id).unwrap();
         do_message_send(&node.state, A, false, "something else", 14000, None).await.unwrap();
         assert_eq!(compose_bodies(&node).len(), 2);
+    }
+
+    /// The budget read says whether the host holds a record that holds new
+    /// sends, from the journal's snapshot, and changes nothing.
+    #[tokio::test]
+    async fn the_budget_read_names_the_open_record_and_only_one_that_holds() {
+        let node = fake(AuthMode::Local, compose_script(vec![psi_502(2000, 0, 2000, PSI_TIMEOUT)]));
+        assert_eq!(budget_view(&node.state).unwrap().open_record, None);
+        let record = psi_first(&node).await;
+        let before = (pending(&node).map(|p| serde_json::to_value(p).unwrap()), book(&node));
+        assert_eq!(budget_view(&node.state).unwrap().open_record, Some(record.id.clone()));
+        assert_eq!((pending(&node).map(|p| serde_json::to_value(p).unwrap()), book(&node)), before, "a read changes nothing");
+        let journal = spend_journal(&node.state).unwrap();
+        let mut resumable = journal.pending().unwrap().unwrap();
+        resumable.resumable = true;
+        resumable.undelivered = None;
+        journal.save(&resumable).unwrap();
+        drop(journal);
+        assert_eq!(budget_view(&node.state).unwrap().open_record, None, "a resumable record holds nothing");
+        std::fs::write(journal_file(&node), b"not json").unwrap();
+        assert_eq!(budget_view(&node.state).unwrap().open_record, Some(String::new()), "an unreadable record holds");
     }
 
     // ---- exactly-once slice 3: operation_id journal and reconcile ----------------

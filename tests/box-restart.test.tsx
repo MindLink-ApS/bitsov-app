@@ -82,6 +82,27 @@ describe('the start page', () => {
     expect(page().querySelectorAll('button')).toHaveLength(1);
     expect($('[data-app-quit]')).not.toBeNull();
   });
+
+  it('a box whose key was not opened: another try, then the truth, and the details to copy; never quit, never delete', async () => {
+    const write = vi.fn(async (_: string) => {});
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: write }, permissions: undefined });
+    // As a launch leaves it: no process was ever there.
+    await open('not_opened', { box_stopped: false, error: 'Keychain access was cancelled or unavailable (-6).' });
+    expect(said()).toBe(appDa.boxEndNotOpened);
+    const at = (words: string) => said()!.indexOf(words);
+    expect(at('Åbn låget')).toBeGreaterThan(0);
+    expect(at('start boksen igen')).toBeLessThan(at('åbner nøglen ikke længere'));
+    expect(at('Intet er slettet. Slet ikke BitSov, og begynd ikke forfra.')).toBeGreaterThan(0);
+    expect(said()).not.toMatch(/afslut/i);
+    expect($('[data-app-quit]')).toBeNull();
+    $('[data-help-copy]')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(write).toHaveBeenCalledTimes(1);
+    $('[data-box-start-again]')!.click();
+    await poll();
+    expect(calls.filter((c) => c === 'box_start_again')).toHaveLength(1);
+    expect(page().dataset.boxStarting).toBe('starting');
+  });
 });
 
 describe('a poll', () => {
@@ -97,7 +118,7 @@ describe('while the app is open', () => {
   it('every end has words of its own', () => {
     for (const lang of ['da', 'en'] as const) {
       setLanguagePref(lang);
-      expect(new Set([...START, ...QUIT, 'again' as const].map(boxEndLine)).size).toBe(15);
+      expect(new Set([...START, ...QUIT, 'again' as const, 'not_opened' as const].map(boxEndLine)).size).toBe(16);
     }
   });
 

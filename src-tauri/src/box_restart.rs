@@ -45,19 +45,22 @@ pub(super) enum End {
     Updated,
     /// This app could not start the process.
     NotStarted,
+    /// What this Mac keeps to open the box with did not open: a cancel, a closed lid, a lock, or for
+    /// good. The system's answer here does not say which.
+    NotOpened,
 }
 
 impl End {
     /// A press can help: what stood in the way is outside the box and may be gone now.
     fn may_press(self) -> bool {
-        matches!(self, End::Closed | End::Disk | End::Port | End::OtherBox | End::Crashed | End::NotStarted)
+        matches!(self, End::Closed | End::Disk | End::Port | End::OtherBox | End::Crashed | End::NotStarted | End::NotOpened)
     }
 }
 
 /// What the page shows of it (`Status::box_end`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Shown { Starting, Again, Tries, Closed, NotStarted, Busy, Disk, Port, OtherBox, Newer, Updated, Password, KeyMissing, Moved, Data, Config }
+pub(super) enum Shown { Starting, Again, Tries, Closed, NotStarted, Busy, Disk, Port, OtherBox, Newer, Updated, Password, KeyMissing, Moved, Data, Config, NotOpened }
 
 #[derive(Default)]
 enum Phase {
@@ -67,6 +70,8 @@ enum Phase {
     /// `ended` is being started again, from its end until the new box is signed in to. About that
     /// one box only: once anybody else starts one, it is over (`Keeper::started`).
     Restarting { ended: Arc<SharedChild>, pressed: bool },
+    /// Pressed after a launch that never got a box to run: there is no ended one to replace.
+    Opening,
     Ended(End),
 }
 
@@ -164,7 +169,7 @@ impl Keeper {
         Some(match book.phase {
             Phase::Idle => return None,
             Phase::Restarting { .. } if book.first_end.is_some_and(|at| at.elapsed() >= paced(QUIET)) => Shown::Again,
-            Phase::Restarting { .. } => Shown::Starting,
+            Phase::Restarting { .. } | Phase::Opening => Shown::Starting,
             Phase::Ended(End::Crashed) => Shown::Tries,
             Phase::Ended(End::Closed) => Shown::Closed,
             Phase::Ended(End::NotStarted) => Shown::NotStarted,
@@ -179,6 +184,7 @@ impl Keeper {
             Phase::Ended(End::Moved) => Shown::Moved,
             Phase::Ended(End::Data) => Shown::Data,
             Phase::Ended(End::Config) => Shown::Config,
+            Phase::Ended(End::NotOpened) => Shown::NotOpened,
         })
     }
 
@@ -186,6 +192,8 @@ impl Keeper {
     pub(super) fn undecided(&self) -> Option<End> { self.book.lock().unwrap().undecided }
 
     pub(super) fn restarting(&self) -> bool { matches!(self.book.lock().unwrap().phase, Phase::Restarting { .. }) }
+
+    fn opening(&self) -> bool { matches!(self.book.lock().unwrap().phase, Phase::Opening) }
 
     /// The start was refused before there was a process.
     pub(super) fn refused(&self, end: End) { self.book.lock().unwrap().phase = Phase::Ended(end); }
@@ -250,7 +258,13 @@ fn reason(line: &str) -> Option<End> {
 }
 
 /// This app could not start the process, for a reason with words of its own.
-pub(super) fn never_started(error: &str) -> Option<End> { (error == owner_password::MISSING).then_some(End::KeyMissing) }
+pub(super) fn never_started(error: &str) -> Option<End> {
+    if error == owner_password::MISSING { return Some(End::KeyMissing); }
+    error.starts_with(NOT_OPENED).then_some(End::NotOpened)
+}
+/// How the read of what opens the box says that it did not open (`home_keychain.rs`); a number
+/// follows, which does not tell a cancel from a key that is gone for good.
+const NOT_OPENED: &str = "Keychain access was cancelled or unavailable (";
 
 /// A reason it gave wins over how it ended. Only a signal nobody sends politely (a fault, an
 /// abort, a kill) or Rust's own panic exit is a crash: every refusal of the box's own is an
@@ -338,8 +352,9 @@ pub(super) fn end_paid_minutes(state: &NodeState) {
 
 /// "Start the box again". Claims the start for the one task; a second press is refused.
 pub(super) fn press(state: &NodeState) -> Result<(), String> {
-    if !state.box_stopped() || !ours_to_start(state) { return Err("There is no stopped box to start.".into()); }
-    let Some(child) = state.child.lock().unwrap().clone() else { return Err("There is no stopped box to start.".into()) };
+    if !ours_to_start(state) { return Err("There is no stopped box to start.".into()); }
+    let Some(child) = state.child.lock().unwrap().clone() else { return press_unstarted(state) };
+    if !state.box_stopped() { return Err("There is no stopped box to start.".into()); }
     let mut book = state.box_keeper.book.lock().unwrap();
     match book.phase {
         Phase::Ended(end) if end.may_press() => {
@@ -355,11 +370,31 @@ pub(super) fn press(state: &NodeState) -> Result<(), String> {
     Ok(())
 }
 
+/// The same press after a launch that was refused before there was a process.
+fn press_unstarted(state: &NodeState) -> Result<(), String> {
+    {
+        let mut book = state.box_keeper.book.lock().unwrap();
+        match book.phase {
+            Phase::Ended(end) if end.may_press() => book.phase = Phase::Opening,
+            Phase::Ended(_) => return Err("Starting the box again cannot help here.".into()),
+            Phase::Opening => return Err("The box is already being started.".into()),
+            _ => return Err("There is no stopped box to start.".into()),
+        }
+    }
+    *state.error.lock().unwrap() = None;
+    state.box_keeper.due.notify_one();
+    Ok(())
+}
+
 /// The one task that starts an ended box. Spawned once per launch; ends with the app.
 pub(super) async fn keep_running(app: AppHandle<impl tauri::Runtime>) {
     let state = app.state::<NodeState>();
     while !state.quitting.load(Ordering::SeqCst) {
         state.box_keeper.due.notified().await;
+        if state.box_keeper.opening() {
+            let config = state.config.lock().unwrap().clone();
+            if let Some(config) = config { open_own_box(&app, &state, &config).await; }
+        }
         while let Some((child, after)) = next(&state) {
             if wait(&state, &child, after).await { start(&app, &child).await; }
             // Whatever way out that took, this box's restart is over. A new box that ended meanwhile

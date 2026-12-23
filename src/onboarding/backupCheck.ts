@@ -19,6 +19,9 @@ export type BackupRefusal =
 
 export type NotCommitted = 'cancelled' | 'unavailable' | 'locked' | 'refused';
 
+/** The set-up did not begin: Touch ID cannot be used now. The host's fixed code gives no reason. */
+export const touchNotReady = (error: string): boolean => error === 'touch_id_not_ready';
+
 export function backupRefusal(error: string): BackupRefusal | null {
   const misspelt = /^backup_word_misspelt:([0-2](?:,[0-2])*)$/.exec(error)?.[1];
   if (misspelt) return { kind: 'misspelt', at: misspelt.split(',').map(Number) };

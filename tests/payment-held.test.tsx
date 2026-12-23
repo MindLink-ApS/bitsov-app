@@ -53,7 +53,7 @@ describe('the words', () => {
     ['da', 'Din Mac ved ikke, om betalingen på 400 sats gik igennem. Af sikkerhedsgrunde kan du ikke betale andre regninger, før din boks ved det, eller til den holder op med at vente, tidligst ', 'Beskeder og opkald virker stadig.'],
   ] as const)('a known date (%s)', (lang, start, end) => {
     setLanguagePref(lang);
-    const s = flat(heldText(400_000, EXPIRES + HELD_AT_MOST_MS));
+    const s = flat(heldText(400_000, EXPIRES + HELD_AT_MOST_MS, false));
     expect(s.startsWith(start)).toBe(true);
     expect(s.endsWith(end)).toBe(true);
     expect(s).toMatch(/(january|januar)/i);
@@ -64,7 +64,7 @@ describe('the words', () => {
     ['da', 'Din Mac ved ikke, om betalingen på 400 sats gik igennem. Af sikkerhedsgrunde kan du ikke betale andre regninger, før din boks ved det. Beskeder og opkald virker stadig.'],
   ] as const)('no date when it cannot be worked out (%s)', (lang, words) => {
     setLanguagePref(lang);
-    expect(flat(heldText(400_000, null))).toBe(words);
+    expect(flat(heldText(400_000, null, false))).toBe(words);
   });
 
   it.each([
@@ -78,8 +78,18 @@ describe('the words', () => {
     expect(text).not.toMatch(/\d/);
   });
 
+  it.each([
+    ['en', 'Your Mac doesn’t know whether the payment of 400 sats went through. For safety you can’t pay other requests until your box knows. Until then, messages and new calls from this Mac wait too. The app asks your box again by itself.'],
+    ['da', 'Din Mac ved ikke, om betalingen på 400 sats gik igennem. Af sikkerhedsgrunde kan du ikke betale andre regninger, før din boks ved det. Imens venter også beskeder og nye opkald fra denne Mac. Appen spørger boksen igen af sig selv.'],
+  ] as const)('this Mac’s own record still open: messages and new calls wait too, never “still work” (%s)', (lang, words) => {
+    setLanguagePref(lang);
+    const text = flat(heldText(400_000, null, true));
+    expect(text).toBe(words);
+    expect(text).not.toMatch(/still work|virker stadig/);
+  });
+
   it('no amount known: an earlier payment', () => {
-    expect(flat(heldText(null, null))).toBe('An earlier payment isn’t resolved yet: your Mac doesn’t know whether it went through. For safety you can’t pay other requests until your box knows. Messages and calls still work.');
+    expect(flat(heldText(null, null, false))).toBe('An earlier payment isn’t resolved yet: your Mac doesn’t know whether it went through. For safety you can’t pay other requests until your box knows. Messages and calls still work.');
   });
 });
 

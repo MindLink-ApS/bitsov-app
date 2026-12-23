@@ -1051,6 +1051,8 @@ async fn the_hosts_own_checks_before_asking_prove_nothing_was_sent() {
     drop(journal);
     let err = ActionError::from(before_asking(&state).map(|_| ()).unwrap_err());
     assert!(not_sent_code(err.code), "{} ({})", err.code, err.message);
+    // Said as what it is: this payment never left, an earlier one holds it. Never "outcome unknown".
+    assert_eq!(err.message, spend_journal::HELD_BY_PAYMENT);
     // Not paired: not sent.
     let unpaired = NodeState::for_api("http://127.0.0.1:9/api/v1");
     let err = ActionError::from(before_asking(&unpaired).map(|_| ()).unwrap_err());
@@ -1384,4 +1386,313 @@ async fn the_answer_and_the_later_check_read_the_box_the_same_way() {
             }
         }
     }
+}
+
+/// While this Mac's own payment by one approval has no final result, nothing
+/// paid leaves this Mac: a message, a Ring, another payment. Each is refused
+/// before anything is sent, as not sent, in words that name the open
+/// payment, never "unknown" about the new one.
+#[tokio::test]
+async fn while_a_payment_is_open_nothing_paid_leaves_and_each_refusal_says_why() {
+    let p = payment();
+    let mut replies = up_to_signature(&p);
+    replies.push((approve(), 502, json!({})));
+    replies.push((approval(), 200, statement(&p)));
+    let (state, seen, server) = scripted(replies).await;
+    let _dir = with_journal(&state);
+    approve_and_pay(&state, "requester", KEY, &p, signs).await.unwrap_err();
+    server.await.unwrap();
+    assert!(pending(&state).is_some_and(|k| k.approval_op.is_some()), "the payment stays open");
+    let asked = seen.lock().unwrap().len();
+    let held = |what: &str, err: ActionError| {
+        assert_eq!((err.code, err.message.as_str()), ("not_dispatched", spend_journal::HELD_BY_PAYMENT), "{what}");
+        assert!(not_sent_code(err.code), "{what}");
+    };
+    let peer = "a".repeat(64);
+    let message = json!({"kind": 1, "recipient": peer, "plaintext": "hi", "is_room": false});
+    held("a message", money_post_with(&state, Auth::Window(0), "/messages/compose", message, 10, None, None).await.map(|_| ()).unwrap_err());
+    let ring = json!({"kind": 400, "recipient": peer, "plaintext": "{}", "is_room": false});
+    held("a Ring", money_post_with(&state, Auth::Window(0), "/messages/compose", ring, 10, None, None).await.map(|_| ()).unwrap_err());
+    held("another payment", ActionError::from(before_asking(&state).map(|_| ()).unwrap_err()));
+    held("a new record", spend_journal(&state).unwrap().begin("02cd", "/messages/compose", &json!({}), 5).unwrap_err());
+    held("the fence", no_pending_spend(&state).unwrap_err());
+    assert_eq!(seen.lock().unwrap().len(), asked, "something was sent");
+    assert!(pending(&state).is_some_and(|k| k.approval_op.is_some()), "the open payment is untouched");
+}
+
+/// Any other open record keeps today's words: it may be the very send asked about.
+#[tokio::test]
+async fn another_open_record_still_says_unknown() {
+    let (state, _seen, _server) = scripted(vec![]).await;
+    let _dir = with_journal(&state);
+    let journal = spend_journal(&state).unwrap();
+    let mut open = journal.begin_operation("02cd", "/messages/compose", &json!({"kind": 1}), 5, None).unwrap();
+    open.dispatched_at = Some(now_ms());
+    journal.save(&open).unwrap();
+    assert_eq!(journal.begin("02cd", "/messages/compose", &json!({}), 5).unwrap_err().code, "spend_unknown");
+    drop(journal);
+    assert_eq!(no_pending_spend(&state).unwrap_err().code, "spend_unknown");
+}
+
+// ---- the host asks by itself ------------------------------------------------
+
+fn quick(step: usize) -> std::time::Duration {
+    std::time::Duration::from_millis(20 * (step as u64 + 1))
+}
+
+/// The same pace, in milliseconds: the clock these tests run on.
+const FAST: Pace = Pace {
+    next: quick,
+    look: std::time::Duration::from_millis(10),
+    idle: std::time::Duration::from_millis(50),
+    busy: std::time::Duration::from_millis(10),
+    wake: std::time::Duration::from_secs(3600),
+};
+
+fn in_flight_view(p: &Payment) -> Value {
+    let mut v = settled(p);
+    v["result"]["status"] = json!("in_flight");
+    v["result"]["fee_paid_msat"] = Value::Null;
+    v
+}
+
+fn failed_view(p: &Payment) -> Value {
+    let mut v = settled(p);
+    v["result"] = json!({"status": "failed", "payment_hash": p.payment_hash});
+    v
+}
+
+type Told = tokio::sync::mpsc::UnboundedReceiver<Result<String, ActionError>>;
+
+/// The watcher on `state`, with what it tells the page.
+fn watching(state: &Arc<NodeState>) -> (Told, tokio::task::JoinHandle<()>) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let s = state.clone();
+    let task = tokio::spawn(async move { watch(&s, FAST, move |said| { let _ = tx.send(said); }).await });
+    (rx, task)
+}
+
+async fn told(rx: &mut Told) -> Result<String, ActionError> {
+    tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv()).await.expect("the page was never told").unwrap()
+}
+
+/// A payment the box answered "in flight": the record stays open. `then`: the box's record, ask by ask.
+async fn open_payment(p: &Payment, then: Vec<Value>) -> (Arc<NodeState>, Arc<Mutex<Vec<(String, String)>>>, tokio::task::JoinHandle<()>, tempfile::TempDir) {
+    let mut replies = up_to_signature(p);
+    replies.push((approve(), 202, in_flight_view(p)));
+    replies.extend(then.into_iter().map(|v| (approval(), 200, v)));
+    let (state, seen, server) = scripted(replies).await;
+    let dir = with_journal(&state);
+    assert_eq!(approve_and_pay(&state, "requester", KEY, p, signs).await.unwrap().status, "inflight");
+    assert!(pending(&state).is_some());
+    *state.ready.lock().unwrap() = true;
+    (state, seen, server, dir)
+}
+
+/// The host's own asks: reads of the approval's record after the send (the
+/// first five requests are the payment itself).
+fn asks(seen: &Arc<Mutex<Vec<(String, String)>>>) -> usize {
+    seen.lock().unwrap().iter().skip(5).filter(|(l, _)| *l == approval()).count()
+}
+
+/// It only reads the box's record of this approval: never the approve route, a payment or a send.
+fn only_reads(seen: &Arc<Mutex<Vec<(String, String)>>>) {
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.iter().filter(|(l, _)| *l == approve()).count(), 1, "approved again");
+    assert!(seen.iter().skip(5).all(|(l, _)| *l == approval()), "{seen:?}");
+}
+
+#[test]
+fn it_asks_soon_after_the_send_then_every_half_minute_then_every_five_minutes() {
+    let at: Vec<u64> = (0..4).scan(0, |t, s| { *t += next_ask(s).as_secs(); Some(*t) }).collect();
+    assert_eq!(at, vec![3, 5, 10, 20]);
+    assert!((4..24).all(|s| next_ask(s).as_secs() == 30));
+    assert!((24..40).all(|s| next_ask(s).as_secs() == 300));
+}
+
+/// In flight, then settled on the third ask: the page is told without a
+/// press, and a message or a new payment goes again.
+#[tokio::test]
+async fn a_payment_in_flight_settled_on_the_third_ask_frees_everything_without_a_press() {
+    let p = payment();
+    let (state, seen, server, _dir) = open_payment(&p, vec![in_flight_view(&p), in_flight_view(&p), settled(&p)]).await;
+    assert!(no_pending_spend(&state).is_err(), "held while open");
+    let (mut rx, task) = watching(&state);
+    let said = told(&mut rx).await.unwrap();
+    task.abort();
+    server.await.unwrap();
+    assert!(said.contains("settled"), "{said}");
+    assert_eq!(asks(&seen), 3);
+    only_reads(&seen);
+    assert!(pending(&state).is_none());
+    assert_eq!(book(&state), vec![(1_012, true)]);
+    assert!(no_pending_spend(&state).is_ok(), "a message would wait still");
+    // (No device key in this test: a new payment stops later, never at the open one.)
+    let next = before_asking(&state).err().map(|e| ActionError::from(e).message);
+    assert_ne!(next.as_deref(), Some(spend_journal::HELD_BY_PAYMENT), "a new payment would wait still");
+}
+
+#[tokio::test]
+async fn a_failed_payment_is_told_as_not_paid_and_frees_everything() {
+    let p = payment();
+    let (state, seen, server, _dir) = open_payment(&p, vec![failed_view(&p)]).await;
+    let (mut rx, task) = watching(&state);
+    let said = told(&mut rx).await.unwrap();
+    task.abort();
+    server.await.unwrap();
+    assert!(said.starts_with("Not paid"), "{said}");
+    only_reads(&seen);
+    assert!(pending(&state).is_none());
+    assert_eq!(book(&state), vec![]);
+}
+
+/// The box does not know yet: nothing is told, the record stays, and it keeps asking.
+#[tokio::test]
+async fn while_the_box_does_not_know_the_record_stays_and_it_keeps_asking() {
+    let p = payment();
+    let (state, seen, server, _dir) = open_payment(&p, vec![in_flight_view(&p); 5]).await;
+    let (mut rx, task) = watching(&state);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async { while asks(&seen) < 5 { tokio::time::sleep(std::time::Duration::from_millis(5)).await } }).await.unwrap();
+    task.abort();
+    server.await.unwrap();
+    assert!(rx.try_recv().is_err(), "told while nothing is known");
+    only_reads(&seen);
+    assert!(pending(&state).is_some());
+    assert!(no_pending_spend(&state).is_err());
+}
+
+/// After a restart the open record is asked about at once.
+#[tokio::test]
+async fn after_a_restart_it_asks_at_once() {
+    let p = payment();
+    let (state, _seen, server, dir) = open_payment(&p, vec![]).await;
+    server.await.unwrap();
+    drop(state);
+    let (fresh, server) = restarted_with(&dir, vec![(approval(), 200, settled(&p))]).await;
+    *fresh.ready.lock().unwrap() = true;
+    let (mut rx, task) = watching(&fresh);
+    assert!(told(&mut rx).await.is_ok());
+    task.abort();
+    server.await.unwrap();
+    assert!(pending(&fresh).is_none());
+}
+
+/// The box gone: no asks. Back: an ask at once.
+#[tokio::test]
+async fn while_the_box_is_gone_it_does_not_ask_and_asks_at_once_when_it_is_back() {
+    let p = payment();
+    let (state, seen, server, _dir) = open_payment(&p, vec![settled(&p)]).await;
+    *state.ready.lock().unwrap() = false;
+    let (mut rx, task) = watching(&state);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(asks(&seen), 0, "asked a box that is not ready");
+    *state.ready.lock().unwrap() = true;
+    assert!(told(&mut rx).await.is_ok());
+    task.abort();
+    server.await.unwrap();
+    assert!(pending(&state).is_none());
+}
+
+/// Another box: its record is not this box's, so nothing is asked. This box back: asked.
+#[tokio::test]
+async fn another_box_is_never_asked_about_this_boxs_payment() {
+    let p = payment();
+    let (state, seen, server, _dir) = open_payment(&p, vec![settled(&p)]).await;
+    let own = state.node_id.lock().unwrap().clone();
+    *state.node_id.lock().unwrap() = Some("03".to_owned() + &"ef".repeat(32));
+    let (mut rx, task) = watching(&state);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(asks(&seen), 0, "asked another box");
+    assert!(pending(&state).is_some());
+    *state.node_id.lock().unwrap() = own;
+    assert!(told(&mut rx).await.is_ok());
+    task.abort();
+    server.await.unwrap();
+}
+
+/// A press on Check at the same moment: one ask between them, settled once,
+/// and the page is never told "nothing pending" by the host's own check.
+#[tokio::test]
+async fn a_press_on_check_at_the_same_moment_asks_once() {
+    let p = payment();
+    for _ in 0..5 {
+        let (state, seen, server, _dir) = open_payment(&p, vec![settled(&p)]).await;
+        let (mut rx, task) = watching(&state);
+        let pressed = do_spend_reconcile(&state).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        task.abort();
+        server.await.unwrap();
+        assert_eq!(asks(&seen), 1);
+        assert!(pending(&state).is_none());
+        let heard: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(heard.len() <= 1, "{heard:?}");
+        assert!(heard.iter().all(|h| !matches!(h, Ok(t) if t == NO_PENDING_SPEND)), "{heard:?}");
+        // Whoever asked, the person hears it once with the box's word.
+        let words: Vec<String> = heard.into_iter().map(|h| h.unwrap()).chain([pressed.unwrap()]).filter(|t| t != NO_PENDING_SPEND).collect();
+        assert_eq!(words.len(), 1, "{words:?}");
+    }
+}
+
+/// Never beside a send: while the money lock is held, it waits.
+#[tokio::test]
+async fn it_never_asks_while_a_send_is_under_way() {
+    let p = payment();
+    let (state, seen, server, _dir) = open_payment(&p, vec![settled(&p)]).await;
+    let sending = state.money.lock().await;
+    let (mut rx, task) = watching(&state);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(asks(&seen), 0, "asked beside a send");
+    drop(sending);
+    assert!(told(&mut rx).await.is_ok());
+    task.abort();
+    server.await.unwrap();
+}
+
+/// A send that just returned is followed up soon, from the start of the pace.
+#[tokio::test]
+async fn a_send_that_leaves_a_record_open_is_asked_about_soon() {
+    let p = payment();
+    let mut replies = up_to_signature(&p);
+    replies.push((approve(), 202, in_flight_view(&p)));
+    replies.push((approval(), 200, settled(&p)));
+    let (state, seen, server) = scripted(replies).await;
+    let _dir = with_journal(&state);
+    *state.ready.lock().unwrap() = true;
+    let (mut rx, task) = watching(&state);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    approve_and_pay(&state, "requester", KEY, &p, signs).await.unwrap();
+    state.pay_watch.sent();
+    assert!(told(&mut rx).await.is_ok());
+    task.abort();
+    server.await.unwrap();
+    only_reads(&seen);
+}
+
+/// Pause all and a stop of spending stop paying, never reading: the open
+/// payment is still asked about and settled.
+#[tokio::test]
+async fn pause_all_and_a_stop_of_spending_do_not_stop_the_reading() {
+    let p = payment();
+    for gap in [Gap::PauseAll, Gap::SpendingStopped] {
+        let (state, seen, server, _dir) = open_payment(&p, vec![settled(&p)]).await;
+        happens(&state, gap);
+        let (mut rx, task) = watching(&state);
+        assert!(told(&mut rx).await.is_ok(), "{gap:?}");
+        task.abort();
+        server.await.unwrap();
+        only_reads(&seen);
+        assert!(pending(&state).is_none(), "{gap:?}");
+    }
+}
+
+/// A box that is away while an ask is long due is looked at with a rest in between.
+#[test]
+fn an_ask_that_is_due_never_spins_while_the_box_is_away() {
+    use std::time::Duration;
+    let pace = Pace::LIVE;
+    assert_eq!(rest(true, false, Some(Duration::ZERO), pace), pace.look, "due, box away");
+    assert_eq!(rest(true, false, None, pace), pace.look);
+    assert_eq!(rest(true, true, Some(Duration::from_millis(500)), pace), Duration::from_millis(500), "due soon, box ready");
+    assert_eq!(rest(true, true, Some(Duration::from_secs(300)), pace), pace.look);
+    assert_eq!(rest(false, true, None, pace), pace.idle, "nothing open");
 }

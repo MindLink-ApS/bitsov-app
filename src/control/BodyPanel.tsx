@@ -152,6 +152,8 @@ export type OrganismProps = {
   nameOf: (id: string) => string;
   onSetpoints: () => void;
   onPauseAll: () => void;
+  /** Beside the pause button: what it stops, and what brings it back. */
+  pauseLine?: boolean;
   onResume: () => void;
   resumeBlocked?: boolean;
   /** The box on this Mac cannot approve (`ownMacOff`): nothing here asks for an approval it cannot give. */
@@ -579,6 +581,7 @@ function SetpointsOrgan(props: OrganismProps) {
             <button type="button" class="link" data-setpoint-pause onClick={() => props.onPauseAll()}>{tr('uiPauseAppPayments')}</button>
           </Show>
         </p>
+        <Show when={h().state === 'holding' && props.pauseLine}><p class="hint" data-pause-what>{tr('uiPauseWhatStops')}</p></Show>
       </Show>
     </Organ>
   );

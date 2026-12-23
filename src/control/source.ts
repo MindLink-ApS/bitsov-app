@@ -75,7 +75,7 @@ import type {
   MembraneRead,
   RestoreOutcome,
   Room,
-  WalletOverview, PaymentOutcome } from './types';
+  WalletOverview, PaymentOutcome, ActionError } from './types';
 
 
 /**
@@ -217,6 +217,11 @@ export interface Source {
   membrane(limit?: number): Promise<MembraneRead>;
   /** Subscribe to live events; resolves to an unsubscribe. */
   onLive(handler: (event: LiveEvent) => void): Promise<() => void>;
+  /**
+   * The host's own check settled this Mac's open payment by one approval: what a
+   * press on Check would have answered. Resolves to an unsubscribe.
+   */
+  onPaySettled?(handler: (said: PaySettled) => void): Promise<() => void>;
   /**
    * Ask the host to re-send the current `/ws` link state as a `link` live event.
    * Call it after `onLive` resolves: the socket may have opened before anyone listened.
@@ -369,6 +374,10 @@ export interface Source {
 }
 
 export const LIVE_EVENT = 'node-live';
+/** The host's own check of an open payment by one approval (`pay_once_watch`). */
+export const PAY_ONCE_SETTLED_EVENT = 'pay-once-settled';
+/** What that check answered, as a press on Check would have. */
+export type PaySettled = { ok: true; value: string } | { ok: false; error: ActionError };
 
 export const hostSource: Source = {
   mode: 'node',
@@ -463,6 +472,7 @@ export const hostSource: Source = {
   energy: (span) => invoke<EnergyRead>('energy_read', { span }),
   membrane: (limit) => invoke<MembraneRead>('membrane_read', { limit: limit ?? null }),
   onLive: (handler) => listen<LiveEvent>(LIVE_EVENT, (e) => handler(e.payload)),
+  onPaySettled: (handler) => listen<PaySettled>(PAY_ONCE_SETTLED_EVENT, (e) => handler(e.payload)),
   liveLink: () => invoke<LinkState | null>('live_link'),
   // Keep request_id and granted_op exactly as returned by the host.
   spendStatus: () => invoke<SpendView>('spend_status'),

@@ -303,6 +303,18 @@ pub fn new_operation_id() -> Result<String, ActionError> {
     Ok(format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]))
 }
 
+/// A new send or payment refused only because an earlier payment by one
+/// approval (`Pending::approval_op`) has no final result yet: this one never
+/// left, and the words say which payment holds it.
+pub const HELD_BY_PAYMENT: &str = "An earlier payment from this Mac has no final result yet, so nothing new is sent or paid until your box knows how it ended. This was not sent. Nothing was paid.";
+
+/// The fence, said for what holds it. An open payment by one approval is
+/// never this send's own, so the send is proven not sent; any other open
+/// record keeps today's words.
+pub fn fenced(open: &Pending, detail: &str) -> ActionError {
+    if open.approval_op.is_some() { ActionError::new("not_dispatched", HELD_BY_PAYMENT) } else { unknown(detail) }
+}
+
 pub fn unknown(detail: impl std::fmt::Display) -> ActionError {
     ActionError::new("spend_unknown", format!("Outcome unknown; another spend is blocked until reconciled. {detail}"))
 }
@@ -407,7 +419,7 @@ impl Journal {
     /// completes it and saves it whole, so no half-made record is ever on
     /// disk. Refused while a record that may hold a payment is pending.
     pub fn unsaved(&self, node_id: &str, path: &str, body: &serde_json::Value, max_msat: u64) -> Result<Pending, ActionError> {
-        if self.pending()?.is_some_and(|p| !p.resumable) { return Err(unknown("Check the previous action first.")); }
+        if let Some(open) = self.pending()?.filter(|p| !p.resumable) { return Err(fenced(&open, "Check the previous action first.")); }
         Ok(Pending {
             id: fresh_id()?, rollback_charge_id: None,
             node_id: node_id.to_string(),
@@ -425,7 +437,7 @@ impl Journal {
     pub fn begin_operation(&self, node_id: &str, path: &str, body: &serde_json::Value, max_msat: u64, operation: Option<(String, String)>) -> Result<Pending, ActionError> {
         let operation_id = operation.as_ref().map(|(id, _)| id.clone());
         logical_write(|| crate::act::with_op(Active(operation_id.as_deref()), (|| {
-        if self.pending()?.is_some_and(|p| !p.resumable) { return Err(unknown("Check the previous action first.")); }
+        if let Some(open) = self.pending()?.filter(|p| !p.resumable) { return Err(fenced(&open, "Check the previous action first.")); }
         let (operation_id, op) = operation.map_or((None, None), |(id, op)| (Some(id), Some(op)));
         let mut pending = Pending {
             id: fresh_id()?, rollback_charge_id: None,

@@ -703,6 +703,8 @@ export type BudgetView = BudgetAccounting & {
   spend_bounds?: SpendBoundsView;
   /** This pairing's live weekly budget at the box: its rolling day and week left. Absent without one, and on older hosts. */
   box_budget?: BoxBudgetView;
+  /** The host's open spend record that holds new sends; null when none. Absent on older hosts. */
+  open_record?: string | null;
 };
 
 /** A live weekly budget as the box counts it, msat. `day_left_msat` leaves out what an open approval already holds. */

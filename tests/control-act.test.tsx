@@ -1447,6 +1447,54 @@ describe('acting from the track', () => {
       await waitFor(() => expect($('[data-own-mac-off]') ?? $('[data-approval="pending"]')).not.toBeNull());
     };
 
+    it.each(['da', 'en'] as const)('%s: Touch ID cannot be used now (a closed lid, a lock): the steps, nobody else is asked, and it ends by itself', async (lang) => {
+      let lid: 'closed' | 'open' = 'closed';
+      const host = stubHost({
+        node_status: () => ({ ready: true, node_id: OWN, error: null, local_owner: true, box_started_here: true }),
+        pairing_status: () => ({ ...paired, remote: false }),
+        device_key_status: () => ({ available: lid === 'open', state: lid === 'open' ? 'registered' : 'unavailable', fingerprint: null, owner_action: null, expires_at_ms: null }),
+        spend_cancel: () => (host.spend.v = view('locked')),
+      });
+      await openShell();
+      setLanguagePref(lang);
+      await ring();
+      const card = $('[data-own-mac-off="touch_not_now"]')!;
+      expect(card.textContent).toContain(lang === 'da' ? 'Åbn låget, lås Mac’en op med din adgangskode' : 'Open the lid, unlock the Mac with your password');
+      expect(mount.textContent).not.toMatch(SENDS_AWAY);
+      await waitFor(() => expect(host.used('spend_cancel')).toHaveLength(1));
+      lid = 'open';
+      await waitFor(() => expect($('[data-own-mac-off]')).toBeNull(), { timeout: 20_000 });
+    }, 30_000);
+
+    const INVALID = "This device's approval key no longer works (for example, the enrolled fingerprints or face changed). Set up biometric approvals again.";
+    it.each([['own', false], ['remote', true]] as const)('a key that no longer works after a finger change (%s box)', async (_, remote) => {
+      let gone = false;
+      const host = stubHost({
+        node_status: () => ({ ready: true, node_id: OWN, error: null, local_owner: !remote, box_started_here: !remote }),
+        pairing_status: () => ({ ...paired, remote }),
+        device_key_status: () => ({ available: true, state: gone || !remote ? 'none' : 'registered', fingerprint: null, owner_action: null, expires_at_ms: null, owner_device_count: gone ? 1 : null }),
+        // Whichever approval this box takes, the host's refusal is the same.
+        [remote ? 'relation_approve' : 'spend_request']: () => { gone = true; return Promise.reject({ code: 'device_invalid', message: INVALID }); },
+        spend_cancel: () => (host.spend.v = view('locked')),
+      });
+      await openShell();
+      setLanguagePref('da');
+      type('[data-composer] textarea', 'gm Robin');
+      await waitFor(() => { submit(); expect(gone).toBe(true); });
+      if (remote) {
+        await waitFor(() => expect(mount.textContent).toContain('Sæt biometrisk godkendelse op igen.'));
+        expect(mount.textContent).not.toContain('Denne Macs nøgle til at godkende');
+        return;
+      }
+      await waitFor(() => expect(mount.textContent).toContain('Denne Macs nøgle til at godkende virker ikke længere.'));
+      expect(mount.textContent).not.toContain('op igen.');
+      // The next approval: the card, with the details to copy, and nothing left waiting.
+      host.spend.v = view('pending', { pending: { op_id: 'ab12', owner_action: 'konsensus grant --op ab12', expires_at_ms: Date.now() + 900_000, owner_can_grant: true } });
+      await waitFor(() => expect($('[data-own-mac-off="key_gone"] [data-help-copy]')).not.toBeNull(), { timeout: 20_000 });
+      expect(mount.textContent).not.toMatch(SENDS_AWAY);
+      await waitFor(() => expect(host.used('spend_cancel').length).toBeGreaterThan(0), { timeout: 20_000 });
+    }, 40_000);
+
     it.each([
       ['en', false, 'seed_password_not_typed', 'not_started_here', 'The box is running, but BitSov did not start it, so it cannot approve with Touch ID.', 'Quit BitSov (Cmd-Q), restart your Mac, and open BitSov again. BitSov then starts the box itself.'],
       ['da', false, 'seed_password_not_typed', 'not_started_here', 'Boksen kører, men er ikke startet af BitSov, og kan derfor ikke godkende med Touch ID.', 'Afslut BitSov (Cmd-Q), genstart din Mac, og åbn BitSov igen. Så starter BitSov selv boksen.'],

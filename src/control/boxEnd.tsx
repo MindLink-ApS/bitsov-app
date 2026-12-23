@@ -1,12 +1,13 @@
 import { createSignal, Show } from 'solid-js';
 import { t, type CopyKey } from '../i18n';
+import { HelpDetailsCard } from './HelpPage';
 import { QuitButton } from './QuitButton';
 
 /**
  * What becomes of the box on this computer after its process ended, as the host says it
  * (`Status::box_end`): being started again, or the one known reason it is not.
  */
-export type BoxEnd = 'starting' | 'again' | 'tries' | 'closed' | 'not_started' | 'busy' | 'disk' | 'port' | 'other_box' | 'newer' | 'updated' | 'password' | 'key_missing' | 'moved' | 'data' | 'config';
+export type BoxEnd = 'starting' | 'again' | 'tries' | 'closed' | 'not_started' | 'busy' | 'disk' | 'port' | 'other_box' | 'newer' | 'updated' | 'password' | 'key_missing' | 'moved' | 'data' | 'config' | 'not_opened';
 
 const ENDS: Record<Exclude<BoxEnd, 'starting' | 'again'>, { line: CopyKey; press: 'start' | 'quit' }> = {
   tries: { line: 'boxEndTries', press: 'start' },
@@ -16,6 +17,9 @@ const ENDS: Record<Exclude<BoxEnd, 'starting' | 'again'>, { line: CopyKey; press
   // It could not take its port; "another BitSov" only when one answers at the box's address.
   port: { line: 'boxEndPort', press: 'start' },
   other_box: { line: 'boxEndOtherBox', press: 'start' },
+  // What this Mac keeps to open the box with did not open. The host cannot tell a cancel or a closed lid
+  // from a key that is gone for good: both are said, in that order, with the details for a helper.
+  not_opened: { line: 'boxEndNotOpened', press: 'start' },
   // Starting again cannot help these, and the host refuses it.
   busy: { line: 'boxEndBusy', press: 'quit' },
   newer: { line: 'boxEndNewer', press: 'quit' },
@@ -49,6 +53,7 @@ export function BoxEndButton(props: { end: BoxEnd | null | undefined; primary?: 
       // The host has taken the press; the page follows what it says of the box.
       try { await props.onStart(); } catch { setFailed(true); } finally { setBusy(false); }
     }}>{t('boxStartAgain')}</button>
+    <Show when={props.end === 'not_opened'}><HelpDetailsCard /></Show>
     <Show when={failed()}><span class="err-note" role="alert">{t('boxStartAgainFailed')}</span></Show>
   </Show>;
 }

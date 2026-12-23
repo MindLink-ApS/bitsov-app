@@ -932,6 +932,10 @@ pub struct BudgetView {
     /// its week. Absent without one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub box_budget: Option<BoxBudgetView>,
+    /// The host's open spend record that holds new sends (its id), read from
+    /// the journal's snapshot; null when none. Lets the page end its own hold
+    /// when an answer it missed already ended the record, and never sooner.
+    pub open_record: Option<String>,
 }
 
 /// A live weekly budget as the box counts it (`GET /pair/grant` allowance).
@@ -1020,6 +1024,7 @@ pub fn view(book: &Book, autopay: AutopayView, waiting_for_owner: bool, now_ms: 
         week_accounted_msat: book.week_msat.map(|_| book.spent_week(now_ms)),
         spend_bounds: SpendBoundsView::of(None),
         box_budget: None,
+        open_record: None,
     }
 }
 
