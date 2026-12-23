@@ -8124,8 +8124,9 @@ async fn delivered_by_box(state: &NodeState, journal: &Journal, pending: &spend_
     let Some(cost) = reply.fee_paid_msat.or(ceiling).and_then(|fee| whole.checked_add(fee)) else { return Ok(None) };
     // Both must name it: two records that name no payment are not the same payment.
     let same_payment = reply.payment_hash.is_some() && reply.payment_hash == undelivered.payment_hash;
-    // Within what was booked, fee included, or the record stays for the person's Check.
-    if reply.operation_id.as_deref() != Some(id) || !same_payment || whole > undelivered.paid_msat || cost > paid
+    // Within what was booked for it in all, fee included (a free Deliver again books
+    // nothing more), or the record stays for the person's Check.
+    if reply.operation_id.as_deref() != Some(id) || !same_payment || whole > undelivered.paid_msat || cost > booked_in_all(state, pending, paid)?
         || !matches!(operation_reply_outcome(&reply), Outcome::Accepted | Outcome::Sent) {
         return Ok(None);
     }
@@ -8139,6 +8140,17 @@ async fn delivered_by_box(state: &NodeState, journal: &Journal, pending: &spend_
     journal.record_outcome(pending, OpState::Settled, Some(&evidence))?;
     journal.clear()?;
     Ok(Some(DELIVERED_BY_BOX.into()))
+}
+
+/// What the book holds for this message in all: its first attempt's row and
+/// each Deliver again's, each the last row of its id. Only rows still settled count.
+fn booked_in_all(state: &NodeState, pending: &spend_journal::Pending, paid: u64) -> Result<u64, ActionError> {
+    let attempts = pending.undelivered.as_ref().map_or(0, |u| u.attempts);
+    if attempts == 0 { return Ok(paid); }
+    let ids: Vec<String> = std::iter::once(pending.request_hash.clone())
+        .chain((1..=attempts).map(|k| format!("{}-retry-{k}", pending.request_hash))).collect();
+    with_book(state, false, |book| Ok(ids.iter().map(|id| book.ledger.iter().rev().find(|e| &e.id == id)
+        .filter(|e| e.settled).map_or(0, |e| e.msat)).sum::<u64>().max(paid)))
 }
 
 const NOTHING_PAID: &str = "Not sent - nothing was paid: your node reports no payment for this message. Nothing was dispatched again.";
@@ -20192,6 +20204,47 @@ mod control_act_tests {
         assert_eq!(do_spend_reconcile(&node.state).await.unwrap(), NO_PENDING_SPEND);
         do_message_send(&node.state, C, false, "hi B", 14000, None).await.unwrap();
         assert_eq!(whole_book(&node)["ledger"].as_array().unwrap().len(), booked["ledger"].as_array().unwrap().len() + 1);
+    }
+
+    /// After a free Deliver again that did not deliver, the box's own later
+    /// delivery ends the record, compared with all it booked.
+    #[tokio::test]
+    async fn a_delivery_after_a_free_deliver_again_ends_the_record() {
+        for (fee, ends) in [(0u64, true), (20_000, false)] {
+            let (routes, ops) = ops_node();
+            { let mut n = ops.lock().unwrap(); n.script = vec![("paid", false)]; n.settled_incomplete = true; }
+            let composes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let c = composes.clone();
+            let o = ops.clone();
+            let mut node = fake(AuthMode::Local, Arc::new(move |m, p, b| {
+                if p == "/messages/compose" && c.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                    let id = serde_json::from_str::<serde_json::Value>(b).unwrap()["operation_id"].clone();
+                    return (502, serde_json::json!({"error": "payment settled but send did not complete", "code": "payment_settled_send_incomplete",
+                        "amount_msat": 0, "operation_id": id, "state": "paid", "payment_hash": OP_HASH, "accepted": false, "retry_allowed": true}).to_string());
+                }
+                let (code, reply) = routes(m, p, b);
+                if m == "GET" && p.starts_with("/messages/operations/") && o.lock().unwrap().ops.values().any(|v| v.1 == "acked") {
+                    let mut v: serde_json::Value = serde_json::from_str(&reply).unwrap();
+                    v["fee_paid_msat"] = fee.into();
+                    return (code, v.to_string());
+                }
+                (code, reply)
+            }));
+            node.state.spend_timeout = Duration::from_millis(60);
+            spend_advance(&node.state, true).await.unwrap();
+            do_message_send(&node.state, A, false, "gm", 14000, None).await.unwrap_err();
+            do_message_retry(&node.state, A, "gm", None).await.unwrap_err();
+            let record = pending(&node).unwrap();
+            assert_eq!(record.accounting_msat, Some(0), "the free retry booked nothing");
+            box_delivers(&ops, record.operation_id.as_ref().unwrap());
+            let said = do_spend_reconcile(&node.state).await;
+            if ends {
+                assert_eq!(said.unwrap(), DELIVERED_BY_BOX);
+                assert!(pending(&node).is_none());
+            } else {
+                assert_eq!(said.unwrap_err().code, "undelivered_pending", "a cost above all it booked stays");
+            }
+        }
     }
 
     /// Only the same payment, delivered, for no more than was booked ends it.
