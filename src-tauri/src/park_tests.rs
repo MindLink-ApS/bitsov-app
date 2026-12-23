@@ -673,3 +673,17 @@ async fn a_record_without_its_booking_ends_the_round() {
     assert!(node.state.pay_watch.asked.lock().unwrap().is_empty(), "the round ended");
     assert_eq!(asked.lock().unwrap().len(), 1, "no request for it");
 }
+
+/// An ordinary clear ends the slot's own record: a sentinel alone, or nothing,
+/// is never success, and the sentinel and the parked record stay as they were.
+#[tokio::test]
+async fn clearing_a_sentinel_or_nothing_is_not_success() {
+    let (node, _ops, record) = a_asleep().await;
+    let before = slot_raw(&node);
+    assert!(spend_journal(&node.state).unwrap().clear().is_err(), "a sentinel is not a record of its own");
+    assert_eq!(slot_raw(&node), before);
+    assert_eq!(parked_ids(&node), [record.id.clone()]);
+    do_spend_dismiss_undelivered(&node.state, &record.id).unwrap();
+    assert!(slot_raw(&node).is_none());
+    assert!(spend_journal(&node.state).unwrap().clear().is_err(), "clearing nothing is not success");
+}

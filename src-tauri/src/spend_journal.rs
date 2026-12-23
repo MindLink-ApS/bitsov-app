@@ -654,11 +654,18 @@ impl Journal {
     /// The slot's record is over. Its parked copy goes first (so a record that
     /// ended never comes back), then the slot: while anything is still parked
     /// it holds the sentinel, so an older app on this folder stays fenced.
+    ///
+    /// It ends the slot's own record. With none there (an empty slot, or only
+    /// the sentinel) nothing was ended, and that is never success, as before
+    /// parking: a caller cannot take "nothing was there" for "my record is
+    /// ended". Healing after a stop has its own paths (`end_parked`,
+    /// `free_slot`), which may find nothing to do.
     pub fn clear(&self) -> Result<(), ActionError> {
-        if let Some(p) = read_slot(&self.dir)?.filter(|p| !is_sentinel(p)) {
-            let copy = parked_path(&self.dir, &p.id);
-            if !absent(&copy) { remove_durably(&copy)?; }
-        }
+        let Some(p) = read_slot(&self.dir)?.filter(|p| !is_sentinel(p)) else {
+            return Err(unknown("That record is not open here. Nothing was changed."));
+        };
+        let copy = parked_path(&self.dir, &p.id);
+        if !absent(&copy) { remove_durably(&copy)?; }
         stop_at("shadow_dropped")?;
         self.free_slot()
     }
@@ -2860,6 +2867,21 @@ mod tests {
         std::fs::create_dir_all(dir.join("ops")).unwrap();
         std::fs::write(dir.join("ops").join(format!("{}.json", record.op_id)), serde_json::to_vec(&record).unwrap()).unwrap();
         record
+    }
+
+    /// The same contract as on Windows (`clear_keeps_history_and_a_failed_clear_is_never_success`):
+    /// a caller never takes "nothing was there" for "my record is ended".
+    #[test]
+    fn clearing_nothing_is_not_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Journal::open(dir.path()).unwrap();
+        assert!(journal.clear().is_err(), "clearing nothing is not success");
+        let body = json!({"recipient":"peer", "kind":1, "plaintext":"x"});
+        let id = new_operation_id().unwrap();
+        journal.begin_operation("node", "/messages/compose", &body, 2000, Some((id, operation(&body)))).unwrap();
+        journal.clear().unwrap();
+        assert!(read_pending(dir.path()).unwrap().is_none());
+        assert!(journal.clear().is_err(), "clearing nothing is not success");
     }
 
     #[test]
