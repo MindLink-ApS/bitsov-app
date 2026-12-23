@@ -50,6 +50,9 @@ it.each([false, true])('clears successfully paid unchanged inputs, intervening o
   ready = true;
   await vi.advanceTimersByTimeAsync(10_000);
   expect(mount.querySelector('[data-money-notice]')).toBeNull();
+  // Paid: the panel closed by itself. Opened again, nothing of that payment is left in it.
+  expect(mount.querySelector('[data-composer-panel="pay"]')).toBeNull();
+  mount.querySelector<HTMLButtonElement>('[data-composer-mode="pay"]')!.click();
   const amount = mount.querySelector<HTMLInputElement>('[data-pay-amount]')!;
   expect(amount.value, 'a successful payment should clear unchanged submitted inputs').toBe('');
   expect(mount.querySelector<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
@@ -177,6 +180,11 @@ it.each(['message', 'pay', 'request', 'file'] as const)('cleans up successful %s
     await vi.advanceTimersByTimeAsync(10000);
     finish();
     await vi.advanceTimersByTimeAsync(0);
+    if (mode === 'pay' && !edited) {
+      // Paid and nothing typed meanwhile: the panel closed; opened again, it is empty.
+      expect(mount.querySelector('[data-composer-panel="pay"]')).toBeNull();
+      mount.querySelector<HTMLButtonElement>('[data-composer-mode="pay"]')!.click();
+    }
     if (mode !== 'file') {
       expect(mount.querySelector<HTMLInputElement>(selector)!.value).toBe(edited ? (mode === 'request' ? '20' : 'new draft') : '');
     }
