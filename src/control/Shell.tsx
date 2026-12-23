@@ -2,7 +2,7 @@ import { composingKey } from '../composingKey';
 import { judgeArrivals, seenOf, type ThreadRow, type ThreadSeen } from './threadView';
 import { CallCues, IncomingCallAlerts, OutgoingRingback } from './IncomingCallAlerts';
 import { copyPlainText } from '../assistant/copy';
-import { HelpLink, HelpPage } from './HelpPage';
+import { HelpDetailsCard, HelpLink, HelpPage } from './HelpPage';
 import { helpBoxFacts, noteHelpBoxFacts, noteHelpOverview } from './helpFacts';
 import brandMark from '../assets/bitsov-mark.png';
 import { createMissedCalls } from './missedCalls';
@@ -2128,6 +2128,11 @@ export function ControlCenter(props: Props) {
   // Matched on the host's own answer, before it is put in the app's language: the host gives
   // this refusal no code of its own (`owner_only` is shared), only its fixed English sentence.
   const ownMacContactWords = (raw: unknown, error: ActionError): ActionError => {
+    // "Set up biometric approvals again" is no way back on this Mac's own box: what is true, and no cure named.
+    if (error.code === 'device_invalid' && props.localOwner === true && props.remote !== true) {
+      void loadDevice();
+      return { ...error, message: `${tr('ownMacKeyGone')} ${tr('ownMacKeyGoneStep')}` };
+    }
     const host = raw && typeof raw === 'object' ? raw as { code?: unknown; message?: unknown } : null;
     return host?.code === 'owner_only' && host.message === HOST_APPROVE_CONTACT_FIRST && ownMacContactFirst()
       ? { ...error, message: tr('ownMacContactMessageFirst') }
@@ -2919,7 +2924,7 @@ export function ControlCenter(props: Props) {
   onCleanup(() => { shellGone = true; offPaySettled?.(); });
   const actions: Actions = {
     approvalsPausedUntil: () => approvalsPausedUntil(),
-    ownMacOff: () => ownMacOff({ remote: props.remote === true, startedHere: props.boxStartedHere, device: device() }),
+    ownMacOff: () => ownMacOff({ remote: props.remote === true, localOwner: props.localOwner === true, startedHere: props.boxStartedHere, device: device(), spending: roomCanSpend() && !spend()?.pending }),
     boxEnd: () => props.boxEnd ?? null,
     startBox: () => startBox(),
     appQuit: () => source.appQuit(),
@@ -11749,6 +11754,7 @@ function OwnMacCard(props: { spend: SpendView | null; actions: Actions }) {
               <BoxEndButton end={end()} onStart={() => props.actions.startBox?.() ?? Promise.resolve()} onQuit={() => props.actions.appQuit?.() ?? Promise.resolve()} />
             </>}
           </Show>
+          <Show when={why() === 'key_gone'}><HelpDetailsCard /></Show>
           <Show when={withdrawn()}>{(w) => <p class="hint" role="status" data-own-mac-withdrawn={w().phase}>{withdrawLine(w())}</p>}</Show>
         </div>
       )}

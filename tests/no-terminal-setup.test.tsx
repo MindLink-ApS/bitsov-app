@@ -33,6 +33,8 @@ function freshMac(mac: {
   noTouchId?: boolean;
   ownerOff?: boolean;
   staleStatusPolls?: number;
+  /** Touch ID cannot be used now: a create is refused with the host's fixed code. */
+  touchNotReady?: boolean;
   delayStaleStatus?: Promise<void>;
 } = {}) {
   let staleLeft = mac.staleStatusPolls ?? 0;
@@ -91,6 +93,8 @@ function freshMac(mac: {
         host.phase = mac.ownerOff ? 'saved' : 'bootstrap';
         return;
       case 'local_owner_create':
+        if (args?.without_touch_id) mac.noTouchId = true;
+        else if (mac.touchNotReady && !mac.noTouchId) throw 'touch_id_not_ready';
         return { ceremony_id: 'c'.repeat(32), node_id: 'a'.repeat(64), mnemonic: phrase, backup_check: [0, 4, 9], expires_at: 9999999999 };
       case 'local_owner_finalize':
         host.submitted = [...(args?.backup_words as string[])];
@@ -398,6 +402,56 @@ it('remounting LocalOwnerCeremony after a brief status blip does not auto-create
   expect(invoke.mock.calls.filter(([cmd]) => cmd === 'local_owner_create')).toHaveLength(1);
   expect(button('Create identity')()).toBeTruthy();
   expect(mount.textContent).not.toContain('abandon');
+});
+
+describe('Touch ID cannot be used at the first start', () => {
+  const start = async (lang: 'da' | 'en' = 'da') => {
+    setLanguagePref(lang);
+    const mac = { touchNotReady: true } as { touchNotReady: boolean; noTouchId?: boolean };
+    const { host, invoke } = freshMac(mac);
+    await press(() => mount.querySelector<HTMLButtonElement>('[data-local-setup-confirm]'));
+    await vi.waitFor(() => expect(mount.querySelector('[data-touch-not-ready]')).not.toBeNull());
+    const creates = () => invoke.mock.calls.filter(([cmd]) => cmd === 'local_owner_create').map(([, args]) => args);
+    const click = (sel: string) => mount.querySelector<HTMLButtonElement>(sel)!.click();
+    return { mac, host, creates, click };
+  };
+
+  it('says the steps, guesses no reason, and never goes on by itself', async () => {
+    const { mac, creates, click } = await start();
+    expect(mount.querySelector('[data-touch-not-ready] [role="alert"]')!.textContent).toBe('Mac’en kan ikke bruge Touch ID lige nu. Åbn låget, lås Mac’en op med din adgangskode, og se, at der er et fingeraftryk i Systemindstillinger. Tryk så Prøv igen.');
+    expect(mount.textContent).not.toMatch(/Mac har ikke Touch ID\. /);
+    expect(mount.querySelector('[data-words-cover]')).toBeNull();
+    const asked = creates().length;
+    await new Promise((r) => setTimeout(r, 30));
+    expect(creates()).toHaveLength(asked);
+    // The lid is open now: the same press makes the words, for a Mac that is enrolled.
+    mac.touchNotReady = false;
+    click('[data-touch-try-again]');
+    await vi.waitFor(() => expect(showWords(mount)).toContain('abandon'));
+    expect(creates().slice(-1)[0]?.without_touch_id).toBeUndefined();
+  });
+
+  it('a Mac without Touch ID is the person\'s own word, after the truth about such a box', async () => {
+    const { creates, click } = await start();
+    const asked = creates().length;
+    click('[data-touch-none]');
+    expect(mount.querySelector('[data-touch-none-ask] [role="alert"]')!.textContent).toBe('Uden Touch ID kan boksen kun modtage beskeder og penge. Du kan ikke skrive, ringe, besvare opkald eller betale fra den, og det kan ikke laves om senere på denne boks.');
+    expect(creates()).toHaveLength(asked);
+    click('[data-touch-back]');
+    expect(mount.querySelector('[data-touch-not-ready]')).not.toBeNull();
+    click('[data-touch-none]');
+    // The second press of a double click never decides it.
+    mount.querySelector('[data-touch-go-on]')!.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+    expect(creates()).toHaveLength(asked);
+    click('[data-touch-go-on]');
+    await vi.waitFor(() => expect(showWords(mount)).toContain('abandon'));
+    expect(creates().slice(-1)[0]).toEqual({ without_touch_id: true });
+  });
+
+  it('a restore stays on offer meanwhile: it needs no Touch ID', async () => {
+    await start('en');
+    expect(mount.querySelector('[data-owner-restore-open]')).not.toBeNull();
+  });
 });
 
 describe('the Mac package sets up its node in the app', () => {
