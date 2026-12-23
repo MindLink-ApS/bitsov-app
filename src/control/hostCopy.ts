@@ -3,6 +3,16 @@ import { markText, textMark } from '../textMark';
 import { HOST_COPY_MONEY_DA } from './hostMoneyCopy';
 
 /** The host's refusal for a contact the box has not let in (app.rs `confirm_first_contact`). */
+/** The host's refusals while a saved paid message holds: pressing Send again cannot help. */
+export const HOST_HOLDS: readonly string[] = [
+  'A paid message to this contact has not been delivered yet. Stop retrying it first, or wait: your box may still deliver it by itself. This was not sent. Nothing was paid.',
+  'A paid message that has not been delivered yet holds payments, room messages and files until it is delivered or you stop retrying it. This was not sent. Nothing was paid.',
+  "A saved record of a paid message on this Mac cannot be read, so nothing new is sent or paid. The record is kept; ask for help before you change anything in the app's data folder. This was not sent. Nothing was paid.",
+  "Saved records of paid messages on this Mac are missing or more than can be kept, so nothing new is sent or paid. Ask for help before you change anything in the app's data folder. This was not sent. Nothing was paid.",
+  "A paid message saved on this Mac belongs to another box, so nothing new is sent or paid from this Mac. Its money is in that box's book, not this one's. You can still read and receive messages here. Ask for help to end it. This was not sent. Nothing was paid.",
+];
+/** The host's word that the box delivered a paid, undelivered message by itself. */
+export const HOST_DELIVERED_BY_BOX = 'Delivered: your box delivered the paid message by itself. It was paid once; nothing was paid or sent again.';
 export const HOST_APPROVE_CONTACT_FIRST = 'Approve this contact at your node first. Nothing was sent.';
 
 /**

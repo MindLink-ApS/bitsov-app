@@ -655,3 +655,19 @@ async fn the_watch_after_an_end_asks_the_next_at_once() {
     assert_eq!(told, want);
     }
 }
+
+/// A parked record with no booked amount ends the round as a failed ask does:
+/// the watch never asks again without a rest.
+#[tokio::test]
+async fn a_record_without_its_booking_ends_the_round() {
+    let (node, _ops, a, c, asked) = two_parked_counted(true).await;
+    let _ = do_spend_reconcile(&node.state).await;
+    assert_eq!(*node.state.pay_watch.asked.lock().unwrap(), [a.id.clone()]);
+    let file = parked_dir(&node).join(format!("{}.json", c.id));
+    let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    v["accounting_msat"] = serde_json::Value::Null;
+    std::fs::write(&file, serde_json::to_vec(&v).unwrap()).unwrap();
+    assert!(do_spend_reconcile(&node.state).await.unwrap_err().message.contains(spend_journal::HELD_UNREADABLE));
+    assert!(node.state.pay_watch.asked.lock().unwrap().is_empty(), "the round ended");
+    assert_eq!(asked.lock().unwrap().len(), 1, "no request for it");
+}

@@ -29,7 +29,7 @@ import { dataUrlOf, fitPicture, isPicture, megabytes, placeLine, type PlaceLine 
 type ChosenPhoto = { smaller: boolean; placeLine: PlaceLine; preview: string | null; place: string };
 import { CallRepairs } from './CallRepairs';
 import { checkFacts, PAYMENT_UNKNOWN_FINAL, type PaymentFacts, provenUnpaid, sendFacts } from './paymentOutcome';
-import { HOST_APPROVE_CONTACT_FIRST, hostText, UPGRADE_FOR_ALL_IN } from './hostCopy';
+import { HOST_APPROVE_CONTACT_FIRST, HOST_DELIVERED_BY_BOX, HOST_HOLDS, hostText, UPGRADE_FOR_ALL_IN } from './hostCopy';
 import { AddDevice } from '../onboarding/AddDevice';
 import { PairWords } from '../onboarding/PairWords';
 import { CALL_STATE_WORD, OnCallPill } from './OnCallPill';
@@ -1881,9 +1881,16 @@ export function ControlCenter(props: Props) {
         setArtifacts(key, (old) => (old ?? []).filter((a) => !(a.type === 'undelivered' && a.fromHost && !named.has(a.pendingId ?? ''))));
       }
     }
+    // A card whose record the host names as parked says the others can still be written to.
+    for (const key of Object.keys(artifacts)) {
+      if ((artifacts[key] ?? []).some((a) => a.type === 'undelivered' && !a.parked !== !named.has(a.pendingId ?? ''))) {
+        setArtifacts(key, (old) => (old ?? []).map((a) => a.type === 'undelivered' && !a.parked !== !named.has(a.pendingId ?? '')
+          ? { ...a, parked: named.has(a.pendingId ?? '') ? true as const : undefined } : a));
+      }
+    }
     for (const p of parked) {
       if (Object.values(artifacts).some((list) => (list ?? []).some((a) => a.type === 'undelivered' && a.pendingId === p.id))) continue;
-      addArtifact({ kind: 'peer', id: p.peer }, { type: 'undelivered', text: '', paid: { paid_msat: p.paid_msat, retry: false }, note: null, admission: null, pendingId: p.id, fromHost: true });
+      addArtifact({ kind: 'peer', id: p.peer }, { type: 'undelivered', text: '', paid: { paid_msat: p.paid_msat, retry: false }, note: null, admission: null, pendingId: p.id, fromHost: true, parked: true });
     }
   };
   const dropArtifact = (t: TrackRef, id: string) => {
@@ -2052,7 +2059,8 @@ export function ControlCenter(props: Props) {
         // Back in the box only where it was typed: the same composer, untouched since the press.
         if (here && here.id === at.box && here.revision() === at.revision && !here.draft()) {
           here.setDraft(text);
-          if (!here.note()) here.setNote(tr('caNotSentYourMessageIsBackInTheBox'));
+          // A hold the host refused with: pressing Send again cannot help, so no invitation to.
+          if (!here.note()) here.setNote(tr(heldRefusal(r.error.message) ? 'caNotSentHeldBackInTheBox' : 'caNotSentYourMessageIsBackInTheBox'));
         } else {
           addArtifact(t, { type: 'unsent', text, why: 'refused', reason: r.error.message, error: r.error });
           if (here && !here.note()) here.setNote(tr('caNotSentNothingWasPaidTheMessageIsKept'));
@@ -2918,10 +2926,18 @@ export function ControlCenter(props: Props) {
   // The host's own check of this Mac's open payment by one approval (pay_once_watch):
   // the same as a press on Check, so messages, Ring and the card are free without one.
   /** Every Deliver again card of one host record, wherever it is. */
-  const dropUndeliveredCards = (pendingId: string) => {
+  /** A refusal by a saved paid message's hold (host words or translated): Send again cannot help. */
+  const heldRefusal = (message: string) => HOST_HOLDS.some((held) => ['en', 'da'].some((lang) => message === hostText(held, lang)));
+  /** The host's word that the box delivered a paid message by itself (in the host's own words, or translated). */
+  const arrivedWord = (value: string) => ['en', 'da'].some((lang) => value === hostText(HOST_DELIVERED_BY_BOX, lang));
+  /** Its cards end. `arrived`: the box delivered it by itself, so a short line says so where a card was. */
+  const dropUndeliveredCards = (pendingId: string, arrived = false) => {
     for (const key of Object.keys(artifacts)) {
       if ((artifacts[key] ?? []).some((x) => x.type === 'undelivered' && x.pendingId === pendingId)) {
         setArtifacts(key, (old) => (old ?? []).filter((x) => !(x.type === 'undelivered' && x.pendingId === pendingId)));
+        if (arrived && key.startsWith('peer:')) {
+          addArtifact({ kind: 'peer', id: key.slice('peer:'.length) }, { type: 'failed', action: tr('caDeliveredByBox'), error: { code: 'undelivered_pending', message: tr('caDeliveredByBoxLine') }, calm: true });
+        }
       }
     }
   };
@@ -2941,7 +2957,7 @@ export function ControlCenter(props: Props) {
       // it ends only that record's cards; the hold of the newer one stays.
       const held = hostPending();
       if (ended && held !== null && held !== ended) {
-        if (r.ok) dropUndeliveredCards(ended);
+        if (r.ok) dropUndeliveredCards(ended, arrivedWord(r.value));
         return;
       }
       // The page holds without knowing which record (a send whose answer was lost). The host
@@ -2949,7 +2965,7 @@ export function ControlCenter(props: Props) {
       // on Check would; this one, and the word is the page's own (a paid, undelivered send gets its
       // line); another, newer one, and nothing changes here.
       if (ended && held === null && checkFirst()) {
-        if (r.ok) dropUndeliveredCards(ended);
+        if (r.ok) dropUndeliveredCards(ended, arrivedWord(r.value));
         const revision = pendingRevision();
         void hostOpenRecord().then((open) => {
           if (shellGone || open === undefined || pendingRevision() !== revision || hostPending() !== null || !checkFirst()) return;
@@ -2960,7 +2976,7 @@ export function ControlCenter(props: Props) {
       }
       afterCheck(r);
       // Ended (the box delivered a paid message by itself, or settled the send): its cards end too.
-      if (r.ok && ended) dropUndeliveredCards(ended);
+      if (r.ok && ended) dropUndeliveredCards(ended, arrivedWord(r.value));
     }).then((off) => {
       if (shellGone) { off(); return; }
       offPaySettled = off;
@@ -2978,7 +2994,18 @@ export function ControlCenter(props: Props) {
   const heldHere = (t: TrackRef, w: PaidWaiting | null): PaidWaiting | null => {
     const held = hostPending();
     if (!w || t.kind !== 'peer' || held === null || !(budget()?.parked ?? []).some((p) => p.id === held)) return w;
-    return w.peer.toLowerCase() === t.id.toLowerCase() ? w : null;
+    return w.peer.toLowerCase() === t.id.toLowerCase() ? { ...w, parked: true } : null;
+  };
+  /**
+   * Any other parked record of this contact (after a restart, or the older of two waiting
+   * friends): Send is held here as for the page's own record, from its card. Others stay free.
+   */
+  const parkedWaiting = (t: TrackRef): PaidWaiting | null => {
+    if (t.kind !== 'peer') return null;
+    const p = (budget()?.parked ?? []).find((r) => r.peer.toLowerCase() === t.id.toLowerCase() && r.id !== hostPending());
+    if (!p) return null;
+    const w = paidWaitingOf(artifacts, p.id);
+    return w && w.peer.toLowerCase() === t.id.toLowerCase() ? { ...w, parked: true } : null;
   };
   /** The host's open record from a budget read begun now or later: its id, null for none, undefined when not known. */
   const hostOpenRecord = async (): Promise<string | null | undefined> => {
@@ -3487,13 +3514,17 @@ export function ControlCenter(props: Props) {
     stopRetrying: async (t, pendingId) => {
       // Only the record this card (or the pending check) showed: never another one.
       if (!pendingId) return { ok: false, error: { code: 'retry_unavailable', message: tr('caCheckThePendingResultFirst') } };
+      // What its card says was paid: the result is said in sats, not the host's msat.
+      const paidOf = Object.values(artifacts).flatMap((list) => list ?? [])
+        .find((a): a is Extract<Artifact, { type: 'undelivered' }> => a.type === 'undelivered' && a.pendingId === pendingId)?.paid.paid_msat;
       const r = await act(() => props.source.dismissUndelivered(pendingId));
       void loadBudget();
       recheckHoldWhenGone(r);
       if (r.ok) {
+        const said = paidOf !== undefined ? tr('caStoppedRetryingPaid', satsText(paidOf)) : r.value;
         setPendingRevision((v) => v + 1);
         setReconciled((v) => v + 1);
-        setLastReconciliation({ paymentKnown: true, fenceCleared: true, text: r.value, pendingId: null });
+        setLastReconciliation({ paymentKnown: true, fenceCleared: true, text: said, pendingId: null });
         // The page's record, only if it was this one: another parked record still holds its contact.
         if (hostPending() === pendingId) setHostPending(null);
         // Every card for that record ends, wherever it was stopped from.
@@ -3507,7 +3538,7 @@ export function ControlCenter(props: Props) {
             setArtifacts(key, (old) => (old ?? []).filter((x) => !(x.type === 'undelivered' && x.pendingId === pendingId)));
           }
         }
-        if (t) addArtifact(t, { type: 'failed', action: tr('caStoppedRetrying'), error: { code: 'undelivered_pending', message: r.value } });
+        if (t) addArtifact(t, { type: 'failed', action: tr('caStoppedRetrying'), error: { code: 'undelivered_pending', message: said } });
       }
       return r;
     },
@@ -4097,7 +4128,7 @@ export function ControlCenter(props: Props) {
                     members={t().kind === 'room' ? members[(t() as { id: string }).id] ?? null : null}
                     messages={threads.t[trackKey(t())] ?? []}
                     artifacts={[...(artifacts[trackKey(t())] ?? []), ...foldMissed(missedCalls.records().filter(r => t().kind === 'peer' && `peer:${r.peer}` === trackKey(t())))]}
-                    paidWaiting={heldHere(t(), paidWaitingOf(artifacts, hostPending()))}
+                    paidWaiting={heldHere(t(), paidWaitingOf(artifacts, hostPending())) ?? parkedWaiting(t())}
                     noChannel={wallet()?.channels.length === 0}
                     spendableSats={spendNow(wallet(), moneyBlocked() || !!errors.wallet, ownId())}
                     fresh={threads.fresh}
@@ -7737,7 +7768,7 @@ function ArtifactView(props: { records?: PaymentRecords; now?: number; /** The c
           const unknown = () => !provenUnpaid(f().error.code) && f().error.code !== 'payment_settled_undelivered' && f().error.code !== 'failed_paid' && !f().confirmedBy && (!f().op || OPEN_OP.has(f().op!.state));
           const needsCheck = () => ((f().text !== undefined || f().payment === true) && unknown()) || (!f().confirmedBy && !!f().op && ['paid', 'paid_undelivered'].includes(f().op!.state));
           return (
-            <div class="artifact out failed" data-artifact="failed" data-code={f().error.code}>
+            <div class="artifact out" classList={{ failed: !f().calm }} data-artifact="failed" data-code={f().error.code} data-calm={f().calm ? '' : undefined}>
               <span class="kind">{f().action}</span>
               <FailedReason message={words(f().error)} />
               {/* A payment whose result is not proven either way: do not pay again. */}
@@ -7844,6 +7875,9 @@ function UndeliveredView(props: {
       </Show>
       <Show when={props.a.fromHost}>
         <span class="hint" data-undelivered-from-host>{tr('undeliveredFromHostNote')}</span>
+      </Show>
+      <Show when={props.a.parked}>
+        <span class="hint" data-undelivered-others-free>{tr('paidWaitingOthersFree')}</span>
       </Show>
       <details class="quiet-detail" data-undelivered-detail>
         <summary>{tr('uiDetails')}</summary>
@@ -8269,6 +8303,8 @@ export type PaidWaiting = {
   messageDueMsat: number | null;
   /** More than one card could be the host's one record: no name, no button. */
   ambiguous: boolean;
+  /** Parked: it holds only this contact, so the others can still be written to. */
+  parked?: true;
 };
 /**
  * The first paid, undelivered message in any 1:1 chat, from a card this app got from the host's own
@@ -8318,7 +8354,8 @@ function PaidWaitingNote(props: { waiting: PaidWaiting; waitingName: string; her
     : tr('paidWaitingDeliverAsk', satsText(w().messageDueMsat!));
   const line = () => w().ambiguous ? tr('paidWaitingSeveral')
     : `${props.here ? tr('paidWaitingHere', props.waitingName) : tr('paidWaitingOther', props.waitingName, props.hereName)} ${
-      !w().retry ? tr('paidWaitingCheck', props.waitingName) : free() ? tr('paidWaitingRetry') : tr('paidWaitingRetryDue')}`;
+      !w().retry ? tr(w().parked ? 'paidWaitingParked' : 'paidWaitingCheck', props.waitingName) : free() ? tr('paidWaitingRetry') : tr('paidWaitingRetryDue')}${
+      w().parked ? ` ${tr('paidWaitingOthersFree')}` : ''}`;
   return (
     <div class="err-note" role="status" data-paid-waiting={w().ambiguous ? 'several' : props.here ? 'here' : 'other'}>
       <p data-paid-waiting-line>{line()}</p>

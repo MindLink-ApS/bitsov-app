@@ -972,7 +972,7 @@ export type Artifact =
   | { id: string; at: number; type: 'payment'; receipt: PaymentReceipt; invoice?: string }
   | { id: string; at: number; type: 'file'; receipt: FileReceipt }
   /** `op`: the host's record of `error.operation_id`, once read (H1 op_list). */
-  | { id: string; at: number; type: 'failed'; action: string; error: ActionError; text?: string; op?: OpView;
+  | { id: string; at: number; type: 'failed'; action: string; error: ActionError; text?: string; op?: OpView; /** Good news said in this card's shape (a paid message arrived): not red. */ calm?: true;
       /** A Pay or direct payment from the chat: its result may be unknown, and says not to pay again. */
       payment?: true;
       /** A receipt later confirmed the operation this card names: its message id. Supersedes any `op` money claim. */
@@ -983,7 +983,7 @@ export type Artifact =
    * payment is still due; this is the price to approve. `pendingId`: the host
    * record this card is about.
    */
-  | { id: string; at: number; type: 'undelivered'; ownerApproval?: OwnerContactApproval | null; text: string; paid: Undelivered; note: string | null; admission: AdmissionPrice | null; pendingId: string | null; operationId?: string; fromHost?: true }
+  | { id: string; at: number; type: 'undelivered'; ownerApproval?: OwnerContactApproval | null; text: string; paid: Undelivered; note: string | null; admission: AdmissionPrice | null; pendingId: string | null; operationId?: string; fromHost?: true; parked?: true }
   | { id: string; at: number; type: 'door'; door: DoorCard }
   /**
    * A message on its way: shown the moment Send is pressed, replaced by the

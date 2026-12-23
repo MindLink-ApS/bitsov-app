@@ -8208,7 +8208,11 @@ async fn check_parked(state: &NodeState, journal: &Journal) -> Result<String, Ac
         state.pay_watch.asked.lock().unwrap().clear();
         return Ok(NO_PENDING_SPEND.into());
     };
-    let (Some(u), Some(paid)) = (p.undelivered.clone(), p.accounting_msat) else { return Err(spend_journal::unknown(spend_journal::HELD_UNREADABLE)) };
+    let (Some(u), Some(paid)) = (p.undelivered.clone(), p.accounting_msat) else {
+        // Ends the round, as a failed ask does: the watch rests before it asks again.
+        state.pay_watch.asked.lock().unwrap().clear();
+        return Err(spend_journal::unknown(spend_journal::HELD_UNREADABLE));
+    };
     let said = delivered_by_box(state, journal, &p, &u, paid, true).await;
     match &said {
         Ok(Asked::Waiting) => asked.push(p.id.clone()),

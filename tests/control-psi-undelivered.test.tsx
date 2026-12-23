@@ -359,12 +359,15 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
       expect($('[data-artifact="undelivered"]')!.getAttribute('data-paid-msat')).toBe('2000');
       expect($('[data-retry-delivery]')).toBeNull();
       // 543 P3: it says why there is no Deliver again.
-      expect($('[data-undelivered-from-host]')?.textContent).toMatch(/keeps no message text, so it cannot resend it/);
+      expect($('[data-undelivered-from-host]')?.textContent).toMatch(/the app keeps no text to resend/);
       $<HTMLButtonElement>('[data-stop-retrying]')!.click();
       await vi.waitFor(() => expect(host.used('spend_dismiss_undelivered').map((c) => c.args)).toEqual([{ pending_id: 'rec-9' }]));
       await vi.waitFor(() => expect($('[data-artifact="undelivered"]')).toBeNull());
       expect(host.used('message_send')).toHaveLength(0);
       expect(host.used('message_retry')).toHaveLength(0);
+      // 544 #5: the result in sats, not msat.
+      expect(mount.textContent).toContain('2 sats are paid');
+      expect(mount.textContent).not.toContain('msat');
     });
 
     it('a parked card from the host read goes when the host no longer names it', async () => {
@@ -400,6 +403,59 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
       await retype('and one more');
       expect($('[data-paid-waiting]')!.getAttribute('data-paid-waiting')).toBe('here');
       expect(host.used('message_send')).toHaveLength(1);
+    });
+
+    // 544 #1/#4: after a restart (and for the older of two waiting friends) the page holds Send for
+    // each parked friend itself, says what still works, and never tries a send the host refuses.
+    it('after a restart Send to the parked friend is held on the page, the others stay free', async () => {
+      const host = hostLike(true, { budget_status: () => parkedView(['rec-9']) });
+      host.spend.v = openView();
+      await openShell();
+      await vi.waitFor(() => expect($('[data-artifact="undelivered"]')).not.toBeNull());
+      expect(text('[data-artifact="undelivered"]')).toContain('You can still write to others.');
+      await retype('hello again');
+      expect($('[data-paid-waiting]')!.getAttribute('data-paid-waiting')).toBe('here');
+      expect(text('[data-paid-waiting-line]')).toContain('You can still write to others.');
+      expect(host.used('message_send')).toHaveLength(0);
+    });
+
+    it('the older of two parked friends is held on the page too', async () => {
+      let back = false;
+      const host = hostLike(true, { budget_status: () => { if (!back) throw { code: 'budget_unreadable', message: 'busy' }; return parkedView(['rec-1', 'rec-8']); } });
+      await sendUndelivered(host);
+      back = true;
+      host.emitLive({ type: 'link', state: 'closed', detail: null });
+      host.emitLive({ type: 'link', state: 'open', detail: null });
+      $<HTMLElement>(`[data-track="peer:${B}"]`)!.click();
+      await vi.waitFor(() => expect($('[data-artifact="undelivered"]')).not.toBeNull());
+      await retype('hi Kim');
+      expect($('[data-paid-waiting]')!.getAttribute('data-paid-waiting')).toBe('here');
+      expect(host.used('message_send')).toHaveLength(1);
+    });
+
+    // 544 #2: a hold the host refuses with (a record of another box) never invites a retry.
+    it('a refusal by a hold says the words are back, not to press Send again', async () => {
+      const host = hostLike(true, { message_send: () => { throw { code: 'not_dispatched', message: "A paid message saved on this Mac belongs to another box, so nothing new is sent or paid from this Mac. Its money is in that box's book, not this one's. You can still read and receive messages here. Ask for help to end it. This was not sent. Nothing was paid." }; } });
+      host.spend.v = openView();
+      await openShell();
+      type('[data-composer] textarea', 'hello Robin');
+      submit();
+      await vi.waitFor(() => expect($('[data-composer-note]')).not.toBeNull());
+      expect(text('[data-composer-note]')).toBe('Not sent. Nothing was paid. Your message is back in the message field.');
+    });
+
+    // 544 #3: the box delivered it by itself: a short line says it arrived, where its card was.
+    it('a parked message the box delivered by itself leaves a line that it arrived', async () => {
+      let parked = ['rec-9'];
+      const host = hostLike(true, { budget_status: () => parkedView(parked) });
+      host.spend.v = openView();
+      await openShell();
+      await vi.waitFor(() => expect($('[data-artifact="undelivered"]')).not.toBeNull());
+      parked = [];
+      host.emitSettled({ ok: true, value: 'Delivered: your box delivered the paid message by itself. It was paid once; nothing was paid or sent again.', pending_id: 'rec-9' });
+      await vi.waitFor(() => expect($('[data-artifact="undelivered"]')).toBeNull());
+      await vi.waitFor(() => expect(mount.textContent).toContain('Your box delivered the paid message by itself.'));
+      expect($('[data-calm]')?.classList.contains('failed')).toBe(false);
     });
 
     it('page keeps the Deliver again card while its record is parked', async () => {
@@ -1069,13 +1125,13 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
     });
     await sendUndelivered(host);
     // Before the tap, the card says what stopping does to the money: the paid amount stays paid.
-    expect($('[data-stop-retrying-means]')!.textContent).toBe('Stop: the 2 sats are paid, the message was not delivered when you stopped, and nothing more is paid for it. If your box delivers it later, you will not be told.');
+    expect($('[data-stop-retrying-means]')!.textContent).toBe('Stop: the 2 sats are spent and nothing more is paid. If the message arrives anyway, you will not be told.');
     $<HTMLButtonElement>('[data-stop-retrying]')!.click();
     await vi.waitFor(() => expect($('[data-artifact="undelivered"]')).toBeNull());
     expect(host.used('spend_dismiss_undelivered').map((c) => c.args)).toEqual([{ pending_id: 'rec-1' }]);
     expect(host.used('message_retry')).toHaveLength(0);
     expect(host.used('message_send')).toHaveLength(1);
-    await vi.waitFor(() => expect(mount.textContent).toContain('nothing more will be paid for it'));
+    await vi.waitFor(() => expect(mount.textContent).toContain('Retries stopped. 2 sats are paid, the message did not arrive; nothing more is paid for it.'));
   });
 
   it('keeps one card and one retry when delivery is still incomplete', async () => {
