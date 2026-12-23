@@ -346,6 +346,44 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
       expect(host.used('message_send')).toHaveLength(1);
     });
 
+    // An answer missed while the box was away: back on the link, the page reads the host's
+    // own word on whether it holds a record. None: the hold ends with no press. One: it stays.
+    const budgetView = (open_record: string | null) => ({
+      paused: false, waiting_for_owner: false, ceiling_msat: 25_000_000, max_daily_msat: 100_000_000, spent_msat: 0, unsettled_msat: 0,
+      preset: 'careful', presets: [], rows: [], autopay: { state: 'open', open_until_ms: Date.now() + WINDOW, ceiling_msat: 25_000_000, basis: 'node_grant' },
+      window_ms: WINDOW, node_grant: null, open_record,
+    });
+    it.each([[null, 'ends'], ['rec-1', 'stays']] as const)('back on the link, the host holding %s: the hold %s', async (open, what) => {
+      let held: string | null = 'rec-1';
+      // This host's budget reads fail until the box is back: the page learns nothing from them before.
+      let back = false;
+      const host = hostLike(true, { budget_status: () => { if (!back) throw { code: 'budget_unreadable', message: 'busy' }; return budgetView(held); }, message_send: (() => { let n = 0; return (args?: Record<string, unknown>) => {
+        n += 1; if (n === 1) throw UNDELIVERED(2000, true);
+        if (held) throw REFUSED;
+        return { message_id: `sent-${n}`, recipient: args!.recipient, is_room: false, delivered: true, amount_msat: 2000, sent_at_ms: Date.now() };
+      }; })() });
+      await sendUndelivered(host);
+      await retype('and one more');
+      expect($('[data-paid-waiting]')).not.toBeNull();
+      // The box goes away; meanwhile the host's record ends (or not); the link comes back.
+      host.emitLive({ type: 'link', state: 'closed', detail: null });
+      held = open;
+      back = true;
+      host.emitLive({ type: 'link', state: 'open', detail: null });
+      if (what === 'ends') {
+        // The record the line named is gone at the host: the line and its hold go, with no press.
+        await vi.waitFor(() => expect($('[data-paid-waiting]')).toBeNull());
+      } else {
+        const reads = host.used('budget_status').length;
+        await vi.waitFor(() => expect(host.used('budget_status').length).toBeGreaterThan(reads));
+        await new Promise((r) => setTimeout(r, 30));
+        expect($('[data-paid-waiting]')).not.toBeNull();
+        expect(host.used('message_send')).toHaveLength(1);
+      }
+      expect(host.used('spend_reconcile')).toHaveLength(0);
+      expect(host.used('message_retry')).toHaveLength(0);
+    });
+
     it('Deliver it again delivers the paid message, pays nothing new, then Send works', async () => {
       const host = hostLike(true, { message_send: (() => { let n = 0; return (args?: Record<string, unknown>) => {
         n += 1; if (n === 1) throw UNDELIVERED(2000, true);

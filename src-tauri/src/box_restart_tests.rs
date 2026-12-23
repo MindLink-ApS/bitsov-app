@@ -61,6 +61,13 @@ fn every_refusal_of_the_box_is_named_and_never_a_crash() {
 fn a_key_missing_from_the_keychain_has_its_own_reason_and_no_press_where_none_can_help() {
     assert_eq!(never_started(owner_password::MISSING), Some(End::KeyMissing));
     assert_eq!(never_started("node start failed"), None);
+    // Whatever number the system gives: a cancel, a closed lid and a key gone for good look alike.
+    for status in [-2, -6, -7, -128, -25293] {
+        assert_eq!(never_started(&format!("Keychain access was cancelled or unavailable ({status}).")), Some(End::NotOpened));
+    }
+    assert!(End::NotOpened.may_press());
+    // The words matched here are the words said there.
+    assert!(include_str!("home_keychain.rs").contains(&format!("\"{NOT_OPENED}{{status}}).\"")));
     for end in [End::Busy, End::Moved, End::KeyMissing, End::Password, End::Data, End::Config, End::Newer, End::Updated] {
         assert!(!end.may_press(), "{end:?}");
     }

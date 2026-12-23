@@ -986,3 +986,39 @@ fn the_proof_is_that_very_child_and_ends_with_it() {
     state.remote_mode.store(true, Ordering::SeqCst);
     assert!(proof.stands(false) && proof.stands(true));
 }
+
+/// A launch that got no box to run (a cancelled Touch ID, a closed lid) leaves no ended process.
+/// The press starts the box as the launch would have, once.
+#[tokio::test]
+async fn after_a_launch_without_a_box_a_press_starts_it_once() {
+    let b = before_start("up", happy());
+    let state = b.state();
+    assert!(press(&state).is_err(), "nothing was refused: nothing to start");
+    state.box_keeper.refused(box_restart::End::NotOpened);
+    *state.error.lock().unwrap() = Some("it was not opened".into());
+    assert_eq!(b.end(), Some(Shown::NotOpened));
+    assert!(press(&state).is_ok());
+    assert!(press(&state).is_err(), "a double press");
+    assert_eq!(state.status_snapshot().error, None);
+    b.ready(1).await;
+    b.nothing_more().await;
+    assert_eq!(b.runs(), 1);
+}
+
+#[tokio::test]
+async fn a_press_that_gets_no_box_either_says_so_and_can_be_pressed_again() {
+    let b = before_start("up", happy());
+    let state = b.state();
+    let program = state.test_sidecar.lock().unwrap().replace(b.dir.join("not-there"));
+    state.box_keeper.refused(box_restart::End::NotOpened);
+    press(&state).unwrap();
+    b.ended(Shown::NotStarted).await;
+    *state.test_sidecar.lock().unwrap() = program;
+    press(&state).unwrap();
+    b.ready(1).await;
+    // A reason that a start cannot help is refused here too.
+    let b = before_start("up", happy());
+    b.state().box_keeper.refused(box_restart::End::KeyMissing);
+    assert!(press(&b.state()).is_err());
+    assert_eq!((b.end(), b.runs()), (Some(Shown::KeyMissing), 0));
+}

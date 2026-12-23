@@ -114,7 +114,7 @@ export function HelpStatusLine() {
 }
 
 /** The text for whoever helps (`helpReport`): fixed lines, nothing that names anyone or anything. */
-function HelpDetailsCard(props: { copy?: (text: string) => Promise<void> }) {
+export function HelpDetailsCard(props: { copy?: (text: string) => Promise<void> }) {
   const [said, setSaid] = createSignal<'helpCopied' | 'helpCopyFailed' | null>(null);
   const copy = async () => {
     const write = props.copy ?? ((text: string) => navigator.clipboard.writeText(text));
