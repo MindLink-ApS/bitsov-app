@@ -92,7 +92,12 @@ function stubHost(overrides: Record<string, Reply> = {}) {
     callbacks.get(listen!.args!.handler as number)!({ event: 'node-live', id: 1, payload });
   };
   const used = (cmd: string) => calls.filter((c) => c.cmd === cmd);
-  return { calls, emitLive, spend, used };
+  /** The host's own check told the page (pay_once_watch), naming its record. */
+  const emitSettled = (payload: unknown) => {
+    const listen = calls.filter((c) => c.cmd === 'plugin:event|listen' && c.args!.event === 'pay-once-settled').pop();
+    callbacks.get(listen!.args!.handler as number)!({ event: 'pay-once-settled', id: 9, payload });
+  };
+  return { calls, emitLive, emitSettled, spend, used };
 }
 
 const UNDELIVERED = (paid_msat: number, retry: boolean, pending_id = 'rec-1') => ({
@@ -300,6 +305,44 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
       // Enter (a form submit) only shows the same words again.
       $<HTMLFormElement>('[data-composer]')!.requestSubmit();
       await Promise.resolve();
+      expect(host.used('message_send')).toHaveLength(1);
+    });
+
+    // The box kept resending it and delivered it by itself (the friend's Mac woke): the host's own
+    // check ends the record and says so. The card, the link and the hold go with no press.
+    it.each(['here', 'to someone else'] as const)('the box delivered it by itself: card, link and hold go with no press, and a message %s goes', async (where) => {
+      let n = 0;
+      const host = hostLike(true, { message_send: (args) => {
+        n += 1; if (n === 1) throw UNDELIVERED(2000, true);
+        return { message_id: `sent-${n}`, recipient: args!.recipient, is_room: false, delivered: true, amount_msat: 2000, sent_at_ms: Date.now() };
+      } });
+      await sendUndelivered(host);
+      await retype('and one more');
+      expect($('[data-paid-waiting]')).not.toBeNull();
+      host.emitSettled({ ok: true, value: 'Delivered: your box delivered the paid message by itself. It was paid once; nothing was paid or sent again.', pending_id: 'rec-1' });
+      await vi.waitFor(() => expect($('[data-artifact="undelivered"]')).toBeNull());
+      await vi.waitFor(() => expect($('[data-paid-waiting]')).toBeNull());
+      expect($('[data-retry-delivery]')).toBeNull();
+      expect(host.used('message_retry')).toHaveLength(0);
+      expect(host.used('spend_reconcile')).toHaveLength(0);
+      if (where === 'to someone else') {
+        $<HTMLElement>(`[data-track="peer:${B}"]`)!.click();
+        await vi.waitFor(() => expect($(`[data-track="peer:${B}"]`)?.getAttribute('aria-current')).toBe('true'));
+      }
+      type('[data-composer] textarea', 'and one more');
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      submit();
+      await vi.waitFor(() => expect(host.used('message_send')).toHaveLength(2));
+      expect(host.used('message_send')[1].args!.recipient).toBe(where === 'here' ? A : B);
+    });
+
+    it('a check by itself that finds it still undelivered keeps the card and the hold', async () => {
+      const host = hostLike(true);
+      await sendUndelivered(host);
+      host.emitSettled({ ok: false, error: { code: 'undelivered_pending', message: 'Accounted: 2000 msat paid, and the message is still not delivered.', pending_id: 'rec-1' }, pending_id: 'rec-1' });
+      await new Promise((r) => setTimeout(r, 30));
+      expect($('[data-artifact="undelivered"]')).not.toBeNull();
+      await retype('and one more');
       expect(host.used('message_send')).toHaveLength(1);
     });
 

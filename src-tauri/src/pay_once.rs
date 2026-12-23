@@ -1028,14 +1028,17 @@ pub(crate) fn before_asking(state: &NodeState) -> Result<(String, (DeviceSigning
 
 // ---- the host asks by itself ------------------------------------------------
 //
-// While this Mac has an open payment by one approval, nothing paid leaves it
+// While this Mac has an open spend record, nothing paid leaves it
 // (`spend_journal::fenced`). So the host does not wait for a press on Check:
-// it runs the same check (`do_spend_reconcile`, under the money lock, which
-// reads the box's record and decides only on it) by itself. Soon after the
-// send, then every half minute for ten minutes, then every five minutes; at
-// once at the start, when the box is ready again, when its identity comes
-// back and after a wake. One ask at a time, never beside a send, only for
-// this box's own record. It reads; it never sends, pays or approves.
+// for every record the box can safely be asked about ([`watched`]) it runs the
+// same check (`do_spend_reconcile`, under the money lock, which reads the
+// box's record and decides only on it) by itself. Soon after the send, then
+// every half minute for ten minutes, then every five minutes; a message the
+// box itself keeps resending every five minutes. At once at the start, when
+// the box is ready again, when its identity comes back and after a wake. One
+// ask at a time, never beside a send, never about a call's minute while a call
+// may still be running, only for this box's own record. It reads; it never
+// delivers again, stops retrying, sends, pays or approves.
 
 /// Nudges for [`watch`].
 #[derive(Default)]
@@ -1045,11 +1048,18 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
-    /// A payment by one approval just returned: ask soon, from the start of the pace.
+    /// A send or payment just returned: ask soon, from the start of the pace.
     pub(crate) fn sent(&self) {
         self.sent.store(true, Ordering::SeqCst);
         self.nudge.notify_one();
     }
+}
+
+/// Nudges the watch when it goes out of scope: every way out of a money POST.
+pub(crate) struct SentOnDrop<'a>(pub &'a Watch);
+
+impl Drop for SentOnDrop<'_> {
+    fn drop(&mut self) { self.0.sent(); }
 }
 
 /// How often [`watch`] asks and looks.
@@ -1057,7 +1067,9 @@ impl Watch {
 pub(crate) struct Pace {
     /// The wait before ask number `step` (from 0) after a send.
     pub next: fn(usize) -> std::time::Duration,
-    /// While a payment is open: how often to look for the box being ready again, a wake or a send.
+    /// The wait between asks about a paid message the box keeps resending itself.
+    pub slow: std::time::Duration,
+    /// While a record is open: how often to look for the box being ready again, a wake or a send.
     pub look: std::time::Duration,
     /// With nothing open: how often to look anyway.
     pub idle: std::time::Duration,
@@ -1070,6 +1082,7 @@ pub(crate) struct Pace {
 impl Pace {
     pub(crate) const LIVE: Pace = Pace {
         next: next_ask,
+        slow: std::time::Duration::from_secs(300),
         look: std::time::Duration::from_secs(2),
         idle: std::time::Duration::from_secs(60),
         busy: std::time::Duration::from_secs(1),
@@ -1088,13 +1101,53 @@ pub(crate) fn next_ask(step: usize) -> std::time::Duration {
     })
 }
 
-/// This box's own open payment by one approval: its record's id. Read from
-/// the journal's snapshot, never by opening it: that takes the journal's
-/// lock, which a send must find free.
-fn own_open(state: &NodeState) -> Option<String> {
+/// What kind of open record the host asks about by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Watched {
+    /// A payment by one approval: its box record settles it.
+    Payment,
+    /// A message, call minute or delivery retry whose answer was lost: the box's operation says.
+    Unknown,
+    /// Paid and booked, not delivered yet, while the box resends it by itself: its operation says when it arrived.
+    Undelivered,
+}
+
+/// The kind of `open`, if the host may ask about it by itself. Never a record
+/// whose check would POST (a direct payment repeats its request), whose money
+/// may have moved past what was approved (over budget, payment evidence), that
+/// a person must end (an admission to resume, a cleanup to finish), or that
+/// holds nothing back (resumable). `call`: it may be a call's minute.
+pub(crate) fn watched(open: &spend_journal::Pending) -> Option<(Watched, bool)> {
+    if open.approval_op.is_some() {
+        return Some((Watched::Payment, false));
+    }
+    if open.over_budget || open.evidence_reservation_msat.is_some() || open.direct.is_some()
+        || open.resumable || open.admission_resume || open.unpaid_release.is_some() {
+        return None;
+    }
+    open.operation_id.as_ref()?;
+    // Only a record that says what it was is a message; anything else may be a call.
+    let call = open.operation_record.as_ref().is_none_or(|r| r.kind != "message");
+    match &open.undelivered {
+        Some(u) if u.in_flight => Some((Watched::Unknown, call)),
+        Some(_) if open.accounting_msat.is_some() => Some((Watched::Undelivered, call)),
+        Some(_) => None,
+        None if open.accounting_msat.is_some() => None,
+        None => Some((Watched::Unknown, call)),
+    }
+}
+
+/// This box's own open record the host may ask about now: its id and kind.
+/// Read from the journal's snapshot, never by opening it: that takes the
+/// journal's lock, which a send must find free. A call's record waits while
+/// any call of this box may still be running.
+fn own_open(state: &NodeState) -> Option<(String, Watched)> {
     let node = state.node_id.lock().unwrap().clone()?;
     let open = spend_journal::read_pending(&app_files_dir(state)?.join("app-spend")).ok()??;
-    (open.approval_op.is_some() && open.node_id == node).then_some(open.id)
+    if open.node_id != node { return None; }
+    let (kind, call) = watched(&open)?;
+    if call && state.call_consents.lock().unwrap().pinned_count(&node) > 0 { return None; }
+    Some((open.id, kind))
 }
 
 /// How long [`watch`] rests before it looks again. A box that is not ready is
@@ -1108,8 +1161,9 @@ fn rest(open: bool, ready: bool, until_due: Option<std::time::Duration>, pace: P
 }
 
 /// Runs until the app quits. `told` hears every check of its own that ended
-/// the open record: what a press on Check would have answered.
-pub(crate) async fn watch(state: &NodeState, pace: Pace, mut told: impl FnMut(Result<String, ActionError>)) {
+/// the open record or changed its kind, with that record's id: what a press
+/// on Check would have answered.
+pub(crate) async fn watch(state: &NodeState, pace: Pace, mut told: impl FnMut(Result<String, ActionError>, &str)) {
     use tokio::time::Instant;
     let mut step = 0usize;
     // At the app's start: at once.
@@ -1117,6 +1171,7 @@ pub(crate) async fn watch(state: &NodeState, pace: Pace, mut told: impl FnMut(Re
     let mut seen_ready = false;
     let mut seen_node: Option<String> = None;
     let mut clock = (std::time::Instant::now(), std::time::SystemTime::now());
+    let wait = |kind: Watched, step: usize| if kind == Watched::Undelivered { pace.slow } else { (pace.next)(step) };
     loop {
         if state.quitting.load(Ordering::SeqCst) {
             return;
@@ -1140,26 +1195,31 @@ pub(crate) async fn watch(state: &NodeState, pace: Pace, mut told: impl FnMut(Re
                 step = 0;
                 due = None;
             }
-            (Some(_), None) => due = Some(now + (pace.next)(step)),
+            (Some((_, kind)), None) => due = Some(now + wait(*kind, step)),
             _ => {}
         }
-        if let (Some(id), Some(at)) = (&open, due) {
+        if let (Some((id, kind)), Some(at)) = (&open, due) {
             if at <= now && ready {
                 if state.money.try_lock().is_err() {
                     // A send is under way: never beside it.
                     due = Some(now + pace.busy);
                 } else {
                     let said = do_spend_reconcile(state).await;
-                    if own_open(state).as_ref() == Some(id) {
-                        step += 1;
-                        due = Some(Instant::now() + (pace.next)(step));
-                    } else {
-                        // A press on Check that came first has told the page already.
-                        if !matches!(&said, Ok(text) if text == NO_PENDING_SPEND) {
-                            told(said);
+                    match own_open(state) {
+                        Some((now_id, now_kind)) if now_id == *id => {
+                            // Known now as paid, not delivered: the page hears what it is.
+                            if now_kind != *kind { told(said, id); }
+                            step += 1;
+                            due = Some(Instant::now() + wait(now_kind, step));
                         }
-                        step = 0;
-                        due = None;
+                        _ => {
+                            // A press on Check that came first has told the page already.
+                            if !matches!(&said, Ok(text) if text == NO_PENDING_SPEND) {
+                                told(said, id);
+                            }
+                            step = 0;
+                            due = None;
+                        }
                     }
                 }
                 continue;

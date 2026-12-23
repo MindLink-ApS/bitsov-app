@@ -1443,6 +1443,7 @@ fn quick(step: usize) -> std::time::Duration {
 /// The same pace, in milliseconds: the clock these tests run on.
 const FAST: Pace = Pace {
     next: quick,
+    slow: std::time::Duration::from_millis(200),
     look: std::time::Duration::from_millis(10),
     idle: std::time::Duration::from_millis(50),
     busy: std::time::Duration::from_millis(10),
@@ -1468,7 +1469,7 @@ type Told = tokio::sync::mpsc::UnboundedReceiver<Result<String, ActionError>>;
 fn watching(state: &Arc<NodeState>) -> (Told, tokio::task::JoinHandle<()>) {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let s = state.clone();
-    let task = tokio::spawn(async move { watch(&s, FAST, move |said| { let _ = tx.send(said); }).await });
+    let task = tokio::spawn(async move { watch(&s, FAST, move |said, _| { let _ = tx.send(said); }).await });
     (rx, task)
 }
 

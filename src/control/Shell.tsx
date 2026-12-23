@@ -2876,6 +2876,14 @@ export function ControlCenter(props: Props) {
   };
   // The host's own check of this Mac's open payment by one approval (pay_once_watch):
   // the same as a press on Check, so messages, Ring and the card are free without one.
+  /** Every Deliver again card of one host record, wherever it is. */
+  const dropUndeliveredCards = (pendingId: string) => {
+    for (const key of Object.keys(artifacts)) {
+      if ((artifacts[key] ?? []).some((x) => x.type === 'undelivered' && x.pendingId === pendingId)) {
+        setArtifacts(key, (old) => (old ?? []).filter((x) => !(x.type === 'undelivered' && x.pendingId === pendingId)));
+      }
+    }
+  };
   // Subscribed once, after the live channel is: that one stays the shell's first listener.
   let offPaySettled: (() => void) | undefined;
   let paySettledAsked = false;
@@ -2883,9 +2891,12 @@ export function ControlCenter(props: Props) {
   const hearPaySettled = () => {
     if (paySettledAsked || shellGone) return;
     paySettledAsked = true;
-    void source.onPaySettled?.((r) => {
+    void source.onPaySettled?.((said) => {
+      const { pending_id: ended, ...r } = said;
       void checkPaymentOutcomes();
       afterCheck(r);
+      // Ended (the box delivered a paid message by itself, or settled the send): its cards end too.
+      if (r.ok && ended) dropUndeliveredCards(ended);
     }).then((off) => { if (shellGone) off(); else offPaySettled = off; }, () => { paySettledAsked = false; });
   };
   onCleanup(() => { shellGone = true; offPaySettled?.(); });
