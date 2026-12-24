@@ -129,8 +129,8 @@ it.each([['iPhone', IPHONE], ['Android', ANDROID]])('assistant, Browse and Walle
   await vi.waitFor(() => expect($('[data-panel="discover"]')).not.toBeNull());
   expect($('[data-panel="discover"]')!.textContent).not.toMatch(/desktop app/);
   $<HTMLButtonElement>('[data-phone-tab="wallet"]')!.click();
-  await vi.waitFor(() => expect($('[data-wallet-tab="activity"]')).not.toBeNull());
-  $<HTMLButtonElement>('[data-wallet-tab="activity"]')!.click();
+  await vi.waitFor(() => expect($('[data-wallet-all]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-wallet-all]')!.click();
   expect(mount.textContent).toContain('made in this app on this phone');
   expect(mount.textContent).not.toMatch(/on this Mac|Touch ID|desktop app/);
 });

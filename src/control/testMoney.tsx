@@ -1,4 +1,4 @@
-import { createEffect, createSignal, Show } from 'solid-js';
+import { createContext, createEffect, createSignal, Show, useContext } from 'solid-js';
 import { t } from '../i18n';
 
 /**
@@ -30,10 +30,18 @@ export function setMoneyNetwork(box: string | null | undefined, network: string 
 export const moneyKind = (): MoneyKind => moneyKindOf(reading()?.network);
 export const isTestMoney = (): boolean => moneyKind() === 'test';
 
+const [strip, setStrip] = createSignal(false);
+/** Whether the line that says test money stands over every page (a build that always shows it). */
+export const testStripShown = strip;
+export const setTestStripShown = setStrip;
+/** Set around a page where that line is the mark: the same word is not said twice. A box with real money never had a mark to leave out. */
+export const StripIsMark = createContext<() => boolean>(() => false);
+
 /** One quiet mark where money is shown as money: the balance, the amount being paid or asked for, payment cards, Receive. */
 export function TestMoneyMark() {
+  const said = useContext(StripIsMark);
   return (
-    <Show when={isTestMoney()}>
+    <Show when={isTestMoney() && !said()}>
       <span class="test-money-mark" data-test-money>{t('testMoneyMark')}</span>
     </Show>
   );
@@ -52,8 +60,9 @@ function seen(box: string): boolean {
  * and a box counts as seen only once the sentence has been on the screen for it.
  */
 export function TestMoneyFirst() {
+  const said = useContext(StripIsMark);
   const [shownFor, setShownFor] = createSignal<string | null>(null);
-  const box = () => (isTestMoney() ? reading()?.box ?? '' : '');
+  const box = () => (isTestMoney() && !said() ? reading()?.box ?? '' : '');
   const show = () => {
     const b = box();
     return !!b && (shownFor() === b || !seen(b));
@@ -79,4 +88,5 @@ export function TestMoneyFirst() {
 export function resetTestMoneyForTests(): void {
   setReading(null);
   seenNow.clear();
+  setStrip(false);
 }

@@ -2510,6 +2510,47 @@ html:is([data-platform='ios'], [data-platform='android']) .info-modal.sheet {
 .cc[data-phone-in-chat='true'] .track-head .call-buttons > button > svg { width: 25px; height: 25px; }
 .cc[data-phone-in-chat='true'] .track-head .call-buttons > button:is(:disabled, [aria-disabled='true']) { opacity: 1; color: #6b655c; }
 
+.cc[data-phone-shell='true'] .phone-wallet { gap: 0; padding: 0 var(--s-4) var(--s-6); font-size: clamp(17px, 1rem, 34px); }
+.phone-wallet > .wallet-panel { margin-top: var(--s-4); }
+.cc[data-phone-shell='true'] .wallet-page > .phone-bar { flex: none; margin: 0; }
+.cc[data-phone-shell='true'] .phone-wallet .modes { flex-wrap: wrap; border-radius: 22px; }
+.cc[data-phone-shell='true'] .phone-wallet .modes > button { flex: none; white-space: nowrap; overflow-wrap: normal; }
+/* Money: one figure, two buttons, what moved. */
+.phone-balance { display: grid; justify-items: center; gap: 6px; margin: 22px 0 20px; text-align: center; }
+.phone-balance > p { margin: 0; }
+.phone-figure { display: flex; flex-wrap: wrap; justify-content: center; align-items: baseline; gap: 0 8px; font-family: var(--font-sans); font-size: clamp(44px, 3.0588rem, 72px); font-weight: 600; letter-spacing: -.02em; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.phone-figure small { font-size: .42em; font-weight: 400; letter-spacing: 0; color: var(--muted); }
+.phone-balance .stored .phone-figure > span { color: var(--muted); }
+.phone-balance-say { display: block; margin-top: 8px; color: var(--muted); font-size: clamp(15px, .882353rem, 30px); line-height: 1.35; }
+.phone-balance-words { max-width: 30ch; padding: 14px 0; color: var(--ink); line-height: 1.35; }
+.phone-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5em), 1fr)); gap: 12px; }
+.phone-pair > .phone-wide.phone-wide { margin-top: 0; }
+.phone-wide.phone-wide.soft-fill { background: var(--raised); color: var(--ink); }
+.phone-wide.phone-wide:disabled { background: var(--surface); color: var(--faint); opacity: 1; }
+.phone-recent > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; }
+.phone-recent .phone-heading { margin: 0; }
+.phone-recent > header > button { min-height: 44px; min-width: 44px; padding: 0; border: 0; background: none; color: var(--accent); font-size: clamp(15px, .882353rem, 30px); cursor: pointer; }
+.phone-recent ul { list-style: none; margin: 0; padding: 0; }
+.phone-recent li { display: flex; align-items: center; gap: 12px; min-height: 66px; padding: 6px 0; line-height: 1.3; }
+.phone-recent .bill { background: var(--raised); color: var(--muted); }
+.phone-recent .bill svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
+.phone-recent-what { flex: 1 1 0; min-width: 0; display: grid; }
+.phone-recent-what > strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phone-recent-what > span, .phone-recent-money > span { color: var(--muted); font-size: clamp(15px, .882353rem, 30px); }
+.phone-recent-money { flex: 0 1 auto; max-width: 50%; display: grid; justify-items: end; text-align: right; font-variant-numeric: tabular-nums; }
+.phone-recent-money > strong { font-weight: 600; }
+
+.phone-guide { line-height: 1.4; }
+.phone-guide h2 { margin: 26px 0 6px; font-family: var(--font-sans); font-size: 1em; font-weight: 600; }
+.phone-guide p { margin: 0; }
+.phone-guide :is(ol, ul) { margin: 0; padding: 0; list-style: none; }
+.phone-guide ol { counter-reset: step; margin-top: var(--s-3); }
+.phone-guide ol > li { counter-increment: step; position: relative; padding: 10px 0 10px 2.2em; }
+.phone-guide ol > li::before { content: counter(step); position: absolute; left: 0; top: 10px; width: 1.6em; height: 1.6em; border-radius: 50%; background: var(--raised); font-size: .88em; font-weight: 600; line-height: 1.6em; text-align: center; }
+.phone-guide ul > li { padding: 6px 0; }
+.phone-technical { margin-top: 26px; }
+.phone-technical > summary { min-height: 44px; display: flex; align-items: center; color: var(--muted); cursor: pointer; }
+.phone-technical .wallet-hero { align-items: stretch; padding: 0; text-align: left; }
 /* Rows on cards: You, and the pages behind it. */
 .phone-group { margin-top: var(--s-4); border-radius: 14px; background: var(--surface); overflow: hidden; }
 .phone-title + .phone-group { margin-top: 8px; }

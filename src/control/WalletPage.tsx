@@ -4,9 +4,10 @@ import { createAmountDraft } from './amountDraft';
 import { StarterBalance, type StarterBalanceProps } from './StarterBalance';
 import { activityLabel, onchainMore, spendNow, type SpendNow } from './wallet';
 import { t } from '../i18n';
-import { TestMoneyFirst, TestMoneyMark } from './testMoney';
+import { StripIsMark, TestMoneyFirst, TestMoneyMark, testStripShown } from './testMoney';
 import { shortPayee } from './bolt11';
-import { PhoneTitle } from './phoneParts';
+import { PhoneBar, PhoneTitle } from './phoneParts';
+import { IfBoxBreaks, RECENT, RecentMoney, WalletButtons, WalletFigure, WalletRows } from './PhoneWallet';
 import { SettledPayment } from './SettledPayment';
 import { NodeText, plainLine, SoftError } from './SoftError';
 import { DelayedSpinner } from './DelayedSpinner';
@@ -155,6 +156,10 @@ export function WalletPage(props: {
   onClose: () => void;
   /** Phone tab content, below the persistent status and above the tab bar. */
   embedded?: boolean;
+  /** Opens the page with the owner's own limits (a phone). */
+  onLimits?: () => void;
+  /** A person's name as a phone's lists write it. */
+  personName?: (id: string) => string;
   /** The one line about the box, beside the phone page's title. */
   phoneLine?: JSX.Element;
   /** Set while the box is away: when `wallet` was read. */
@@ -237,6 +242,20 @@ export function WalletPage(props: {
     onCleanup(() => window.clearInterval(timer));
   });
 
+  // On a phone the wallet is one page; sending, getting and the two pages behind its rows are pages of their own.
+  const phone = () => props.embedded === true && !starterOpen();
+  const [behind, setBehind] = createSignal<'all' | 'broken' | null>(null);
+  createEffect(on(() => props.tab, () => setBehind(null), { defer: true }));
+  const home = () => phone() && props.tab === 'activity' && behind() === null;
+  const phoneTitle = () => props.tab === 'receive' ? tr('walletGetMoney') : props.tab === 'send' ? tr('walletSendMoney') : props.tab === 'activity' && behind() === 'all' ? tr('walletMovements') : tr('walletIfBoxBreaks');
+  /** What comes back and what does not, with the box's own figures and channels. */
+  const broken = () => phone() && (behind() === 'broken' || props.tab === 'channels');
+  const goHome = () => { setBehind(null); props.onTab('activity'); };
+  const activity = createActivity(props);
+  // Each page of a phone's wallet begins at its top, not where the last one was scrolled to.
+  let body: HTMLDivElement | undefined;
+  createEffect(on([() => props.tab, behind], () => { if (phone() && body) body.scrollTop = 0; }, { defer: true }));
+
   const tabs: { id: WalletTab; label: string }[] = [
     { id: 'activity', get label() { return t('uiActivity'); } },
     { id: 'channels', get label() { return t('uiChannels'); } },
@@ -244,7 +263,138 @@ export function WalletPage(props: {
     { id: 'send', get label() { return t('uiSend'); } },
   ];
 
+  /** The box's figures and what comes back: the head of a computer's wallet, and the details behind a phone's page about a broken box. */
+  const balance = () => (
+    <section class="wallet-hero" data-wallet-balance={phone() ? undefined : ''}>
+      <TestMoneyMark />
+      <Show when={!phone()}><TestMoneyFirst /></Show>
+      <Show when={split()} fallback={<Show when={!props.walletError} fallback={<SoftError message={props.walletError!} data="wallet-read" onReconnect={props.onReconnect ?? props.onRefresh} />}><Show when={props.walletWaiting} fallback={<DelayedSpinner />}><p class="hint" role="status" data-money-not-ready>{t('moneyNotReady')}</p></Show></Show>}>
+        {(s) => (
+          <>
+            {/* What the person can spend now, and what comes back. On a computer both stand here, never folded.
+                On a phone the figure and "your saved words don't bring everything back" stand in sight on the
+                wallet's page whenever there is a channel; the whole warning is one press away, on the page
+                "If your box breaks". That page does not stand in for a warning before money is first put in. */}
+            {/* 0 is a known figure, so the test is null, not falsy. */}
+            {/* While this app holds its sends, nothing can be spent from it, so the figure gives way. */}
+            <Show when={!phone()}>
+            <Show when={!props.spendHeld} fallback={<p class="wallet-spend-now held" data-wallet-spend-held>{tr('walletSpendHeld')}</p>}>
+            <Show when={spendNow(props.wallet, notReady(), props.ownId) !== null} fallback={
+              <Show when={stored()} fallback={<p class="wallet-spend-now unknown" data-wallet-spend-unknown>{tr('walletSpendUnknown')}</p>}>
+                {/* The box is away: the figure as last read, with its time, never as what can be spent now. */}
+                {(v) => <p class="wallet-spend-now stored" data-wallet-spend-stored={v().sats}><span>{fmtAmount(v().sats * 1000, 'down')}</span><span class="hint" data-wallet-seen-at>{seenAt(v().at)}</span></p>}
+              </Show>}>
+              <Show when={spendNow(props.wallet, notReady(), props.ownId) !== 'connecting'} fallback={<p class="wallet-spend-now unknown" data-wallet-spend-connecting>{tr('walletConnecting')}</p>}>
+              {(() => { const n = () => spendNow(props.wallet, notReady(), props.ownId) as number; return <p class="wallet-spend-now" data-wallet-spend-now={n()}>{n() === 1 ? tr('walletSpendNowOne') : tr('walletSpendNow', groupDigits(String(n())))}</p>; })()}
+              </Show>
+              {/* Unsettled elsewhere does not hold this app, but the figure is not final. */}
+              <Show when={props.paymentOpen}><p class="hint" data-wallet-spend-may-change>{tr('walletSpendableMayChange')}</p></Show>
+            </Show>
+            </Show>
+            </Show>
+            <Show when={(props.wallet?.channels.length ?? 0) > 0}>
+              <p class="hint" data-wallet-channel-words-alone>{tr('walletChannelWordsAlone')}</p>
+              <Show when={props.actions.oneMac?.() === true}><p class="hint" data-wallet-channel-close-cannot>{tr('walletChannelCloseCannotYet')}</p></Show>
+              <p class="hint" data-wallet-channel-comes-back>{tr('walletChannelComesBack')}</p>
+            </Show>
+            <Show when={onchainMore(props.wallet, notReady()) !== null}>
+              {(() => { const m = onchainMore(props.wallet, notReady())!; return <>
+                <p class="hint" data-wallet-onchain-more={m}>{m === 1 ? tr('walletOnchainMoreOne') : tr('walletOnchainMore', groupDigits(String(m)))}</p>
+                <p class="hint" data-wallet-coins-come-back>{tr('walletCoinsComeBack')}</p>
+              </>; })()}
+            </Show>
+            <CustodyBadgeView mode={props.custody} reportedMode={props.reportedCustody} />
+            {/* After a failed read these are the last figures and nobody can say of when: they show only with their time. */}
+            <Show when={!props.walletError || props.seenAt}>
+            <details class="wallet-categories" data-wallet-categories>
+            <summary>{tr('walletWhatsInside')}</summary>
+            <Show when={props.seenAt}>{(at) => <p class="hint">{seenAt(at())}</p>}</Show>
+            <span class="label">{t('uiNodeReportedTotal')}</span>
+            <span class="wallet-total" data-balance-total={s().total}
+              style={{ '--wallet-amount-chars': String(sats(s().total, 'down').length), '--wallet-unit-chars': String(satUnit(s().total, 'down').length) }}>
+              {sats(s().total, 'down')}<span class="unit">{satUnit(s().total, 'down')}</span>
+            </span>
+            <span class="hint" data-balance-pending={s().pending ?? 'unknown'}>
+              {s().pending === null ? t('uiPendingOnChainUnknown') : t('uiPending', fmtAmount(s().pending!, 'down'))}
+            </span>
+            <Show when={s().hasBreakdown} fallback={<>
+              <div class="wallet-split">
+                <div class="split" data-balance-spendable="unknown">
+                  <span class="split-name">{t('uiSpendable')}</span>
+                  <span class="split-amount unknown">{t('uiUnknown')}</span>
+                  <span class="hint">{t('uiFundsAvailableToSpendExcludingReservesAndLocked')}</span>
+                </div>
+                <div class="split" data-balance-reserved="unknown">
+                  <span class="split-name">{t('uiReservedChannelFeeReserve')}</span>
+                  <span class="split-amount unknown">{t('uiUnknown')}</span>
+                  <span class="hint">{t('uiHeldBackForChannelClosingFeesUnavailableTo')}</span>
+                </div>
+                <div class="split" data-balance-closing="unknown">
+                  <span class="split-name">{t('uiClosingLocked')}</span>
+                  <span class="split-amount unknown">{t('uiUnknown')}</span>
+                  <span class="hint">{t('uiWaitingForAChannelClosureOrTimeLock')}</span>
+                </div>
+              </div>
+              <p class="hint wallet-basis" data-wallet-basis>
+                {t('uiYourNodeReportsOneTotalButDoesNot')}
+              </p>
+            </>}>
+              <div class="wallet-split">
+                <div class="split" data-balance-lightning={s().lightning ?? 'unknown'}>
+                  <span class="split-name">{t('uiLightningSpendableOutboundCapacity')}</span>
+                  <span class="split-amount" classList={{ unknown: s().lightning === null }}>{s().lightning === null ? t('uiUnknown') : fmtAmount(s().lightning!, 'down')}</span>
+                  <span class="hint">{t('uiOutboundCapacityNotAGuaranteeAPaymentOf')}</span>
+                  <Show when={props.paymentOpen}><span class="hint" data-balance-lightning-open>{t('walletSpendableMayChange')}</span></Show>
+                </div>
+                <div class="split" data-balance-onchain-total={s().onchainTotal ?? 'unknown'}>
+                  <span class="split-name">{t('uiOnChainTotal')}</span>
+                  <span class="split-amount" classList={{ unknown: s().onchainTotal === null }}>{s().onchainTotal === null ? t('uiUnknown') : fmtAmount(s().onchainTotal!, 'down')}</span>
+                  <span class="hint">{t('uiTotalOnChainWalletFundsIncludingUnconfirmedFunds')}</span>
+                </div>
+                <div class="split" data-balance-onchain={s().onchain ?? 'unknown'}>
+                  <span class="split-name">{t('uiOnChainSpendable')}</span>
+                  <span class="split-amount" classList={{ unknown: s().onchain === null }}>{s().onchain === null ? t('uiUnknown') : fmtAmount(s().onchain!, 'down')}</span>
+                  <span class="hint">{t('uiSpendableAfterConfirmationRequirementsAndTheAnchorReserve')}</span>
+                </div>
+                <div class="split" data-balance-reserved={s().reserved ?? 'unknown'}>
+                  <span class="split-name">{t('uiReservedAnchorClosingFees')}</span>
+                  <span class="split-amount" classList={{ unknown: s().reserved === null }}>{s().reserved === null ? t('uiUnknown') : fmtAmount(s().reserved!, 'down')}</span>
+                  <span class="hint">{t('uiOnChainFundsHeldForAnchorChannelClosing')}</span>
+                </div>
+                <div class="split" data-balance-closing={s().closing ?? 'unknown'}>
+                  <span class="split-name">{t('uiClosingClosuresAndSweeps')}</span>
+                  <span class="split-amount" classList={{ unknown: s().closing === null }}>{s().closing === null ? t('uiUnknown') : fmtAmount(s().closing!, 'down')}</span>
+                  <span class="hint">{t('uiTrackedClosuresTimeLocksAndSweepsSomeProceeds')}</span>
+                </div>
+                <Show when={(s().contested ?? 0) > 0}>
+                  <div class="split" data-balance-contested={s().contested}>
+                    <span class="split-name">{t('uiContested')}</span>
+                    <span class="split-amount">{fmtAmount(s().contested!, 'down')}</span>
+                    <span class="hint">{t('uiConditionalClaimsNotGuaranteedWalletFundsOrSpendable')}</span>
+                  </div>
+                </Show>
+              </div>
+              <p class="hint wallet-basis" data-wallet-basis>
+                {t('uiTheseCategoriesOverlapAndDoNotAddUp')}
+              </p>
+            </Show>
+            </details>
+            </Show>
+          </>
+        )}
+      </Show>
+      <p class="hint wallet-basis" data-wallet-online>
+        {t('uiYourHomeNodeMustStayOnlineToMonitor')}
+      </p>
+      <Show when={!phone()}><div class="wallet-actions">
+        <button type="button" class="primary soft money" data-wallet-go="receive" onClick={() => props.onTab('receive')}>{t('uiReceive')}</button>
+        <button type="button" class="primary soft money" data-wallet-go="send" onClick={() => props.onTab('send')}>{t('uiSend')}</button>
+      </div></Show>
+    </section>
+  );
+
   return (
+    <StripIsMark.Provider value={() => phone() && testStripShown()}>
     <div class="wallet-page" role={props.embedded && !starterOpen() ? "region" : "dialog"} aria-modal={props.embedded && !starterOpen() ? undefined : true} data-wallet-overlay={props.embedded && starterOpen() ? "true" : undefined} aria-label={t('uiWallet')} data-wallet-page={props.tab}>
       {/* As a tab on a phone it is a page with a title, not a layer with a way back. */}
       <Show when={props.embedded && !starterOpen()} fallback={
@@ -253,163 +403,50 @@ export function WalletPage(props: {
         <h1>{t(starterOpen() ? 'starterTitle' : 'uiWallet')}</h1>
         <Show when={!starterOpen()}><button type="button" class="link" data-wallet-refresh onClick={() => props.onRefresh()}>{t('uiRefresh')}</button></Show>
       </header>}>
-        <PhoneTitle title={t('uiWallet')} link={props.phoneLine}>
-          <button type="button" class="phone-new" data-wallet-refresh aria-label={t('uiRefresh')} onClick={() => props.onRefresh()}>
-            <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v4.5h-4.5" /></svg>
-          </button>
-        </PhoneTitle>
+        <Show when={home()} fallback={<PhoneBar title={phoneTitle()} route="wallet" onBack={goHome} />}>
+          <PhoneTitle title={t('uiWallet')} link={props.phoneLine} />
+        </Show>
       </Show>
 
-      <div class="wallet-body">
-        <Show when={props.embedded && !starterOpen()}><button class="soft" data-phone-add-sats onClick={() => props.onTab('receive')}>{t('phoneAddSats')}</button></Show>
+      <div class="wallet-body" ref={(el) => { body = el; }} classList={{ 'phone-wallet': phone() }}>
+        <Show when={home()}>
+          <WalletFigure wallet={props.wallet} ownId={props.ownId} error={props.walletError} waiting={props.walletWaiting} blocked={props.moneyBlocked}
+            held={props.spendHeld} open={props.paymentOpen} seenAt={props.seenAt} onReconnect={props.onReconnect ?? props.onRefresh} />
+          <WalletButtons away={!!props.seenAt} onSend={() => props.onTab('send')} onReceive={() => props.onTab('receive')} />
+        </Show>
         <Show when={props.starter}>
           <StarterBalance {...props.starter!} open={starterOpen()} onOpen={() => setStarterOpen(true)} onHidden={() => setStarterOpen(false)} />
         </Show>
         <Show when={!starterOpen()}>
-        {props.pendingResult}
-        <section class="wallet-hero" data-wallet-balance>
-          <TestMoneyMark />
-          <TestMoneyFirst />
-          <Show when={split()} fallback={<Show when={!props.walletError} fallback={<SoftError message={props.walletError!} data="wallet-read" onReconnect={props.onReconnect ?? props.onRefresh} />}><Show when={props.walletWaiting} fallback={<DelayedSpinner />}><p class="hint" role="status" data-money-not-ready>{t('moneyNotReady')}</p></Show></Show>}>
-            {(s) => (
-              <>
-                {/* What the person can spend now, and what comes back: never folded (fold rule 2). */}
-                {/* 0 is a known figure, so the test is null, not falsy. */}
-                {/* While this app holds its sends, nothing can be spent from it, so the figure gives way. */}
-                <Show when={!props.spendHeld} fallback={<p class="wallet-spend-now held" data-wallet-spend-held>{tr('walletSpendHeld')}</p>}>
-                <Show when={spendNow(props.wallet, notReady(), props.ownId) !== null} fallback={
-                  <Show when={stored()} fallback={<p class="wallet-spend-now unknown" data-wallet-spend-unknown>{tr('walletSpendUnknown')}</p>}>
-                    {/* The box is away: the figure as last read, with its time, never as what can be spent now. */}
-                    {(v) => <p class="wallet-spend-now stored" data-wallet-spend-stored={v().sats}><span>{fmtAmount(v().sats * 1000, 'down')}</span><span class="hint" data-wallet-seen-at>{seenAt(v().at)}</span></p>}
-                  </Show>}>
-                  <Show when={spendNow(props.wallet, notReady(), props.ownId) !== 'connecting'} fallback={<p class="wallet-spend-now unknown" data-wallet-spend-connecting>{tr('walletConnecting')}</p>}>
-                  {(() => { const n = () => spendNow(props.wallet, notReady(), props.ownId) as number; return <p class="wallet-spend-now" data-wallet-spend-now={n()}>{n() === 1 ? tr('walletSpendNowOne') : tr('walletSpendNow', groupDigits(String(n())))}</p>; })()}
-                  </Show>
-                  {/* Unsettled elsewhere does not hold this app, but the figure is not final. */}
-                  <Show when={props.paymentOpen}><p class="hint" data-wallet-spend-may-change>{tr('walletSpendableMayChange')}</p></Show>
-                </Show>
-                </Show>
-                <Show when={(props.wallet?.channels.length ?? 0) > 0}>
-                  <p class="hint" data-wallet-channel-words-alone>{tr('walletChannelWordsAlone')}</p>
-                  <Show when={props.actions.oneMac?.() === true}><p class="hint" data-wallet-channel-close-cannot>{tr('walletChannelCloseCannotYet')}</p></Show>
-                  <p class="hint" data-wallet-channel-comes-back>{tr('walletChannelComesBack')}</p>
-                </Show>
-                <Show when={onchainMore(props.wallet, notReady()) !== null}>
-                  {(() => { const m = onchainMore(props.wallet, notReady())!; return <>
-                    <p class="hint" data-wallet-onchain-more={m}>{m === 1 ? tr('walletOnchainMoreOne') : tr('walletOnchainMore', groupDigits(String(m)))}</p>
-                    <p class="hint" data-wallet-coins-come-back>{tr('walletCoinsComeBack')}</p>
-                  </>; })()}
-                </Show>
-                <CustodyBadgeView mode={props.custody} reportedMode={props.reportedCustody} />
-                <details class="wallet-categories" data-wallet-categories>
-                <summary>{tr('walletWhatsInside')}</summary>
-                <Show when={props.seenAt}>{(at) => <p class="hint">{seenAt(at())}</p>}</Show>
-                <span class="label">{t('uiNodeReportedTotal')}</span>
-                <span class="wallet-total" data-balance-total={s().total}
-                  style={{ '--wallet-amount-chars': String(sats(s().total, 'down').length), '--wallet-unit-chars': String(satUnit(s().total, 'down').length) }}>
-                  {sats(s().total, 'down')}<span class="unit">{satUnit(s().total, 'down')}</span>
-                </span>
-                <span class="hint" data-balance-pending={s().pending ?? 'unknown'}>
-                  {s().pending === null ? t('uiPendingOnChainUnknown') : t('uiPending', fmtAmount(s().pending!, 'down'))}
-                </span>
-                <Show when={s().hasBreakdown} fallback={<>
-                  <div class="wallet-split">
-                    <div class="split" data-balance-spendable="unknown">
-                      <span class="split-name">{t('uiSpendable')}</span>
-                      <span class="split-amount unknown">{t('uiUnknown')}</span>
-                      <span class="hint">{t('uiFundsAvailableToSpendExcludingReservesAndLocked')}</span>
-                    </div>
-                    <div class="split" data-balance-reserved="unknown">
-                      <span class="split-name">{t('uiReservedChannelFeeReserve')}</span>
-                      <span class="split-amount unknown">{t('uiUnknown')}</span>
-                      <span class="hint">{t('uiHeldBackForChannelClosingFeesUnavailableTo')}</span>
-                    </div>
-                    <div class="split" data-balance-closing="unknown">
-                      <span class="split-name">{t('uiClosingLocked')}</span>
-                      <span class="split-amount unknown">{t('uiUnknown')}</span>
-                      <span class="hint">{t('uiWaitingForAChannelClosureOrTimeLock')}</span>
-                    </div>
-                  </div>
-                  <p class="hint wallet-basis" data-wallet-basis>
-                    {t('uiYourNodeReportsOneTotalButDoesNot')}
-                  </p>
-                </>}>
-                  <div class="wallet-split">
-                    <div class="split" data-balance-lightning={s().lightning ?? 'unknown'}>
-                      <span class="split-name">{t('uiLightningSpendableOutboundCapacity')}</span>
-                      <span class="split-amount" classList={{ unknown: s().lightning === null }}>{s().lightning === null ? t('uiUnknown') : fmtAmount(s().lightning!, 'down')}</span>
-                      <span class="hint">{t('uiOutboundCapacityNotAGuaranteeAPaymentOf')}</span>
-                      <Show when={props.paymentOpen}><span class="hint" data-balance-lightning-open>{t('walletSpendableMayChange')}</span></Show>
-                    </div>
-                    <div class="split" data-balance-onchain-total={s().onchainTotal ?? 'unknown'}>
-                      <span class="split-name">{t('uiOnChainTotal')}</span>
-                      <span class="split-amount" classList={{ unknown: s().onchainTotal === null }}>{s().onchainTotal === null ? t('uiUnknown') : fmtAmount(s().onchainTotal!, 'down')}</span>
-                      <span class="hint">{t('uiTotalOnChainWalletFundsIncludingUnconfirmedFunds')}</span>
-                    </div>
-                    <div class="split" data-balance-onchain={s().onchain ?? 'unknown'}>
-                      <span class="split-name">{t('uiOnChainSpendable')}</span>
-                      <span class="split-amount" classList={{ unknown: s().onchain === null }}>{s().onchain === null ? t('uiUnknown') : fmtAmount(s().onchain!, 'down')}</span>
-                      <span class="hint">{t('uiSpendableAfterConfirmationRequirementsAndTheAnchorReserve')}</span>
-                    </div>
-                    <div class="split" data-balance-reserved={s().reserved ?? 'unknown'}>
-                      <span class="split-name">{t('uiReservedAnchorClosingFees')}</span>
-                      <span class="split-amount" classList={{ unknown: s().reserved === null }}>{s().reserved === null ? t('uiUnknown') : fmtAmount(s().reserved!, 'down')}</span>
-                      <span class="hint">{t('uiOnChainFundsHeldForAnchorChannelClosing')}</span>
-                    </div>
-                    <div class="split" data-balance-closing={s().closing ?? 'unknown'}>
-                      <span class="split-name">{t('uiClosingClosuresAndSweeps')}</span>
-                      <span class="split-amount" classList={{ unknown: s().closing === null }}>{s().closing === null ? t('uiUnknown') : fmtAmount(s().closing!, 'down')}</span>
-                      <span class="hint">{t('uiTrackedClosuresTimeLocksAndSweepsSomeProceeds')}</span>
-                    </div>
-                    <Show when={(s().contested ?? 0) > 0}>
-                      <div class="split" data-balance-contested={s().contested}>
-                        <span class="split-name">{t('uiContested')}</span>
-                        <span class="split-amount">{fmtAmount(s().contested!, 'down')}</span>
-                        <span class="hint">{t('uiConditionalClaimsNotGuaranteedWalletFundsOrSpendable')}</span>
-                      </div>
-                    </Show>
-                  </div>
-                  <p class="hint wallet-basis" data-wallet-basis>
-                    {t('uiTheseCategoriesOverlapAndDoNotAddUp')}
-                  </p>
-                </Show>
-                </details>
-              </>
-            )}
-          </Show>
-          <p class="hint wallet-basis" data-wallet-online>
-            {t('uiYourHomeNodeMustStayOnlineToMonitor')}
-          </p>
-          <div class="wallet-actions">
-            <button type="button" class="primary soft money" data-wallet-go="receive" onClick={() => props.onTab('receive')}>{t('uiReceive')}</button>
-            <button type="button" class="primary soft money" data-wallet-go="send" onClick={() => props.onTab('send')}>{t('uiSend')}</button>
-          </div>
-        </section>
+        <Show when={!phone() || home() || props.tab === 'send'}>{props.pendingResult}</Show>
+        <Show when={home()}>
+          <RecentMoney rows={activity.all().slice(0, RECENT)} now={props.now} nameOf={props.personName ?? props.nameOf} incomplete={!activity.loading() && activity.incomplete()}
+            status={(a) => invoiceWords(a, props.now, invoiceCheck((a as LoggedActivity).bolt11))} amount={(a) => <ActivityAmount a={a} />} onAll={() => setBehind('all')} />
+          <WalletRows wallet={props.wallet} onLimits={() => props.onLimits?.()} onBroken={() => setBehind('broken')} />
+        </Show>
+        <Show when={!phone()}>{balance()}</Show>
+        <Show when={broken()}>
+          <IfBoxBreaks />
+          <details class="phone-technical" data-wallet-technical>
+            <summary>{t('phoneTechnical')}</summary>
+            {balance()}
+            <ChannelsView ownId={props.ownId} wallet={props.wallet} nameOf={props.nameOf} error={props.walletError} waiting={props.walletWaiting} onReconnect={props.onReconnect} />
+          </details>
+        </Show>
 
-        <div class="modes soft wallet-tabs" role="tablist" aria-label={t('uiWallet')}>
+        <Show when={!phone()}><div class="modes soft wallet-tabs" role="tablist" aria-label={t('uiWallet')}>
           <For each={tabs}>
             {(t) => (
               <button type="button" role="tab" aria-selected={props.tab === t.id} data-wallet-tab={t.id} onClick={() => props.onTab(t.id)}>{t.label}</button>
             )}
           </For>
-        </div>
+        </div></Show>
 
         <Switch>
-          <Match when={props.tab === 'activity'}>
-            <ActivityView
-              ownId={props.ownId}
-              histories={props.histories}
-              historiesPending={props.historiesPending}
-              historiesIncomplete={props.historiesIncomplete}
-              threadMessages={props.threadMessages}
-              nameOf={props.nameOf}
-              messages={props.reads.messages}
-              now={props.now}
-              invoiceCheck={invoiceCheck}
-              onReceive={() => props.onTab('receive')}
-            />
+          <Match when={props.tab === 'activity' && !home() && !broken()}>
+            <ActivityView activity={activity} nameOf={props.personName ?? props.nameOf} now={props.now} invoiceCheck={invoiceCheck} onReceive={() => props.onTab('receive')} />
           </Match>
-          <Match when={props.tab === 'channels'}>
+          <Match when={props.tab === 'channels' && !phone()}>
             <ChannelsView ownId={props.ownId} wallet={props.wallet} nameOf={props.nameOf} error={props.walletError} waiting={props.walletWaiting} onReconnect={props.onReconnect} />
           </Match>
           <Match when={props.tab === 'receive'}>
@@ -425,6 +462,7 @@ export function WalletPage(props: {
         </Show>
       </div>
     </div>
+    </StripIsMark.Provider>
   );
 }
 
@@ -450,9 +488,8 @@ const paymentOpen = (a: Activity) => a.kind === 'payment' && a.status !== 'settl
 /** One sentence for "no channels", wherever it shows (Wallet → Channels, Settings → Wallet). */
 export const NO_CHANNELS = () => tr('caNoChannelsYetAChannelIsHowYourNode');
 
-function ActivityView(props: {
-  /** The Wallet's Receive, offered when nothing has happened yet. */
-  onReceive?: () => void;
+/** The movements this app can tell: the latest page of each history, and its own log of payments and invoices. */
+function createActivity(props: {
   ownId: string;
   histories: string[];
   /** Contacts are still being read, so the list of histories is not known yet. */
@@ -460,24 +497,17 @@ function ActivityView(props: {
   /** Contacts could not be read, so some histories are missing. */
   historiesIncomplete?: boolean;
   threadMessages: Message[];
-  nameOf: (id: string) => string;
-  messages: (id: string) => Promise<Message[]>;
-  now: number;
-  invoiceCheck?: (bolt11: string | undefined) => InvoiceCheck | undefined;
+  reads: Pick<WalletReads, 'messages'>;
 }) {
-  const [kind, setKind] = createSignal<KindFilter>('all');
-  const [direction, setDirection] = createSignal<DirectionFilter>('all');
   const [read, setRead] = createSignal<Message[]>([]);
   const [reading, setLoading] = createSignal(true);
-  const loading = () => reading() || props.historiesPending === true;
   // How many histories could not be read: "no payments" is only true when all of them were.
   const [unread, setUnread] = createSignal(0);
-  const incomplete = () => unread() > 0 || props.historiesIncomplete === true;
   // The latest page of each contact's and room's history, read once per open.
   createEffect(on(() => props.histories.join(), () => {
     setLoading(true);
     let failed = 0;
-    void Promise.all(props.histories.map((id) => props.messages(id).catch(() => { failed++; return [] as Message[]; }))).then((pages) => {
+    void Promise.all(props.histories.map((id) => props.reads.messages(id).catch(() => { failed++; return [] as Message[]; }))).then((pages) => {
       setRead(pages.flat());
       setUnread(failed);
       setLoading(false);
@@ -487,6 +517,29 @@ function ActivityView(props: {
     messageActivity([...read(), ...props.threadMessages], props.ownId),
     loggedActivity(),
   ));
+  return { all, loading: () => reading() || props.historiesPending === true, incomplete: () => unread() > 0 || props.historiesIncomplete === true };
+}
+
+/** What a movement was: a sign only for money that moved, and in words when nothing was paid. */
+function ActivityAmount(props: { a: Activity }) {
+  const a = () => props.a;
+  return <>
+    {a().msat === null ? '' : <AmountWithExact msat={a().msat!} round={a().direction === 'in' ? 'down' : 'up'} prefix={a().direction === 'in' ? '+' : a().kind !== 'payment' || a().status === 'settled' ? '−' : ''} />}
+    {a().kind === 'payment' && a().status === 'failed' ? <span data-activity-nothing-paid>{` · ${t('walletNothingWasPaid')}`}</span> : ''}
+  </>;
+}
+
+function ActivityView(props: {
+  /** The Wallet's Receive, offered when nothing has happened yet. */
+  onReceive?: () => void;
+  activity: ReturnType<typeof createActivity>;
+  nameOf: (id: string) => string;
+  now: number;
+  invoiceCheck?: (bolt11: string | undefined) => InvoiceCheck | undefined;
+}) {
+  const [kind, setKind] = createSignal<KindFilter>('all');
+  const [direction, setDirection] = createSignal<DirectionFilter>('all');
+  const { all, loading, incomplete } = props.activity;
   const shown = createMemo(() => filterActivity(all(), kind(), direction()));
   const totals = () => activityTotals(shown());
 
@@ -543,8 +596,7 @@ function ActivityView(props: {
                       </span>
                     </span>
                     <span class="wallet-row-amount" classList={{ in: a.direction === 'in', pending: a.kind === 'invoice' && a.status !== 'paid' }}>
-                      {a.msat === null ? '' : <AmountWithExact msat={a.msat} round={a.direction === 'in' ? 'down' : 'up'} prefix={a.direction === 'in' ? '+' : a.kind !== 'payment' || a.status === 'settled' ? '−' : ''} />}
-                      {a.kind === 'payment' && a.status === 'failed' ? <span data-activity-nothing-paid>{` · ${t('walletNothingWasPaid')}`}</span> : ''}
+                      <ActivityAmount a={a} />
                     </span>
                   </li>
                 </>

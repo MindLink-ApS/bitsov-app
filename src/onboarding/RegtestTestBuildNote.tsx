@@ -1,6 +1,7 @@
 import { createSignal, onCleanup, onMount, Show } from 'solid-js';
 import { t } from '../i18n';
 import { Sheet } from '../control/sheet';
+import { setTestStripShown } from '../control/testMoney';
 
 /** Marks a debug `regtest-test` build: one thin line on every screen, with the whole text behind a tap. While it is shown, the document root
  * reserves a row for it and the active screen takes only the remaining height
@@ -12,6 +13,7 @@ export function RegtestTestBuildNote() {
   onMount(() => {
     const root = document.documentElement;
     root.dataset.regtestNote = 'true';
+    setTestStripShown(true);
     const measure = () => { if (note) root.style.setProperty('--regtest-note-h', `${note.getBoundingClientRect().height}px`); };
     measure();
     if (typeof ResizeObserver === 'function' && note) {
@@ -22,6 +24,7 @@ export function RegtestTestBuildNote() {
   });
   onCleanup(() => {
     delete document.documentElement.dataset.regtestNote;
+    setTestStripShown(false);
     document.documentElement.style.removeProperty('--regtest-note-h');
   });
   return <>

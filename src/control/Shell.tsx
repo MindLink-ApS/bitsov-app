@@ -4568,6 +4568,8 @@ export function ControlCenter(props: Props) {
             onClose={closeWallet}
             fundGate={fundGate()}
             embedded={phoneShell()}
+            onLimits={() => openPhoneSettings('budget')}
+            personName={(id) => { const self = petnameOf(id) ? null : shownSelfName(id, peerById().get(id.toLowerCase())?.label); return self ? `~${self}` : rooms().find((r) => r.id.toLowerCase() === id.toLowerCase())?.name ?? channelName(id); }}
             phoneLine={phoneLine()}
             seenAt={walletSeenAt()}
             wallet={wallet()}

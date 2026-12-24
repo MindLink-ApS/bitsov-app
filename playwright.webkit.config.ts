@@ -32,6 +32,7 @@ export default defineConfig({
     'phone-chats.spec.ts',
     'phone-landscape.spec.ts',
     'phone-room.spec.ts',
+    'phone-wallet.spec.ts',
     'photo-fit.spec.ts',
     'rail-labels.spec.ts',
     'safe-areas*.spec.ts',

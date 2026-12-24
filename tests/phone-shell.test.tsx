@@ -53,8 +53,11 @@ it('routes Wallet and You, retaining funding, sharing, settings, devices and eve
   await click('[data-phone-tab="wallet"]');
   expect(visible('[data-wallet-page]')).toHaveLength(1);
   expect(visible('[data-phone-status]')).toHaveLength(1);
-  await click('[data-phone-add-sats]');
+  await click('[data-wallet-go="receive"]');
   expect(visible('[data-wallet-receive]')).toHaveLength(1);
+  expect(visible('.phone-bar h1')[0]?.textContent).toBe('Get money');
+  await click('[data-ios-back="wallet"]');
+  expect(visible('[data-wallet-receive]')).toHaveLength(0);
   await click('[data-phone-tab="you"]');
   expect(visible('[data-phone-you]')).toHaveLength(1);
   // Helpers and public pages are for later: under You, not between the chats.
@@ -261,7 +264,7 @@ it('shows a stored balance only with the time it was read while the box is away,
   setConnected(false); await tick();
   expect(document.querySelector('[data-wallet-spend-now]')).toBeNull();
   const stored = document.querySelector('[data-wallet-spend-stored]')!;
-  expect(stored.textContent!.replace(/\s/g, ' ')).toMatch(/^12 345 satsLast seen today at \d\d:\d\d$/);
+  expect(stored.textContent!.replace(/\s/g, ' ')).toMatch(/^12,345satsLast seen today at \d\d:\d\d$/);
   expect(stored.textContent).not.toMatch(/now|can spend/i);
   setConnected(true); await tick();
   await vi.waitFor(() => expect(document.querySelector('[data-wallet-spend-stored]')).toBeNull());
