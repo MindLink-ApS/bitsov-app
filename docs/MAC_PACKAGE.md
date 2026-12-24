@@ -103,6 +103,7 @@ its own, its own Keychain names, and an image named `BitSov_Mainnet_Beta_…`.
   still takes any amount. A deposit is held to the room that is left by the page
   and by the host, which reads the same build setting
   (`src-tauri/src/funding_cap.rs`); invoices and addresses are held by the page.
+  The number has at most fifteen digits; with a longer one the build stops.
 - The ceiling and the spend limits are this app's own. The box does not hold
   them: another BitSov paired with the same box, or the box's own terminal, is
   not held by them.

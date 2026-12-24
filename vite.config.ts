@@ -262,10 +262,12 @@ export function devPort(env: Record<string, string | undefined>): number {
 }
 
 // The beta funding cap per box, in sats: a whole positive number, or "" (off,
-// the default). A mainnet beta build must set it (mainnetBetaFlag).
+// the default). A mainnet beta build must set it (mainnetBetaFlag). At most
+// fifteen digits: a longer number is one the page cannot read exactly, and the
+// host reads the same setting by the same rule (src-tauri/src/funding_cap.rs).
 export function betaFundingCapFlag(env: Record<string, string | undefined>): string {
   const value = (env.VITE_BETA_FUNDING_CAP_SATS ?? '').trim();
-  return /^[1-9]\d*$/.test(value) ? value : '';
+  return /^[1-9]\d{0,14}$/.test(value) ? value : '';
 }
 
 // The mainnet beta (real bitcoin): "1" only when the build process names
