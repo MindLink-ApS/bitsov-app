@@ -3840,12 +3840,12 @@ export function ControlCenter(props: Props) {
             if (callView().peer) setTrack({ kind: 'peer', id: callView().peer!.toLowerCase() });
             queueMicrotask(() => callPanel?.focus());
           }} />
-          <CallRepairs source={source} refreshKey={callView().error} blocked={moneyBlocked()}
-            onEnded={() => { void loadBudget(); void loadWallet(); }} />
         </header>
       </Show>
       <Dynamic component={phoneShell() ? PhoneChats : Rail}
         link={phoneLine()}
+        first={<CallRepairs source={source} refreshKey={callView().error} blocked={moneyBlocked()}
+          onEnded={() => { void loadBudget(); void loadWallet(); }} />}
         DoorAdd={DoorAddContact}
         hidden={phoneShell() && (phoneTab() !== 'chats' || track() !== null)}
         listRef={(el: HTMLElement) => { phoneList = el; }}

@@ -70,6 +70,8 @@ export function PhoneChats(props: {
   behind: boolean;
   listRef?: (el: HTMLElement) => void;
   link: JSX.Element;
+  /** Something that must be settled first (a call that was not closed): the first thing on the page. */
+  first?: JSX.Element;
   peers: Peer[];
   peersPending?: boolean;
   peersError?: string;
@@ -125,6 +127,7 @@ export function PhoneChats(props: {
         <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
       </button></Show>
     </PhoneTitle>
+    {props.first}
     <Show when={props.peersError}>
       <SoftError message={props.peersError!} summary={t('caCouldNotLoadContacts')} onReconnect={props.onReconnect} />
     </Show>
