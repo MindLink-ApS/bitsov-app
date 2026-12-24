@@ -8,8 +8,10 @@ import { RegtestTestBuildNote } from './onboarding/RegtestTestBuildNote';
 import { appPlatform, deviceWord, isMobilePlatform } from './platform';
 import { pollWatchBatch, statusWatchSamples, watchPoller, type WatchSamples, type WatchUpdates } from './control/watches';
 import type { AssistantId } from './control/assistants';
+import { createChatDrafts } from './control/chatDrafts';
 import { LockedNode, RememberUnlock } from './onboarding/LockedNode';
 import { RemoteOwnerCeremony } from './onboarding/RemoteOwnerCeremony';
+import { SetupWaiting } from './onboarding/SetupWait';
 import { ScreenSeen } from './onboarding/wordsCover';
 import { LocalOwnerCeremony } from './onboarding/LocalOwnerCeremony';
 import { LocalTrustDisclosure } from './onboarding/LocalTrustDisclosure';
@@ -79,6 +81,8 @@ function AppScreen() {
   const [pairingBusy, setPairingBusy] = createSignal(false);
   const activityBlocked = usePairingBlocked();
   const pairingBlocked = () => pairingRequest() !== null || activityBlocked();
+  // Typed and unsent text, in memory only, above the shell: a locked box in between loses none.
+  const drafts = createChatDrafts();
   const closePairing = () => { if (!pairingBusy()) setPairingRequest(null); };
   const reviewPairing = () => {
     if (pairingBlocked()) return;
@@ -158,6 +162,8 @@ function AppScreen() {
   // it or waits; and while the host still restarts the box, after a status poll took its screen away.
   const [setupWhole, setSetupWhole] = createSignal(false);
   const [setupRestarting, setSetupRestarting] = createSignal(false);
+  /** When that wait began, so its words change at the same times on both pages. */
+  let setupSince = 0;
   const waitingAfterSetup = () => setupRestarting() && !showIdentityGate() && !status().error && !networkRefused();
   createEffect(() => { if (setupRestarting() && statusReady() && !pairingBootstrap()) setSetupRestarting(false); });
   // Lifted so IdentityGate can stay mounted when ready is false (restart_node
@@ -345,7 +351,7 @@ function AppScreen() {
   // poll can unmount the ceremony before its call returns, and its own
   // onComplete then never runs. The mark itself still waits for a ready,
   // finished (non-bootstrap) local status in markCompletedLocalNode.
-  const localSetupFinishing = () => { pendingLocalSetupMark = true; setSetupRestarting(true); };
+  const localSetupFinishing = () => { pendingLocalSetupMark = true; setupSince = Date.now(); setSetupRestarting(true); };
   // A setup whose box did not answer in time but holds the confirmed identity is handed to
   // the ordinary start (the host says `returning`): its words were confirmed, so the mark waits.
   const localSetupFailed = () => {
@@ -506,10 +512,7 @@ function AppScreen() {
                       {pairing().remote ? t('obConnectingNode') : t('obStartingNode')}
                     </div>
                   </Show>}>
-                    <section class="setup-page" data-setup-waiting aria-label={t('obSetUpMacTitle')}>
-                      <header class="ob-head"><h1>{t('obSetUpMacTitle')}</h1></header>
-                      <p role="status">{t('obLocalSetupFinishing')}</p>
-                    </section>
+                    <SetupWaiting since={setupSince} committed={status().setup_box_starting === true} />
                   </Show>
                 }
               >
@@ -720,6 +723,7 @@ function AppScreen() {
         error={status().error}
         pillStatus={pillStatus()}
         ownId={status().node_id}
+        drafts={drafts}
         firstRun={firstRun}
         fund={(guarded, blocked, gate) => <Fund source={guarded} moneyBlocked={blocked} ready={live} gate={gate} />}
       />

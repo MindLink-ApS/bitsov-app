@@ -989,7 +989,7 @@ pub(crate) async fn settle(state: &NodeState, journal: &Journal, pending: &mut s
     finish(state, journal, pending, proven)?;
     Ok(match proven {
         Proven::Settled { .. } => Some("Previous payment settled. Nothing was dispatched again.".into()),
-        Proven::Unpaid => Some("Not paid: your box proves the previous payment did not go through. Nothing was dispatched again. You can pay again.".into()),
+        Proven::Unpaid => Some("Not paid: your box proves the previous payment did not go through. Nothing was dispatched again.".into()),
         Proven::Open => None,
         Proven::Unknown => return Err(unknown_final()),
     })
@@ -1022,6 +1022,9 @@ pub(crate) fn before_asking(state: &NodeState) -> Result<(String, (DeviceSigning
     if spend_journal::read_pending(&dir.join("app-spend"))?.is_some_and(|p| !p.resumable) {
         return Err(ActionError::new("not_dispatched", spend_journal::HELD_BY_PAYMENT).into());
     }
+    // A parked paid message holds payments too (`unsaved` decides again under the lock).
+    let node_id = state.node_id.lock().unwrap().clone().unwrap_or_default();
+    spend_journal::fence_for(&dir.join("app-spend"), &node_id, "/payments/pay", &serde_json::Value::Null)?;
     let client = client(state)?;
     Ok((client, owner_approval::registered_key(state)?))
 }
@@ -1045,6 +1048,8 @@ pub(crate) fn before_asking(state: &NodeState) -> Result<(String, (DeviceSigning
 pub(crate) struct Watch {
     nudge: tokio::sync::Notify,
     sent: std::sync::atomic::AtomicBool,
+    /// The parked records asked about in this round, one per check.
+    pub(crate) asked: std::sync::Mutex<Vec<String>>,
 }
 
 impl Watch {
@@ -1143,11 +1148,35 @@ pub(crate) fn watched(open: &spend_journal::Pending) -> Option<(Watched, bool)> 
 /// any call of this box may still be running.
 fn own_open(state: &NodeState) -> Option<(String, Watched)> {
     let node = state.node_id.lock().unwrap().clone()?;
-    let open = spend_journal::read_pending(&app_files_dir(state)?.join("app-spend")).ok()??;
+    let dir = app_files_dir(state)?.join("app-spend");
+    // The slot's record, else the oldest parked one (the one a check asks about).
+    let open = match spend_journal::read_pending(&dir).ok()? {
+        Some(open) => open,
+        None => spend_journal::read_parked(&dir, Some(&node)).ok().filter(|p| !p.hold_all)?.records.into_iter().next()?,
+    };
     if open.node_id != node { return None; }
     let (kind, call) = watched(&open)?;
     if call && state.call_consents.lock().unwrap().pinned_count(&node) > 0 { return None; }
     Some((open.id, kind))
+}
+
+/// Every open record of this box: the slot's and the parked ones.
+fn own_ids(state: &NodeState) -> Vec<String> {
+    let Some(node) = state.node_id.lock().unwrap().clone() else { return Vec::new() };
+    let Some(dir) = app_files_dir(state).map(|d| d.join("app-spend")) else { return Vec::new() };
+    let slot = spend_journal::read_pending(&dir).ok().flatten().filter(|p| p.node_id == node).map(|p| p.id);
+    let parked = spend_journal::read_parked(&dir, Some(&node)).map(|p| p.records).unwrap_or_default();
+    slot.into_iter().chain(parked.into_iter().filter(|p| p.node_id == node).map(|p| p.id)).collect()
+}
+
+/// Whether this round has parked records of this box it has not asked about yet.
+fn round_open(state: &NodeState) -> bool {
+    let Some(node) = state.node_id.lock().unwrap().clone() else { return false };
+    let Some(dir) = app_files_dir(state).map(|d| d.join("app-spend")) else { return false };
+    if spend_journal::read_pending(&dir).ok().flatten().is_some() { return false; }
+    let asked = state.pay_watch.asked.lock().unwrap().clone();
+    let Ok(parked) = spend_journal::read_parked(&dir, Some(&node)) else { return false };
+    !asked.is_empty() && !parked.hold_all && parked.records.iter().any(|p| !asked.contains(&p.id))
 }
 
 /// How long [`watch`] rests before it looks again. A box that is not ready is
@@ -1206,14 +1235,29 @@ pub(crate) async fn watch(state: &NodeState, pace: Pace, mut told: impl FnMut(Re
                 } else {
                     // The box whose record this is, taken before the check: a box switched meanwhile never hears of it.
                     let of_box = seen_node.clone().unwrap_or_default();
+                    let before = own_ids(state);
                     // Read only, by construction: nothing it tries can send (`reading_only`).
                     let said = reading_only(do_spend_reconcile(state)).await;
+                    // A check asks each parked record in turn: one it ended may not be the oldest.
+                    let after = own_ids(state);
+                    let gone: Vec<&String> = before.iter().filter(|b| *b != id && !after.contains(b)).collect();
+                    // Named only when this check alone can have ended it.
+                    let ended = (gone.len() == 1).then(|| gone[0].clone());
                     match own_open(state) {
+                        Some((now_id, _)) if now_id == *id && !gone.is_empty() => {
+                            // Only the box's delivery is named: a Stop or send that got in between is not.
+                            if let (Some(ended), Ok(text)) = (&ended, &said) {
+                                if text == DELIVERED_BY_BOX { told(said.clone(), ended, &of_box); }
+                            }
+                            // The rest are asked again at once: one request at a time.
+                            due = Some(Instant::now());
+                        }
                         Some((now_id, now_kind)) if now_id == *id => {
                             // Known now as paid, not delivered: the page hears what it is.
                             if now_kind != *kind { told(said, id, &of_box); }
                             step += 1;
-                            due = Some(Instant::now() + wait(now_kind, step));
+                            // A round of parked records goes on at once, one per check; then the pace.
+                            due = Some(Instant::now() + if round_open(state) { std::time::Duration::ZERO } else { wait(now_kind, step) });
                         }
                         _ => {
                             // A press on Check that came first has told the page already.
@@ -1221,7 +1265,8 @@ pub(crate) async fn watch(state: &NodeState, pace: Pace, mut told: impl FnMut(Re
                                 told(said, id, &of_box);
                             }
                             step = 0;
-                            due = None;
+                            // One ended: another still open is asked at once, not a whole wait later.
+                            due = own_open(state).map(|_| Instant::now());
                         }
                     }
                 }

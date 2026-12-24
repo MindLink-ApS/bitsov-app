@@ -10,6 +10,7 @@ scb_dir = "NODE_DIRECTORY/backups"
 
 [calls]
 max_call_minutes = 10
+max_renewed_call_minutes = 60
 
 [chain]
 api_url = "https://mempool.space/signet"

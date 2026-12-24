@@ -9,7 +9,7 @@ import { t as tr } from '../i18n';
  * capped at exactly that price. Any edit, a closed spending window or money
  * going offline withdraws the review. Skipped members are never charged.
  */
-import { createEffect, createMemo, createSignal, For, on, Show, Switch, Match, type JSX } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show, Switch, Match, untrack, type JSX } from 'solid-js';
 import { t, type CopyKey } from '../i18n';
 import { createStore, reconcile } from 'solid-js/store';
 import { amount as fmtAmount, shownTotal, shownTotalFigure, clock, day, estimatedSats, satUnit } from './format';
@@ -17,7 +17,8 @@ import {
   MAX_MEMBERS, newMsgId, planLegs, planTotal, roomChatText, roomRefusalWords, roomThread,
   type LegOutcome, type LegPlan, type LocalRoom, type MemberInfo, type RoomEntry,
 } from './room';
-import { peerPlainName } from './state';
+import { peerPlainName, trackKey } from './state';
+import { createChatDrafts, type ChatDrafts } from './chatDrafts';
 import { createMessageEntrance } from './messageEntrance';
 import { bigEmojiCount } from './emoji';
 import { DelayedSpinner } from './DelayedSpinner';
@@ -109,6 +110,8 @@ export function RoomThread(props: {
   earlierFailed?: boolean;
   room: LocalRoom;
   ownId: string;
+  /** Typed and unsent text by chat, held above this panel. */
+  drafts?: ChatDrafts;
   /** The room's name, as the room list shows it. */
   name: string;
   nameOf: (id: string) => string;
@@ -164,7 +167,14 @@ export function RoomThread(props: {
   // The headline is the sum of the legs as shown below it, so the figures add up.
   const headline = () => shownTotalFigure(total()!, legs().flatMap((l) => (l.state === 'pay' ? [l.msat] : [])), estimate(), true);
 
-  const [draft, setDraft] = createSignal('');
+  const drafts = props.drafts ?? createChatDrafts();
+  const chat = () => trackKey({ kind: 'bound', id: props.room.id });
+  const draft = () => drafts.text(chat());
+  const setDraft = (text: string) => drafts.setText(untrack(chat), text);
+  /** The words on their way: gone from the field when the send is over, and at once when this panel closes, never offered twice. */
+  let sending: { chat: string; text: string } | null = null;
+  const dropSending = () => { if (sending && untrack(() => drafts.text(sending!.chat)) === sending.text) drafts.forget(sending.chat); };
+  onCleanup(dropSending);
   const [busy, setBusy] = createSignal(false);
   const [review, setReview] = createSignal<Review | null>(null);
   const [leaving, setLeaving] = createSignal(false);
@@ -183,11 +193,13 @@ export function RoomThread(props: {
     // Consumed at dispatch: one review sends at most once.
     setReview(null);
     setBusy(true);
+    sending = { chat: chat(), text: rv.text };
     try {
       // One msg for every member's copy, so each node shows it as one message.
       await props.send(rv.legs, roomChatText(props.room, newMsgId(), rv.text), rv.text);
-      if (draft() === rv.text) setDraft('');
+      dropSending();
     } finally {
+      sending = null;
       setBusy(false);
       refresh();
     }

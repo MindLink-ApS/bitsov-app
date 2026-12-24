@@ -5329,6 +5329,16 @@ fn starter_hub_node_id() -> Option<&'static str> {
     option_env!("BITSOV_STARTER_HUB_NODE_ID").filter(|id| !id.is_empty())
 }
 
+/// How long a call may last in all on this app's own box, from the config it started with.
+#[cfg(all(desktop, not(feature = "mobile")))]
+fn own_call_most(state: &NodeState) -> Option<u16> {
+    let config = state.config.lock().ok().and_then(|config| config.clone())?;
+    local_owner::call_most_minutes(&config)
+}
+
+#[cfg(not(all(desktop, not(feature = "mobile"))))]
+fn own_call_most(_: &NodeState) -> Option<u16> { None }
+
 async fn read_node_overview(state: &NodeState) -> Result<control::NodeOverview, String> {
     let status: control::NodeStatusResponse = get_json(state, "/status").await?;
     // An invalid report is unknown, never permission to use a different chain.
@@ -5338,8 +5348,9 @@ async fn read_node_overview(state: &NodeState) -> Result<control::NodeOverview, 
     // The hub this build writes into a box it sets up: known by id, never by its label.
     overview.starter_hub_node_id = starter_hub_node_id();
     // Local seed labels need verified provenance, not a loopback URL alone.
-    overview.custody_mode =
-        control::custody_mode(overview.custody_mode, verified_local_node(state));
+    let own_box = verified_local_node(state);
+    overview.custody_mode = control::custody_mode(overview.custody_mode, own_box);
+    if own_box { overview.max_renewed_call_minutes = own_call_most(state); }
     // Only while the node answering is the LDK node that config started.
     if !state.signet_only && !network_reported && overview.lightning_backend.as_deref() == Some("ldk") {
         overview.network = state.configured_network.lock().unwrap().clone();
@@ -7021,12 +7032,16 @@ fn with_book<T>(state: &NodeState, write: bool, edit: impl FnOnce(&mut Book) -> 
     let mut book = budget::load(&dir, &node_id)?;
     let out = edit(&mut book)?;
     if write {
-        let pending = spend_journal::read_pending(&dir)?;
-        let keep: Vec<&str> = pending.iter().flat_map(|p| {
+        let mut records: Vec<_> = spend_journal::read_pending(&dir)?.into_iter().collect();
+        // A parked record's settled row stays as long as the record does; one that
+        // cannot be read keeps every row.
+        let parked = spend_journal::read_parked(&dir, None)?;
+        records.extend(parked.records);
+        let keep: Vec<&str> = records.iter().flat_map(|p| {
             [Some(p.request_hash.as_str()), Some(p.charge_id()), p.rollback_charge_id.as_deref()]
                 .into_iter().flatten()
         }).collect();
-        book.prune_retaining(now_ms(), &keep);
+        if !parked.hold_all { book.prune_retaining(now_ms(), &keep); }
         budget::save(&dir, &book)?;
     }
     Ok(out)
@@ -7137,7 +7152,13 @@ fn release_own_reservation(state: &NodeState, id: &str) -> Result<(), ActionErro
 /// Settle or release durably; callers must retain the journal on I/O failure.
 fn close_charge(state: &NodeState, id: &str, paid: Option<u64>, target: Option<&Target>) -> Result<(), ActionError> {
     let (dir, _) = budget_dir(state)?;
-    let evidence = spend_journal::read_pending(&dir)?
+    let slot = spend_journal::read_pending(&dir)?;
+    // Only for the record in hand: a parked copy's row is closed already, and its evidence is not here.
+    if slot.as_ref().is_none_or(|p| p.charge_id() != id && p.rollback_charge_id.as_deref() != Some(id))
+        && spend_journal::read_parked(&dir, None)?.records.iter().any(|p| p.charge_id() == id) {
+        return Err(spend_journal::unknown("That record is not open here. Nothing was changed."));
+    }
+    let evidence = slot
         .filter(|p| p.charge_id() == id && p.accounting_msat == paid)
         .and_then(|p| p.paid);
     // Already closed at exactly this amount and evidence (a check asked again):
@@ -7263,7 +7284,7 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
     existing_operation = pending_operation_id(state).unwrap_or_else(|_| existing_operation.clone());
     refuse_if_connection_waiting(state)?;
     let journal = locked_spend_journal(state)?;
-    let prior = journal.pending()?;
+    let mut prior = journal.pending()?;
     existing_operation = prior.as_ref().and_then(|p| p.operation_id.clone());
     ensure_fresh_token(state).await;
     if cfg!(test) { pause_points::at(&state.api_base, "after_token").await; }
@@ -7351,6 +7372,14 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
                 return act::with_op(Active(Some(&record.op_id)), Err(ActionError::new(code, message)));
             }
         }
+    }
+    // Deliver again for a parked record: found here, under the money lock, so
+    // nothing else can take the slot between finding it and sending.
+    let mut from_parked = false;
+    if let (None, Some(u)) = (&prior, retry) {
+        let parked = journal.parked(&node_id)?;
+        prior = parked.records.into_iter().filter(|_| !parked.hold_all).find(|p| p.undelivered.as_ref() == Some(u));
+        from_parked = prior.is_some();
     }
     match (&prior, retry) {
         (None, None) => {}
@@ -7457,7 +7486,8 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
     let mut pending = match (&prior, retry) {
         (Some(p), Some(_)) => {
             // Settled when the 502 came back; again here in case that write failed.
-            if let (Some(paid), true) = (p.accounting_msat, charge.is_some()) { close_charge(state, p.charge_id(), Some(paid), p.target.as_ref())?; }
+            // (A parked record's row was closed before it was parked.)
+            if let (Some(paid), true, false) = (p.accounting_msat, charge.is_some(), from_parked) { close_charge(state, p.charge_id(), Some(paid), p.target.as_ref())?; }
             // The same operation, the same record: rewritten in place, never
             // removed before this attempt exists.
             let mut next = p.clone();
@@ -7496,6 +7526,8 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
             journal.record_outcome(&begun, OpState::Unpaid, None)?;
         }
         match &prior {
+            // Its parked copy, untouched, holds it again: nothing newer is lost.
+            Some(_) if from_parked => journal.free_slot(),
             Some(p) => journal.save(p),
             None => journal.clear(),
         }
@@ -7791,6 +7823,11 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
             return Err(spend_journal::unknown(format!("The node reports {} msat settled, beyond the reserved total ({reserve_msat}). Funds may already have moved; do not retry.", incomplete.amount_msat)));
         }
         if let Some(id) = &charged { close_charge(state, id, Some(accounted), pending.target.as_ref())?; }
+        // Paid and booked: it now holds only its own contact. A first attempt
+        // only; a retry's record stays in the slot. A failed park leaves it there.
+        if retry.is_none() && charged.is_some() && journal.may_park(&pending, &node_id).unwrap_or(false) {
+            let _ = journal.park(&pending);
+        }
         return Err(ActionError::undelivered(paid, retry_safe).with_message_due(message_due_msat).for_pending(&pending.id));
     }
     // A minute only: their node is catching up, and this node's own reply says the
@@ -7977,7 +8014,7 @@ async fn do_spend_reconcile(state: &NodeState) -> Result<String, ActionError> {
     // A failed refresh cannot erase an ID already observed before the wait.
     existing_operation = pending_operation_id(state).unwrap_or_else(|_| existing_operation.clone());
     let journal = locked_spend_journal(state)?;
-    let Some(mut pending) = journal.pending()? else { return Ok(NO_PENDING_SPEND.into()); };
+    let Some(mut pending) = journal.pending()? else { return check_parked(state, &journal).await; };
     let operation_id = pending.operation_id.clone();
     let result = async {
     if state.node_id.lock().unwrap().as_deref() != Some(pending.node_id.as_str()) {
@@ -8022,7 +8059,7 @@ async fn do_spend_reconcile(state: &NodeState) -> Result<String, ActionError> {
         if let Some(paid) = pending.accounting_msat {
             close_charge(state, pending.charge_id(), Some(paid), pending.target.as_ref())?;
             // The box keeps resending a paid message by itself: ask whether it arrived.
-            if let Some(done) = delivered_by_box(state, &journal, &pending, undelivered, paid).await? {
+            if let Asked::Done(done) = delivered_by_box(state, &journal, &pending, undelivered, paid, false).await? {
                 return Ok(done);
             }
         }
@@ -8111,34 +8148,99 @@ const DELIVERED_BY_BOX: &str = "Delivered: your box delivered the paid message b
 /// delivered it. Only a read. Delivered for the same payment and no more than
 /// was booked: the record ends as settled, and nothing is booked again. Any
 /// other answer, or none, leaves the record as it was.
-async fn delivered_by_box(state: &NodeState, journal: &Journal, pending: &spend_journal::Pending, undelivered: &spend_journal::Undelivered, paid: u64) -> Result<Option<String>, ActionError> {
+async fn delivered_by_box(state: &NodeState, journal: &Journal, pending: &spend_journal::Pending, undelivered: &spend_journal::Undelivered, paid: u64, parked: bool) -> Result<Asked, ActionError> {
     use spend_journal::{Outcome, OperationState as OpState};
-    let Some(id) = pending.operation_id.as_deref() else { return Ok(None) };
-    let Ok((status, text)) = call_api(state, reqwest::Method::GET, &format!("/messages/operations/{id}"), None).await else { return Ok(None) };
-    if !status.is_success() { return Ok(None); }
-    let Ok(reply) = serde_json::from_str::<act::SendReply>(&text) else { return Ok(None) };
+    let Some(id) = pending.operation_id.as_deref() else { return Ok(Asked::Waiting) };
+    let Ok((status, text)) = call_api(state, reqwest::Method::GET, &format!("/messages/operations/{id}"), None).await else { return Ok(Asked::NoAnswer) };
+    if !status.is_success() { return Ok(Asked::NoAnswer); }
+    let Ok(reply) = serde_json::from_str::<act::SendReply>(&text) else { return Ok(Asked::Waiting) };
     let whole = reply.amount_msat.saturating_add(reply.readmission_msat.unwrap_or(0));
     // What it cost at most, fee included: the fee the box proves, or, when it does
     // not say one, the fee ceiling it names. Neither said: not shown within the booking.
     let ceiling = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v["max_routing_fee_msat"].as_u64());
-    let Some(cost) = reply.fee_paid_msat.or(ceiling).and_then(|fee| whole.checked_add(fee)) else { return Ok(None) };
+    let Some(cost) = reply.fee_paid_msat.or(ceiling).and_then(|fee| whole.checked_add(fee)) else { return Ok(Asked::Waiting) };
     // Both must name it: two records that name no payment are not the same payment.
     let same_payment = reply.payment_hash.is_some() && reply.payment_hash == undelivered.payment_hash;
-    // Within what was booked, fee included, or the record stays for the person's Check.
-    if reply.operation_id.as_deref() != Some(id) || !same_payment || whole > undelivered.paid_msat || cost > paid
+    // Within what was booked for it in all, fee included (a free Deliver again books
+    // nothing more), or the record stays for the person's Check.
+    if reply.operation_id.as_deref() != Some(id) || !same_payment || whole > undelivered.paid_msat || cost > booked_in_all(state, pending, paid)?
         || !matches!(operation_reply_outcome(&reply), Outcome::Accepted | Outcome::Sent) {
-        return Ok(None);
+        return Ok(Asked::Waiting);
     }
     // Still this record, unchanged, under the money lock: never another one.
-    let current = journal.pending()?;
+    let current = if parked {
+        if journal.pending()?.is_some() { return Ok(Asked::Waiting); }
+        journal.parked(&pending.node_id)?.records.into_iter().find(|p| p.id == pending.id)
+    } else { journal.pending()? };
     if current.as_ref().is_none_or(|c| c.id != pending.id || c.accounting_msat != Some(paid)
         || c.undelivered.as_ref().is_none_or(|u| u.in_flight)) {
-        return Ok(None);
+        return Ok(Asked::Waiting);
     }
     let evidence: serde_json::Value = serde_json::from_str(&text).map_err(spend_journal::unknown)?;
     journal.record_outcome(pending, OpState::Settled, Some(&evidence))?;
-    journal.clear()?;
-    Ok(Some(DELIVERED_BY_BOX.into()))
+    if parked { journal.end_parked(&pending.id)?; } else { journal.clear()?; }
+    Ok(Asked::Done(DELIVERED_BY_BOX.into()))
+}
+
+/// What asking the box about a paid, undelivered message found.
+enum Asked {
+    /// Delivered: the record ended; the answer for the page.
+    Done(String),
+    /// The box answered: not delivered (or not shown to be, for this payment).
+    Waiting,
+    /// The box did not answer.
+    NoAnswer,
+}
+
+/// What the book holds for this message in all: its first attempt's row and
+/// each Deliver again's, each the last row of its id. Only rows still settled count.
+fn booked_in_all(state: &NodeState, pending: &spend_journal::Pending, paid: u64) -> Result<u64, ActionError> {
+    let attempts = pending.undelivered.as_ref().map_or(0, |u| u.attempts);
+    if attempts == 0 { return Ok(paid); }
+    let ids: Vec<String> = std::iter::once(pending.request_hash.clone())
+        .chain((1..=attempts).map(|k| format!("{}-retry-{k}", pending.request_hash))).collect();
+    with_book(state, false, |book| Ok(ids.iter().map(|id| book.ledger.iter().rev().find(|e| &e.id == id)
+        .filter(|e| e.settled).map_or(0, |e| e.msat)).sum::<u64>().max(paid)))
+}
+
+/// The slot is free: one parked record of this box is asked about, so the
+/// money lock is held for one request only. A round asks each in turn, oldest
+/// first (`pay_watch.asked` holds the ids asked so far), and stops at the first
+/// ask the box did not answer. Delivered by the box: it ends. Otherwise it is
+/// named, as a slot record is.
+async fn check_parked(state: &NodeState, journal: &Journal) -> Result<String, ActionError> {
+    let Some(node_id) = state.node_id.lock().unwrap().clone() else { return Ok(NO_PENDING_SPEND.into()) };
+    let parked = journal.parked(&node_id)?;
+    if parked.hold_all { return Err(spend_journal::unknown(parked.held(&node_id))); }
+    let mut asked = state.pay_watch.asked.lock().unwrap().clone();
+    asked.retain(|id| parked.records.iter().any(|p| &p.id == id));
+    if parked.records.iter().all(|p| asked.contains(&p.id)) { asked.clear(); }
+    let Some(p) = parked.records.into_iter().find(|p| !asked.contains(&p.id)) else {
+        state.pay_watch.asked.lock().unwrap().clear();
+        return Ok(NO_PENDING_SPEND.into());
+    };
+    let (Some(u), Some(paid)) = (p.undelivered.clone(), p.accounting_msat) else {
+        // Ends the round, as a failed ask does: the watch rests before it asks again.
+        state.pay_watch.asked.lock().unwrap().clear();
+        return Err(spend_journal::unknown(spend_journal::HELD_UNREADABLE));
+    };
+    let said = delivered_by_box(state, journal, &p, &u, paid, true).await;
+    match &said {
+        Ok(Asked::Waiting) => asked.push(p.id.clone()),
+        Ok(Asked::Done(_)) => {}
+        // The round ends: the next one starts again at the oldest.
+        Ok(Asked::NoAnswer) | Err(_) => asked.clear(),
+    }
+    *state.pay_watch.asked.lock().unwrap() = asked;
+    let result = match said {
+        Ok(Asked::Done(done)) => Ok(done),
+        Ok(_) => Err(ActionError::new("undelivered_pending", format!(
+            "Accounted: {} msat paid, and the message is still not delivered. Nothing was dispatched again. Deliver again from its card, or stop retrying it.",
+            u.paid_msat
+        )).for_pending(&p.id)),
+        Err(e) => Err(e),
+    };
+    act::with_op(Active(p.operation_id.as_deref()), result)
 }
 
 const NOTHING_PAID: &str = "Not sent - nothing was paid: your node reports no payment for this message. Nothing was dispatched again.";
@@ -8560,6 +8662,14 @@ async fn reconcile_operation_with_reply(state: &NodeState, journal: &Journal, mu
 /// The owner stops retrying a paid, undelivered message. Only a record whose
 /// money is fully known (no retry in flight, within its bound) is released,
 /// after its accounting is written. Nothing is dispatched.
+/// A Stop that failed after a parked record came back to the slot: while its
+/// copy is still parked and the slot still holds it, the slot is freed again.
+fn undo_swap(journal: &Journal, pending_id: &str) {
+    if journal.keeps_parked(pending_id) && journal.pending().ok().flatten().is_some_and(|p| p.id == pending_id) {
+        let _ = journal.free_slot();
+    }
+}
+
 fn do_spend_dismiss_undelivered(state: &NodeState, pending_id: &str) -> Result<String, ActionError> {
     let mut existing_operation = pending_operation_id(state).unwrap_or_default();
     let result = (|| {
@@ -8569,8 +8679,22 @@ fn do_spend_dismiss_undelivered(state: &NodeState, pending_id: &str) -> Result<S
     existing_operation = pending_operation_id(state).unwrap_or_else(|_| existing_operation.clone());
     let journal = locked_spend_journal(state)?;
     // Only the record the owner chose: a stale card never releases another message.
-    let pending = journal.pending()?.filter(|p| p.id == pending_id)
-        .ok_or_else(|| ActionError::new("retry_unavailable", "That message is no longer waiting for delivery. Nothing was changed."))?;
+    let gone = || ActionError::new("retry_unavailable", "That message is no longer waiting for delivery. Nothing was changed.");
+    let mut swapped = false;
+    let pending = match journal.pending()? {
+        Some(p) if p.id == pending_id => p,
+        Some(_) => return Err(gone()),
+        // A parked one comes back to the free slot first, so it ends as any record does.
+        None => {
+            let node_id = state.node_id.lock().unwrap().clone().ok_or_else(gone)?;
+            // Only this box's own: another identity's record is never brought into this slot.
+            let p = journal.parked(&node_id)?.records.into_iter().find(|p| p.id == pending_id && p.node_id == node_id).ok_or_else(gone)?;
+            swapped = true;
+            // A save that moved the record in and then failed (its folder not flushed) is undone too.
+            if let Err(e) = journal.save(&p) { undo_swap(&journal, pending_id); return Err(e); }
+            p
+        }
+    };
     let operation_id = pending.operation_id.clone();
     let result = (|| {
     if state.node_id.lock().unwrap().as_deref() != Some(pending.node_id.as_str()) {
@@ -8590,6 +8714,8 @@ fn do_spend_dismiss_undelivered(state: &NodeState, pending_id: &str) -> Result<S
     journal.clear()?;
     Ok(format!("Stopped retrying. {} msat was paid and the message was not delivered; nothing more will be paid for it.", undelivered.paid_msat))
     })();
+    // A Stop that failed leaves a parked record parked: the copy is still there, so the slot is freed again.
+    if result.is_err() && swapped { undo_swap(&journal, pending_id); }
     act::with_op(Active(operation_id.as_deref()), result)
     })();
     act::with_op(Fallback(existing_operation.as_deref()), result)
@@ -9894,13 +10020,15 @@ async fn do_message_retry_with_approval(state: &NodeState, recipient: &str, plai
     let mut body = act::compose_body(recipient, false, plaintext)?;
     let op = spend_journal::operation(&body);
     let unavailable = || ActionError::new("retry_unavailable", "There is no paid, undelivered message to retry for this contact. Check the pending result; do not send the message again.");
-    let pending = spend_journal(state)?.pending()?;
-    existing_operation = pending.as_ref().and_then(|p| p.operation_id.clone());
-    let undelivered = pending
+    // The slot's record, or a parked one, from the snapshot (a send holding the
+    // journal is waited for, not refused): money_post_with finds it again under the money lock.
+    let dir = app_files_dir(state).ok_or_else(|| spend_journal::unknown("The app data directory is not ready."))?.join("app-spend");
+    let node_id = state.node_id.lock().unwrap().clone().unwrap_or_default();
+    let pending = spend_journal::read_pending(&dir)?.into_iter().chain(spend_journal::read_parked(&dir, Some(&node_id))?.records)
         .filter(|p| !p.over_budget)
-        .and_then(|p| p.undelivered)
-        .filter(|u| u.retry && !u.in_flight && u.peer == target && u.op == op)
-        .ok_or_else(unavailable)?;
+        .find(|p| p.undelivered.as_ref().is_some_and(|u| u.retry && !u.in_flight && u.peer == target && u.op == op));
+    existing_operation = pending.as_ref().and_then(|p| p.operation_id.clone());
+    let undelivered = pending.and_then(|p| p.undelivered).ok_or_else(unavailable)?;
     let caps = require_price_caps(state, false).await?;
     let readmission_possible = caps.readmission_possible;
     // Zero for Retry delivery: the node refuses any payment before dispatch.
@@ -13242,13 +13370,24 @@ fn budget_view(state: &NodeState) -> Result<budget::BudgetView, ActionError> {
     let spend_bounds = budget::SpendBoundsView::kept(kept.as_ref().and_then(|k| k.bounds), kept.is_some_and(|k| k.old));
     let box_budget = box_week(state);
     // A record that cannot be read holds, as the journal does: named by an empty id.
-    let open_record = match app_files_dir(state).map(|dir| spend_journal::read_pending(&dir.join("app-spend"))) {
-        None | Some(Ok(None)) => None,
-        Some(Ok(Some(p))) if p.resumable => None,
-        Some(Ok(Some(p))) => Some(p.id),
-        Some(Err(_)) => Some(String::new()),
+    let dir = app_files_dir(state).map(|dir| dir.join("app-spend"));
+    let parked = dir.as_ref().map(|dir| spend_journal::read_parked(dir, state.node_id.lock().unwrap().as_deref()));
+    let open_record = match (dir.as_ref().map(|dir| spend_journal::read_pending(dir)), &parked) {
+        (_, Some(Err(_))) => Some(String::new()),
+        (_, Some(Ok(p))) if p.hold_all => Some(String::new()),
+        (None | Some(Ok(None)), _) => None,
+        (Some(Ok(Some(p))), _) if p.resumable => None,
+        (Some(Ok(Some(p))), _) => Some(p.id),
+        (Some(Err(_)), _) => Some(String::new()),
     };
-    with_book(state, false, |book| Ok(budget::BudgetView { armed_by_request, node_grant, spend_bounds, box_budget, open_record, ..budget::view(book, autopay, waiting, now) }))
+    // Each holds only its own contact.
+    // Only this box's own: another box's record holds through `open_record`, and a card for it could only fail.
+    let own = state.node_id.lock().unwrap().clone();
+    let parked = parked.and_then(Result::ok).map(|p| p.records.into_iter().filter(|r| own.as_deref() == Some(r.node_id.as_str())).filter_map(|r| {
+        let u = r.undelivered?;
+        Some(budget::ParkedView { id: r.id, peer: u.peer, paid_msat: u.paid_msat })
+    }).collect());
+    with_book(state, false, |book| Ok(budget::BudgetView { armed_by_request, node_grant, spend_bounds, box_budget, open_record, parked, ..budget::view(book, autopay, waiting, now) }))
 }
 
 fn budget_target(target: &str, room: bool) -> Result<String, ActionError> {
@@ -18229,6 +18368,7 @@ mod control_act_tests {
     include!("starter_tests.rs");
     #[cfg(unix)]
     mod box_restart_flow { use super::*; include!("box_restart_flow_tests.rs"); }
+    mod park { use super::*; include!("park_tests.rs"); }
     #[tokio::test]
     async fn rc7_and_malformed_capabilities_refuse_all_variable_sends() {
         for status in [
@@ -19431,8 +19571,26 @@ mod control_act_tests {
         (200, serde_json::json!({"message_id": id, "delivered": true, "amount_msat": amount, "max_routing_fee_msat": 0}).to_string())
     }
 
+    /// The open record: the slot's, else the oldest parked one.
     fn pending(node: &Fake) -> Option<spend_journal::Pending> {
+        let journal = spend_journal(&node.state).unwrap();
+        journal.pending().unwrap().or_else(|| journal.parked(OWN).unwrap().records.into_iter().next())
+    }
+
+    /// The slot alone.
+    fn slot(node: &Fake) -> Option<spend_journal::Pending> {
         spend_journal(&node.state).unwrap().pending().unwrap()
+    }
+
+    /// A parked record moved back into the slot, as it was before parking
+    /// existed: the fixture for every test of a record the slot holds.
+    fn in_slot(node: &Fake) -> spend_journal::Pending {
+        let journal = spend_journal(&node.state).unwrap();
+        if let Some(p) = journal.pending().unwrap() { return p; }
+        let p = journal.parked(OWN).unwrap().records.into_iter().next().expect("a parked record");
+        journal.save(&p).unwrap();
+        std::fs::remove_file(node._dir.path().join("app-spend/parked").join(format!("{}.json", p.id))).unwrap();
+        p
     }
 
     fn book(node: &Fake) -> Vec<(String, u64, bool)> {
@@ -19444,7 +19602,8 @@ mod control_act_tests {
         spend_advance(&node.state, true).await.unwrap();
         let err = do_message_send(&node.state, A, false, "gm", 14000, None).await.unwrap_err();
         assert_eq!(err.code, "payment_settled_undelivered", "{}", err.message);
-        pending(node).expect("the fence stays")
+        pending(node).expect("the fence stays");
+        in_slot(node)
     }
 
     /// While a paid message is not delivered, no new paid send goes out: not the same
@@ -20179,19 +20338,61 @@ mod control_act_tests {
         // A asleep: the check reads the box, and the record stays.
         let still = do_spend_reconcile(&node.state).await.unwrap_err();
         assert_eq!(still.code, "undelivered_pending");
+        // Parked, it holds only A: B can be written to meanwhile.
+        let to_b = do_message_send(&node.state, C, false, "hi B", 14000, None).await.unwrap().operation_id;
         let booked = whole_book(&node);
-        assert_eq!(do_message_send(&node.state, C, false, "hi B", 14000, None).await.unwrap_err().code, "spend_unknown");
         box_delivers(&ops, &id);
         assert_eq!(do_spend_reconcile(&node.state).await.unwrap(), DELIVERED_BY_BOX);
         assert!(pending(&node).is_none());
         assert_eq!(ledger_record(&node, &id)["state"], "settled");
         assert_eq!(ledger_record(&node, &id)["paid_msat"], 2000);
         assert_eq!(whole_book(&node), booked, "booked once");
-        assert_eq!(op_ids(&node), [Some(id.clone())], "nothing was sent again");
+        assert_eq!(op_ids(&node), [Some(id.clone()), to_b], "nothing was sent again");
         // A second check finds nothing.
         assert_eq!(do_spend_reconcile(&node.state).await.unwrap(), NO_PENDING_SPEND);
         do_message_send(&node.state, C, false, "hi B", 14000, None).await.unwrap();
         assert_eq!(whole_book(&node)["ledger"].as_array().unwrap().len(), booked["ledger"].as_array().unwrap().len() + 1);
+    }
+
+    /// After a free Deliver again that did not deliver, the box's own later
+    /// delivery ends the record, compared with all it booked.
+    #[tokio::test]
+    async fn a_delivery_after_a_free_deliver_again_ends_the_record() {
+        for (fee, ends) in [(0u64, true), (20_000, false)] {
+            let (routes, ops) = ops_node();
+            { let mut n = ops.lock().unwrap(); n.script = vec![("paid", false)]; n.settled_incomplete = true; }
+            let composes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let c = composes.clone();
+            let o = ops.clone();
+            let mut node = fake(AuthMode::Local, Arc::new(move |m, p, b| {
+                if p == "/messages/compose" && c.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                    let id = serde_json::from_str::<serde_json::Value>(b).unwrap()["operation_id"].clone();
+                    return (502, serde_json::json!({"error": "payment settled but send did not complete", "code": "payment_settled_send_incomplete",
+                        "amount_msat": 0, "operation_id": id, "state": "paid", "payment_hash": OP_HASH, "accepted": false, "retry_allowed": true}).to_string());
+                }
+                let (code, reply) = routes(m, p, b);
+                if m == "GET" && p.starts_with("/messages/operations/") && o.lock().unwrap().ops.values().any(|v| v.1 == "acked") {
+                    let mut v: serde_json::Value = serde_json::from_str(&reply).unwrap();
+                    v["fee_paid_msat"] = fee.into();
+                    return (code, v.to_string());
+                }
+                (code, reply)
+            }));
+            node.state.spend_timeout = Duration::from_millis(60);
+            spend_advance(&node.state, true).await.unwrap();
+            do_message_send(&node.state, A, false, "gm", 14000, None).await.unwrap_err();
+            do_message_retry(&node.state, A, "gm", None).await.unwrap_err();
+            let record = pending(&node).unwrap();
+            assert_eq!(record.accounting_msat, Some(0), "the free retry booked nothing");
+            box_delivers(&ops, record.operation_id.as_ref().unwrap());
+            let said = do_spend_reconcile(&node.state).await;
+            if ends {
+                assert_eq!(said.unwrap(), DELIVERED_BY_BOX);
+                assert!(pending(&node).is_none());
+            } else {
+                assert_eq!(said.unwrap_err().code, "undelivered_pending", "a cost above all it booked stays");
+            }
+        }
     }
 
     /// Only the same payment, delivered, for no more than was booked ends it.
@@ -20240,7 +20441,8 @@ mod control_act_tests {
     /// Closing a charge that is already closed at the same amount changes and writes nothing.
     #[tokio::test]
     async fn closing_a_closed_charge_again_is_a_no_op() {
-        let (node, _ops, record) = a_asleep().await;
+        let (node, _ops, _) = a_asleep().await;
+        let record = in_slot(&node);
         do_spend_reconcile(&node.state).await.unwrap_err();
         let (dir, node_id) = budget_dir(&node.state).unwrap();
         let file = budget::book_path(&dir, &node_id);
@@ -20253,14 +20455,15 @@ mod control_act_tests {
         assert_eq!((std::fs::read(&file).unwrap(), std::fs::metadata(&file).unwrap().modified().unwrap()), before);
     }
 
-    /// The order of a night: A asleep, B written to and held, a restart, A
-    /// wakes, the box delivers: the host's own watch ends the record with no
-    /// press, tells the page which record it was, and B's message goes, booked once.
+    /// The order of a night: A asleep, B written to (A's record holds only A), a
+    /// restart, A wakes, the box delivers: the host's own watch ends the record
+    /// with no press, tells the page which record it was, booked once; then A can
+    /// be written to again.
     #[tokio::test]
     async fn a_night_with_a_asleep_ends_without_a_press_once_the_box_delivered() {
         let (node, ops, record) = a_asleep().await;
         let id = record.operation_id.clone().unwrap();
-        assert_eq!(do_message_send(&node.state, C, false, "hi B", 14000, None).await.unwrap_err().code, "spend_unknown");
+        let to_b = do_message_send(&node.state, C, false, "hi B", 14000, None).await.unwrap().operation_id;
         let booked = whole_book(&node);
         let state = state_of(&node);
         let (mut rx, task) = watching(state.clone());
@@ -20277,8 +20480,8 @@ mod control_act_tests {
         assert_eq!(told_id, record.id);
         assert!(pending(&node).is_none());
         assert_eq!(whole_book(&node), booked, "booked once");
-        assert_eq!(op_ids(&node), [Some(id)], "nothing was sent again");
-        do_message_send(&node.state, C, false, "hi B", 14000, None).await.unwrap();
+        assert_eq!(op_ids(&node), [Some(id), to_b], "nothing was sent again");
+        do_message_send(&node.state, A, false, "next", 14000, None).await.unwrap();
     }
 
     /// A message whose answer was lost: asked about soon, ended with no press.
@@ -21465,8 +21668,8 @@ mod control_act_tests {
         };
         let (read, (record, before)) = tokio::join!(read, send);
         let error = read.unwrap_err();
-        assert_eq!(error.code, "spend_unknown");
-        assert_eq!(error.operation_id, record.operation_id);
+        // Parked, the paid message still holds a paid read: refused before anything is saved.
+        assert_eq!((error.code, error.message.as_str()), ("not_dispatched", spend_journal::HELD_BY_UNDELIVERED));
         assert_eq!(serde_json::to_value(pending(&node).unwrap()).unwrap(), serde_json::to_value(&record).unwrap());
         assert_eq!(book(&node), before);
         assert!(fetches(&node).is_empty(), "the pending send must fence the paid read");
@@ -21592,7 +21795,7 @@ mod control_act_tests {
             }));
             spend_advance(&node.state, true).await.unwrap();
             do_message_send(&node.state, A, false, "gm", 14000, None).await.unwrap_err();
-            let mut p = pending(&node).unwrap();
+            let mut p = in_slot(&node);
             let id = p.operation_id.clone().unwrap();
             let dir = journal_file(&node).parent().unwrap().to_path_buf();
             if matches!(command, Send | Call(_) | ReplaceSend) {
@@ -37980,6 +38183,26 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert_eq!(call_window_fits(&node.state, minutes(200)).unwrap_err().code, "call_window_short");
     }
 
+    /// How long a call may last in all is this app's own setting for its own box: from the
+    /// config it started that box with, and never said of a box it has not proven its own.
+    #[tokio::test]
+    async fn the_longest_call_is_said_only_from_this_apps_own_box_config() {
+        let node = fake(AuthMode::Local, Arc::new(|m, p, b| {
+            if p == "/status" { (200, serde_json::json!({"status": "ok", "node_id": A, "max_call_minutes": 10}).to_string()) } else { happy()(m, p, b) }
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("konsensus.toml");
+        assert_eq!(own_call_most(&node.state), None, "no config");
+        *node.state.config.lock().unwrap() = Some(config.clone());
+        assert_eq!(own_call_most(&node.state), None, "no file");
+        std::fs::write(&config, "[calls]\nmax_call_minutes = 10\nmax_renewed_call_minutes = 60\n").unwrap();
+        assert_eq!(own_call_most(&node.state), Some(60));
+        // The fake box is not this app's own process.
+        let overview = read_node_overview(&node.state).await.unwrap();
+        assert_eq!((overview.max_call_minutes, overview.max_renewed_call_minutes), (Some(10), None));
+        assert!(serde_json::to_value(&overview).unwrap().get("max_renewed_call_minutes").is_none());
+    }
+
     /// A read that fails while the request is prepared (the budget proposal,
     /// read after the capability check) keeps the ask: nothing is posted
     /// without the day's budget, and the next healthy poll sends it once.
@@ -39096,6 +39319,44 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let mixed = fake(AuthMode::Local, Arc::new(move |m, p, b| if p == "/payments?limit=100" { (200, rows.clone()) } else { happy()(m, p, b) }));
         let got = do_payment_records(&mixed.state, &["lnbc1notaninvoice".to_string(), act::TEST_INVOICE_1000.to_string()]).await.unwrap();
         assert_eq!((got[0].state, got[1].state), ("unread", "settled"));
+    }
+
+    /// The routing fee on a paid card is the wallet's own figure for exactly that payment:
+    /// `fee_msat` on the list, `fee_paid_msat` by hash. Without one, nothing is said.
+    #[tokio::test]
+    async fn a_payment_record_names_the_fee_really_paid_or_none() {
+        let hash = test_invoice_hash();
+        let read = |list: String, single: String| {
+            let node = fake(AuthMode::Local, Arc::new(move |m, p, b| {
+                if p == "/payments?limit=100" { (200, list.clone()) }
+                else if p.starts_with("/payments/") { (200, single.clone()) }
+                else { happy()(m, p, b) }
+            }));
+            async move { do_payment_records(&node.state, &[act::TEST_INVOICE_1000.to_string()]).await.unwrap().remove(0) }
+        };
+        let row = |status: &str, direction: &str, key: &str, fee: serde_json::Value| {
+            let mut row = serde_json::json!({"payment_hash": hash, "amount_msat": 1000, "status": status, "direction": direction, "timestamp": 1_700_000_000u64});
+            if !key.is_empty() { row[key] = fee; }
+            row
+        };
+        for (status, direction, key, fee, said) in [
+            ("settled", "outgoing", "fee_msat", serde_json::json!(1003), Some(1003)),
+            ("settled", "outgoing", "fee_msat", serde_json::json!(0), Some(0)),
+            ("settled", "outgoing", "fee_msat", serde_json::Value::Null, None),
+            ("settled", "outgoing", "", serde_json::Value::Null, None),
+            ("settled", "incoming", "fee_msat", serde_json::json!(0), None),
+            ("inflight", "outgoing", "fee_msat", serde_json::json!(7), None),
+            ("failed", "outgoing", "fee_msat", serde_json::json!(7), None),
+        ] {
+            let got = read(serde_json::json!([row(status, direction, key, fee)]).to_string(), String::new()).await;
+            assert_eq!(got.fee_paid_msat, said, "{status} {direction} {key}");
+            assert_eq!(serde_json::to_value(&got).unwrap().get("fee_paid_msat").is_some(), said.is_some());
+        }
+        // An older payment, asked for by its hash.
+        for (key, said) in [("fee_paid_msat", Some(1003)), ("", None)] {
+            let got = read(payment_rows(100, None), row("Settled", "Outgoing", key, serde_json::json!(1003)).to_string()).await;
+            assert_eq!((got.state, got.fee_paid_msat), ("settled", said), "{key}");
+        }
     }
 
     /// A node that pays each payment hash once, as the real one does. A repeat under a

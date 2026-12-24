@@ -233,6 +233,8 @@ export type NodeOverview = {
   reported_custody_mode?: CustodyMode | null;
   /** The node's call limit (`[calls] max_call_minutes`, 1-240) a new call reserves against; absent from older nodes. */
   max_call_minutes?: number | null;
+  /** The most minutes one call may last in all, from this app's own box's settings; absent for any other box. */
+  max_renewed_call_minutes?: number | null;
   /** The starter hub's node id as the app's build configures it (the box's `starter.hub_node_id`); absent: none known. */
   starter_hub_node_id?: string | null;
   /** The running box's own release from owner `/status` (`0.3.0-rc25`); absent when it does not say. */
@@ -705,7 +707,12 @@ export type BudgetView = BudgetAccounting & {
   box_budget?: BoxBudgetView;
   /** The host's open spend record that holds new sends; null when none. Absent on older hosts. */
   open_record?: string | null;
+  /** Paid, undelivered records that hold only their own contact. Absent on older hosts and when none. */
+  parked?: ParkedView[];
 };
+
+/** A parked record, as the host names it: enough for its card after a restart (the host keeps no words). */
+export type ParkedView = { id: string; peer: string; paid_msat: number };
 
 /** A live weekly budget as the box counts it, msat. `day_left_msat` leaves out what an open approval already holds. */
 export type BoxBudgetView = {
@@ -810,6 +817,8 @@ export type PaymentRecord = {
   at_ms: number | null;
   /** The box's clock when it answered this read, Unix ms; absent when it gave none. */
   box_now_ms?: number;
+  /** Sent and settled: the routing fee really paid; absent when the box gives none. */
+  fee_paid_msat?: number;
 };
 export type PaymentReceipt = {
   /** Proven routing fee for a settled payment; absent when unknown or unsupported. */
@@ -967,7 +976,7 @@ export type Artifact =
   | { id: string; at: number; type: 'payment'; receipt: PaymentReceipt; invoice?: string }
   | { id: string; at: number; type: 'file'; receipt: FileReceipt }
   /** `op`: the host's record of `error.operation_id`, once read (H1 op_list). */
-  | { id: string; at: number; type: 'failed'; action: string; error: ActionError; text?: string; op?: OpView;
+  | { id: string; at: number; type: 'failed'; action: string; error: ActionError; text?: string; op?: OpView; /** Good news said in this card's shape (a paid message arrived): not red. */ calm?: true;
       /** A Pay or direct payment from the chat: its result may be unknown, and says not to pay again. */
       payment?: true;
       /** A receipt later confirmed the operation this card names: its message id. Supersedes any `op` money claim. */
@@ -978,7 +987,7 @@ export type Artifact =
    * payment is still due; this is the price to approve. `pendingId`: the host
    * record this card is about.
    */
-  | { id: string; at: number; type: 'undelivered'; ownerApproval?: OwnerContactApproval | null; text: string; paid: Undelivered; note: string | null; admission: AdmissionPrice | null; pendingId: string | null; operationId?: string }
+  | { id: string; at: number; type: 'undelivered'; ownerApproval?: OwnerContactApproval | null; text: string; paid: Undelivered; note: string | null; admission: AdmissionPrice | null; pendingId: string | null; operationId?: string; fromHost?: true; parked?: true }
   | { id: string; at: number; type: 'door'; door: DoorCard }
   /**
    * A message on its way: shown the moment Send is pressed, replaced by the

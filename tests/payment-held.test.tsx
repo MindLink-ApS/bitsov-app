@@ -1,6 +1,6 @@
 import { render } from 'solid-js/web';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { endAttempt, HELD_AT_MOST_MS, heldPayment, heldText, heldUntilMs, heldWhen, noteAttemptFrom, resetPaymentRecords, startAttempt, type PaymentRecords } from '../src/control/paymentRecords';
+import { createPaymentRecords, endAttempt, HELD_AT_MOST_MS, heldPayment, heldText, heldUntilMs, heldWhen, noteAttemptFrom, resetPaymentRecords, startAttempt, type PaymentRecords } from '../src/control/paymentRecords';
 import { PAY_REFUSAL_REASONS } from '../src/control/payOnce';
 import { provenUnpaid } from '../src/control/paymentOutcome';
 import { hostText } from '../src/control/hostCopy';
@@ -155,6 +155,64 @@ describe('the unknown card', () => {
     c.dispose();
     c = card(records({ tried: false, offset: 0 }), true);
     expect(c.held()).toBeNull();
+    c.dispose();
+  });
+});
+
+describe('how much may have left', () => {
+  const inv = { bolt11: 'lnbc', payment_hash: HASH, amount_msat: 400_000, expires_at_ms: EXPIRES, description: 'dinner', payee: 'p' } as never;
+  /** The card on the saved attempts themselves, as after a new start. */
+  function card(o: { expired?: boolean; record?: 'none' | 'open' } = {}) {
+    let read!: PaymentRecords;
+    const mount = document.createElement('div');
+    const now = o.expired ? EXPIRES + 1000 : NOW;
+    vi.setSystemTime(now);
+    const dispose = render(() => {
+      read = createPaymentRecords({ box: () => BOX, live: () => true, requests: () => [{ bolt11: 'lnbc', hash: HASH, own: false, expiresAtMs: EXPIRES }],
+        read: async () => [{ payment_hash: HASH, direction: o.record === 'open' ? 'sent' : null, state: o.record ?? 'none', amount_msat: null, at_ms: null }] });
+      return <RequestCard inv={inv} name="Robin" now={now} blocked={false} records={read} payee={<span />} holdsOthers onPay={() => {}} />;
+    }, mount);
+    const text = (sel: string) => flat(mount.querySelector(sel)?.textContent ?? '');
+    return { text, dispose, ready: () => vi.waitFor(() => expect(read.record(HASH)).toBeDefined()) };
+  }
+
+  it.each([
+    ['en', 'Your box can’t tell whether the payment went through. Ask the recipient before you pay again.', 'Up to 405 sats may have left your box, the fee included. Your box has stopped waiting for the result.'],
+    ['da', 'Boksen kan ikke se, om betalingen gik igennem. Spørg modtageren, før du betaler igen.', 'Op til 405 sats kan være gået ud af din boks, gebyret medregnet. Din boks er holdt op med at vente på resultatet.'],
+  ] as const)('the box\'s final “unknown” says the most that may have left, and that the box stopped, never a date (%s)', async (lang, line, most) => {
+    setLanguagePref(lang);
+    startAttempt(BOX, HASH, 'one', { msat: 400_000, expiresAtMs: EXPIRES, mostMsat: 405_000 });
+    noteAttemptFrom(BOX, HASH, 'one', EXPIRES + HELD_AT_MOST_MS);
+    endAttempt(BOX, HASH, 'one', 'unknown');
+    const c = card({ expired: true });
+    await c.ready();
+    expect(c.text('[data-request-unknown]')).toBe(line);
+    expect(c.text('[data-request-most]')).toBe(most);
+    expect(c.text('[data-request-held]')).toBe('');
+    c.dispose();
+  });
+
+  it.each([['on its way', false, 'open'], ['expired, no word', true, 'none']] as const)('while the box still looks (%s): the most, and from when it may stop, as the box says it', async (_name, expired, record) => {
+    startAttempt(BOX, HASH, 'one', { msat: 400_000, expiresAtMs: EXPIRES, mostMsat: 405_000 });
+    noteAttemptFrom(BOX, HASH, 'one', EXPIRES + HELD_AT_MOST_MS);
+    const c = card({ expired, record });
+    await c.ready();
+    expect(c.text('[data-request-most]')).toBe('Up to 405 sats may have left your box, the fee included.');
+    expect(c.text('[data-request-held]')).toMatch(/until it stops waiting, at the earliest .*January/);
+    c.dispose();
+  });
+
+  it('a box that names no time gets no date, and an attempt from before the figure was kept no amount', async () => {
+    startAttempt(BOX, HASH, 'one', { msat: 400_000, expiresAtMs: EXPIRES });
+    let c = card();
+    await c.ready();
+    expect(c.text('[data-request-most]')).toBe('');
+    expect(c.text('[data-request-held]')).not.toContain('at the earliest');
+    c.dispose();
+    endAttempt(BOX, HASH, 'one', 'unknown');
+    c = card();
+    await c.ready();
+    expect(c.text('[data-request-most]')).toBe('Your box has stopped waiting for the result.');
     c.dispose();
   });
 });

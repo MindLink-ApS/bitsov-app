@@ -319,9 +319,131 @@ pub fn unknown(detail: impl std::fmt::Display) -> ActionError {
     ActionError::new("spend_unknown", format!("Outcome unknown; another spend is blocked until reconciled. {detail}"))
 }
 
+/// Paid, booked, undelivered records that hold only their own contact, in `parked/`.
+const PARKED: &str = "parked";
+/// At most this many; one more stays in the slot and holds everything, as before.
+pub const MAX_PARKED: usize = 6;
+const SENTINEL: &str = "parked-v2:";
+
+/// Refused because a parked record holds this contact.
+pub const HELD_FOR_CONTACT: &str = "A paid message to this contact has not been delivered yet. Stop retrying it first, or wait: your box may still deliver it by itself. This was not sent. Nothing was paid.";
+/// Refused because a parked record holds everything but messages to other contacts.
+pub const HELD_BY_UNDELIVERED: &str = "A paid message that has not been delivered yet holds payments, room messages and files until it is delivered or you stop retrying it. This was not sent. Nothing was paid.";
+/// Refused because a parked record cannot be read.
+pub const HELD_UNREADABLE: &str = "A saved record of a paid message on this Mac cannot be read, so nothing new is sent or paid. The record is kept; ask for help before you change anything in the app's data folder. This was not sent. Nothing was paid.";
+/// Refused because parked records are missing (fewer than counted) or more than six.
+pub const HELD_MISSING: &str = "Saved records of paid messages on this Mac are missing or more than can be kept, so nothing new is sent or paid. Ask for help before you change anything in the app's data folder. This was not sent. Nothing was paid.";
+/// Refused because a parked record belongs to another box identity.
+pub const HELD_FOREIGN: &str = "A paid message saved on this Mac belongs to another box, so nothing new is sent or paid from this Mac. Its money is in that box's book, not this one's. You can still read and receive messages here. Ask for help to end it. This was not sent. Nothing was paid.";
+
+/// What the slot holds while records are parked and it has none of its own: a
+/// record an older app reads as an open, unknown spend with no receipt, so it
+/// refuses every send and never clears it. This app never shows it.
+fn sentinel(count: usize, node_id: String) -> Pending {
+    let id = format!("{SENTINEL}{count}");
+    serde_json::from_value(serde_json::json!({
+        "id": id, "node_id": node_id, "request_hash": id, "max_msat": 0, "target": null, "over_budget": true,
+    })).expect("sentinel")
+}
+
+fn is_sentinel(p: &Pending) -> bool {
+    p.id.starts_with(SENTINEL) && p.request_hash == p.id && p.over_budget && p.operation_id.is_none() && p.undelivered.is_none()
+}
+
+/// A host-minted record id (64 lowercase hex): the only names in `parked/`.
+fn fresh_name(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+fn parked_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(PARKED).join(format!("{id}.json"))
+}
+
+/// Every name in `parked/` but a scratch `.next`, sorted.
+fn parked_names(dir: &Path) -> Result<Vec<String>, ActionError> {
+    let mut names: Vec<String> = read_entries(dir, &dir.join(PARKED))?.into_iter()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        // A dot file is never one the app writes (Finder leaves `.DS_Store`): not a record, not counted.
+        .filter(|n| !n.ends_with(".next") && !n.starts_with('.')).collect();
+    names.sort();
+    Ok(names)
+}
+
+fn peer_of(p: &Pending) -> Option<String> {
+    crate::control::node_id(&p.undelivered.as_ref()?.peer).ok()
+}
+
+/// Parked records, oldest first. `hold_all`: one cannot be read or named,
+/// belongs to another box identity, there are too many, or the sentinel does
+/// not match: then nothing new passes. A copy whose record is in the slot is
+/// the slot's (the slot is newer) and is left out.
+pub struct Parked { pub records: Vec<Pending>, pub hold_all: bool, unreadable: bool }
+
+impl Parked {
+    /// Why everything is held: a record of another box, one that cannot be
+    /// read, or records missing or more than six.
+    pub fn held(&self, node_id: &str) -> &'static str {
+        if self.records.iter().any(|p| p.node_id != node_id) { HELD_FOREIGN }
+        else if self.unreadable { HELD_UNREADABLE }
+        else { HELD_MISSING }
+    }
+}
+
+pub fn read_parked(dir: &Path, node_id: Option<&str>) -> Result<Parked, ActionError> {
+    let slot = read_slot(dir)?;
+    let mut parked = Parked { records: Vec::new(), hold_all: false, unreadable: false };
+    let names = parked_names(dir)?;
+    for name in &names {
+        let id = name.strip_suffix(".json").filter(|id| fresh_name(id));
+        let record = id.and_then(|id| read_file(dir, &parked_path(dir, id)).ok()
+            .and_then(|b| serde_json::from_slice::<Pending>(&b).ok()).filter(|p| p.id == id));
+        match record {
+            None => (parked.hold_all, parked.unreadable) = (true, true),
+            Some(p) if slot.as_ref().is_some_and(|s| s.id == p.id) => {}
+            Some(p) => {
+                if node_id.is_some_and(|n| n != p.node_id) { parked.hold_all = true; }
+                if peer_of(&p).is_none() { (parked.hold_all, parked.unreadable) = (true, true); }
+                parked.records.push(p);
+            }
+        }
+    }
+    if parked.records.len() > MAX_PARKED { parked.hold_all = true; }
+    // The sentinel counts the files there should be at least: fewer means some went
+    // missing, so nothing is let through. More is a record ended but not yet
+    // removed (the slot is rewritten before the file goes): it holds only itself.
+    if slot.as_ref().is_some_and(|s| is_sentinel(s) && sentinel_count(s).is_none_or(|n| names.len() < n)) { parked.hold_all = true; }
+    parked.records.sort_by(|a, b| (a.dispatched_at, &a.id).cmp(&(b.dispatched_at, &b.id)));
+    Ok(parked)
+}
+
+fn sentinel_count(p: &Pending) -> Option<usize> {
+    p.id.strip_prefix(SENTINEL)?.parse().ok()
+}
+
+/// What a parked record lets through: only a 1:1 message or call signal to a
+/// contact no parked record is for. Refused before anything is saved, sent or paid.
+pub fn fence_for(dir: &Path, node_id: &str, path: &str, body: &serde_json::Value) -> Result<(), ActionError> {
+    let parked = read_parked(dir, Some(node_id))?;
+    if parked.hold_all { return Err(ActionError::new("not_dispatched", parked.held(node_id))); }
+    if parked.records.is_empty() { return Ok(()); }
+    let to = (path == "/messages/compose" && body["is_room"].as_bool() != Some(true))
+        .then(|| body["recipient"].as_str().and_then(|r| crate::control::node_id(r).ok())).flatten();
+    match to {
+        Some(to) if parked.records.iter().any(|p| peer_of(p).as_deref() == Some(to.as_str())) =>
+            Err(ActionError::new("not_dispatched", HELD_FOR_CONTACT)),
+        Some(_) => Ok(()),
+        None => Err(ActionError::new("not_dispatched", HELD_BY_UNDELIVERED)),
+    }
+}
+
 /// Read the atomic journal snapshot for accounting evidence. Spending and
 /// reconciliation still require the Journal's exclusive OS lock.
 pub fn read_pending(dir: &Path) -> Result<Option<Pending>, ActionError> {
+    Ok(read_slot(dir)?.filter(|p| !is_sentinel(p)))
+}
+
+/// The slot as it is on disk, the sentinel included.
+fn read_slot(dir: &Path) -> Result<Option<Pending>, ActionError> {
     match read_file(dir, &dir.join("spend-pending.json")) {
         Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(unknown),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && absent(&dir.join("spend-pending.json")) => Ok(None),
@@ -420,6 +542,7 @@ impl Journal {
     /// disk. Refused while a record that may hold a payment is pending.
     pub fn unsaved(&self, node_id: &str, path: &str, body: &serde_json::Value, max_msat: u64) -> Result<Pending, ActionError> {
         if let Some(open) = self.pending()?.filter(|p| !p.resumable) { return Err(fenced(&open, "Check the previous action first.")); }
+        fence_for(&self.dir, node_id, path, body)?;
         Ok(Pending {
             id: fresh_id()?, rollback_charge_id: None,
             node_id: node_id.to_string(),
@@ -438,6 +561,7 @@ impl Journal {
         let operation_id = operation.as_ref().map(|(id, _)| id.clone());
         logical_write(|| crate::act::with_op(Active(operation_id.as_deref()), (|| {
         if let Some(open) = self.pending()?.filter(|p| !p.resumable) { return Err(fenced(&open, "Check the previous action first.")); }
+        fence_for(&self.dir, node_id, path, body)?;
         let (operation_id, op) = operation.map_or((None, None), |(id, op)| (Some(id), Some(op)));
         let mut pending = Pending {
             id: fresh_id()?, rollback_charge_id: None,
@@ -527,16 +651,135 @@ impl Journal {
         self.ensure_operation(pending)
     }
 
-    #[cfg(not(windows))]
+    /// The slot's record is over. Its parked copy goes first (so a record that
+    /// ended never comes back), then the slot: while anything is still parked
+    /// it holds the sentinel, so an older app on this folder stays fenced.
+    ///
+    /// It ends the slot's own record. With none there (an empty slot, or only
+    /// the sentinel) nothing was ended, and that is never success, as before
+    /// parking: a caller cannot take "nothing was there" for "my record is
+    /// ended". Healing after a stop has its own paths (`end_parked`,
+    /// `free_slot`), which may find nothing to do.
     pub fn clear(&self) -> Result<(), ActionError> {
+        let Some(p) = read_slot(&self.dir)?.filter(|p| !is_sentinel(p)) else {
+            return Err(unknown("That record is not open here. Nothing was changed."));
+        };
+        let copy = parked_path(&self.dir, &p.id);
+        if !absent(&copy) { remove_durably(&copy)?; }
+        stop_at("shadow_dropped")?;
+        self.free_slot()
+    }
+
+    /// The slot holds no record of its own any more; parked copies stay.
+    pub fn free_slot(&self) -> Result<(), ActionError> {
+        self.free_slot_without(None)
+    }
+
+    /// As [`Self::free_slot`], counting the parked files without `gone`'s.
+    fn free_slot_without(&self, gone: Option<&str>) -> Result<(), ActionError> {
+        let gone = gone.map(|id| format!("{id}.json"));
+        let names: Vec<String> = parked_names(&self.dir)?.into_iter().filter(|n| Some(n) != gone.as_ref()).collect();
+        if let Some(first) = names.first() {
+            let node_id = read_file(&self.dir, &self.dir.join(PARKED).join(first)).ok()
+                .and_then(|b| serde_json::from_slice::<Pending>(&b).ok()).map(|p| p.node_id).unwrap_or_default();
+            return self.save(&sentinel(names.len(), node_id));
+        }
+        if !present(&self.dir, &self.dir.join("spend-pending.json"))? { return Ok(()); }
+        self.remove_slot()
+    }
+
+    #[cfg(not(windows))]
+    fn remove_slot(&self) -> Result<(), ActionError> {
         std::fs::remove_file(self.dir.join("spend-pending.json")).map_err(unknown)?;
         self.sync_dir()
     }
 
     /// Windows: delete the verified record by handle, then flush the folder.
     #[cfg(windows)]
-    pub fn clear(&self) -> Result<(), ActionError> {
+    fn remove_slot(&self) -> Result<(), ActionError> {
         remove_durably(&self.dir.join("spend-pending.json"))
+    }
+
+    /// Whether a paid, booked, undelivered first attempt may leave the slot:
+    /// its money is settled in the book, so only its own contact is held by it.
+    pub fn may_park(&self, p: &Pending, node_id: &str) -> Result<bool, ActionError> {
+        let Some(u) = p.undelivered.as_ref() else { return Ok(false) };
+        let simple = !u.in_flight && !p.over_budget && p.budgeted && p.accounting_msat.is_some() && p.operation_id.is_some()
+            && p.evidence_reservation_msat.is_none() && p.unpaid_release.is_none() && p.direct.is_none() && p.approval_op.is_none()
+            && !p.resumable && !p.admission_resume && p.node_id == node_id
+            && p.operation_record.as_ref().is_some_and(|r| r.kind == "message") && fresh_name(&p.id);
+        if !simple { return Ok(false); }
+        let Ok(peer) = crate::control::node_id(&u.peer) else { return Ok(false) };
+        let parked = self.parked(node_id)?;
+        Ok(!parked.hold_all && parked.records.len() < MAX_PARKED && !parked.records.iter().any(|q| peer_of(q).as_deref() == Some(peer.as_str())))
+    }
+
+    /// The record leaves the slot: its copy is written whole first, then the slot is freed.
+    pub fn park(&self, p: &Pending) -> Result<(), ActionError> {
+        if !fresh_name(&p.id) { return Err(unknown("Invalid operation id in the spend journal.")); }
+        let bytes = serde_json::to_vec(p).map_err(unknown)?;
+        self.write_parked(&parked_path(&self.dir, &p.id), &bytes)?;
+        stop_at("park_file")?;
+        self.free_slot()
+    }
+
+    /// A parked record that ended without coming back to the slot (the box delivered it).
+    ///
+    /// The slot is rewritten first, counting the files that stay, and only then
+    /// does the file go. A stop between the two leaves one file more than the
+    /// count: it still holds its own contact (and only it) until the next check
+    /// ends it again. The count never says more files than there are, so no stop
+    /// here holds everybody. With none left the slot goes first: an older app
+    /// then no longer holds the contact of the record left behind, which the
+    /// box has delivered already and the book has as paid once.
+    pub fn end_parked(&self, id: &str) -> Result<(), ActionError> {
+        let copy = parked_path(&self.dir, id);
+        let file = fresh_name(id) && !absent(&copy);
+        let slot = read_slot(&self.dir)?;
+        // A record in the slot (another send) is rewritten by its own end.
+        if slot.as_ref().is_none_or(is_sentinel) {
+            self.free_slot_without(file.then_some(id))?;
+        }
+        stop_at("parked_slot")?;
+        if file { remove_durably(&copy)?; }
+        stop_at("parked_ended")
+    }
+
+    /// Whether the parked copy of `id` is still there.
+    pub fn keeps_parked(&self, id: &str) -> bool {
+        fresh_name(id) && !absent(&parked_path(&self.dir, id))
+    }
+
+    /// This box's parked records, oldest first.
+    pub fn parked(&self, node_id: &str) -> Result<Parked, ActionError> {
+        read_parked(&self.dir, Some(node_id))
+    }
+
+    #[cfg(unix)]
+    fn write_parked(&self, path: &Path, bytes: &[u8]) -> Result<(), ActionError> {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        let dir = self.dir.join(PARKED);
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(unknown)?;
+        self.sync_dir()?;
+        let next = path.with_extension("next");
+        let mut file = OpenOptions::new().write(true).create(true).truncate(true)
+            .mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&next).map_err(unknown)?;
+        file.write_all(bytes).map_err(unknown)?;
+        file.sync_all().map_err(unknown)?;
+        stop_at("park_scratch")?;
+        std::fs::rename(next, path).map_err(unknown)?;
+        File::open(dir).and_then(|f| f.sync_all()).map_err(unknown)
+    }
+
+    /// Windows: published through the verified store, as every journal object is (not run on Windows yet).
+    #[cfg(windows)]
+    fn write_parked(&self, path: &Path, bytes: &[u8]) -> Result<(), ActionError> {
+        put_in(&WinStore, &self.dir, path, bytes, |b| serde_json::from_slice::<Pending>(b).is_ok())
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn write_parked(&self, _path: &Path, _bytes: &[u8]) -> Result<(), ActionError> {
+        Err(unknown("private spend journal storage is not supported on this platform"))
     }
 
     fn operation_path(&self, id: &str) -> Result<PathBuf, ActionError> {
@@ -2101,6 +2344,15 @@ mod windows_journal_tests {
     }
 }
 
+// Tests only: a crash at a named step between two writes.
+#[cfg(test)]
+thread_local! { pub static STOP_AT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) }; }
+fn stop_at(_step: &'static str) -> Result<(), ActionError> {
+    #[cfg(test)]
+    if STOP_AT.with(|s| s.get()) == Some(_step) { return Err(unknown("stopped (test)")); }
+    Ok(())
+}
+
 #[cfg(test)]
 mod journal_folder_tests {
     use super::folders_from_root;
@@ -2615,6 +2867,21 @@ mod tests {
         std::fs::create_dir_all(dir.join("ops")).unwrap();
         std::fs::write(dir.join("ops").join(format!("{}.json", record.op_id)), serde_json::to_vec(&record).unwrap()).unwrap();
         record
+    }
+
+    /// The same contract as on Windows (`clear_keeps_history_and_a_failed_clear_is_never_success`):
+    /// a caller never takes "nothing was there" for "my record is ended".
+    #[test]
+    fn clearing_nothing_is_not_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Journal::open(dir.path()).unwrap();
+        assert!(journal.clear().is_err(), "clearing nothing is not success");
+        let body = json!({"recipient":"peer", "kind":1, "plaintext":"x"});
+        let id = new_operation_id().unwrap();
+        journal.begin_operation("node", "/messages/compose", &body, 2000, Some((id, operation(&body)))).unwrap();
+        journal.clear().unwrap();
+        assert!(read_pending(dir.path()).unwrap().is_none());
+        assert!(journal.clear().is_err(), "clearing nothing is not success");
     }
 
     #[test]

@@ -647,6 +647,9 @@ describe('first-message Touch ID send (VITE_TOUCH_SEND_FIRST)', () => {
     let resolveNode2!: (v: NodeOverview) => void;
     holdNextOverview = new Promise<NodeOverview>((r) => { resolveNode2 = r; });
     setOwnId(OWN2);
+    // What was typed on the first box is gone with it; the same words are typed here.
+    expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('');
+    typeDraft('after switch');
 
     // Pre-switch capability from OWN1 is dropped immediately.
     await waitFor(() => expect($('[data-send]')!.textContent).toBe('Approve with Touch ID'));

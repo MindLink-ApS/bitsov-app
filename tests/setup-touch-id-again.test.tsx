@@ -17,7 +17,8 @@ beforeEach(() => localStorage.clear());
 afterEach(() => { dispose?.(); dispose = undefined; document.body.innerHTML = ''; localStorage.clear(); setLanguagePref('en'); });
 const tick = async () => { await new Promise(r => setTimeout(r, 0)); };
 const buttons = () => [...document.querySelectorAll('button')];
-const press = async (text: string) => { buttons().find(b => b.textContent === text)!.click(); await tick(); await tick(); };
+/** Cancel on the words and their check asks first; a test that is not about that answers yes. */
+const press = async (text: string) => { buttons().find(b => b.textContent === text)!.click(); if (text === 'Cancel setup') document.querySelector<HTMLButtonElement>('[data-cancel-yes]')?.click(); await tick(); await tick(); };
 const type = (values: string[]) => document.querySelectorAll<HTMLInputElement>('[data-backup-word]').forEach((input, i) => { input.value = values[i]; input.dispatchEvent(new Event('input', { bubbles: true })); });
 const typed = () => [...document.querySelectorAll<HTMLInputElement>('[data-backup-word]')].map(i => i.value);
 const alerts = () => [...document.querySelectorAll('[role=alert]')].map(e => e.textContent);
@@ -34,7 +35,7 @@ function mount(overrides: Partial<OwnerApi> = {}, expiresIn = 3600, host: { noBo
 async function toWords() {
   await press('Create identity');
   if (buttons().some(b => b.textContent === 'Nobody can see my screen. Show the words')) await press('Nobody can see my screen. Show the words');
-  await press('I wrote it down');
+  await press('I wrote it down. Clear the words from the screen');
   type(WORDS);
 }
 
