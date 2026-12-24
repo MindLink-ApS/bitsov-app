@@ -433,6 +433,61 @@ describe('paid, not delivered: in the conversation', { timeout: 20_000 }, () => 
       expect(host.used('message_send')).toHaveLength(1);
     });
 
+    // The words typed to the held friend wait in that chat, and only there: the other friend's
+    // field is empty and sends its own; when the hold ends, the same words can go.
+    it('words typed to a held friend wait in their chat, a hold refusal\'s words too, and go once it ends', async () => {
+      const go = async (id: string) => {
+        $<HTMLElement>(`[data-track="peer:${id}"]`)!.click();
+        await vi.waitFor(() => expect($(`[data-track="peer:${id}"]`)?.getAttribute('aria-current')).toBe('true'));
+      };
+      const field = () => $<HTMLTextAreaElement>('[data-composer] textarea')!.value;
+      let parked = ['rec-9'];
+      let refuse = true;
+      const host = hostLike(true, {
+        budget_status: () => parkedView(parked),
+        spend_dismiss_undelivered: () => { parked = []; return 'Stopped retrying. 2000 msat was paid and the message was not delivered; nothing more will be paid for it.'; },
+        message_send: (args) => {
+          if (refuse) throw { code: 'not_dispatched', message: "A paid message saved on this Mac belongs to another box, so nothing new is sent or paid from this Mac. Its money is in that box's book, not this one's. You can still read and receive messages here. Ask for help to end it. This was not sent. Nothing was paid." };
+          return { message_id: 'sent-1', recipient: args!.recipient, is_room: false, delivered: true, amount_msat: 2000, sent_at_ms: Date.now() };
+        },
+      });
+      host.spend.v = openView();
+      await openShell();
+      await vi.waitFor(() => expect($('[data-artifact="undelivered"]')).not.toBeNull());
+      type('[data-composer] textarea', 'for Robin');
+      await go(B);
+      expect(field()).toBe('');
+      type('[data-composer] textarea', 'for Kim');
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      submit();
+      // Refused by a hold: Kim's words are back in Kim's field, never in Robin's.
+      await vi.waitFor(() => expect(text('[data-composer-note]')).toBe('Not sent. Nothing was paid. Your message is back in the message field.'));
+      expect(field()).toBe('for Kim');
+      await go(A);
+      expect(field()).toBe('for Robin');
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      submit();
+      await vi.waitFor(() => expect($('[data-paid-waiting]')?.getAttribute('data-paid-waiting')).toBe('here'));
+      expect(field()).toBe('for Robin');
+      expect(host.used('message_send')).toHaveLength(1);
+      await go(B);
+      expect(field()).toBe('for Kim');
+      refuse = false;
+      await go(A);
+      const reads = host.used('budget_status').length;
+      $<HTMLButtonElement>('[data-stop-retrying]')!.click();
+      await vi.waitFor(() => expect($('[data-paid-waiting]')).toBeNull());
+      expect(field()).toBe('for Robin');
+      // Send rests while the budget is read again after the stop.
+      await vi.waitFor(() => expect(host.used('budget_status').length).toBeGreaterThan(reads));
+      await new Promise((r) => setTimeout(r, 30));
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      submit();
+      await vi.waitFor(() => expect(host.used('message_send')).toHaveLength(2));
+      expect(host.used('message_send')[1].args).toMatchObject({ recipient: A, plaintext: 'for Robin' });
+      expect(field()).toBe('');
+    });
+
     // 544 #2: a hold the host refuses with (a record of another box) never invites a retry.
     it('a refusal by a hold says the words are back, not to press Send again', async () => {
       const host = hostLike(true, { message_send: () => { throw { code: 'not_dispatched', message: "A paid message saved on this Mac belongs to another box, so nothing new is sent or paid from this Mac. Its money is in that box's book, not this one's. You can still read and receive messages here. Ask for help to end it. This was not sent. Nothing was paid." }; } });
