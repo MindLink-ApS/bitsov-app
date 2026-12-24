@@ -8,10 +8,14 @@ import { resetActivityLog } from '../src/control/wallet';
 import type { Source } from '../src/control/source';
 import { assumeWordsSavedForTests } from '../src/control/fundingGate';
 import { appEn } from '../src/appCopy';
+import { copyPlainText } from '../src/assistant/copy';
+import { ShareCode } from '../src/control/PhoneWallet';
 import { setLanguagePref } from '../src/i18n';
 
 const scanned = vi.hoisted(() => ({ text: '' as string | Error }));
 vi.mock('../src/pairingScanner', async (load) => ({ ...await load<object>(), mobileQrScannerAvailable: () => true, scanCode: async () => { if (scanned.text instanceof Error) throw scanned.text; return scanned.text; } }));
+
+vi.mock('../src/assistant/copy', async (load) => { const real = await load<typeof import('../src/assistant/copy')>(); return { ...real, copyPlainText: vi.fn(real.copyPlainText) }; });
 
 let dispose: (() => void) | undefined;
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => document.querySelector<T>(s);
@@ -184,4 +188,34 @@ it.runIf(SENTENCE in appEn)('real money: the sentence stands on the phone’s pa
   expect($('[data-wallet-receive]')!.textContent).toContain(words);
   expect($('[data-receive-amount], [data-receive-create], [data-you-row="receive-other"], [data-wallet-qr]')).toBeNull();
   expect(source.fundingAddress).not.toHaveBeenCalled();
+});
+
+it('each step of sending and getting begins at its top, not where the last one was scrolled to', async () => {
+  await open('send'); const body = $('.wallet-body')!;
+  const box = $<HTMLTextAreaElement>('[data-send-to]')!; box.value = BILL; box.dispatchEvent(new Event('input', { bubbles: true })); await settle();
+  body.scrollTop = 120; $('[data-send-review]')!.click(); await settle();
+  expect($('[data-wallet-review]')).not.toBeNull(); expect(body.scrollTop).toBe(0);
+  body.scrollTop = 90; $('[data-ios-back="wallet"]')!.click(); await settle();
+  expect($('[data-wallet-review]')).toBeNull(); expect(body.scrollTop).toBe(0);
+  dispose!(); document.body.innerHTML = '';
+  await open('receive'); const page = $('.wallet-body')!;
+  page.scrollTop = 80; $('[data-you-row="receive-other"]')!.click(); await settle();
+  expect(page.scrollTop).toBe(0);
+});
+
+it('says of a share that failed that it could not be shared, and of a copy that it could not be copied', async () => {
+  let why = Object.assign(new Error('no'), { name: 'NotAllowedError' });
+  vi.mocked(copyPlainText).mockRejectedValueOnce(new Error('no'));
+  Object.defineProperty(navigator, 'share', { value: async () => { throw why; }, configurable: true });
+  dispose = render(() => <ShareCode text="lnbc1" />, document.body);
+  $('[data-code-share]')!.click(); await settle();
+  expect($('[data-code-share]')!.textContent).toBe('Could not share');
+  expect($('[data-wallet-copy]')!.textContent).toBe('Copy the code');
+  why = Object.assign(new Error('closed'), { name: 'AbortError' }); dispose(); document.body.innerHTML = '';
+  dispose = render(() => <ShareCode text="lnbc1" />, document.body);
+  $('[data-code-share]')!.click(); await settle();
+  expect($('[data-code-share]')!.textContent).toBe('Share the code');
+  $('[data-wallet-copy]')!.click(); await settle();
+  expect($('[data-wallet-copy]')!.textContent).toBe('Could not copy');
+  delete (navigator as { share?: unknown }).share;
 });
