@@ -145,6 +145,13 @@ def setup_channels(infra):
     need(r.wait_until(lambda: fixture('mempool'), 120), 'A-C funding in mempool')
     fixture('mine')
     need(r.wait_until(lambda: any(ch['active'] for ch in r.get('a', '/payments/channels')), 180), 'A-C usable')
+    # B accepts C's anchor channel only with its own anchor reserve on-chain:
+    # liquidity stays disabled, so C is not a trusted no-reserve peer, and an
+    # unfunded B rejects the open ("Inbound channels require anchors").
+    address = r.get('b', '/payments/funding-address')['address']
+    need(address.startswith('bcrt1'), 'B funding address is not regtest')
+    fixture('fund', address=address)
+    need(r.wait_until(lambda: r.get('b', '/payments/balance')['balance_msat'] >= 3_000_000_000, 180), 'B reserve sync')
     pubkey = r.get('b', '/status')['lightning_node_pubkey']
     fixture('open', pubkey=pubkey, address=f"127.0.0.1:{r.ports['b'][2]}")
     need(r.wait_until(lambda: fixture('mempool'), 120), 'C-B funding in mempool')
@@ -157,7 +164,10 @@ def setup_channels(infra):
         need(len(ch) == 1 and ch[0]['peer_pubkey'] == infra['router_id'], f'{n} has only router channel')
     invoice = r.api('b', 'POST', '/payments/invoice', {'amount_msat': 50_000_000, 'description': 'regtest reply liquidity'}, expect=200)[1]
     need(invoice['bolt11'].startswith('lnbcrt'), 'invoice network')
-    r.api('a', 'POST', '/payments/pay', {'bolt11': invoice['bolt11'], 'max_routing_fee_msat': 1000}, expect=200)
+    # The node takes a payment only with a client idempotency key, and answers one still in flight with 202.
+    status, _ = r.api('a', 'POST', '/payments/pay', {'bolt11': invoice['bolt11'], 'max_routing_fee_msat': 1000,
+                                                    'request_id': 'regtest-reply-liquidity'})
+    need(status in (200, 202), 'reply liquidity payment accepted')
     need(r.wait_until(lambda: any(p['payment_hash'] == invoice['payment_hash'] and p['status'] == 'settled' and p['fee_msat'] == 1000 for p in r.get('a', '/payments')), 60), 'reply liquidity settled at 1000 msat fee')
     r.evidence.write('topology.json', {'infra':infra,'before':capacities(),'setup_seconds':time.monotonic()-started})
 
