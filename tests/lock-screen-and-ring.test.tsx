@@ -364,12 +364,30 @@ describe('the ringtone', () => {
     expect(made).toHaveLength(1);
     expect(made[0].paused).toBe(false);
   });
-  it('a press that cannot start it says so and leaves no dead button', async () => {
+  it.each([
+    ['da', 'Det ringer stadig, men lyden kunne ikke starte.', 'Slå lyd til'],
+    ['en', 'Still ringing, but the sound could not start.', 'Turn on sound'],
+  ] as const)('a press that cannot start it says only what is known, and the button stays for the next press (%s)', async (language, line, button) => {
+    setLanguagePref(language);
     allow = false;
     alerts(); await settle();
     $<HTMLButtonElement>('[data-ring-sound-on]')!.click(); await settle();
-    expect($('[data-ring-soundless]')!.textContent).toBe('Opkaldet har ingen ringetone.');
-    expect($('[data-ring-sound-on]')).toBeNull();
+    expect($('[data-ring-soundless] span')!.textContent).toBe(line);
+    expect($('[data-ring-sound-on]')!.textContent).toBe(button);
+    allow = true;
+    $<HTMLButtonElement>('[data-ring-sound-on]')!.click(); await settle();
+    expect($('[data-ring-soundless]')).toBeNull();
+    expect(made).toHaveLength(1);
+    expect(made[0].paused).toBe(false);
+  });
+  it('what a failed press said stays when the wait for the first try to be heard runs out', async () => {
+    vi.useFakeTimers();
+    allow = false;
+    alerts(); await settle();
+    $<HTMLButtonElement>('[data-ring-sound-on]')!.click(); await settle();
+    expect($('[data-ring-soundless] span')!.textContent).toBe('Det ringer stadig, men lyden kunne ikke starte.');
+    vi.advanceTimersByTime(RING_HEARD_MS); await settle();
+    expect($('[data-ring-soundless] span')!.textContent).toBe('Det ringer stadig, men lyden kunne ikke starte.');
   });
   it('one that never moves, or that another app takes, is said too', async () => {
     vi.useFakeTimers();

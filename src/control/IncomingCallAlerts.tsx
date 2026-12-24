@@ -16,6 +16,7 @@ export const RING_HEARD_MS = 2_000;
  *
  * A ringtone the webview refuses, cannot load or loses to another app is said on
  * the screen, with a press that starts it: a call never rings silently unsaid.
+ * A press that could not start it says only that, and the press stays.
  * Volume zero and a phone's own sound settings cannot be read here. On an iPhone
  * the first touch also starts the ringtone muted once, so WebKit lets that
  * element play later without a touch. Nothing rings while the app is suspended.
@@ -29,7 +30,7 @@ export function IncomingCallAlerts(props: { view: CallView; waiting: CallView[];
   /** Per ringing sound: takes away its pause listener and the timer that asks whether it was heard. */
   const watches = new Map<string, () => void>();
   const heardWaiting = new Set<string>();
-  /** The call ringing without sound; `failed` once a press could not start it either. */
+  /** The call ringing without sound; `failed` once a press could not start it either. The press stays: the next one may. */
   const [soundless, setSoundless] = createSignal<{ id: string; failed: boolean } | null>(null);
   let touched: HTMLAudioElement | null = null;
   onMount(() => {
@@ -83,7 +84,8 @@ export function IncomingCallAlerts(props: { view: CallView; waiting: CallView[];
       sounds.set(id, audio);
       if (waiting) heardWaiting.add(id);
       // A refused ringtone never interrupts signalling or hides the card; it is said on the screen.
-      const silent = () => { if (!waiting && sounds.get(id) === audio) setSoundless({ id, failed: false }); };
+      // What is already said about this call stays: the late timer of the first try does not take back a failed press.
+      const silent = () => { if (!waiting && sounds.get(id) === audio) setSoundless(said => said?.id === id ? said : { id, failed: false }); };
       if (!waiting) {
         audio.addEventListener('pause', silent);
         const heard = setTimeout(() => { if (audio.paused || audio.currentTime === 0) silent(); }, RING_HEARD_MS);
@@ -107,7 +109,7 @@ export function IncomingCallAlerts(props: { view: CallView; waiting: CallView[];
     <Show when={soundless()}>{(s) => (
       <div class="ring-soundless" role="status" data-ring-soundless>
         <span>{t(s().failed ? 'ringSoundFailed' : 'ringNoSound')}</span>
-        <Show when={!s().failed}><button type="button" class="primary" data-ring-sound-on onClick={() => void turnOn()}>{t('ringSoundOn')}</button></Show>
+        <button type="button" class="primary" data-ring-sound-on onClick={() => void turnOn()}>{t('ringSoundOn')}</button>
       </div>
     )}</Show>
   </>;
