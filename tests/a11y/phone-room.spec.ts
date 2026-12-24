@@ -60,9 +60,9 @@ for (const h of handsets) for (const text of [17, 40]) {
 
   test(`${h.width}x${h.height} at ${text}px: You and every page behind it stay inside the screen under the test line`, async ({ page }) => {
     await start(page, h, { text });
-    for (const row of [null, 'code', 'box', 'limits', 'sound', 'privacy', 'language', 'look', 'help']) {
+    for (const row of [null, 'code', 'box', 'limits', 'sound', 'privacy', 'language', 'look', 'help', 'box/devices', 'box/change', 'box/technical', 'box/technical/body']) {
       await page.locator('[data-phone-tab="you"]').evaluate((el: HTMLElement) => el.click());
-      if (row) { await page.locator(`[data-you-row="${row}"]`).tap(); await page.clock.runFor(500); }
+      for (const step of row?.split('/') ?? []) { await page.locator(`[data-you-row="${step}"]`).tap(); await page.clock.runFor(500); }
       expect(await insideWidth(page), String(row)).toEqual([]);
       // No label is cut inside a word: each word sits on one line (a soft hyphen may part it).
       const cut = await page.locator('.phone-row-label').evaluateAll((els) => els.flatMap((el) => {
@@ -71,7 +71,7 @@ for (const h of handsets) for (const text of [17, 40]) {
       }));
       expect(cut, String(row)).toEqual([]);
       expect(await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest('[data-regtest-test-build]'), [h.width / 2, h.top + 10] as const), String(row)).toBe(true);
-      if (row) await page.locator('.phone-bar-back').tap();
+      for (const _ of row?.split('/') ?? []) await page.locator('.phone-bar-back').tap();
     }
   });
 }
@@ -98,3 +98,38 @@ test('a start with the box away shows the people this phone has names for', asyn
   await expect(page.locator('[data-sheet] [data-offline-retry]')).toBeInViewport();
   expect(await insideWidth(page)).toEqual([]);
 });
+
+for (const h of handsets) for (const text of [17, 40]) {
+  test(`${h.width}x${h.height} at ${text}px: the bar with the box away, the price behind its line, and a new person`, async ({ page }) => {
+    await start(page, h, { text, query: '&thread=1' });
+    await room(page);
+    const bar = page.locator('.track-head');
+    const call = (await bar.locator('[data-call="audio"]').boundingBox())!, open = (await bar.locator('[data-contact-open]').boundingBox())!;
+    expect(Math.min(call.width, call.height, open.width, open.height)).toBeGreaterThanOrEqual(44);
+    await page.locator('[data-composer] textarea').fill('Hej');
+    await page.clock.runFor(300);
+    await page.locator('[data-press-cost]').tap();
+    await expect(page.locator('[data-sheet] [data-fact="cap"] dd')).toHaveText(/^7.sats$/);
+    expect(await insideWidth(page)).toEqual([]);
+    await page.locator('[data-sheet-close]').tap();
+    await leave(page, 40_000);
+    await expect(bar.locator('[data-phone-link-state="silent"]')).toBeVisible();
+    const name = (await bar.locator('h1').boundingBox())!, line = (await bar.locator('[data-phone-link]').boundingBox())!, end = (await bar.boundingBox())!;
+    expect(name.y + name.height).toBeLessThanOrEqual(line.y + 0.5);
+    expect(line.y + line.height).toBeLessThanOrEqual(end.y + end.height);
+    expect(line.x + line.width).toBeLessThanOrEqual(call.x + 0.5);
+    expect(await insideWidth(page)).toEqual([]);
+  });
+
+  test(`${h.width}x${h.height} at ${text}px: a person without a saved name`, async ({ page }) => {
+    await start(page, h, { text });
+    await page.locator('[data-phone-chats] [data-track]').filter({ hasText: '~box4' }).tap();
+    await page.clock.runFor(1500);
+    const save = page.locator('[data-use-claimed]');
+    await save.scrollIntoViewIfNeeded();
+    expect((await save.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    expect(await insideWidth(page)).toEqual([]);
+    await save.tap();
+    await expect(page.locator('.track-head h1')).toHaveText('box4');
+  });
+}

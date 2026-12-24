@@ -68,12 +68,14 @@ it('routes Wallet and You, retaining funding, sharing, settings, devices and eve
     await click('[data-settings-close]');
     expect(visible('[data-settings]')).toHaveLength(0);
   }
-  for (const [row, name] of [['devices', 'Devices'], ['body', 'Status'], ['wallet', 'Wallet']]) {
+  for (const [row, name, up] of [['devices', 'Add a device'], ['change', 'Change to another box'], ['technical', 'Technical details'], ['body', 'Status', 'technical'], ['wallet', 'Wallet', 'technical']]) {
     await click('[data-you-row="box"]');
+    if (up) await click(`[data-you-row="${up}"]`);
     await click(`[data-you-row="${row}"]`);
     expect(title(), row).toBe(name);
     await click('[data-ios-back="settings-page"]');
-    expect(title()).toBe('Your box');
+    expect(title()).toBe(up ? 'Technical details' : 'Your box');
+    if (up) await click('[data-ios-back="settings-page"]');
     await click('[data-settings-close]');
   }
 });
@@ -276,7 +278,8 @@ it('says at the message box, once something is written, that nothing is sent whi
   expect(reason().classList.contains('sr-only')).toBe(false);
   expect(document.querySelector<HTMLButtonElement>('[data-composer] [data-send]')!.disabled).toBe(true);
   // Nor does the contact look online over a box that does not answer.
-  expect(document.querySelector('[data-head-status]')?.getAttribute('data-head-status')).toBe('connecting');
+  expect(document.querySelector('[data-head-status]')).toBeNull();
+  expect(document.querySelector('.track-head [data-phone-link-state]')?.getAttribute('data-phone-link-state')).toBe('connecting');
   expect(send).not.toHaveBeenCalled();
 });
 it('puts the chat’s own heading in focus, not Back', async () => {

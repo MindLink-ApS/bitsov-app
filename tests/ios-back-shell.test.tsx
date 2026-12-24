@@ -29,10 +29,12 @@ it('uses the real thread Back button and returns to the phone list with funding 
 });
 it('takes a settings sub-page to settings before closing settings', async () => {
   await mount(); click('[data-phone-tab="you"]'); await tick();
-  click('[data-you-row="box"]'); await tick(); click('[data-you-row="body"]'); await tick();
+  for (const row of ['box', 'technical', 'body']) { click(`[data-you-row="${row}"]`); await tick(); }
   const title = () => document.querySelector('.phone-bar h1')?.textContent;
   expect(title()).toBe('Status');
   expect(visibleBackDestination()?.route).toBe('settings-page');
+  visibleBackDestination()!.back(); await tick();
+  expect(title()).toBe('Technical details');
   visibleBackDestination()!.back(); await tick();
   expect(title()).toBe('Your box');
   expect(visibleBackDestination()?.route).toBe('settings');

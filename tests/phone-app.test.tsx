@@ -304,6 +304,7 @@ async function openPhoneReceive(platform: string, lang: 'en' | 'da', fund: Extra
   expect(fundCalls(phone.invoke)).toEqual([]);
   document.querySelector<HTMLButtonElement>('[data-phone-tab="you"]')!.click(); await tick();
   document.querySelector<HTMLButtonElement>('[data-you-row="box"]')!.click(); await tick();
+  document.querySelector<HTMLButtonElement>('[data-you-row="technical"]')!.click(); await tick();
   document.querySelector<HTMLButtonElement>('[data-you-row="wallet"]')!.click();
   await vi.advanceTimersByTimeAsync(0); await tick();
   expect(document.querySelectorAll('[data-panel="receive"]')).toHaveLength(1);
