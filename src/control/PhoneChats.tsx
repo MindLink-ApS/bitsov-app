@@ -1,15 +1,18 @@
-import { createMemo, For, type Component, type JSX, Show } from 'solid-js';
+import { createMemo, createSignal, For, type Component, type JSX, Show } from 'solid-js';
 import { t } from '../i18n';
 import { ASSISTANTS, type AssistantId } from './assistants';
 import { DelayedSkeletonRows } from './DelayedSpinner';
 import { clock, dayWord } from './format';
 import { isPersonMuted } from './mutedPeople';
-import { petnameOf } from './petnames';
+import { petnameOf, savedPeople } from './petnames';
+import { BoxSilent, createPhoneLink, PhoneLinkLine } from './phoneLink';
+import { PhoneTabs } from './PhoneShell';
+import { Sheet } from './sheet';
 import { avatarHue, PhoneTitle } from './phoneParts';
 import { shownSelfName, selfNameClash } from './selfName';
 import { SoftError } from './SoftError';
 import { isStarterHub } from './starterHub';
-import { peerAvatarName, peerName, strangerName, trackKey, type Unread } from './state';
+import { peerAvatarName, peerName, strangerName, trackKey, type Pill, type Unread } from './state';
 import { initials } from './trackPreview';
 import type { LocalRoom } from './room';
 import type { Peer, TrackRef } from './types';
@@ -86,6 +89,8 @@ export function PhoneChats(props: {
   openKey: string | null;
   onOpen: (t: TrackRef) => void;
   sample: boolean;
+  /** A new chat can be begun here. */
+  begins?: boolean;
 }) {
   const row = (track: TrackRef, rest: Omit<Row, 'track' | 'last' | 'unread'>): Row =>
     ({ track, ...rest, last: props.lastOf(trackKey(track)), unread: props.unread[trackKey(track)] ?? 0 });
@@ -116,9 +121,9 @@ export function PhoneChats(props: {
   };
   return <nav class="phone-chat-list" hidden={props.hidden} ref={props.listRef} tabindex={-1} data-phone-list aria-label={t('phoneChats')} inert={props.behind}>
     <PhoneTitle title={t('phoneChats')} link={props.link}>
-      <button type="button" class="phone-new" data-track="new" aria-label={t('phoneNewChat')} onClick={start}>
+      <Show when={props.begins !== false}><button type="button" class="phone-new" data-track="new" aria-label={t('phoneNewChat')} onClick={start}>
         <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
-      </button>
+      </button></Show>
     </PhoneTitle>
     <Show when={props.peersError}>
       <SoftError message={props.peersError!} summary={t('caCouldNotLoadContacts')} onReconnect={props.onReconnect} />
@@ -147,6 +152,31 @@ export function PhoneChats(props: {
     <Show when={props.nodeRooms}><button type="button" class="phone-more-row" data-room-new onClick={() => props.onNewRoom()}>{t('uiNewRoom')}</button></Show>
     <Show when={props.sample}><span class="mode-tag" data-sample>{t('uiSampleDataNoNode')}</span></Show>
   </nav>;
+}
+
+/**
+ * Chats when the app starts and the box is away: the people this phone has names for, and the one line by the
+ * title. The shell itself stays closed until the box has answered and been recognised, so nothing is read, sent
+ * or claimed here; a press says where the messages are.
+ */
+export function StoredChats(props: { lastSeen?: number | null; retryAfterSecs?: number | null; onRetry: () => void | Promise<void>; onChangeBox: () => void }) {
+  const [asked, setAsked] = createSignal(false);
+  const pill: Pill = { tone: 'warn', text: '', live: false, stuck: true };
+  const state = createPhoneLink({ shown: () => true, pill: () => pill, answering: () => false, paused: () => false, paired: () => true });
+  const people = (): Peer[] => savedPeople().map((p) => ({ node_id: p.id, addr: '', label: null, connected: false, fingerprint: p.id.slice(0, 8) }));
+  const ask = () => setAsked(true);
+  return <div class="cc" data-phone-shell="true" data-phone-stored>
+    <PhoneChats behind={false} link={<PhoneLinkLine state={state()} pill={pill} cause="" lastSeen={props.lastSeen} retryAfterSecs={props.retryAfterSecs} onRetry={props.onRetry} onChangeBox={props.onChangeBox} />}
+      peers={people()} boundRooms={[]} boundName={() => ''} nodeRooms={false} onNewRoom={ask} knocks={[]} DoorAdd={() => null} unread={{}} lastOf={() => null}
+      openKey={null} onOpen={ask} sample={false} begins={false} />
+    <PhoneTabs selected="chats" calls={false} behind={false} onSelect={(tab) => { if (tab !== 'chats') ask(); }} />
+    <Show when={asked()}>
+      <Sheet title={t(state() === 'silent' ? 'uiNodeNotAnswering' : 'phoneLinkConnecting')} onClose={() => setAsked(false)}>
+        <p>{t('storedChatsWait')}</p>
+        <BoxSilent lastSeen={props.lastSeen} retryAfterSecs={props.retryAfterSecs} onRetry={props.onRetry} onChangeBox={props.onChangeBox} />
+      </Sheet>
+    </Show>
+  </div>;
 }
 
 /** Helpers and public pages, folded under the owner's own page: later things, never between the chats. */

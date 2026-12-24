@@ -38,7 +38,7 @@ export function createPhoneLink(read: { shown: () => boolean; pill: () => Pill; 
 }
 
 /** What the owner can do about a silent box, in two questions and one press; the machine's words stay folded. */
-function BoxSilent(props: { lastSeen?: number | null; retryAfterSecs?: number | null; onRetry: () => void | Promise<void> }) {
+export function BoxSilent(props: { lastSeen?: number | null; retryAfterSecs?: number | null; onRetry: () => void | Promise<void>; onChangeBox?: () => void }) {
   const { busy, failed, retry } = createRetry(() => props.onRetry());
   return <div class="box-silent" data-node-offline>
     <Show when={props.lastSeen}>{(at) => <p class="hint" data-offline-last-seen>{seenAt(at())}</p>}</Show>
@@ -57,6 +57,7 @@ function BoxSilent(props: { lastSeen?: number | null; retryAfterSecs?: number | 
         </Show>
       </details>
       <HelpLink />
+      <Show when={props.onChangeBox}><button type="button" class="link" data-offline-change onClick={() => props.onChangeBox!()}>{t('obUseDifferentNode')}</button></Show>
     </div>
   </div>;
 }
@@ -69,6 +70,8 @@ export function PhoneLinkLine(props: {
   lastSeen?: number | null;
   retryAfterSecs?: number | null;
   onRetry: () => void | Promise<void>;
+  /** Leads to another box, where the page has no other way there. */
+  onChangeBox?: () => void;
 }) {
   const [open, setOpen] = createSignal(false);
   // Nothing to explain any more: the box answers.
@@ -85,7 +88,7 @@ export function PhoneLinkLine(props: {
     <Show when={open()}>
       <Sheet title={words()} onClose={() => setOpen(false)}>
         <Show when={props.state === 'silent'} fallback={<p data-phone-link-cause>{props.cause}</p>}>
-          <BoxSilent lastSeen={props.lastSeen} retryAfterSecs={props.retryAfterSecs} onRetry={props.onRetry} />
+          <BoxSilent lastSeen={props.lastSeen} retryAfterSecs={props.retryAfterSecs} onRetry={props.onRetry} onChangeBox={props.onChangeBox} />
         </Show>
       </Sheet>
     </Show>
