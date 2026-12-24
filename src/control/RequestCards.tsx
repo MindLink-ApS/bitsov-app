@@ -67,6 +67,14 @@ export function RequestCard(props: {
     await ask();
     if (state() === 'payable' && !props.blocked) props.onPay(props.inv.bolt11);
   };
+  /** No proof either way: the most that may have left, as reviewed and never passed by the box, then what the box does now. */
+  const mostLeft = (then?: string) => {
+    const line = () => {
+      const most = props.records?.mostLeft?.(hash()) ?? null;
+      return [most === null ? null : tr('payMayHaveLeft', amount(most, 'up')), then].filter(Boolean).join(' ');
+    };
+    return <Show when={line()}>{(l) => <span class="hint" data-request-most>{l()}</span>}</Show>;
+  };
   return (
     <div class="request-card" data-request-card data-request-msat={props.inv.amount_msat} data-request-status={state()}>
       <span class="kind">{tr('chatPaymentRequestFrom')} {props.name}</span>
@@ -78,10 +86,14 @@ export function RequestCard(props: {
       {props.payee}
       <Switch>
         <Match when={state() === 'settled'}><span class="request-paid" role="status" data-request-paid>{paidWhen(paidAt(), props.now)}</span></Match>
-        <Match when={state() === 'unknown'}><span class="request-paid" role="status" data-request-unknown>{tr('payUnknownFinal')}</span></Match>
+        <Match when={state() === 'unknown'}>
+          <span class="request-paid" role="status" data-request-unknown>{tr('payUnknownFinal')}</span>
+          {mostLeft(tr('payBoxStoppedWaiting'))}
+        </Match>
         <Match when={state() === 'paying'}><span class="hint" role="status" data-request-paying>{tr('chatRequestPaying')}</span></Match>
         <Match when={state() === 'unresolved'}>
           <span class="request-paid" role="status" data-request-unresolved>{tr('chatPaymentNotResolved')}</span>
+          {mostLeft()}
           <Show when={props.holdsOthers && props.records?.tried(hash())}>
             <span class="hint" data-request-held>{heldText(props.inv.amount_msat, heldWhen(props.records?.heldFrom?.(hash()), props.inv.expires_at_ms, props.records?.boxOffset?.() ?? null), true)}</span>
           </Show>
@@ -89,6 +101,7 @@ export function RequestCard(props: {
         </Match>
         <Match when={state() === 'untold'}>
           <span class="request-paid" role="status" data-request-untold>{tr('chatPaymentCannotTell', props.name)}</span>
+          {mostLeft()}
           <Show when={props.holdsOthers && props.records?.tried(hash())}>
             <span class="hint" data-request-held>{heldText(props.inv.amount_msat, heldWhen(props.records?.heldFrom?.(hash()), props.inv.expires_at_ms, props.records?.boxOffset?.() ?? null), true)}</span>
           </Show>

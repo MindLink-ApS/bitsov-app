@@ -3572,7 +3572,7 @@ export function ControlCenter(props: Props) {
       const hash = invoicePaymentHash(bolt11);
       // Before it leaves: a restart in the middle never offers this request again as unpaid.
       const expiresAtMs = requestIn(bolt11)?.expiresAtMs;
-      const attempt = hash && box ? startAttempt(box, hash, undefined, typeof expiresAtMs === 'number' ? { msat, expiresAtMs } : undefined) : null;
+      const attempt = hash && box ? startAttempt(box, hash, undefined, typeof expiresAtMs === 'number' ? { msat, expiresAtMs, mostMsat: maxMsat ?? allIn(msat) } : undefined) : null;
       // Until the answer is on the page, its card says calmly that it is being paid.
       const answered = hash && box ? payingNow(box, hash) : () => {};
       try {

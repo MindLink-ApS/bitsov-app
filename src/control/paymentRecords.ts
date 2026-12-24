@@ -30,8 +30,9 @@ export type Settled = { direction: 'sent' | 'received'; msat: number | null; at:
  * the try (`at`: that failure's own time), so a failure written since can be told
  * from an older one. Absent when it was not known. `shared`: another attempt at the
  * same request was open meanwhile, so a failure at the box may be that one's.
+ * `most`: the most it can cost, fee included, as reviewed: the box never pays more.
  */
-type Attempt = { at: number; boxAt?: number; shared?: true; before?: { state: 'none' | 'failed'; at: number | null }; msat?: number; exp?: number; from?: number };
+type Attempt = { at: number; boxAt?: number; shared?: true; before?: { state: 'none' | 'failed'; at: number | null }; msat?: number; most?: number; exp?: number; from?: number };
 /**
  * `tried`: this device's attempts, by attempt id, that may have paid. `closed`: expired, and not paid when last read.
  * `unknown`: the box's final word was "unknown": never offered again as unpaid, until the box says it settled.
@@ -58,7 +59,7 @@ function load(): Record<string, Book> {
       if (isObject(saved.tried)) for (const [hash, attempts] of Object.entries(saved.tried)) {
         if (!isObject(attempts)) continue;
         for (const [id, a] of Object.entries(attempts)) {
-          if (isObject(a) && typeof a.at === 'number') (book.tried[hash] ??= {})[id] = { at: a.at, ...(typeof a.boxAt === 'number' ? { boxAt: a.boxAt } : {}), ...(a.shared === true ? { shared: true as const } : {}), ...(isObject(a.before) && (a.before.state === 'none' || a.before.state === 'failed') ? { before: { state: a.before.state, at: typeof a.before.at === 'number' ? a.before.at : null } } : {}), ...(typeof a.msat === 'number' ? { msat: a.msat } : {}), ...(typeof a.exp === 'number' ? { exp: a.exp } : {}), ...(typeof a.from === 'number' ? { from: a.from } : {}) };
+          if (isObject(a) && typeof a.at === 'number') (book.tried[hash] ??= {})[id] = { at: a.at, ...(typeof a.boxAt === 'number' ? { boxAt: a.boxAt } : {}), ...(a.shared === true ? { shared: true as const } : {}), ...(isObject(a.before) && (a.before.state === 'none' || a.before.state === 'failed') ? { before: { state: a.before.state, at: typeof a.before.at === 'number' ? a.before.at : null } } : {}), ...(typeof a.msat === 'number' ? { msat: a.msat } : {}), ...(typeof a.most === 'number' ? { most: a.most } : {}), ...(typeof a.exp === 'number' ? { exp: a.exp } : {}), ...(typeof a.from === 'number' ? { from: a.from } : {}) };
         }
       }
       out[box] = book;
@@ -137,13 +138,13 @@ const boxOffsets = new Map<string, number>();
  * silence: the box writes its record just after the payment has left, so a box
  * stopped in between has no record of a payment it did send.
  */
-export function startAttempt(box: string, hash: string, id: string = crypto.randomUUID(), info?: { msat: number; expiresAtMs: number }): string {
+export function startAttempt(box: string, hash: string, id: string = crypto.randomUUID(), info?: { msat: number; expiresAtMs: number; mostMsat?: number }): string {
   const before = seen.get(seenKey(box, hash));
   change(box, (b) => {
     const attempts = (b.tried[hash] ??= {});
     // When the box's clock is known, the start in its time: its failures are dated by it.
     const offset = boxOffsets.get(box.toLowerCase());
-    attempts[id] = { at: Date.now(), ...(offset !== undefined ? { boxAt: Date.now() + offset } : {}), ...(before ? { before } : {}), ...(info ? { msat: info.msat, exp: info.expiresAtMs } : {}) };
+    attempts[id] = { at: Date.now(), ...(offset !== undefined ? { boxAt: Date.now() + offset } : {}), ...(before ? { before } : {}), ...(info ? { msat: info.msat, exp: info.expiresAtMs, ...(info.mostMsat !== undefined ? { most: info.mostMsat } : {}) } : {}) };
     if (Object.keys(attempts).length > 1) for (const a of Object.values(attempts)) a.shared = true;
     delete b.closed[hash];
   });
@@ -294,6 +295,8 @@ export type PaymentRecords = {
   boxOffset?: () => number | null;
   /** The box's own word on from when an attempt here at this request can end as unknown (its clock, ms). */
   heldFrom?: (hash: string) => number | null;
+  /** The most an attempt here at this request can have cost, fee included; null when not kept. */
+  mostLeft?: (hash: string) => number | null;
 };
 
 export function createPaymentRecords(opts: {
@@ -411,6 +414,11 @@ export function createPaymentRecords(opts: {
     window.removeEventListener('focus', back);
   });
 
+  /** The highest of one figure over this device's attempts at a request. */
+  const highest = (hash: string, of: (a: Attempt) => number | undefined): number | null => {
+    const known = Object.values(book().tried[hash] ?? {}).map(of).filter((n): n is number => typeof n === 'number');
+    return known.length ? Math.max(...known) : null;
+  };
   return {
     settled: settledOf,
     tried: (hash) => book().tried[hash] !== undefined,
@@ -421,10 +429,8 @@ export function createPaymentRecords(opts: {
     refresh,
     boxNow: (now) => now + (offset() ?? 0),
     boxOffset: () => offset(),
-    heldFrom: (hash) => {
-      const from = Object.values(book().tried[hash] ?? {}).map((a) => a.from).filter((f): f is number => typeof f === 'number');
-      return from.length ? Math.max(...from) : null;
-    },
+    heldFrom: (hash) => highest(hash, (a) => a.from),
+    mostLeft: (hash) => highest(hash, (a) => a.most),
   };
 }
 
