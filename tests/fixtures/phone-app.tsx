@@ -81,8 +81,12 @@ const answer = async (command: string, args: Record<string, unknown> = {}): Prom
   if (command === 'price_quote' && query.get('price') === '0') throw { code: 'node', message: 'GET /messages/price failed (500): internal' };
   if (command === 'price_quote') return { own_msat: 1000, own_table: null, peer_msat: 2000, peer_stale: false, max_routing_fee_msat: 5000, ...(args.peer ? { peer: args.peer } : {}) };
   if (command === 'spend_status') return { state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 600_000, pending: null, window_ms: 600_000 };
-  if (command === 'budget_status') return { ...await base.budgetStatus(), box_budget: { daily_msat: 2_500_000, day_left_msat: 1_900_000, weekly_msat: 12_500_000, week_left_msat: 9_000_000 }, rows: [{ target: maja, room: false, limit_msat: 100_000, spent_msat: 12_000 }], node_grant: {
+  if (command === 'budget_status') return { ...await base.budgetStatus(), ceiling_msat: 2_500_000, box_budget: { daily_msat: 2_500_000, day_left_msat: 1_900_000, weekly_msat: 12_500_000, week_left_msat: 9_000_000 }, rows: [{ target: maja, room: false, limit_msat: 100_000, spent_msat: 12_000 }], node_grant: {
     expires_at_ms: Date.now() + 3_600_000, budget_msat: 2_000_000, remaining_msat: 1_900_000, per_call_max_msat: 700_000, message_per_payment_max_msat: 700_000 } };
+  if (command === 'invoice_amount') return { bolt11: String(args.bolt11), amount_msat: 500_000, payee: '02' + 'ab'.repeat(32), description: 'Kaffe og kage', expires_at_ms: Date.now() + 3_600_000, network: 'regtest' };
+  if (command === 'invoice_create') return { bolt11: 'lnbcrt20u1p5k' + 'q8x3m7v2'.repeat(28), amount_msat: args.amount_msat, payment_hash: 'ab'.repeat(32), expires_at_ms: Date.now() + 3_600_000 };
+  if (command === 'invoice_status') return { state: 'pending', amount_msat: 0 };
+  if (command === 'funding_address') return { address: 'bcrt1q' + 'w508d6qejxtdg4y5r3zarvary0c5xw7k'.slice(0, 32) + 'qqqqqq', network: 'regtest' };
   if (command === 'call_quote') return { ...await base.callQuote(maja), block_msat: 2000, block_max_routing_fee_msat: 1000, reservation_max_msat: 30_000 };
   if (command === 'paired_devices') return [{ name: 'iPhone', added_at: 1_796_000_000, this_device: true }, { name: 'Karens Mac', added_at: 1_795_000_000, this_device: false }];
   if (command === 'op_list') return {

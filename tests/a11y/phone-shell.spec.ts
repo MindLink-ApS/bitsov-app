@@ -18,6 +18,9 @@ for (const lang of ['en', 'da']) {
     await expect(page.locator('[data-wallet-page] .phone-title h1')).toBeVisible();
     await page.locator('[data-wallet-go="receive"]').click();
     await expect(page.locator('[data-wallet-receive]')).toBeVisible();
+    // Getting money has the whole foot for its one button; Back leads to the wallet and its tabs.
+    await expect(page.locator('[data-phone-tabs]')).toBeHidden();
+    await page.locator('[data-ios-back="wallet"]').click();
     await page.locator('[data-phone-tab="you"]').click();
     await page.locator('[data-you-row="code"]').click();
     await expect(page.locator('.phone-bar h1')).toHaveText(lang === 'da' ? 'Din kode' : 'Your code');
