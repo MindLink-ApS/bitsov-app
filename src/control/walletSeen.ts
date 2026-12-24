@@ -2,7 +2,7 @@
  * The last figure this device read of what a box's owner can use, for the day the box does not answer.
  *
  * Kept in this app's own storage, per box: whole sats and when they were read, nothing else. Shown only with
- * that time, never as what can be used now, and nothing decides by it. Removing the box deletes all of it.
+ * that time, never as what can be used now, and nothing decides by it. Removing a box deletes that box's.
  */
 const KEY = 'bitsov.wallet-seen.v1.';
 export type WalletSeen = { sats: number; at: number };
@@ -22,6 +22,9 @@ export function lastSeen(box: string | null | undefined): WalletSeen | null {
     return Array.isArray(kept) && whole(kept[0]) && whole(kept[1]) ? { sats: kept[0], at: kept[1] } : null;
   } catch { return null; }
 }
-export function forgetSeen(): void {
+/** Without a box, every box's figure goes. */
+export function forgetSeen(box?: string | null): void {
+  const key = name(box);
+  if (key) { try { localStorage.removeItem(key); } catch { /* nothing to delete */ } return; }
   try { for (const key of Object.keys(localStorage)) if (key.startsWith(KEY)) localStorage.removeItem(key); } catch { /* nothing to delete */ }
 }

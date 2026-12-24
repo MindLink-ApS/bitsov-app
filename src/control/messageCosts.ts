@@ -6,7 +6,7 @@
  * whose fee was never told has none here, and nobody guesses one. Shown only: nothing decides by it.
  *
  * Kept in this app's own storage on this device, per box: the message's id and the sum in msat, no text,
- * no name, no person. Forgetting the box deletes all of it ({@link forgetCosts}).
+ * no name, no person. Forgetting the box deletes that box's ({@link forgetCosts}).
  */
 const KEY = 'bitsov.message-costs.v1.';
 /** The newest this many are kept for a box. */
@@ -45,8 +45,14 @@ export function rememberCost(box: string, messageId: string, r: Parameters<typeo
 }
 export const keptCost = (box: string, messageId: string): number | null => read(box).get(messageId) ?? null;
 
-/** The box is forgotten on this device: so is every sum kept here. */
-export function forgetCosts(): void {
+/** A box is forgotten on this device: so is every sum kept of it. Without a box, every box's are. */
+export function forgetCosts(box?: string | null): void {
+  const id = (box ?? '').trim().toLowerCase();
+  if (id) {
+    kept.delete(id);
+    try { localStorage.removeItem(KEY + id); } catch { /* nothing to delete */ }
+    return;
+  }
   kept.clear();
   try { for (const key of Object.keys(localStorage)) if (key.startsWith(KEY)) localStorage.removeItem(key); } catch { /* nothing to delete */ }
 }

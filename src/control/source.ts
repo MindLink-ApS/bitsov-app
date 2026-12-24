@@ -128,7 +128,8 @@ export interface Source {
   pairingStatus(): Promise<PairingView>;
   trustAcknowledge(nodeId: string, remote: boolean, legacy: boolean): Promise<boolean>;
   pairingRetry(): Promise<PairingView>;
-  remoteAccessForget(): Promise<void>;
+  /** `box`: the one forgotten, so that only what this device kept of it goes; without it, all of it does. */
+  remoteAccessForget(box?: string | null): Promise<void>;
   remoteAccessPreview(link: string): Promise<RemotePreviewView>;
   remoteAccessImport(link: string): Promise<RemoteImportView>;
   /** Remote only: replace the saved link with a reviewed, confirmed ticket for another node and attach immediately. */
@@ -395,7 +396,7 @@ export const hostSource: Source = {
   pairingStatus: () => invoke<PairingView>('pairing_status'),
   trustAcknowledge: (node_id, remote, legacy) => invoke<boolean>('trust_acknowledge', { node_id, remote, legacy }),
   pairingRetry: () => invoke<PairingView>('pairing_retry'),
-  remoteAccessForget: async () => { await invoke<void>('remote_access_forget'); forgetCosts(); forgetSeen(); },
+  remoteAccessForget: async (box) => { await invoke<void>('remote_access_forget'); forgetCosts(box); forgetSeen(box); },
   remoteAccessPreview: (link) => invoke<RemotePreviewView>('remote_access_preview', { link }),
   remoteAccessImport: async (link) => {
     try { return await invoke<RemoteImportView>('remote_access_connect', { link }); }

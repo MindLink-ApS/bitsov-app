@@ -140,6 +140,21 @@ it('opens the emoji from +', async () => {
   expect($('[data-composer-menu]')?.hidden).toBe(true);
 });
 
+it('+ while the emoji stand open only puts them away; the next press opens the menu', async () => {
+  await chat([message('theirs', false, 1)]);
+  const plus = $('[data-composer-plus]')!;
+  // As a finger does it: down, then the click.
+  const press = async () => { plus.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); plus.click(); await settle(); };
+  await press();
+  $('[data-composer-menu] [data-emoji]')!.click(); await settle();
+  expect($('[data-emoji-picker]')).not.toBeNull();
+  await press();
+  expect($('[data-emoji-picker]')).toBeNull();
+  expect($('[data-composer-menu]')!.hidden).toBe(true);
+  await press();
+  expect($('[data-composer-menu]')!.hidden).toBe(false);
+});
+
 it('You: one list that says the box answers, and never a limit’s figure', async () => {
   await chat([]);
   $('[data-phone-tab="you"]')!.click(); await settle();

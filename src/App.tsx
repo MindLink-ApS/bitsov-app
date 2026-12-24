@@ -462,7 +462,7 @@ function AppScreen() {
     preview={link => source().remoteAccessPreview(link)}
     connect={async link => { try { return await source().remoteAccessImport(link); } finally { await poll(); } }}
     retry={retryPairing}
-    forget={async () => { await source().remoteAccessForget(); await poll(); }}
+    forget={async () => { await source().remoteAccessForget(status().node_id); await poll(); }}
     beginJoin={() => source().joinDevice({ action: 'start_second' })}
     join={input => source().joinDevice(input)}
     openSettings={() => invoke<void>('open_app_settings')}
@@ -504,7 +504,7 @@ function AppScreen() {
             onSetupIntent={setSetupIntent}
             device={device}
             joinDevice={input => source().joinDevice(input)}
-            onForgetRemote={() => source().remoteAccessForget()}
+            onForgetRemote={() => source().remoteAccessForget(status().node_id)}
             onPreviewRemote={(link) => source().remoteAccessPreview(link)}
             onImportRemote={(link) => source().remoteAccessImport(link)}
             onScanRemote={canScanPairingQr ? scanPairingLink : desktopScan ? scanPairingLinkWithCamera : undefined}

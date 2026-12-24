@@ -164,6 +164,9 @@ describe('the last figure, kept for the day the box is away', () => {
 
   it('goes with the box, and a damaged one is no figure', () => {
     rememberSeen(SAMPLE_OWN_ID, { sats: 5, at: 1 }); rememberSeen(OTHER, { sats: 6, at: 1 });
+    forgetSeen(SAMPLE_OWN_ID.toUpperCase());
+    expect([lastSeen(SAMPLE_OWN_ID), lastSeen(OTHER)?.sats]).toEqual([null, 6]);
+    rememberSeen(SAMPLE_OWN_ID, { sats: 5, at: 1 });
     forgetSeen();
     expect([lastSeen(SAMPLE_OWN_ID), lastSeen(OTHER)]).toEqual([null, null]);
     for (const bad of ['{', '5', '[1]', '[-1,2]', '["5",2]', '[1.5,2]']) { localStorage.setItem(`bitsov.wallet-seen.v1.${OTHER}`, bad); expect(lastSeen(OTHER), bad).toBeNull(); }
