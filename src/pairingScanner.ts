@@ -27,9 +27,7 @@ export async function scanPairingLink(): Promise<string> {
     windowed: false,
     formats: [Format.QRCode],
   });
-  const link = result.content.trim();
-  if (!link) throw new Error('The scanned QR code was empty.');
-  return normalizePairingLink(link);
+  return normalizePairingLink(result.content);
 }
 
 export const cancelPairingScan = () => cancel();

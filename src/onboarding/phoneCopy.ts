@@ -42,6 +42,11 @@ export const phoneCopy = {
     legacy: 'Is the same code where you got the link?', legacyLine: 'Compare it with the code shown where the link came from.', match: 'They match',
     update: 'Approve this phone on your computer', updateLine: 'Open BitSov on the computer that is connected to your box, and approve this phone there.',
     notReady: 'This phone could not get ready to be added. Try again.', unsupportedTitle: 'Your box needs an update', unsupported: 'Your box cannot add this phone until it is updated. Ask whoever set up your box to update it.',
+    switchStart: 'Pair another box', switchTitle: 'Switch to this box?',
+    switchLine: 'This phone stops using your old box. Your messages and money stay on the old box, and pairing it again takes a new code from it.',
+    switchYes: 'Switch box', switchNo: 'Cancel', switchKept: 'Stopped. This phone still uses your old box.',
+    scanStopped: 'The scan was cancelled. Nothing has changed.', scanUnread: 'Could not read the code. Try again, or paste the link instead.',
+    notBoxCode: 'This is not a BitSov code', notBoxCodeLine: 'Scan the square code BitSov shows on your computer under Settings → Devices → Add a device.',
     trustKeysStay: 'Your keys stay in the node. This phone never shows your recovery phrase and keeps no copy of it.',
   },
   da: {
@@ -87,6 +92,11 @@ export const phoneCopy = {
     legacy: 'Står den samme kode der, hvor du fik linket fra?', legacyLine: 'Sammenlign med koden, der vises der, hvor linket kom fra.', match: 'De er ens',
     update: 'Godkend telefonen på computeren', updateLine: 'Åbn BitSov på computeren, der er forbundet til din boks, og godkend telefonen dér.',
     notReady: 'Telefonen kunne ikke gøres klar til at blive tilføjet. Prøv igen.', unsupportedTitle: 'Din boks skal opdateres', unsupported: 'Din boks kan ikke tilføje denne telefon, før den er opdateret. Bed den, der har sat din boks op, om at opdatere den.',
+    switchStart: 'Par en anden boks', switchTitle: 'Skift til denne boks?',
+    switchLine: 'Telefonen holder op med at bruge din gamle boks. Dine beskeder og penge bliver på den gamle boks, og vil du parre den igen, skal du have en ny kode fra den.',
+    switchYes: 'Skift boks', switchNo: 'Fortryd', switchKept: 'Stoppet. Telefonen bruger stadig din gamle boks.',
+    scanStopped: 'Scanningen blev afbrudt. Intet er ændret.', scanUnread: 'Koden kunne ikke læses. Prøv igen, eller indsæt linket i stedet.',
+    notBoxCode: 'Det er ikke en BitSov-kode', notBoxCodeLine: 'Scan den firkantede kode, som BitSov viser på din computer under Indstillinger → Enheder → Tilføj en enhed.',
     trustKeysStay: 'Dine nøgler bliver i noden. Denne telefon viser aldrig din gendannelsessætning og gemmer ingen kopi af den.',
   },
 };

@@ -16,6 +16,8 @@ export function PairAnotherNode(props: {
   onScan?: () => Promise<string>;
   mobile?: boolean;
   phone?: boolean;
+  /** A phone goes on in its own pairing flow, which asks before it switches. */
+  onPhoneFlow?: () => void;
 }) {
   const [open, setOpen] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
@@ -43,14 +45,13 @@ export function PairAnotherNode(props: {
   const currentLabel = () => {
     const id = props.currentNodeId();
     const host = props.currentHostedBy?.();
-    // Consent prompt text stays verbatim in this round, including its inserted label.
-    const name = id ? `Node ${shortId(id)}` : 'Your current node';
-    return host ? `${name} (hosted by ${host})` : name;
+    const name = id ? t('obSwitchNamed', shortId(id)) : t('obSwitchCurrent');
+    return host ? `${name} ${t('obHostedByParenthesis')} ${host})` : name;
   };
 
   return <div class="pair-another-node" data-pair-another>
     <Show when={open()} fallback={<>
-      <button type="button" class="quiet" data-pair-another-open disabled={saved() !== null} onClick={() => setOpen(true)}>{t('obPairAnother')}</button>
+      <button type="button" class="quiet" data-pair-another-open disabled={saved() !== null} onClick={() => { if (props.onPhoneFlow) props.onPhoneFlow(); else setOpen(true); }}>{t('obPairAnother')}</button>
       <Show when={saved()} fallback={<p class="hint">{t('obSwitchNodeHint')}</p>}>
         <p class="hint" role="status" data-pair-another-saved>{t('obNewNodeSaved')}</p>
       </Show>
@@ -77,14 +78,14 @@ export function PairAnotherNode(props: {
       />
       <Show when={pending()}>{asked => (
         <div class="panel pairing" role="alertdialog" aria-labelledby="pair-another-title" data-pair-another-confirm>
-          <h2 id="pair-another-title">Replace this app’s node?</h2>
-          <p><bdi data-pair-another-current>{currentLabel()}</bdi> will no longer be this app’s node.</p>
-          <p>New node: <bdi>{asked().view.endpoint}</bdi>, fingerprint <bdi>{asked().view.node_id_fingerprint}</bdi>.</p>
-          <p>Funds and contacts stay on the old node. You can pair back later with a new ticket from that node.</p>
-          <p class="hint">Nothing changes until you confirm.</p>
+          <h2 id="pair-another-title">{t('switchTitle')}</h2>
+          <p><bdi data-pair-another-current>{currentLabel()}</bdi>{' '}{t('obSwitchStops')}</p>
+          <p>{t('obSwitchNew')}{' '}<bdi>{asked().view.endpoint}</bdi>{t('obSwitchFingerprint')}{' '}<bdi>{asked().view.node_id_fingerprint}</bdi>.</p>
+          <p>{t('obSwitchStays')}</p>
+          <p class="hint">{t('obSwitchNothingYet')}</p>
           <div class="form-actions">
-            <button type="button" class="primary" data-pair-another-confirm-yes onClick={() => answer(true)}>Replace node</button>
-            <button type="button" class="quiet" data-pair-another-confirm-no onClick={() => answer(false)}>Cancel</button>
+            <button type="button" class="primary" data-pair-another-confirm-yes onClick={() => answer(true)}>{t('switchYes')}</button>
+            <button type="button" class="quiet" data-pair-another-confirm-no onClick={() => answer(false)}>{t('switchNo')}</button>
           </div>
         </div>
       )}</Show>

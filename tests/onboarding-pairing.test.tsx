@@ -799,7 +799,7 @@ describe('pairing panel', () => {
     } else if (path === 'scan') {
       mount.querySelector<HTMLButtonElement>('[data-scan-pairing-qr]')!.click();
     }
-    await vi.waitFor(() => expect(mount!.textContent).toContain('Use a bitsov://pair/ pairing ticket from your box.'));
+    await vi.waitFor(() => expect(mount!.textContent).toContain(path === 'scan' ? 'This is not a BitSov code.' : 'Use a bitsov://pair/ pairing ticket from your box.'));
     expect(onImportRemote).not.toHaveBeenCalled();
     expect(mount.textContent).not.toContain(link);
     expect(mount.querySelector<HTMLInputElement>('#remote-pairing-link')!.value).toBe('');

@@ -9,7 +9,7 @@ import { DeviceApprovals } from './DeviceApprovals';
 import { SoftError } from '../control/SoftError';
 import { softenError } from '../control/userFacing';
 import { createEffect, createSignal, For, Match, onMount, Show, Switch } from 'solid-js';
-import { normalizePairingLink, onboardingDiagnostic, pairingProblem, withoutErrorPrefix, type PairingProblem, onboardingSteps, scopeWords, SECURE_STORAGE_KEPT, type NodeStatus, type PairingView } from './pairing';
+import { normalizePairingLink, onboardingDiagnostic, pairingProblem, scanProblem, withoutErrorPrefix, type PairingProblem, onboardingSteps, scopeWords, SECURE_STORAGE_KEPT, type NodeStatus, type PairingView } from './pairing';
 import type { DeviceView } from '../control/types';
 import type { RemoteImportView, RemotePreviewView } from '../control/source';
 import { usePairingActivity } from '../pairingActivity';
@@ -290,10 +290,13 @@ export function Onboarding(props: {
     setRemoteLink('');
     setImportResult(null);
     setImportError(null);
-    try { prefill(await props.onScanRemote()); }
-    catch {
-      // Native errors may contain scanner input. Never display or log them.
-      setImportError({ text: t('obScanFailed'), known: true });
+    try { prefill(normalizePairingLink(await props.onScanRemote())); }
+    catch (error) {
+      // Native errors may contain scanner input. Never display or log them: only the cause is read.
+      setImportError({ known: true, text: t(({
+        cancelled: 'obScanCancelled', camera: phone() ? 'obScanNoCameraPhone' : 'obScanNoCameraMac',
+        not_bitsov: 'obScanNotBitsov', unread: 'obScanFailed',
+      } as const)[scanProblem(error)]) });
     } finally { setScanning(false); }
   };
 

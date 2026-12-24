@@ -1,5 +1,6 @@
 import { render } from 'solid-js/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { setLanguagePref } from '../src/i18n';
 import { ControlCenter } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import { PairAnotherNode } from '../src/onboarding/PairAnotherNode';
@@ -7,7 +8,7 @@ import type { RemoteImportView, RemotePreviewView } from '../src/control/source'
 
 let dispose: (() => void) | undefined;
 let mount: HTMLElement;
-afterEach(() => { dispose?.(); dispose = undefined; mount?.remove(); });
+afterEach(() => { dispose?.(); dispose = undefined; mount?.remove(); setLanguagePref('system'); });
 
 function mountIn() {
   mount = document.createElement('div');
@@ -59,12 +60,31 @@ describe('Settings → Node: Pair another node', () => {
     expect(onPreview).toHaveBeenCalledExactlyOnceWith(LINK);
     expect(replace).not.toHaveBeenCalled();
     const confirm = mount.querySelector('[data-pair-another-confirm]')!;
-    expect(confirm.textContent).toContain(`Node ${CURRENT.slice(0, 8)}…${CURRENT.slice(-8)} (hosted by Home Pi) will no longer be this app’s node.`);
-    expect(confirm.textContent).toContain('Funds and contacts stay on the old node.');
-    expect(confirm.textContent).toContain('pair back later with a new ticket from that node');
+    expect(confirm.textContent).toContain(`Box ${CURRENT.slice(0, 8)}…${CURRENT.slice(-8)} (hosted by Home Pi) will no longer be this app’s box.`);
+    expect(confirm.textContent).toContain('Messages and money stay on the old box.');
+    expect(confirm.textContent).toContain('Pairing it again takes a new code from it.');
     expect(confirm.textContent).toContain('other.example:4242');
     // The form is locked while the question is open.
     expect(mount.querySelector<HTMLButtonElement>('form button[type="submit"]')!.disabled).toBe(true);
+  });
+
+  it('asks in Danish too, with no English left in the question', async () => {
+    setLanguagePref('da');
+    const { replace } = setup(async () => saved);
+    const input = mount.querySelector<HTMLInputElement>('#pair-another-link')!;
+    input.value = LINK;
+    input.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    const form = mount.querySelector<HTMLFormElement>('form[data-remote-access]')!;
+    form.requestSubmit();
+    await vi.waitFor(() => expect(mount.querySelector('[data-pairing-preview]')).not.toBeNull());
+    form.requestSubmit();
+    await vi.waitFor(() => expect(mount.querySelector('[data-pair-another-confirm]')).not.toBeNull());
+    const confirm = mount.querySelector('[data-pair-another-confirm]')!;
+    expect(confirm.querySelector('h2')!.textContent).toBe('Skift til denne boks?');
+    expect([...confirm.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Skift boks', 'Fortryd']);
+    expect(confirm.textContent).toContain('Beskeder og penge bliver på den gamle boks.');
+    expect(confirm.textContent).not.toMatch(/\b(node|box|funds|replace|cancel|fingerprint)\b/i);
+    expect(replace).not.toHaveBeenCalled();
   });
 
   it('cancel changes nothing and keeps the reviewed ticket', async () => {
@@ -84,7 +104,7 @@ describe('Settings → Node: Pair another node', () => {
     expect(mount.querySelector<HTMLButtonElement>('[data-pair-another-open]')!.disabled).toBe(false);
   });
 
-  it('replaces only after Replace node, then connects without a restart', async () => {
+  it('replaces only after Switch box, then connects without a restart', async () => {
     const { replace } = setup(async () => saved);
     await reviewAndChoose();
     mount.querySelector<HTMLButtonElement>('[data-pair-another-confirm-yes]')!.click();

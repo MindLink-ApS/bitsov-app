@@ -49,8 +49,8 @@ const SCAN_FAILED = 'Scanning did not complete.';
 
 /**
  * Open the camera, read frames until one holds a QR code, and return its
- * text. Rejects on Cancel, timeout, a denied camera or any error; the camera
- * is off again before the promise settles.
+ * text. Rejects on Cancel, timeout, a denied camera or any error (`kind` names
+ * the first and the third); the camera is off again before the promise settles.
  */
 export function scanQrWithCamera(deps: ScanDeps): Promise<string> {
   return new Promise<string>((resolve, reject) => {
@@ -65,7 +65,7 @@ export function scanQrWithCamera(deps: ScanDeps): Promise<string> {
       }
     };
     // The one way out: every path (found, Cancel, timeout, any failure) ends here.
-    const finish = (text: string | null) => {
+    const finish = (text: string | null, kind?: 'cancelled' | 'camera') => {
       if (done) return;
       done = true;
       offRelease();
@@ -76,7 +76,7 @@ export function scanQrWithCamera(deps: ScanDeps): Promise<string> {
       try { hide?.(); } catch { /* The viewfinder is gone either way. */ }
       hide = null;
       if (text) resolve(text);
-      else reject(new Error(SCAN_FAILED));
+      else reject(Object.assign(new Error(SCAN_FAILED), { kind }));
     };
     // The window hides or the page goes while it scans: the camera and its view go too.
     const offRelease = onCaptureRelease(() => finish(null));
@@ -93,14 +93,14 @@ export function scanQrWithCamera(deps: ScanDeps): Promise<string> {
       deps.loadDecoder(),
       new Promise<never>((_, no) => setTimeout(() => no(new Error('decoder timeout')), deps.decoderTimeoutMs ?? DECODER_TIMEOUT_MS)),
     ]);
-    camera.catch(() => finish(null));
+    camera.catch((error) => finish(null, (error as { name?: unknown } | null)?.name === 'NotAllowedError' ? 'camera' : undefined));
     decoder.catch(() => finish(null));
     void Promise.all([decoder, camera]).then(([decode, media]) => {
       if (done || !media) return;
       // A synchronous throw while building the viewfinder must still end the scan
       // (and so stop the camera) now, not at the 60 s timeout.
       try {
-        hide = deps.show(media, () => finish(null), () => finish(null));
+        hide = deps.show(media, () => finish(null, 'cancelled'), () => finish(null));
       } catch {
         finish(null);
         return;

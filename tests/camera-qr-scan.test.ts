@@ -75,7 +75,7 @@ describe('scanning with the camera', () => {
     const scan = scanQrWithCamera(d);
     await vi.waitFor(() => expect(d.show).toHaveBeenCalled());
     cancel();
-    await expect(scan).rejects.toThrow('Scanning did not complete.');
+    await expect(scan).rejects.toMatchObject({ message: 'Scanning did not complete.', kind: 'cancelled' });
     expect(cam.stopped()).toBe(true);
     expect(hide).toHaveBeenCalledTimes(1);
   });
@@ -107,7 +107,7 @@ describe('scanning with the camera', () => {
 
   it('a denied camera rejects; nothing was shown', async () => {
     const { d } = deps({ getUserMedia: vi.fn(async () => { throw new DOMException('denied', 'NotAllowedError'); }) });
-    await expect(scanQrWithCamera(d)).rejects.toThrow('Scanning did not complete.');
+    await expect(scanQrWithCamera(d)).rejects.toMatchObject({ message: 'Scanning did not complete.', kind: 'camera' });
     expect(d.show).not.toHaveBeenCalled();
   });
 

@@ -1532,6 +1532,9 @@ html[data-regtest-note]:is([data-platform='ios'], [data-platform='android']) .cc
   top: calc(var(--visible-top, 0px) + var(--regtest-note-h, 0px));
 }
 
+/* Switching box covers the whole screen, the note too: its own top safe area is back. */
+html[data-regtest-note] .switching .phone-onboarding { padding-top: max(28px, env(safe-area-inset-top)); }
+
 /* Incoming intents never replace the current screen. */
 .pairing-link-banner {
   position: fixed;
@@ -1552,6 +1555,7 @@ html[data-regtest-note]:is([data-platform='ios'], [data-platform='android']) .cc
   flex-direction: column;
   background: var(--bg);
 }
+.pairing-link-layer.switching > .phone-flow-host { flex: 1; min-height: 0; }
 .reviewing .pairing-link-banner {
   position: static;
   flex-shrink: 0;

@@ -17,16 +17,6 @@ const literalAllowlist: Record<string, readonly string[]> = {
     "approvals again before unlocking from this device.",
     "Not now",
   ],
-  'src/onboarding/PairAnotherNode.tsx': [
-    "Replace this app’s node?",
-    "will no longer be this app’s node.",
-    "New node:",
-    ", fingerprint",
-    "Funds and contacts stay on the old node. You can pair back later with a new ticket from that node.",
-    "Nothing changes until you confirm.",
-    "Replace node",
-    "Cancel",
-  ],
   'src/App.tsx': [
     "sats",
   ],

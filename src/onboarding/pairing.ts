@@ -29,6 +29,18 @@ export function normalizePairingLink(input: string): string {
   return link;
 }
 
+/** Why a scan gave no link, in the few causes a person can act on. */
+export type ScanProblem = 'cancelled' | 'camera' | 'not_bitsov' | 'unread';
+
+/** Reads the cause only; scanner text may hold what the camera saw, so none of it is passed on. */
+export function scanProblem(error: unknown): ScanProblem {
+  if (error instanceof PairingLinkFormatError) return 'not_bitsov';
+  const e = error && typeof error === 'object' ? error as { kind?: unknown; message?: unknown } : { message: error };
+  if (e.kind === 'camera') return 'camera';
+  // The native scanner's own fixed word for a scan that was closed.
+  return e.kind === 'cancelled' || e.message === 'cancelled' ? 'cancelled' : 'unread';
+}
+
 /** Structured host failures; detail belongs in connection diagnostics. */
 export type ConnectionError = {
   kind: 'unclaimed' | 'local_network' | 'unreachable' | 'busy' | 'expired' | 'clock' | 'used' | 'tailscale' | 'claim_mismatch' | 'device_unavailable' | 'secure_storage_unavailable' | 'other';

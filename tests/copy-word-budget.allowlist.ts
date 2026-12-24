@@ -28,7 +28,7 @@ export const OVER_BUDGET: Record<string, number> = {
   obRefusedLine: 25,
   obRestoreFailed: 25,
   obRestoreHint: 20,
-  obScanFailed: 18,
+  obScanFailed: 12,
   obSwitchNodeHint: 13,
   obUnlockFailed: 9,
   obUnlockPasswordFailed: 10,

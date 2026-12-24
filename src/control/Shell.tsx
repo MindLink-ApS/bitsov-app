@@ -287,6 +287,8 @@ type Props = {
   phone?: boolean;
   /** The remote node's display label from its pairing link, if any. */
   hostedBy?: string | null;
+  /** A phone pairs another box in its own full-page flow, kept by the app above this shell. */
+  onPairAnother?: () => void;
   retryAfterSecs?: number | null;
   offline?: JSX.Element;
   onReconnect?: () => Promise<void>;
@@ -4327,6 +4329,7 @@ export function ControlCenter(props: Props) {
               onScan={mobileQrScannerAvailable() ? scanPairingLink : cameraQrScannerAvailable() ? scanPairingLinkWithCamera : undefined}
               mobile={isMobilePlatform()}
               phone={isMobilePlatform()}
+              onPhoneFlow={props.onPairAnother}
             /> : undefined} stuck={pill().stuck ? (props.boxStopped ? 'stopped' : props.remote ? 'remote' : 'local') : null} onQuit={() => source.appQuit()} boxEnd={props.boxEnd} onStartBox={startBox} overview={overview()} link={link()} peers={peers()} peersKnown={peersLoaded() && !errors.peers} now={now()} error={props.error ?? errors.overview ?? errors.peers} waiting={waiting.overview} onReconnect={async () => { await reconnect(); await loadOverview(); await loadPeers(); }} />
           </Match>
           <Match when={tab() === 'devices'}>

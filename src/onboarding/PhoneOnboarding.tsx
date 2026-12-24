@@ -6,7 +6,7 @@ import type { DeviceView } from '../control/types';
 import type { RemoteImportView, RemotePreviewView } from '../control/source';
 import { usePairingActivity } from '../pairingActivity';
 import type { JoinView } from './AddDevice';
-import { normalizePairingLink, onboardingDiagnostic, type ConnectionError, type NodeStatus, type PairingView } from './pairing';
+import { normalizePairingLink, onboardingDiagnostic, scanProblem, type ConnectionError, type NodeStatus, type PairingView } from './pairing';
 import { PrimaryAction } from './PrimaryAction';
 import { DelayedSpinner } from '../control/DelayedSpinner';
 import { phoneCopy } from './phoneCopy';
@@ -23,10 +23,14 @@ export type PhoneOnboardingProps = {
   join: (input: { action: 'status' | 'poll' | 'cancel' }) => Promise<JoinView>;
   openSettings: () => Promise<void>; openTailscale: () => Promise<void>;
   incoming?: { link: string } | null; onConsumeLink?: () => void; onDone: () => void;
+  /** This phone still uses another box: nothing here may touch it, and one question comes before a switch. */
+  replacing?: () => boolean;
+  /** Leave without switching. */
+  onKeepBox?: () => void;
 };
-type Screen = 'start' | 'scanner' | 'connecting' | 'words' | 'fingerprint' | 'done' | 'error';
-type Failure = ConnectionError['kind'] | 'camera' | 'mismatch' | 'approval_expired' | 'unsupported' | 'pairing_failed' | 'timeout' | 'stale' | 'refused' | 'biometry' | 'biometry_cancelled' | 'bad_link';
-const kinds = new Set<Failure>(['unclaimed', 'local_network', 'unreachable', 'busy', 'expired', 'clock', 'used', 'tailscale', 'claim_mismatch', 'other', 'camera', 'mismatch', 'approval_expired', 'unsupported', 'pairing_failed', 'timeout', 'stale', 'refused', 'biometry', 'biometry_cancelled', 'bad_link']);
+type Screen = 'start' | 'scanner' | 'replace' | 'connecting' | 'words' | 'fingerprint' | 'done' | 'error';
+type Failure = ConnectionError['kind'] | 'camera' | 'mismatch' | 'approval_expired' | 'unsupported' | 'pairing_failed' | 'timeout' | 'stale' | 'refused' | 'biometry' | 'biometry_cancelled' | 'bad_link' | 'not_bitsov';
+const kinds = new Set<Failure>(['unclaimed', 'local_network', 'unreachable', 'busy', 'expired', 'clock', 'used', 'tailscale', 'claim_mismatch', 'other', 'camera', 'mismatch', 'approval_expired', 'unsupported', 'pairing_failed', 'timeout', 'stale', 'refused', 'biometry', 'biometry_cancelled', 'bad_link', 'not_bitsov']);
 const LOOPBACK = /^(127\.|localhost\b|\[::1\])/i;
 /** Only a new link helps: an expired, used or malformed link, or a box that refused this app. */
 const staleKinds = new Set<Failure>(['expired', 'used', 'stale', 'bad_link', 'refused']);
@@ -34,7 +38,7 @@ const staleKinds = new Set<Failure>(['expired', 'used', 'stale', 'bad_link', 're
  * The new code is on the computer next to the person, so these screens scan again first and keep
  * Paste as the second way. None of them forgets the saved box: only the person does, when asked.
  */
-const rescanKinds = new Set<Failure>([...staleKinds, 'clock', 'approval_expired']);
+const rescanKinds = new Set<Failure>([...staleKinds, 'clock', 'approval_expired', 'not_bitsov']);
 /** A phone clock that runs fast makes a fresh code look expired: these screens say so once. */
 const clockKinds = new Set<Failure>([...staleKinds, 'approval_expired']);
 /** Without any progress for this long, "Connecting" becomes a plain failure with one action. */
@@ -73,6 +77,7 @@ function failure(error: unknown): { kind: Failure; detail: string } {
 
 export function PhoneOnboarding(props: PhoneOnboardingProps) {
   const c = () => phoneCopy[props.locale ? systemLanguage(props.locale) : language()];
+  const replacing = () => props.replacing?.() === true;
   const [screen, setScreen] = createSignal<Screen>('start');
   const lineId = createUniqueId();
   const truthId = createUniqueId();
@@ -96,11 +101,11 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
   let alive = true, generation = 0, joinGeneration = 0, joining = false, joinStarted = false;
   // Keep an uncommitted link only in memory until comparison or cancellation.
   let pendingLink = '', compared = false;
-  let resumeSaved = true;
+  let resumeSaved = !untrack(replacing);
   let resume: 'camera' | 'connection' | undefined;
   let previousHostError: ConnectionError | null | undefined;
   let previousPairingFailure: string | undefined;
-  usePairingActivity(() => busy() || ['scanner', 'connecting', 'words', 'fingerprint'].includes(screen()));
+  usePairingActivity(() => busy() || ['scanner', 'replace', 'connecting', 'words', 'fingerprint'].includes(screen()));
   onCleanup(() => { alive = false; generation++; pendingLink = ''; if (pasteInput) pasteInput.value = ''; if (screen() === 'scanner') void props.cancelScan?.().catch(() => {}); });
   const fail = (e: unknown) => { joinGeneration++; setError(failure(e)); setScreen('error'); };
   const stale = () => staleKinds.has(error()?.kind as Failure);
@@ -120,7 +125,8 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
   // The one test for "an attempt is still held": started here, showing words, or left pending
   // at the box (a timed-out comparison). Ending, cancelling and starting all use it, so a scan,
   // a paste, a link and Cancel cannot disagree on whether the old attempt needs ending.
-  const attemptHeld = () => joinStarted || !!waiting() || props.device()?.state === 'pending';
+  // While another box is still in use, what is pending belongs to it.
+  const attemptHeld = () => !replacing() && (joinStarted || !!waiting() || props.device()?.state === 'pending');
   const retireAttempt = () => {
     if (retiring) return retiring;
     // Cleared only once assigned: the body can finish before this line returns.
@@ -143,7 +149,7 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
     if (v.state === 'done') { setWaiting(undefined); setScreen('done'); }
   };
   const progressJoin = async () => {
-    if (joining || busy() || !['connecting', 'words'].includes(screen()) || !props.status().ready || props.pairing().state !== 'paired') return;
+    if (replacing() || joining || busy() || !['connecting', 'words'].includes(screen()) || !props.status().ready || props.pairing().state !== 'paired') return;
     const d = props.device();
     if (!d) return;
     if (d.delegation_supported === false) { setScreen(compared ? 'done' : 'fingerprint'); return; }
@@ -170,7 +176,7 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
     finally { joining = false; }
   };
   const connect = async (input: string, mine = newFlow()) => {
-    if (!current(mine) || busy() || (!retiring && (waiting() || joinStarted)) || ['words', 'fingerprint', 'connecting'].includes(screen())) return;
+    if (!current(mine) || busy() || (!retiring && (waiting() || joinStarted)) || ['replace', 'words', 'fingerprint', 'connecting'].includes(screen())) return;
     let link: string;
     try { link = normalizePairingLink(input); } catch { setToast(input.trim() ? c().notLink : c().empty); return; }
     // A new link starts only after the old attempt has ended, and only if nothing was pressed meanwhile.
@@ -189,6 +195,7 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
       if (!current(mine) || turn !== generation) return;
       if (view.first_run) { fail({ kind: 'unclaimed' }); return; }
       setPreview(view);
+      if (replacing()) { pendingLink = link; setScreen('replace'); return; }
       if (view.second_device !== true) {
         pendingLink = link;
         setScreen('fingerprint');
@@ -201,7 +208,17 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
   const confirmComparison = async () => {
     if (!alive || busy() || screen() !== 'fingerprint') return;
     if (!pendingLink) { setScreen('done'); return; } // A previously saved legacy pairing.
-    let link = pendingLink; pendingLink = ''; compared = true;
+    compared = true;
+    await commit();
+  };
+  // The person said yes. A link with four words is compared after connecting; any other one before.
+  const confirmReplace = async () => {
+    if (!alive || busy() || screen() !== 'replace' || !pendingLink) return;
+    if (preview()?.second_device !== true) { setScreen('fingerprint'); return; }
+    await commit();
+  };
+  const commit = async () => {
+    let link = pendingLink; pendingLink = '';
     const turn = generation, mine = newFlow();
     setBusy(true); setScreen('connecting');
     try { await props.connect(link); }
@@ -220,8 +237,10 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
       await connect(link, mine);
     } catch (e) {
       if (alive && turn === generation) {
-        if (failure(e).kind === 'camera') fail({ kind: 'camera' });
-        else setScreen('start'); // Native cancellation/errors never reach the page.
+        // Only the cause is read: the scanner's own words never reach the page.
+        const why = scanProblem(e);
+        if (why === 'camera' || why === 'not_bitsov') fail({ kind: why });
+        else { setScreen('start'); setToast(why === 'cancelled' ? c().scanStopped : c().scanUnread); }
       }
     } finally { if (alive && turn === generation) setBusy(false); }
   };
@@ -254,8 +273,8 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
     try { await action(); } catch (e) { if (alive) fail(e); }
     finally { if (alive) setBusy(false); }
   };
-  const savedBox = () => props.pairing().remote || !!props.status().node_id;
-  const hasBox = () => savedBox() || !!preview();
+  const savedBox = () => !replacing() && (props.pairing().remote || !!props.status().node_id);
+  const hasBox = () => !replacing() && (savedBox() || !!preview());
   const askForget = () => {
     // The question lives with the other box choices, so open them when Cancel asks it.
     clearManualPaste(); setOptions(true); setConfirmForget(true);
@@ -263,6 +282,8 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
     queueMicrotask(() => confirmBox?.scrollIntoView?.({ block: 'nearest' }));
   };
   const reset = async () => {
+    // The saved box is the one still in use: stopping forgets the new link only.
+    if (replacing()) { leave(); setToast(c().switchKept); return; }
     newFlow();
     clearManualPaste();
     generation++; resumeSaved = false; pendingLink = ''; compared = false;
@@ -272,6 +293,8 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
     generation++; joinStarted = false; setWaiting(undefined); setPreview(undefined); setError(undefined); setScreen('start'); setOptions(false);
   };
   const retry = async () => {
+    // A retry would dial the box still in use. The way on is the code.
+    if (replacing()) return rescan();
     const mine = flow;
     await props.retry();
     if (current(mine)) {
@@ -295,6 +318,7 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
     void retireAttempt();
     setError(undefined); setScreen('start');
   };
+  const cancelFlow = () => { if (replacing()) { leave(); props.onKeepBox?.(); } else leave(); };
   const cancelScanner = () => {
     if (cancellingScan()) return;
     setCancellingScan(true);
@@ -302,7 +326,7 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
     const turn = ++generation;
     void (async () => {
       try { await props.cancelScan?.(); } catch { /* Native diagnostics stay private. */ }
-      finally { if (alive && turn === generation) { setCancellingScan(false); setBusy(false); setScreen('start'); } }
+      finally { if (alive && turn === generation) { setCancellingScan(false); setBusy(false); setScreen('start'); setToast(c().scanStopped); } }
     })();
   };
   const recover = async () => {
@@ -321,6 +345,8 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
     else await retry();
   };
   createEffect(() => {
+    // Until the switch, the status describes the box still in use, not this pairing.
+    if (replacing()) { previousHostError = undefined; previousPairingFailure = undefined; return; }
     const e = props.status().connection_error;
     if (e && (e.kind !== previousHostError?.kind || e.detail !== previousHostError?.detail)) hostFail(e);
     previousHostError = e;
@@ -382,6 +408,7 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
       case 'approval_expired': return [t.approvalExpired, t.expiredLine, t.newQr];
       case 'expired': case 'used': case 'stale': return [t.stale, t.staleLine, t.scanAgain];
       case 'refused': return [t.refused, t.staleLine, t.scanAgain];
+      case 'not_bitsov': return [t.notBoxCode, t.notBoxCodeLine, t.scanAgain];
       case 'bad_link': return [t.badLink, t.badLinkLine, t.scanAgain];
       // The host says only that the code's end is over a day past by this phone's clock: the clock is
       // wrong, or the code really is that old. Both causes and both ways out are said; same action as before.
@@ -401,12 +428,13 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
     const t = c();
     switch (screen()) {
       case 'scanner': return [t.scanning, t.scanLine];
+      case 'replace': return [t.switchTitle, t.switchLine];
       case 'connecting': return [t.connecting, t.connectingLine];
       case 'words': return [t.words, t.wordsLine];
       case 'fingerprint': return [t.legacy, t.legacyLine];
       case 'done': return [t.done, t.doneLine];
       case 'error': return errorCopy();
-      default: return [t.start, t.startLine];
+      default: return [replacing() ? t.switchStart : t.start, t.startLine];
     }
   };
   // Focus is the sole announcement path for the face. Track error changes too:
@@ -439,6 +467,10 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
       <Show when={screen() === 'words'}><ol class="phone-words" aria-label={c().words}><For each={waiting()?.words}>{word => <li data-pair-word>{word}</li>}</For></ol>
         <button type="button" class="quiet" disabled={busy()} onClick={() => void run(async () => { generation++; await props.join({ action: 'cancel' }); setWaiting(undefined); fail({ kind: 'mismatch' }); })}>{c().mismatch}</button>
       </Show>
+      <Show when={screen() === 'replace'}>
+        <PrimaryAction disabledReason={busy() ? c().working : undefined} onClick={() => void confirmReplace()}>{c().switchYes}</PrimaryAction>
+        <button type="button" class="phone-secondary" data-phone-keep disabled={busy()} onClick={cancelFlow}>{c().switchNo}</button>
+      </Show>
       <Show when={screen() === 'fingerprint'}><code class="phone-fingerprint">{preview()?.node_id_fingerprint ?? props.status().node_id}</code>
         <PrimaryAction disabledReason={!preview()?.node_id_fingerprint && !props.status().node_id ? c().working : undefined} onClick={() => void confirmComparison()}>{c().match}</PrimaryAction>
         <button type="button" class="quiet" disabled={busy()} onClick={() => void run(reset)}>{c().mismatch}</button>
@@ -461,8 +493,8 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
       {/* Cancel is in plain view on every wait and stale screen, never folded away. */}
       <Show when={screen() === 'scanner'}><button type="button" class="quiet" data-phone-cancel disabled={cancellingScan()} onClick={cancelScanner}>{c().cancel}</button></Show>
       {/* Cancelling drops a saved box too, so it asks the same one question first. */}
-      <Show when={!confirmForget() && ['connecting', 'words', 'fingerprint'].includes(screen())}><button type="button" class="quiet" data-phone-cancel disabled={busy()} onClick={() => { if (savedBox()) askForget(); else void run(reset); }}>{c().cancel}</button></Show>
-      <Show when={rescanScreen()}><button type="button" class="quiet" data-phone-cancel disabled={busy()} onClick={leave}>{c().cancel}</button></Show>
+      <Show when={!confirmForget() && ['connecting', 'words', 'fingerprint'].includes(screen())}><button type="button" class="quiet" data-phone-cancel disabled={busy()} onClick={() => { if (replacing()) cancelFlow(); else if (savedBox()) askForget(); else void run(reset); }}>{c().cancel}</button></Show>
+      <Show when={rescanScreen() || (replacing() && screen() === 'error')}><button type="button" class="quiet" data-phone-cancel disabled={busy()} onClick={cancelFlow}>{c().cancel}</button></Show>
       {/* Paste is the second first-class way in: one tap reads the clipboard (iOS asks to allow it). */}
       <Show when={screen() === 'start' || screen() === 'scanner'}>
         <button type="button" class="phone-secondary" data-phone-paste disabled={busy() || !!waiting() || joinStarted} onClick={() => void paste()}>{c().paste}</button>
@@ -470,7 +502,7 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
       {/* WebKit freezes the page while its paste bubble is up, so the hint is said before the tap. */}
       <Show when={screen() === 'start' && !manualPaste()}><p class="phone-hint" data-phone-paste-hint>{c().pasteHint}</p></Show>
       {/* Someone who has only the phone app yet: say what a box is and where it comes from. The renderer opens no outside links. */}
-      <Show when={screen() === 'start'}><p class="phone-hint" data-phone-no-box>{c().noBox}</p></Show>
+      <Show when={!replacing()}><Show when={screen() === 'start'}><p class="phone-hint" data-phone-no-box>{c().noBox}</p></Show></Show>
       {/* Said next to the action that caused it, not at the foot of the page. */}
       <Show when={toast()}><p class="phone-toast" role="status">{toast()}</p></Show>
       <Show when={manualPaste() && (screen() === 'start' || screen() === 'error')}><form class="phone-manual" onSubmit={e => {
@@ -482,6 +514,7 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
         <label>{c().manualPaste}<input ref={pasteInput} aria-label={c().link} type="password" autocomplete="off" autocapitalize="none" spellcheck={false} /></label>
         <button type="submit" class="phone-secondary" disabled={busy()}>{c().useLink}</button>
       </form></Show>
+      <Show when={replacing() && screen() === 'start'}><button type="button" class="quiet" data-phone-cancel disabled={busy()} onClick={cancelFlow}>{c().cancel}</button></Show>
     </section>
     {/* Someone helping her over the phone is the common way in: one tap from the screens where she
         needs it, not folded inside Other options. */}
@@ -492,10 +525,10 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
       <summary>{c().options}</summary>
       <details><summary>{c().help}</summary><p>{c().helpLine}</p></details>
       <details><summary>{c().details}</summary><dl>
-        <dt>{c().fingerprint}</dt><dd>{preview()?.node_id_fingerprint ?? props.status().node_id ?? '—'}</dd>
+        <dt>{c().fingerprint}</dt><dd>{preview()?.node_id_fingerprint ?? (replacing() ? null : props.status().node_id) ?? '—'}</dd>
         {/* A loopback proxy address (127.0.0.1:…) means nothing to a person; show only a real address. */}
         <Show when={preview()?.endpoint && !LOOPBACK.test(preview()!.endpoint)}><dt>{c().endpoint}</dt><dd>{preview()!.endpoint}</dd></Show>
-        <dt>{c().hosted}</dt><dd>{preview()?.hosted_by ?? props.pairing().hosted_by ?? '—'}</dd>
+        <dt>{c().hosted}</dt><dd>{preview()?.hosted_by ?? (replacing() ? null : props.pairing().hosted_by) ?? '—'}</dd>
       </dl><Show when={error()?.detail}><p>{hostDetail(error()!.detail) ?? onboardingDiagnostic(error()!.detail, c().helpLine)}</p></Show>
       </details>
       {/* Forgetting drops the saved box: one plain confirmation, never behind the help sections. */}
