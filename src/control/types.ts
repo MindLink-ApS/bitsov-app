@@ -490,6 +490,8 @@ export type ActionError = {
     | 'readmission_quoted'
     // A request paid by one approval (pay_once.rs), and the box's shared limits: refused before paying.
     | 'pay_refused' | 'pay_once_unavailable' | 'grant_box_limit' | 'payment_unknown_final'
+    // The app's own limits for real bitcoin (src-tauri/src/mainnet_limits.rs): refused before anything is asked or sent.
+    | 'payment_limit_per_payment' | 'payment_limit_daily' | 'payment_limit_weekly'
     // Porch reads (src-tauri/src/porch.rs). Refused before paying:
     | 'porch_knock_first' | 'porch_unreachable' | 'porch_busy' | 'porch_own_node' | 'porch_path_invalid'
     | 'porch_not_found' | 'porch_quote_unavailable' | 'porch_quote_invalid' | 'porch_room'

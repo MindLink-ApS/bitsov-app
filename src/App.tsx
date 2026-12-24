@@ -678,6 +678,8 @@ function AppScreen() {
             // Explicit paired-phone review owns replacement. Reopen its usual
             // enrollment/trust gates, including when replacing the same node.
             setPhoneDone(false); setPhoneSetup(false);
+            // Another link was taken: words retyped for the box before it say nothing of this one.
+            pendingRemoteWords = false;
             await poll();
             return imported;
           }}

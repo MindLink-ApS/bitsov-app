@@ -62,7 +62,7 @@ import { sendPromptReason } from './sendPrompt';
 import { passFits, passFor, refusalBlocks, type DoorPass, type DoorRefusal } from './doorPass';
 import { knockInSendEnabled } from './knockInSend';
 import { isTestNetworkNode } from './testNetwork';
-import { mainnetBuild, mayBeRealMoney, setMoneyNetwork, TestMoneyMark } from './testMoney';
+import { isTestMoney, mainnetBuild, mayBeRealMoney, setMoneyNetwork, TestMoneyMark } from './testMoney';
 import { macAwakeText, pauseHoursText, WeeklyBudgetCard, type WeeklyActions } from './WeeklyBudget';
 import { HubTrustInfo } from './HubTrust';
 import { CopyVersions, VersionRows } from './BuildVersions';
@@ -693,7 +693,7 @@ export function ControlCenter(props: Props) {
   // A paired device or sample data has no record of the box's recovery-words check:
   // only the device that ran the setup holds it (fundingGate.ts). Where the money may
   // be real, a box elsewhere is held too, and the person says it themselves.
-  const wordsExempt = () => props.source.mode === 'sample' || (props.remote === true && !mayBeRealMoney());
+  const wordsExempt = () => props.source.mode === 'sample' || (props.remote === true && isTestMoney());
   createEffect(() => setWordsElsewhere(props.remote === true));
   onCleanup(() => setWordsElsewhere(false));
   // Every funding call (address, deposit, starter ask, invoice) passes the words and beta-cap guards.
@@ -14561,7 +14561,8 @@ function NodePanel(props: { remoteOnly?: boolean; ownMac?: boolean; stuck?: 'rem
       {props.deviceApprovals}
       <Show when={props.onForgetRemote}><LocalNodeSwitch remoteOnly={props.remoteOnly} onForget={(asked) => props.onForgetRemote!(asked)} /></Show>
       {props.pairAnother}
-      <HubTrustInfo level={3} ownMac={props.ownMac} />
+      {/* The hub is the starter provider of a test-network build: a build for real bitcoin names none. */}
+      <Show when={!mainnetBuild()}><HubTrustInfo level={3} ownMac={props.ownMac} /></Show>
       {props.connection}
       <ChainNotice overview={props.overview} />
       {/* Still getting ready: plain words instead of a spinner, and no figures from an older read. */}

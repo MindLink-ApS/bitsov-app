@@ -43,9 +43,28 @@ describe('the mark beside an amount', () => {
     }
     setLanguagePref('da');
     expect($('[data-money-unknown]')?.textContent).toBe('Netværk ikke kendt');
+    // A box that names a test network is another network in this app: it never says "test money".
     setMoneyNetwork(NODE, 'signet');
-    expect($('[data-test-money]')?.textContent).toBe('Testpenge');
+    expect($('[data-test-money]')).toBeNull();
+    expect($('[data-money-other]')?.textContent).toBe('Ikke Bitcoin mainnet');
     expect($('[data-real-money], [data-money-unknown]')).toBeNull();
+    expect(host.textContent).not.toMatch(/test/i);
+    setLanguagePref('en');
+    expect($('[data-money-other]')?.textContent).toBe('Not Bitcoin mainnet');
+    // Every other build says what the box says, as before.
+    setMainnetBuild(false);
+    expect($('[data-test-money]')?.textContent).toBe('Test money');
+  });
+
+  it('the first-time sentence about test money is never shown in the app for real bitcoin', async () => {
+    const { TestMoneyFirst } = await import('../src/control/testMoney');
+    setMoneyNetwork(NODE, 'signet');
+    setMainnetBuild(true);
+    dispose = render(() => <TestMoneyFirst />, host);
+    expect($('[data-test-money-first]')).toBeNull();
+    expect(localStorage.getItem(`bitsov.test-money-seen.${NODE}`)).toBeNull();
+    setMainnetBuild(false);
+    expect($('[data-test-money-first]')).not.toBeNull();
   });
 
   it('elsewhere an unknown network still has no mark', () => {
@@ -176,6 +195,17 @@ it('a box elsewhere with test money is not held, as before', async () => {
   expect($('[data-mainnet-beta]')).toBeNull();
 });
 
+it('in any build a box elsewhere that has not said its network is held like real money: only a known test network is let through', async () => {
+  const { calls } = boxElsewhere({
+    node_overview: () => ({ node_id: NODE, status: 'ok', version: 'api v2', connected_peers: 0, e2ee_sessions: 0, pending_deliveries: 0, lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now() }),
+  }, 'bitcoin', false);
+  dispose = render(() => <App />, host);
+  await openReceive();
+  await vi.waitFor(() => expect($('[data-wallet-receive] [data-fund-words]')).not.toBeNull());
+  expect(calls).not.toContain('funding_address');
+  expect(calls).not.toContain('invoice_create');
+});
+
 it('the words were retyped in this app when it set the box up: the record is made then, for that box', async () => {
   let done = false;
   const phrase = Array.from({ length: 24 }, (_, i) => `word${i}`).join(' ');
@@ -276,6 +306,9 @@ it.each([
     const el = (sel: string) => $<HTMLButtonElement>(`[data-panel="node"] ${sel}`);
     expect(el('[data-use-local]')).toBeNull();
     expect($('[data-panel="node"]')!.textContent).not.toMatch(/this Mac instead|box on this Mac/i);
+    // No hub is named in a build for real bitcoin: nothing is said about one.
+    expect($('[data-panel="node"] [data-hub-trust-info]')).toBeNull();
+    expect($('[data-panel="node"]')!.textContent).not.toMatch(/Lightning provider|the hub/i);
     expect(el('[data-remove-connection]')?.textContent).toBe('Remove the connection to your box');
     el('[data-remove-connection]')!.click();
     expect(el('[data-remove-connection-asks]')).not.toBeNull();
@@ -368,6 +401,22 @@ it.each([
   expect($('[data-pairing="refused"] .hint')?.textContent).toBe(how);
   expect($('[data-pairing="refused"]')!.textContent).not.toMatch(/Add a device|Tilføj en enhed|for example your Mac|fx din Mac/);
 });
+
+it('a payment the app refused by its own limits paid nothing: it is never told as a payment that may have been sent', async () => {
+  const { provenUnpaid } = await import('../src/control/paymentOutcome');
+  for (const code of ['payment_limit_per_payment', 'payment_limit_daily', 'payment_limit_weekly']) expect(provenUnpaid(code), code).toBe(true);
+});
+
+it.each([
+  ['en', 'This BitSov build works only with a box on Bitcoin mainnet. This box uses another network, so BitSov will not use it. The pairing link is used: the right app needs a new one.'],
+  ['da', 'Denne BitSov-version virker kun med en boks på Bitcoin mainnet. Boksen bruger et andet netværk, så BitSov bruger den ikke. Parringslinket er brugt: den rigtige app skal have et nyt.'],
+] as const)('a box on another network: the line never says that nothing changed on the box, for the link is used (%s)', async (lang, said) => {
+  setLanguagePref(lang);
+  boxElsewhere({ node_status: () => ({ ready: false, node_id: null, error: null, mainnet_beta: true, network_refusal: 'not_mainnet' }) });
+  dispose = render(() => <App />, host);
+  await vi.waitFor(() => expect($('[data-network-refusal]')?.textContent).toBe(said));
+});
+
 it('the line at the top has a class of its own: nothing done to the test-money note can touch it', () => {
   setMainnetBuild(true);
   dispose = render(() => <MainnetBetaNote />, host);
