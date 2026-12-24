@@ -4,7 +4,7 @@ import { ASSISTANTS, type AssistantId } from './assistants';
 import { DelayedSkeletonRows } from './DelayedSpinner';
 import { clock, dayWord } from './format';
 import { isPersonMuted } from './mutedPeople';
-import { petnameOf, savedPeople } from './petnames';
+import { petnameOf, petnameTakenByOther, savedPeople, setPetname } from './petnames';
 import { BoxSilent, createPhoneLink, PhoneLinkLine } from './phoneLink';
 import { PhoneTabs } from './PhoneShell';
 import { Sheet } from './sheet';
@@ -12,7 +12,7 @@ import { avatarHue, PhoneTitle } from './phoneParts';
 import { shownSelfName, selfNameClash } from './selfName';
 import { SoftError } from './SoftError';
 import { isStarterHub } from './starterHub';
-import { peerAvatarName, peerName, strangerName, trackKey, type Pill, type Unread } from './state';
+import { claimedName, peerAvatarName, peerName, strangerName, trackKey, type Pill, type Unread } from './state';
 import { initials } from './trackPreview';
 import type { LocalRoom } from './room';
 import type { Peer, TrackRef } from './types';
@@ -196,4 +196,19 @@ export function PhoneAdvanced(props: { onOpen: (t: TrackRef) => void }) {
       {row({ kind: 'porch' }, t('railPublicPages'), t('railMayCost'))}
     </details>
   </Show>;
+}
+
+/** At the top of a chat with someone without a name of yours: who they say they are, and one press to keep that name. */
+export function PhoneIntro(props: { peer: Peer; onName: () => void }) {
+  const claimed = () => claimedName(props.peer);
+  const taken = () => { const c = claimed(); return c !== null && (petnameTakenByOther(props.peer.node_id, c) || !!selfNameClash(props.peer.node_id, props.peer.label)); };
+  return <div class="phone-intro" data-add-name>
+    <span class="chat-avatar" style={{ '--hue': avatarHue(props.peer.node_id) }} aria-hidden="true">{initials(claimed() ?? peerName(props.peer, props.peer.node_id))}</span>
+    <Show when={claimed()} fallback={<p>{t('contactNoName')}</p>}>{(c) => <p data-claimed-name>{t('personNamedThemselves', c())}</p>}</Show>
+    <Show when={taken()}><p class="phone-intro-clash" role="note" data-claimed-clash>{t('contactNameClash')}</p></Show>
+    {/* A name someone else already has is never taken over by a press: it opens the place to write one. */}
+    <Show when={claimed() !== null && !taken()} fallback={<button type="button" class="phone-pill" data-add-name-open onClick={() => props.onName()}>{t('contactAddName')}</button>}>
+      <button type="button" class="phone-pill" data-use-claimed onClick={() => setPetname(props.peer.node_id, claimed()!)}>{t('personSaveName')}</button>
+    </Show>
+  </div>;
 }

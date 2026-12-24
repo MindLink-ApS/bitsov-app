@@ -2411,6 +2411,8 @@ html[data-platform='ios'] .call-confirm {
 /* Chats: rows as in other messengers. Name and time on one line, the newest message and the count on the next. */
 .phone-chat-list { padding: 0 0 var(--s-4); gap: 0; }
 .phone-chat-list > :is(.soft-error, .mode-tag, .skeleton-rows) { margin-inline: var(--s-4); }
+/* A call that was not closed is settled here first: a part of the page, not a box that scrolls in it. */
+.phone-chat-list > .call-repairs { max-height: none; overflow: visible; }
 .chat-group h2 { margin: 0; padding: var(--s-5) var(--s-4) var(--s-1); font-family: var(--font-sans); font-size: clamp(15px, .882353rem, 30px); font-weight: 600; color: var(--muted); }
 .chat-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 72px; padding: 8px var(--s-4); border: 0; border-radius: 0; background: none; color: var(--ink); text-align: left; cursor: pointer; }
 .chat-row:active { background: var(--raised); }
@@ -2453,6 +2455,8 @@ html[data-theme='light'] :is(.chat-avatar, .cc[data-phone-in-chat='true'] .track
 .fact-list { margin: 0; font-size: clamp(17px, 1rem, 34px); }
 .fact-list > div { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 48px; padding: 8px 0; border-top: 1px solid var(--line); }
 .fact-list dt { color: var(--ink); }
+.fact-list dd { flex: none; max-width: 65%; white-space: nowrap; }
+.fact-list dd small { white-space: normal; }
 .fact-list dd { margin: 0; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
 .fact-list dd small { display: block; font-size: clamp(14px, .823529rem, 26px); color: var(--faint); }
 html:is([data-platform='ios'], [data-platform='android']) .sheet-scrim { place-items: end center; padding: 0; z-index: 65; }
@@ -2470,80 +2474,47 @@ html:is([data-platform='ios'], [data-platform='android']) .info-modal.sheet {
 
 /* The nav bar inside a chat. The back chevron sits in the bar's own left column. */
 .cc[data-phone-shell='true'] > .track { position: relative; }
-.cc[data-phone-shell='true'] .track > .phone-back { position: absolute; top: 0; left: 0; z-index: 2; display: grid; place-items: center; width: 44px; height: 64px; min-height: 0; padding: 0; margin: 0; border: 0; border-radius: 0; background: none; color: var(--accent); }
+.cc[data-phone-shell='true'] .track > .phone-back { position: absolute; top: 0; left: 0; z-index: 2; display: grid; place-items: center; width: 44px; height: 52px; min-height: 0; padding: 0; margin: 0; border: 0; border-radius: 0; background: none; color: var(--accent); }
 /* The bar comes first in the chat, so the chevron pinned to the top of the track lines up with it;
    a banner above the chat (an intro notice, the notification offer) is drawn under the bar. */
 .cc[data-phone-shell='true'][data-phone-in-chat='true'] .track > .track-head { order: -1; }
 .cc[data-phone-shell='true'] .track > .phone-back:active { color: var(--accent-hi); background: var(--raised); }
 .cc[data-phone-shell='true'][data-phone-in-chat='true'] .track-head {
-  display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; grid-template-rows: auto auto; align-items: center;
-  column-gap: 10px; row-gap: 1px; min-height: 64px; padding: 7px var(--s-2) 7px 44px;
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: auto auto; align-content: center; align-items: center;
+  column-gap: 10px; row-gap: 0; min-height: 52px; padding: 4px 6px 4px 44px;
   background: color-mix(in srgb, var(--bg) 86%, transparent);
   -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px);
   border-bottom: 0.5px solid var(--line-strong);
 }
 .cc[data-phone-in-chat='true'] .track-head .head-avatar {
-  display: grid; place-items: center; grid-column: 1; grid-row: 1 / 3; width: 36px; height: 36px; border-radius: 50%;
-  font-size: 13px; font-weight: 600; letter-spacing: .02em;
+  display: grid; place-items: center; grid-column: 1; grid-row: 1 / 3; width: 40px; height: 40px; border-radius: 50%;
+  font-size: 15px; font-weight: 600; letter-spacing: .02em;
 }
-.cc[data-phone-in-chat='true'] .track-head > .track-title-btn { grid-column: 2; grid-row: 1; justify-self: start; min-width: 0; max-width: 100%; min-height: 0; padding: 0; }
-.cc[data-phone-in-chat='true'] .track-head > h1, .cc[data-phone-in-chat='true'] .track-head > .track-title-btn h1 { font-size: clamp(16px, 1.0625rem, 21px); font-weight: 600; line-height: 1.2; }
-/* A bare title (a room, a contact not loaded yet) spans both lines only when there is no price
-   line; with one, it keeps the first line above it. */
-.cc[data-phone-in-chat='true'] .track-head > h1 { grid-column: 2; grid-row: 1 / 3; }
-.cc[data-phone-in-chat='true'] .track-head:has(> .thread-meta) > h1 { grid-row: 1; }
-.cc[data-phone-in-chat='true'] .track-head > .thread-meta { grid-column: 2; grid-row: 2; justify-self: start; position: static; gap: 2px; min-width: 0; }
-/* The subtitle stays in its column: a long price ellipsizes, and its hit area is clipped there,
-   so it never reaches over the call buttons (a tap meant for Call must not open the price). */
-.cc[data-phone-in-chat='true'] .track-head > .thread-meta { max-width: 100%; overflow: hidden; }
-.cc[data-phone-in-chat='true'] .track-head .head-info { min-width: 0; max-width: 100%; }
-.cc[data-phone-in-chat='true'] .track-head .head-info > summary { max-width: 100%; }
-.cc[data-phone-in-chat='true'] .track-head .head-chip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc[data-phone-in-chat='true'] .track-head > .track-title-btn { grid-column: 2; grid-row: 1 / 3; justify-self: stretch; min-width: 0; min-height: 44px; padding: 0; text-align: left; }
+.cc[data-phone-in-chat='true'] .track-head > h1, .cc[data-phone-in-chat='true'] .track-head > .track-title-btn h1 { font-family: var(--font-sans); font-size: clamp(17px, 1rem, 34px); font-weight: 600; line-height: 1.25; }
+.cc[data-phone-in-chat='true'] .track-head > h1 { grid-column: 1 / 3; grid-row: 1 / 3; }
+/* With something to say about the box, the name takes the upper line and that the lower. */
+.cc[data-phone-in-chat='true'] .track-head:has(> .phone-link:not(:empty)) > .track-title-btn { grid-row: 1; min-height: 0; }
+.cc[data-phone-in-chat='true'] .track-head:has(> .phone-link:not(:empty)) > h1 { grid-row: 1; }
+.cc[data-phone-in-chat='true'] .track-head > .phone-link { grid-column: 2; grid-row: 2; line-height: 1.27; }
+.cc[data-phone-in-chat='true'] .track-head > h1 ~ .phone-link { grid-column: 1 / 3; }
+.cc[data-phone-in-chat='true'] .track-head > .phone-link:empty { display: none; }
+.phone-link.in-chat { color: var(--warn); }
+.phone-link.in-chat button { position: relative; display: inline-flex; align-items: center; gap: 8px; min-width: 0; min-height: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.phone-link.in-chat .phone-chevron { width: 6px; height: 6px; margin: 0; border-color: currentColor; }
 .cc[data-phone-in-chat='true'] .track-head > .sub:not(:has(.endpoint-badge)) { display: none; }
 .cc[data-phone-in-chat='true'] .track-head > .sub:has(.endpoint-badge) { grid-column: 1 / -1; grid-row: 3; }
 .cc[data-phone-in-chat='true'] .track-head > .call-buttons { grid-column: 3; grid-row: 1 / 3; margin-left: 0; }
-.cc[data-phone-in-chat='true'] .track-head > .context-toggle { grid-column: 4; grid-row: 1 / 3; }
-.cc[data-phone-in-chat='true'] .track-head :is(.call-buttons button, .context-toggle) { color: var(--accent); }
-/* The subtitle: "online · 2 sats". It opens the price and ⓘ; the hit area reaches past the text. */
-.cc[data-phone-in-chat='true'] .track-head .head-info > summary {
-  position: relative; height: auto; min-height: 0; min-width: 0; padding: 0; gap: 5px; border: 0; background: none;
-  color: var(--muted); font-size: clamp(12px, .75rem, 16px); line-height: 1.3;
-}
-.cc[data-phone-in-chat='true'] .track-head .head-info > summary::after { content: ''; position: absolute; inset: -8px -10px; }
-.cc[data-phone-in-chat='true'] .track-head .head-info[open] > summary { background: none; color: var(--ink); }
-.cc[data-phone-in-chat='true'] .head-status { order: 1; font-size: inherit; }
-.cc[data-phone-in-chat='true'] .head-status-word { display: inline; }
-.cc[data-phone-in-chat='true'] .head-chip { order: 2; font-size: inherit; font-weight: 400; color: var(--muted); }
-.cc[data-phone-in-chat='true'] .head-chip::before { content: '· '; color: var(--faint); }
-.cc[data-phone-in-chat='true'] .head-info-mark { order: 3; font-size: inherit; }
-.cc[data-phone-in-chat='true'] .head-info .head-panel { top: 100%; left: var(--s-3); right: var(--s-3); width: auto; }
-/* Refresh: a small spinner in the subtitle while connecting, a retry mark after a refusal, else gone. */
-.cc[data-phone-in-chat='true'] .track-head .head-refresh { position: relative; width: 16px; height: 16px; min-width: 0; min-height: 0; padding: 0; border: 0; color: var(--faint); }
-.cc[data-phone-in-chat='true'] .track-head .head-refresh svg { width: 13px; height: 13px; }
-.cc[data-phone-in-chat='true'] .track-head .head-refresh::after { content: ''; position: absolute; inset: -14px; }
-.cc[data-phone-in-chat='true'] .track-head .head-refresh[data-price-retry] { color: var(--warn); }
-.cc[data-phone-in-chat='true'] .track-head .head-refresh:not(.spinning):not([data-price-retry]) { display: none; }
-
-/* On touch, the name and the subtitle are each a 44 px target of their own, in two 44 px rows:
-   the name in line with Call and settings, the subtitle under it across the bar's width (so the
-   price is not cut short beside the call buttons). The Back chevron spans the taller bar. */
-@media (pointer: coarse) {
-  .cc[data-phone-shell='true'][data-phone-in-chat='true'] .track-head { grid-template-rows: 44px 44px; row-gap: 0; padding-block: 0; }
-  .cc[data-phone-in-chat='true'] .track-head > .track-title-btn { min-width: 44px; min-height: 44px; align-self: stretch; }
-  .cc[data-phone-in-chat='true'] .track-head > .thread-meta { grid-column: 2 / -1; align-self: stretch; }
-  .cc[data-phone-in-chat='true'] .track-head > :is(.call-buttons, .context-toggle) { grid-row: 1; }
-  .cc[data-phone-in-chat='true'] .track-head .head-info > summary { min-width: 44px; min-height: 44px; align-items: flex-start; }
-  .cc[data-phone-in-chat='true'] .track-head .head-info > summary::after { content: none; }
-  .cc[data-phone-in-chat='true'] .track-head .head-refresh { min-width: 44px; min-height: 44px; }
-  .cc[data-phone-in-chat='true'] .track-head .head-refresh::after { content: none; }
-  .cc[data-phone-shell='true'][data-phone-in-chat='true'] .track > .phone-back { height: 88px; }
-}
+.cc[data-phone-in-chat='true'] .track-head .call-buttons > button { width: 44px; height: 44px; border: 0; background: none; color: var(--accent); }
+.cc[data-phone-in-chat='true'] .track-head .call-buttons > button > svg { width: 25px; height: 25px; }
+.cc[data-phone-in-chat='true'] .track-head .call-buttons > button:is(:disabled, [aria-disabled='true']) { opacity: 1; color: #6b655c; }
 
 /* Rows on cards: You, and the pages behind it. */
 .phone-group { margin-top: var(--s-4); border-radius: 14px; background: var(--surface); overflow: hidden; }
 .phone-title + .phone-group { margin-top: 8px; }
 .phone-group > .phone-row { position: relative; display: flex; align-items: center; gap: 14px; width: 100%; min-height: 52px; padding: 8px var(--s-4); border: 0; border-radius: 0; background: none; color: var(--ink); font-size: clamp(17px, 1rem, 34px); font-weight: 400; line-height: 1.3; text-align: left; cursor: pointer; }
-.phone-group > .phone-row:active { background: var(--raised); }
+.phone-group > .phone-row.says { cursor: default; }
+.phone-group > button.phone-row:active { background: var(--raised); }
 .phone-group > .phone-row:focus-visible { outline-offset: -2px; }
 .phone-row + .phone-row::before { content: ''; position: absolute; inset: 0 0 auto 16px; border-top: 1px solid var(--line); }
 .phone-group.icons .phone-row + .phone-row::before { left: 54px; }
@@ -2566,6 +2537,7 @@ html:is([data-platform='ios'], [data-platform='android']) .info-modal.sheet {
 .cc[data-phone-shell='true'] .settings-modal > * { flex-shrink: 0; }
 .cc[data-phone-shell='true'] .settings-scrim { display: none; }
 html:is([data-platform='ios'], [data-platform='android']) .cc[data-phone-shell='true'] .settings-modal { bottom: var(--keyboard-inset, 0px); padding-bottom: calc(var(--s-6) + var(--safe-area-bottom)); }
+.cc[data-phone-shell='true'] .settings-modal .facts { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); }
 /* The bar says the page's name. */
 .cc[data-phone-shell='true'] .settings-modal > .help-page > h3:first-child { display: none; }
 .cc[data-phone-shell='true'] .settings-modal .row { flex-wrap: wrap; }
@@ -2621,7 +2593,17 @@ button.bubble-time.bubble-time { position: relative; float: right; min-width: 0;
 html[data-theme='light'] .cc[data-phone-in-chat='true'] .send-btn.arrow:disabled { background: var(--line); color: #77736a; }
 .cc[data-phone-in-chat='true'] .signal-bar:has(> .send-btn:not(.arrow):not([hidden])) { flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; }
 
-.cc[data-phone-in-chat='true'] .press-cost { display: block; color: var(--ink); font-size: clamp(15px, .882353rem, 30px); line-height: 1.35; font-variant-numeric: tabular-nums; }
+.cc[data-phone-in-chat='true'] .press-cost { position: relative; display: block; min-height: 0; margin-left: auto; padding: 0; border: 0; background: none; cursor: pointer; color: var(--ink); font-size: clamp(15px, .882353rem, 30px); line-height: 1.35; font-variant-numeric: tabular-nums; }
+.cc[data-phone-in-chat='true'] .press-cost::after { content: ''; position: absolute; inset: -18px -10px -6px; }
+.phone-pill.phone-pill { min-height: 44px; padding: 0 18px; border: 0; border-radius: 22px; background: var(--raised); color: var(--ink); font-size: clamp(17px, 1rem, 34px); font-weight: 600; text-decoration: none; cursor: pointer; }
+.phone-intro { display: grid; justify-items: center; gap: 14px; margin: var(--s-5) auto; padding: 0 var(--s-4); text-align: center; }
+.phone-intro p { margin: 0; color: var(--muted); font-size: clamp(15px, .882353rem, 30px); line-height: 1.35; }
+.phone-intro .phone-intro-clash { color: var(--warn); }
+.phone-intro .chat-avatar { width: 96px; height: 96px; font-size: 34px; }
+.phone-wide.phone-wide { flex: none; display: block; width: 100%; min-height: 52px; margin-top: var(--s-4); padding: 10px var(--s-4); border: 0; border-radius: 14px; background: var(--ink); color: var(--bg); font-size: clamp(17px, 1rem, 34px); font-weight: 600; cursor: pointer; }
+.phone-wide.phone-wide.quiet { margin-top: 4px; background: none; color: var(--err); }
+[data-card-answer-needs-invite] > .phone-pill { display: block; margin: 8px 0 0 auto; }
+.cc[data-phone-in-chat='true'] .price-again { align-self: flex-end; min-height: 44px; padding: 0; border: 0; background: none; color: var(--accent); font-size: clamp(15px, .882353rem, 30px); cursor: pointer; }
 
 /* The tab bar: icon over label, translucent, one hairline. */
 .cc[data-phone-shell='true'] .phone-tabs {

@@ -72,16 +72,18 @@ export function PhoneLinkLine(props: {
   onRetry: () => void | Promise<void>;
   /** Leads to another box, where the page has no other way there. */
   onChangeBox?: () => void;
+  /** In a chat's bar, under a person's name: amber, with a chevron, since grey there reads as "last seen". */
+  inChat?: boolean;
 }) {
   const [open, setOpen] = createSignal(false);
   // Nothing to explain any more: the box answers.
   createEffect(() => { if (props.state === null || props.state === 'connecting') setOpen(false); });
   const words = () => props.state === 'connecting' ? t('phoneLinkConnecting') : props.state === 'silent' ? t('uiNodeNotAnswering') : props.pill.text;
   return <>
-    <span class="phone-link" role="status" data-phone-link-state={props.state ?? 'ok'}>
+    <span class="phone-link" classList={{ 'in-chat': props.inChat }} role="status" data-phone-link-state={props.state ?? 'ok'}>
       <Show when={props.state}>
         <Show when={props.state !== 'connecting'} fallback={words()}>
-          <button type="button" data-phone-link aria-haspopup="dialog" onClick={() => setOpen(true)}>{words()}</button>
+          <button type="button" data-phone-link aria-haspopup="dialog" onClick={() => setOpen(true)}>{words()}<Show when={props.inChat}><i class="phone-chevron" aria-hidden="true" /></Show></button>
         </Show>
       </Show>
     </span>

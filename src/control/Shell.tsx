@@ -77,7 +77,7 @@ import { ChainNotice } from './ChainNotice';
 import { DelayedSkeletonRows, DelayedSpinner } from './DelayedSpinner';
 import { StreamFrame, StreamNoteContext } from './StreamFrame';
 import { isChainUnavailable, MONEY_NOT_READY, readinessLine, readinessSource } from './readiness';
-import { PhoneChats } from './PhoneChats';
+import { PhoneChats, PhoneIntro } from './PhoneChats';
 import { avatarHue, FactsSheet, InPhone, PhoneBar, PhoneTitle } from './phoneParts';
 import { BoxRows, LanguagePage, LookPage, PhoneYou, underBox, youTitle, type YouPage } from './PhoneYou';
 import { keptCost, rememberCost, wholeCost } from './messageCosts';
@@ -3802,7 +3802,7 @@ export function ControlCenter(props: Props) {
       <BoxEndButton end={props.boxEnd} onStart={startBox} onQuit={() => source.appQuit()} /></Show></Show></p>;
   // A phone says it in one place, beside the page's title; what cannot be sent now is said where it is written.
   const linkState = createPhoneLink({ shown: phoneShell, pill, answering: () => live() && !pill().stuck, paused: () => overview()?.money_ready === false, paired: () => !props.phone || props.remote === true });
-  const phoneLine = () => <PhoneLinkLine state={linkState()} pill={pill()} cause={boxCauseLine(cause(), props.remote, props.boxEnd, macSaysOffline())}
+  const phoneLine = (inChat = false) => <PhoneLinkLine inChat={inChat} state={linkState()} pill={pill()} cause={boxCauseLine(cause(), props.remote, props.boxEnd, macSaysOffline())}
     lastSeen={props.lastSeen} retryAfterSecs={props.retryAfterSecs} onRetry={() => props.onReconnect?.()} />;
   const [streamFrames, setStreamFrames] = createSignal(0);
   const streamNote = { show: () => moneyBlocked() && !phoneShell(), note: moneyNotice, frame: (d: 1 | -1) => setStreamFrames((n) => n + d) };
@@ -4155,6 +4155,7 @@ export function ControlCenter(props: Props) {
                     nodeRooms={nodeRooms()}
                     moneyBlocked={moneyBlocked()}
                     linkDown={!live()}
+                    phoneLine={phoneLine(true)}
                     track={t()}
                     name={trackName(t())}
                     peer={t().kind === 'peer' ? peerById().get((t() as { id: string }).id) : undefined}
@@ -5035,24 +5036,30 @@ function TrackHead(props: {
   step?: boolean;
   /** Where a chat puts its rate, status and refresh: right after the name, which truncates first. */
   metaRef?: (el: HTMLElement) => void;
+  /** The title as a screen reader says it, where it is written in short. */
+  spoken?: string;
+  /** A phone's second line: only what is wrong with the box. */
+  line?: JSX.Element;
 }) {
+  const phone = useContext(InPhone);
+  const spoken = () => props.spoken ?? props.title;
   return (
     <header class="track-head">
       <Show
         when={props.onContact}
         fallback={<h1 data-meet-title={props.step ? '' : undefined} tabindex={props.step ? -1 : undefined}>{props.title}</h1>}
       >
-        <span class="head-avatar" style={{ '--hue': avatarHue(props.person ?? '') }} aria-hidden="true">{initials(props.title.split(' · ')[0].replace(/[“”]/g, ''))}</span>
+        <span class="head-avatar" style={{ '--hue': avatarHue(props.person ?? '') }} aria-hidden="true">{initials(props.title.split(' · ')[0].replace(/^~|[“”]/g, ''))}</span>
         <button
           type="button"
           class="track-title-btn"
           data-contact-open
           onClick={() => props.onContact?.()}
           aria-label={props.keyChanged
-            ? `${tr('uiContact', props.title)}, ${tr('uiKeyChanged')}`
+            ? `${tr('uiContact', spoken())}, ${tr('uiKeyChanged')}`
             : props.verified
-              ? `${tr('uiContact', props.title)}, ${tr('uiVerified')}`
-              : tr('uiContact', props.title)}
+              ? `${tr('uiContact', spoken())}, ${tr('uiVerified')}`
+              : tr('uiContact', spoken())}
         >
           <h1>{props.title}</h1>
           <Show when={props.keyChanged}>
@@ -5063,9 +5070,12 @@ function TrackHead(props: {
           </Show>
         </button>
       </Show>
-      <Show when={props.metaRef}><div class="thread-meta" data-thread-meta ref={(el) => props.metaRef?.(el)} /></Show>
+      <Show when={phone()}>{props.line}</Show>
+      <Show when={!phone() && props.metaRef}><div class="thread-meta" data-thread-meta ref={(el) => props.metaRef?.(el)} /></Show>
       <div class="sub">{props.sub}</div>
       {props.extra}
+      {/* A phone has its settings under You: a chat's bar holds the person and the call. */}
+      <Show when={!phone()}>
       <button
         type="button"
         class="quiet context-toggle icon-btn"
@@ -5079,6 +5089,7 @@ function TrackHead(props: {
         </svg>
         <span class="sr-only">{tr('uiSettings')}</span>
       </button>
+      </Show>
     </header>
   );
 }
@@ -5149,6 +5160,8 @@ function Conversation(props: {
   /** Goes up by one when the owner asks to write here instead: see the composer. */
   writeSeq?: number;
   onContext: () => void;
+  /** A phone's one line about the box, for the bar. */
+  phoneLine?: JSX.Element;
 }) {
   /** We have a budget line for them: we paid them before. The only contact status said in an empty chat. */
   // The name the lines about prices use: the name you gave the contact, else a plain "New contact".
@@ -5362,6 +5375,11 @@ function Conversation(props: {
 
   const callGateId = createUniqueId();
   const phone = useContext(InPhone);
+  /** On a phone a name the person chose is written ~name here as in Chats; the line in the chat says so in words. */
+  const phoneName = () => {
+    const self = phone() && props.track.kind === 'peer' ? shownSelfName(props.track.id, props.peer?.label) : null;
+    return self ? `~${self}` : null;
+  };
   // The rate, status and refresh the composer puts beside the name.
   const [metaSlot, setMetaSlot] = createSignal<HTMLElement>();
   const sub = () =>
@@ -5375,7 +5393,9 @@ function Conversation(props: {
     <>
       <TrackHead
         person={'id' in props.track ? props.track.id : undefined}
-        title={props.name}
+        title={phoneName() ?? props.name}
+        spoken={phoneName() ? tr('phoneSelfNamedSpoken', phoneName()!.slice(1)) : undefined}
+        line={props.phoneLine}
         sub={sub()}
         metaRef={setMetaSlot}
         extra={
@@ -5410,7 +5430,7 @@ function Conversation(props: {
       <div class="stream" ref={stream} data-stream onScroll={measure} onWheel={scrolledByPerson} onTouchMove={scrolledByPerson} onKeyDown={scrolledByPerson} onPointerDown={scrolledByPerson}>
         <div class="chat-column">
         <Show when={props.track.kind === 'peer' && props.peer && !petnameOf(props.track.id) ? props.peer : null}>
-          {(p) => (
+          {(p) => (<Show when={!phone()} fallback={<PhoneIntro peer={p()} onName={() => setContactOpen(true)} />}>
             <div class="day" data-add-name>
               {/* A name they claim is shown apart and marked; it becomes their name only on your tap. */}
               <Show when={claimedName(p())} fallback={<p>{tr('contactNoName')}</p>}>
@@ -5425,7 +5445,7 @@ function Conversation(props: {
               </Show>
               <button type="button" class="link" data-add-name-open onClick={() => setContactOpen(true)}>{tr('contactAddName')}</button>
             </div>
-          )}
+          </Show>)}
         </Show>
         <Show when={props.introduced}>
           {(c) => (
