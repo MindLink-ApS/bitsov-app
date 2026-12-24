@@ -112,7 +112,7 @@ it('offers to remember the accepted password behind biometrics, once', async () 
   const mount = document.createElement('div'); document.body.appendChild(mount);
   dispose = render(() => <RememberUnlock mobile onChoose={async (remember) => { choices.push(remember); }} onDone={onDone} />, mount);
   expect(mount.textContent).toContain('Use fingerprint or face next time?');
-  expect(mount.textContent).toContain('Your password is saved on this phone, protected by fingerprint or face.');
+  expect(mount.textContent).toContain('If you say yes, your password is saved on this phone, protected by fingerprint or face.');
   expect(mount.textContent).toContain('If you change the fingerprints or faces on this phone, type the password again and choose fingerprint or face once more.');
   expect(mount.querySelector('input')).toBeNull();
   buttonNamed(mount, 'Use fingerprint or face')!.click();

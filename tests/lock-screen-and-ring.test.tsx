@@ -37,6 +37,16 @@ describe('after unlocking', () => {
     expect($('[data-remember-no]')!.textContent).toBe('Ikke nu');
     expect(mount.textContent).not.toMatch(/\b(the|your|password|remember|unlock|now)\b/i);
   });
+  it.each([
+    ['da', 'Siger du ja, gemmes din adgangskode på denne Mac, beskyttet af Touch ID.'],
+    ['en', 'If you say yes, your password is saved on this Mac, protected by Touch ID.'],
+  ] as const)('before the answer nothing is saved, and the line says so as an offer (%s)', (language, line) => {
+    setLanguagePref(language);
+    const choices: boolean[] = [];
+    show(() => <RememberUnlock platform="desktop" onChoose={async c => { choices.push(c); }} onDone={() => {}} />);
+    expect($('.remember-line')!.textContent).toBe(line);
+    expect(choices).toEqual([]);
+  });
   it('an iPad comes with either sensor, so its words name neither', () => {
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(IPAD);
     show(() => <RememberUnlock platform="ios" onChoose={async () => {}} onDone={() => {}} />);
