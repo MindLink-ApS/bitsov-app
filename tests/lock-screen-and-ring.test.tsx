@@ -28,6 +28,8 @@ const face = () => { const c = mount.cloneNode(true) as HTMLElement; c.querySele
 beforeEach(() => setLanguagePref('da'));
 afterEach(() => { dispose?.(); dispose = undefined; mount?.remove(); setLanguagePref('system'); localStorage.clear(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+// The host makes this offer only on a Mac and on an Android phone (where it takes a typed password).
+// The iPhone and iPad cases here pin words that no iPhone or iPad shows until the host offers it there.
 describe('after unlocking', () => {
   beforeEach(fixedClock);
   it.each([['ios', 'Face ID'], ['desktop', 'Touch ID']] as const)('asks in Danish on %s', (platform, name) => {

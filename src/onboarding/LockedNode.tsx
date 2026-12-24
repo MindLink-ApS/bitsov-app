@@ -189,6 +189,10 @@ export function LockedNode(props: {
  * After a typed-password unlock the node accepted. The host already
  * holds that password; the renderer only answers yes or no. Rendered outside
  * LockedNode, which unmounts as soon as the node reports unlocked.
+ *
+ * The host takes a typed password, and so makes this offer, only on a Mac and
+ * on an Android phone. The iPhone and iPad words below are ready and tested by
+ * platform prop, but no iPhone or iPad shows this until the host offers it there.
  */
 export function RememberUnlock(props: {
   mobile?: boolean;
