@@ -6,8 +6,8 @@ import { activityLabel, onchainMore, spendNow, type SpendNow } from './wallet';
 import { t } from '../i18n';
 import { StripIsMark, TestMoneyFirst, TestMoneyMark, testStripShown } from './testMoney';
 import { shortPayee } from './bolt11';
-import { PhoneBar, PhoneTitle } from './phoneParts';
-import { IfBoxBreaks, RECENT, RecentMoney, WalletButtons, WalletFigure, WalletRows } from './PhoneWallet';
+import { Group, PhoneBar, PhoneTitle, Row } from './phoneParts';
+import { IfBoxBreaks, RECENT, ShareCode, RecentMoney, WalletButtons, WalletFigure, WalletRows } from './PhoneWallet';
 import { SettledPayment } from './SettledPayment';
 import { NodeText, plainLine, SoftError } from './SoftError';
 import { DelayedSpinner } from './DelayedSpinner';
@@ -122,7 +122,7 @@ function AmountInput(props: { data: string; label: string; value: string; onInpu
   };
   return (
     <>
-      <label class="amount-field wallet-amount" classList={{ invalid: problem() !== null }}>
+      <label class="amount-field wallet-amount" classList={{ invalid: problem() !== null }} style={{ '--digits': String(Math.max(1, Math.min(props.value.length, 12))) }}>
         <input
           {...{ [props.data]: '' }}
           class="amount-input"
@@ -158,6 +158,8 @@ export function WalletPage(props: {
   embedded?: boolean;
   /** Opens the page with the owner's own limits (a phone). */
   onLimits?: () => void;
+  /** Holds the camera up to a bill's code, where this device can. */
+  onScanBill?: () => Promise<string>;
   /** A person's name as a phone's lists write it. */
   personName?: (id: string) => string;
   /** The one line about the box, beside the phone page's title. */
@@ -250,7 +252,10 @@ export function WalletPage(props: {
   const phoneTitle = () => props.tab === 'receive' ? tr('walletGetMoney') : props.tab === 'send' ? tr('walletSendMoney') : props.tab === 'activity' && behind() === 'all' ? tr('walletMovements') : tr('walletIfBoxBreaks');
   /** What comes back and what does not, with the box's own figures and channels. */
   const broken = () => phone() && (behind() === 'broken' || props.tab === 'channels');
-  const goHome = () => { setBehind(null); props.onTab('activity'); };
+  /** A page of its own may have a step behind it (the bill read, the code made): its way back leads there first. */
+  let stepBack: (() => boolean) | null = null;
+  const onStep = (back: (() => boolean) | null) => { stepBack = back; };
+  const goHome = () => { if (stepBack?.()) return; setBehind(null); props.onTab('activity'); };
   const activity = createActivity(props);
   // Each page of a phone's wallet begins at its top, not where the last one was scrolled to.
   let body: HTMLDivElement | undefined;
@@ -450,11 +455,11 @@ export function WalletPage(props: {
             <ChannelsView ownId={props.ownId} wallet={props.wallet} nameOf={props.nameOf} error={props.walletError} waiting={props.walletWaiting} onReconnect={props.onReconnect} />
           </Match>
           <Match when={props.tab === 'receive'}>
-            <ReceiveView moneyBlocked={props.moneyBlocked} wallet={props.wallet} actions={props.actions} reads={props.reads} now={props.now} invoiceCheck={invoiceCheck}
+            <ReceiveView phone={phone()} onStep={onStep} moneyBlocked={props.moneyBlocked} wallet={props.wallet} actions={props.actions} reads={props.reads} now={props.now} invoiceCheck={invoiceCheck}
               gate={props.fundGate ?? fundingGate(props.ownId, props.wallet)} />
           </Match>
           <Match when={props.tab === 'send'}>
-            <SendView moneyBlocked={props.moneyBlocked} hold={props.paymentHold ?? null} spend={props.spend} spendGate={props.spendGate} now={props.now} actions={props.actions}
+            <SendView phone={phone()} onStep={onStep} onScan={props.onScanBill} moneyBlocked={props.moneyBlocked} hold={props.paymentHold ?? null} spend={props.spend} spendGate={props.spendGate} now={props.now} actions={props.actions}
               budget={props.budget ?? null} spendableSats={spendNow(props.wallet, notReady(), props.ownId)}
               homeNetwork={props.homeNetwork ?? null} ownLightningKey={props.ownLightningKey ?? null} />
           </Match>
@@ -677,7 +682,7 @@ function invoiceWords(a: Activity, now: number, check: InvoiceCheck | undefined)
   return statusWords(a, now);
 }
 
-function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | null; actions: WalletActions; reads: WalletReads; now: number; invoiceCheck?: (bolt11: string | undefined) => InvoiceCheck | undefined; gate: FundingGate }) {
+function ReceiveView(props: { phone?: boolean; onStep?: (back: (() => boolean) | null) => void; moneyBlocked: boolean; wallet: WalletOverview | null; actions: WalletActions; reads: WalletReads; now: number; invoiceCheck?: (bolt11: string | undefined) => InvoiceCheck | undefined; gate: FundingGate }) {
   const [how, setHow] = createSignal<'lightning' | 'onchain'>('lightning');
   const [amount, setAmount, amountCleared] = createAmountDraft();
   const [note, setNote] = createSignal('');
@@ -739,7 +744,79 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
     return typed === null && amount().trim() !== '' ? null : bitcoinUri(a.address, typed);
   };
 
-  return (
+  // A phone goes back one step: from the code to the amount, from the other way to the first.
+  createEffect(() => {
+    if (!props.phone) return;
+    props.onStep?.(() => {
+      if (invoice()) { setInvoice(null); return true; }
+      if (how() === 'onchain') { setHow('lightning'); return true; }
+      return false;
+    });
+    onCleanup(() => props.onStep?.(null));
+  });
+  const paid = () => received()?.status === 'paid';
+  /** On a phone: the amount, then the code to show. The other way in is one row at the foot. */
+  const phonePage = () => (
+    <section class="phone-pay" data-wallet-receive={how()}>
+      <TestMoneyMark />
+      <Show when={props.gate.words} fallback={<WordsFirst nodeId={props.gate.nodeId} />}>
+      <Show when={!props.gate.full} fallback={<CapLines gate={props.gate} />}>
+      <Show when={how() === 'onchain'} fallback={
+        <Show when={invoice()} fallback={
+          <form class="phone-pay-form" onSubmit={create}>
+            <AmountInput data="data-receive-amount" label={t('receiveAmount')} value={amount()} onInput={setAmount} cleared={amountCleared()} />
+            <CapLines gate={props.gate} />
+            <Show when={clamped()}>{(room) => <p class="phone-pay-say" role="status" data-fund-cap-clamp>{t('fundCapClamp', satsWhole(room()))}</p>}</Show>
+            <Show when={noChannel()}><p class="phone-pay-say" role="status" data-receive-no-channel>{NO_CHANNELS()}</p></Show>
+            <Show when={props.moneyBlocked}><p class="phone-pay-say" role="status">{t('receiveNotReady')}</p></Show>
+            <div class="phone-pay-foot">
+              <button type="submit" class="phone-wide" data-receive-create disabled={props.moneyBlocked || noChannel() || busy() || msat() === null}>{busy() ? t('receiveCreating') : t('getMakeCode')}</button>
+              <Group><Row name="receive-other" label={t('getOtherWays')} onOpen={() => setHow('onchain')} /></Group>
+            </div>
+          </form>
+        }>
+          {(inv) => <div class="phone-pay-form" data-receive-invoice data-receive-status={status() ?? ''}>
+            <Show when={!paid()} fallback={<SettledPayment direction="received" msat={received()?.msat ?? null} />}>
+              <p class="phone-pay-say">{t('getShowCode')}</p>
+              <QR value={inv().bolt11.toUpperCase()} label={t('receiveInvoiceQR')} />
+              <p class="phone-figure small"><span>{sats(inv().amount_msat, 'down')}</span><small>{satUnit(inv().amount_msat, 'down')}</small></p>
+            </Show>
+            <p class="phone-pay-say" classList={{ ok: paid() }} role="status" data-receive-state>{status()}</p>
+            <Show when={!paid()}><p class="phone-pay-say">{t('getCodeUntil', clock(inv().expires_at_ms))}</p></Show>
+            <Show when={check() === 'unread'}><p class="phone-pay-say" role="status" data-receive-unread>{tr('caInvoiceNotChecked')}</p></Show>
+            <Show when={check() === 'unknown'}><p class="phone-pay-say" role="status" data-receive-unknown>{tr('caInvoiceUnknownHint')}</p></Show>
+            <Show when={!paid()}><ShareCode text={inv().bolt11} /></Show>
+          </div>}
+        </Show>
+      }>
+        <div class="phone-pay-form">
+          <p class="phone-pay-say">{t('getOnChain')}</p>
+          <CapLines gate={props.gate} />
+          <Show when={address()} fallback={
+            <Show when={!props.moneyBlocked} fallback={<p class="phone-pay-say">{t('receiveNotReady')}</p>}>
+              <Show when={addressError()} fallback={<DelayedSpinner label={tr('waitReceiveAddress')} />}>
+                <div data-receive-error><SoftError message={addressError()!} summary={t('receiveNoAddress')} onReconnect={() => { setAddressError(null); setAddressRetry(n => n + 1); }} /></div>
+              </Show>
+            </Show>}>
+            {(a) => <div class="phone-pay-form" data-receive-address={a().address}>
+              <QR value={bitcoinUri(a().address, null) ?? a().address} label={t('receiveAddressQR')} />
+              <code class="address">{a().address}</code>
+              <p class="phone-pay-say">{t('getOnlyBitcoin', a().network ? t('receiveNetwork', a().network!) : '')}</p>
+              <Show when={props.gate.capSats !== null && props.gate.heldSats !== null}>
+                <p class="phone-pay-say" data-fund-cap-onchain>{t('fundCapOnchain', satsWhole(Math.max(0, props.gate.capSats! - props.gate.heldSats!)))}</p>
+              </Show>
+              <ShareCode text={a().address} />
+            </div>}
+          </Show>
+        </div>
+      </Show>
+      <Show when={error()}>{(e) => <div data-receive-error><SoftError message={e()} /></div>}</Show>
+      </Show>
+      </Show>
+    </section>
+  );
+
+  return (<Show when={!props.phone} fallback={phonePage()}>
     <section class="wallet-panel wallet-receive" data-wallet-receive={how()}>
       <TestMoneyMark />
       <Show when={props.gate.words} fallback={<WordsFirst nodeId={props.gate.nodeId} />}>
@@ -825,7 +902,7 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
       </Show>
       </Show>
     </section>
-  );
+  </Show>);
 }
 
 // ---- send --------------------------------------------------------------------
@@ -840,6 +917,7 @@ type Review =
 const payeeWrites = (words: string) => t('payPayeeWrites', t('payThePayee'), words.trim());
 
 function SendView(props: {
+  phone?: boolean; onStep?: (back: (() => boolean) | null) => void; onScan?: () => Promise<string>;
   moneyBlocked: boolean; hold: string | null; spend: SpendView | null; spendGate: JSX.Element; now: number; actions: WalletActions;
   budget: BudgetView | null; spendableSats: SpendNow;
   homeNetwork?: string | null; ownLightningKey?: string | null;
@@ -981,7 +1059,91 @@ function SendView(props: {
     return null;
   };
 
-  return (
+  createEffect(() => {
+    if (!props.phone) return;
+    props.onStep?.(() => { if (!review() || busy()) return false; setReview(null); return true; });
+    onCleanup(() => props.onStep?.(null));
+  });
+  const [scanError, setScanError] = createSignal<string | null>(null);
+  /** Another bill is another amount: a phone's page has no amount field of its own beside a bill. */
+  const takeBill = (text: string) => { setScanError(null); setAmount(''); setTo(text); };
+  const scan = async () => {
+    try { takeBill(await props.onScan!()); } catch (e) { setScanError(t('sendScanFailed')); void e; }
+  };
+  const notes = () => <>
+    <Show when={precheckLine()}>{(p) => <p class="err-note" role="status" data-send-precheck={p().code}>{p().line}</p>}</Show>
+    <Show when={props.moneyBlocked}><p class="phone-pay-say" role="status" data-send-blocked>{t('extraPaymentsAreNotReadyYet')}</p></Show>
+    <Show when={!props.moneyBlocked && props.hold}><p class="phone-pay-say" role="status" data-send-hold>{props.hold}</p></Show>
+  </>;
+  /** On a phone: the bill, then what it is and what it costs at most, and one press that pays it. */
+  const phonePage = () => (
+    <section class="phone-pay" data-wallet-send>
+      <TestMoneyMark />
+      <Show when={review()} fallback={
+        <form class="phone-pay-form" onSubmit={(e) => void openReview(e)}>
+          <textarea data-send-to rows={3} placeholder={t('sendPasteBill')} value={to()} onInput={(e) => takeBill(e.currentTarget.value)} aria-label={t('sendPasteBill')} autocomplete="off" autocapitalize="off" spellcheck={false} />
+          <Show when={props.onScan}><button type="button" class="phone-pay-scan" data-send-scan onClick={() => void scan()}>{t('sendScanBill')}</button></Show>
+          <Show when={scanError()}>{(e) => <p class="phone-pay-say" role="status" data-send-scan-error>{e()}</p>}</Show>
+          {/* Not a bill but a payment address of someone's box: it names no amount, so that is asked for here. */}
+          <Show when={recipient().kind === 'node' && way() !== 'cannot'}>
+            <AmountInput data="data-send-amount" label={t('extraAmountToSend')} value={amount()} onInput={setAmount} cleared={amountCleared()} />
+            <input data-send-memo placeholder={t('uiNoteOptional')} value={memo()} onInput={(e) => setMemo(e.currentTarget.value)} aria-label={t('uiNote')} />
+          </Show>
+          <Show when={hint()}>{(h) => <p class="phone-pay-say" role="status" data-send-hint>{recipient().kind === 'unknown' ? t('sendNotABill') : h()}</p>}</Show>
+          <Show when={readError()}>{(e) => <div data-send-error><SoftError message={e()} /></div>}</Show>
+          {/* What the bill asks for stands here too when it cannot be paid: the reason under it is about that sum. */}
+          <Show when={read()}>{(inv) => <p class="phone-pay-bill" data-send-invoice={inv().amount_msat}><strong>{t('sendBillFor', fmtAmount(inv().amount_msat, 'up'))}</strong>
+            <Show when={inv().description?.trim()}>{(d) => <span>{t('sendBillSays', d())}</span>}</Show></p>}</Show>
+          {notes()}
+          <Show when={!props.moneyBlocked && windowClosed()}>
+            <p class="phone-pay-say" data-send-window>{t('extraPaymentsNeedYourTenMinuteApprovalAtYour')}</p>
+            {props.spendGate}
+          </Show>
+          <div class="phone-pay-foot">
+            <button type="submit" class="phone-wide" data-send-review disabled={!ready() && !approvable()}>{needsApproval() ? buttonLabel() : t('sendNext')}</button>
+          </div>
+        </form>
+      }>
+        {(rv) => {
+          const bill = () => rv().kind === 'invoice';
+          const key = () => shortPayee(bill() ? (rv() as { payee: string }).payee : (rv() as { pubkey: string }).pubkey);
+          const words = () => (bill() ? (rv() as { description?: string | null }).description?.trim() : (rv() as { memo: string }).memo.trim()) || null;
+          return <div class="phone-pay-form" data-wallet-review data-review-msat={rv().msat} data-review-max-msat={rv().maxMsat}>
+            <p class="phone-figure" data-review-amount><span>{sats(rv().msat, 'up')}</span><small>{satUnit(rv().msat, 'up')}</small></p>
+            <p class="phone-pay-say" data-review-fee>{t('sendFeeAtMost', fmtAmount(routingFee(rv().msat), 'up'))}</p>
+            <div class="phone-group phone-pay-facts">
+              <div class="phone-row says tall"><span class="phone-pay-pair"><span>{t('sendTo')}</span><strong data-review-payee data-payee={bill() ? 'unknown' : 'direct'}>{bill() ? t('sendUnknownPayee') : key()}</strong></span>
+                <span>{t('sendCannotSee')}</span>
+                <Show when={words()}>{(d) => <span class="muted" data-review-description={bill() ? '' : undefined} data-review-note={bill() ? undefined : ''}>{bill() ? t('sendBillSays', d()) : d()}</span>}</Show></div>
+              <div class="phone-row says tall"><span class="phone-pay-pair"><span>{t('sendFrom')}</span><span>{t('sendYourWallet')}</span></span>
+                <Show when={typeof props.spendableSats === 'number'}><span class="muted end">{t('sendCanUseNow', satsWhole(props.spendableSats as number))}</span></Show></div>
+              <details class="phone-pay-more" data-review-technical><summary class="phone-row">{t('phoneTechnical')}<i class="phone-chevron" aria-hidden="true" /></summary>
+                <p>{bill() ? t('payeeNoName', key()) : t('payeeDirect', key())}</p>
+                <p>{t('uiTotalAtMost')}: <span data-review-total>{fmtAmount(rv().maxMsat, 'up')}</span></p></details>
+            </div>
+            <div class="phone-pay-foot">
+              {notes()}
+              <p class="phone-pay-say" data-review-no-take-back>{t('sendNoUndo')}</p>
+              <button type="button" class="phone-wide money" data-wallet-confirm disabled={busy() || props.moneyBlocked || !!props.hold || windowClosed() || precheck() !== null} onClick={() => void confirm()}>{t('sendPayAtMost', fmtAmount(rv().maxMsat, 'up'))}</button>
+            </div>
+          </div>;
+        }}
+      </Show>
+      <Show when={busy()}><p class="phone-pay-say" role="status" data-send-paying>{t('uiPaying')}</p></Show>
+      {outcome()}
+    </section>
+  );
+  const outcome = () => (
+      <Show when={result()}>
+        {(r) => <div data-send-result={r().ok ? 'ok' : 'failed'}>
+          <Show when={r().settledMsat !== undefined}><SettledPayment direction="sent" msat={r().settledMsat!} /></Show>
+          <p class={r().ok ? 'hint' : 'err-note'} role="status">{plainLine(r().text)}</p>
+          <NodeText message={r().text} />
+        </div>}
+      </Show>
+  );
+
+  return (<Show when={!props.phone} fallback={phonePage()}>
     <section class="wallet-panel wallet-send" data-wallet-send>
       <TestMoneyMark />
       <Show
@@ -1069,13 +1231,7 @@ function SendView(props: {
         )}
       </Show>
       <Show when={busy()}><p class="hint" data-send-paying>{t('uiPaying')}</p></Show>
-      <Show when={result()}>
-        {(r) => <div data-send-result={r().ok ? 'ok' : 'failed'}>
-          <Show when={r().settledMsat !== undefined}><SettledPayment direction="sent" msat={r().settledMsat!} /></Show>
-          <p class={r().ok ? 'hint' : 'err-note'} role="status">{plainLine(r().text)}</p>
-          <NodeText message={r().text} />
-        </div>}
-      </Show>
+      {outcome()}
     </section>
-  );
+  </Show>);
 }

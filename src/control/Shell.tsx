@@ -121,7 +121,7 @@ import { callAsks as callAsksFor } from './callAsks';
 import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, rememberUsable, sameBox, settleCard, spendNow, updatePayment, type LoggedActivity, type SpendNow } from './wallet';
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
 import { bookRemaining, doorQuoteProblem, doorQuoteReader, firstContactWanted, gatedPay, leftToUse, liveGrantLeft, type GrantInput, meetMessageCost, messageCostMsat, messageSendPath, sendsViaBudget } from './sendPath';
-import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
+import { mobileQrScannerAvailable, scanCode, scanPairingLink } from '../pairingScanner';
 import { answerCost, callCost, callErrorLine, callPerPaymentMax, CALL_ANSWER, CALL_OFFER, createCallEngine, RECOVERY_CLOSING, type RingSetup, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
 import { CallReportCopy } from './CallReportCopy';
 import { createMeetingEngine, declineCost, inviteCost, joinCost, MAX_PARTICIPANTS, MEETING_IDLE, type LegState, type MeetingView, type ShownQuotes } from './meeting';
@@ -4569,6 +4569,7 @@ export function ControlCenter(props: Props) {
             fundGate={fundGate()}
             embedded={phoneShell()}
             onLimits={() => openPhoneSettings('budget')}
+            onScanBill={mobileQrScannerAvailable() ? () => scanCode('a bill.') : undefined}
             personName={(id) => { const self = petnameOf(id) ? null : shownSelfName(id, peerById().get(id.toLowerCase())?.label); return self ? `~${self}` : rooms().find((r) => r.id.toLowerCase() === id.toLowerCase())?.name ?? channelName(id); }}
             phoneLine={phoneLine()}
             seenAt={walletSeenAt()}

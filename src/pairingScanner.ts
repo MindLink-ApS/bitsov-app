@@ -16,20 +16,23 @@ export function mobileQrScannerAvailable(
   return ['android', 'ios'].includes(appPlatform(userAgent, maxTouchPoints));
 }
 
-export async function scanPairingLink(): Promise<string> {
+/** The text of the one QR code the camera is held up to; what it means is for the caller to read. */
+export async function scanCode(what: string): Promise<string> {
   let permission = await checkPermissions();
   if (permission !== 'granted') permission = await requestPermissions();
   if (permission !== 'granted') {
-    throw Object.assign(new Error('Camera access is required to scan a pairing QR code.'), { kind: 'camera' });
+    throw Object.assign(new Error('Camera access is required to scan ' + what), { kind: 'camera' });
   }
   const result = await scan({
     cameraDirection: 'back',
     windowed: false,
     formats: [Format.QRCode],
   });
-  const link = result.content.trim();
-  if (!link) throw new Error('The scanned QR code was empty.');
-  return normalizePairingLink(link);
+  const text = result.content.trim();
+  if (!text) throw new Error('The scanned QR code was empty.');
+  return text;
 }
+
+export const scanPairingLink = async (): Promise<string> => normalizePairingLink(await scanCode('a pairing QR code.'));
 
 export const cancelPairingScan = () => cancel();
