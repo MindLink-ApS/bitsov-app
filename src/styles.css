@@ -1509,13 +1509,14 @@ input[type='checkbox'], input[type='radio'] { width: auto; flex: none; padding: 
 /* Debug `regtest-test` builds say so on every screen. The note owns its own
    row and the top safe area; the active screen gets the remaining height. */
 .regtest-test-build {
-  margin: 0;
-  padding: var(--s-2) max(var(--s-3), var(--safe-area-right, 0px)) var(--s-2) max(var(--s-3), var(--safe-area-left, 0px));
-  padding-top: max(var(--s-2), env(safe-area-inset-top, 0px));
-  background: var(--warn);
-  color: #1a1405;
-  font-size: var(--t-sm);
+  position: relative; z-index: 1; display: block; width: 100%; margin: 0; border: 0; border-radius: 0; cursor: pointer;
+  padding: env(safe-area-inset-top, 0px) 0 0;
+  background: var(--bg); color: var(--warn); text-align: center;
+  font-size: clamp(12px, .75rem, 16px); font-weight: 600; line-height: 24px;
 }
+/* The colour is a thin strip under the status bar; the finger's area reaches a little past it. */
+.regtest-test-build > span { display: block; background: color-mix(in srgb, var(--warn) 16%, var(--bg)); }
+.regtest-test-build::after { content: ''; position: absolute; inset: auto 0 -10px; height: 44px; }
 html[data-regtest-note] #root { display: flex; flex-direction: column; }
 html[data-regtest-note] #root > * { flex-shrink: 0; }
 html[data-regtest-note] :is(#root > .cc, #root > .phone-flow-host, [data-app-screen] > .cc, [data-app-screen] > .phone-flow-host) {
@@ -2408,6 +2409,25 @@ html[data-platform='ios'] .call-confirm {
 .phone-node-status:not([data-pill='ok']) { color: var(--warn); }
 .phone-node-status:not([data-pill='ok']) .what { white-space: normal; }
 .phone-node-status.in-you { align-self: flex-start; max-width: 100%; margin-top: calc(-1 * var(--s-3)); text-align: left; }
+
+/* A sheet: what a quiet line stands for. From the bottom edge on a phone. */
+.sheet-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); }
+.sheet-head h2 { margin: 0; font-family: var(--font-sans); font-size: clamp(20px, 1.176471rem, 36px); font-weight: 700; }
+.sheet-close { position: relative; display: grid; place-items: center; flex: none; width: 44px; height: 44px; margin-right: -7px; padding: 0; border: 0; background: none; color: var(--muted); cursor: pointer; }
+.sheet-close::before { content: ''; position: absolute; inset: 7px; border-radius: 50%; background: var(--line); }
+.sheet-close svg { position: relative; }
+.info-modal.sheet p { margin: 0; }
+.info-modal .sheet-rows > :is(details, button.link) { border: 0; border-top: 1px solid var(--line); }
+.info-modal .sheet-rows > button.link, .info-modal .sheet-rows summary { display: flex; width: 100%; max-width: none; align-items: center; justify-content: space-between; min-height: 48px; padding: 10px 0; color: var(--ink); font-size: inherit; text-align: left; text-decoration: none; list-style: none; cursor: pointer; }
+.sheet-rows summary::-webkit-details-marker { display: none; }
+.info-modal .sheet-rows > button.link::after, .sheet-rows summary::after { content: ''; position: static; flex: none; width: 8px; height: 8px; margin-right: 4px; border: solid var(--faint); border-width: 2px 2px 0 0; transform: rotate(45deg); }
+.sheet-rows details[open] summary::after { transform: rotate(135deg); }
+.sheet-rows details p { padding-bottom: 12px; }
+html:is([data-platform='ios'], [data-platform='android']) .sheet-scrim { place-items: end center; padding: 0; z-index: 65; }
+html:is([data-platform='ios'], [data-platform='android']) .info-modal.sheet {
+  width: 100%; max-width: 640px; border-width: 1px 0 0; border-radius: 20px 20px 0 0;
+  padding: var(--s-3) max(var(--s-5), var(--safe-area-right)) max(var(--s-5), var(--safe-area-bottom)) max(var(--s-5), var(--safe-area-left));
+}
 
 /* The nav bar inside a chat. The back chevron sits in the bar's own left column. */
 .cc[data-phone-shell='true'] > .track { position: relative; }
