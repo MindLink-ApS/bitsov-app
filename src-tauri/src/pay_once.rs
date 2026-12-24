@@ -989,7 +989,7 @@ pub(crate) async fn settle(state: &NodeState, journal: &Journal, pending: &mut s
     finish(state, journal, pending, proven)?;
     Ok(match proven {
         Proven::Settled { .. } => Some("Previous payment settled. Nothing was dispatched again.".into()),
-        Proven::Unpaid => Some("Not paid: your box proves the previous payment did not go through. Nothing was dispatched again. You can pay again.".into()),
+        Proven::Unpaid => Some("Not paid: your box proves the previous payment did not go through. Nothing was dispatched again.".into()),
         Proven::Open => None,
         Proven::Unknown => return Err(unknown_final()),
     })

@@ -5,6 +5,8 @@ import { createRoot, createSignal } from 'solid-js';
 import { createPaymentRecords, endAttempt, payerState, payingNow, PAYING_LONGEST_MS, POLL_MS, resetPaymentRecords, startAttempt } from '../src/control/paymentRecords';
 import { requestFinal } from '../src/control/RequestCards';
 import { UNPAID_CODES } from '../src/control/paymentOutcome';
+import { PAY_INVOICE_CAPABILITY } from '../src/control/payOnce';
+import { OWNER_DEVICE_APPROVAL } from '../src/control/ownerApproval';
 import { sampleBolt11, sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import type { Source } from '../src/control/source';
 import { lastLine } from '../src/control/trackPreview';
@@ -59,12 +61,12 @@ function box(messages: Message[], book: Map<string, PaymentRecord>, extra: Parti
 }
 let known: [string, string][] = [];
 
-async function open(source: Source) {
+async function open(source: Source, localOwner = false) {
   dispose?.();
   mount?.remove();
   mount = document.createElement('div');
   document.body.append(mount);
-  dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mount);
+  dispose = render(() => <ControlCenter source={source} localOwner={localOwner} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mount);
   await vi.waitFor(() => expect($(`[data-track="peer:${A}"]`)).not.toBeNull());
   $<HTMLButtonElement>(`[data-track="peer:${A}"]`)!.click();
 }
@@ -565,6 +567,38 @@ describe('what a card may say', () => {
   ])('%s', (_name, given, state) => {
     expect(payerState({ settled: null, record: undefined, tried: false, session: undefined, expired: false, ...given })).toBe(state);
   });
+  // A box that pays by one approval takes each request once (409 `payment_invoice_used`), also after
+  // a payment that failed for good: its wallet's own record says which ones those are.
+  it.each([
+    ['failed for good', { record: row(HASH, 'failed', 'sent') }, 'used'],
+    ['failed for good, this session too', { record: row(HASH, 'failed', 'sent'), session: 'failed' }, 'used'],
+    ['failed, and expired', { record: row(HASH, 'failed', 'sent'), expired: true }, 'expired'],
+    ['never at the wallet, though this session failed', { record: none, session: 'failed' }, 'payable'],
+    ['a failure of an own request', { record: row(HASH, 'failed', 'received') }, 'payable'],
+    ['an earlier one failed, a later try has no answer', { record: row(HASH, 'failed', 'sent'), tried: true }, 'unresolved'],
+    ['no payment', { record: none }, 'payable'],
+    ['this session may not read payments', { record: row(HASH, 'hidden', null) }, 'payable'],
+  ])('on a box that takes each request once: %s', (_name, given, state) => {
+    expect(payerState({ settled: null, tried: false, session: undefined, expired: false, onceOnly: true, ...given })).toBe(state);
+  });
+
+  it.each([
+    ['en', 'The payment did not go through, and nothing was paid. Ask Robin for a new request.'],
+    ['da', 'Betalingen gik ikke igennem, og intet blev betalt. Bed Robin om en ny anmodning.'],
+  ] as const)('a failed payment on this Mac\'s own box asks for a new request, with no Pay (%s)', async (lang, words) => {
+    setLanguagePref(lang);
+    const caps = { nodeOverview: async () => ({ ...(await sampleSource({ firstLiveMs: 1e9 }).nodeOverview()), capabilities: [OWNER_DEVICE_APPROVAL, PAY_INVOICE_CAPABILITY] }) };
+    const failed = () => new Map([[HASH, row(HASH, 'failed', 'sent', NOW - HOUR)]]);
+    const request = () => [message('m1', sampleBolt11(400_000, 'dinner', HASH, NOW), false)];
+    await open(box(request(), failed(), caps).source, true);
+    await vi.waitFor(() => expect(text('[data-request-used]')).toBe(words));
+    expect($('[data-request-pay]')).toBeNull();
+    // Another box, or a phone: Pay as before.
+    await open(box(request(), failed(), caps).source);
+    await vi.waitFor(() => expect($('[data-request-pay]')).not.toBeNull());
+    expect($('[data-request-used]')).toBeNull();
+  });
+
   it('the chat list names a request, never its text or amount', () => {
     expect(lastLine([message('m', request(), true)])!.text).toBe('Payment request');
   });

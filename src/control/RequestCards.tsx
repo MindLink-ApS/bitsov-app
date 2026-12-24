@@ -40,6 +40,8 @@ export function RequestCard(props: {
   cannotPay?: boolean;
   /** Why this box cannot pay it from here; default: it cannot pay requests yet. */
   cannotWhy?: string;
+  /** This box takes each request once, also after a payment that failed for good. */
+  onceOnly?: boolean;
   /** A payment of it with no answer holds back every other request at this box (its one-payment approval). */
   holdsOthers?: boolean;
   onPay: (bolt11: string) => void;
@@ -47,7 +49,7 @@ export function RequestCard(props: {
   const hash = () => props.inv.payment_hash;
   const state = () => payerState({
     settled: props.records?.settled(hash()) ?? null, record: props.records?.record(hash()), tried: props.records?.tried(hash()) ?? false,
-    unknown: props.records?.unknown?.(hash()) ?? false, paying: props.records?.paying?.(hash()) ?? false,
+    unknown: props.records?.unknown?.(hash()) ?? false, paying: props.records?.paying?.(hash()) ?? false, onceOnly: props.onceOnly,
     // By the box's clock from its last read, where it gave one; else this computer's.
     session: props.session?.status, expired: props.inv.expires_at_ms <= (props.records?.boxNow?.(props.now) ?? props.now),
   });
@@ -94,6 +96,7 @@ export function RequestCard(props: {
         </Match>
         <Match when={state() === 'checking'}><span class="hint" role="status" data-request-checking>{tr('chatRequestChecking')}</span></Match>
         <Match when={state() === 'expired'}><span class="hint" data-request-expired>{tr('chatRequestExpiredAskAgain', props.name)}</span></Match>
+        <Match when={state() === 'used'}><span class="request-paid" role="status" data-request-used>{tr('chatRequestUsedAskNew', props.name)}</span></Match>
         <Match when={state() === 'unread'}>
           <span class="hint" role="status" data-request-unread>{tr('chatRequestBoxDidNotAnswer')}</span>
           <button type="button" class="soft" data-request-ask disabled={asking()} onClick={() => void ask()}>{tr('chatRequestAskAgain')}</button>

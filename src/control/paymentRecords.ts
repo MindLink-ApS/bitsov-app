@@ -428,7 +428,7 @@ export function createPaymentRecords(opts: {
   };
 }
 
-export type PayerState = 'settled' | 'unknown' | 'paying' | 'unresolved' | 'untold' | 'checking' | 'expired' | 'unread' | 'payable';
+export type PayerState = 'settled' | 'unknown' | 'paying' | 'unresolved' | 'untold' | 'checking' | 'expired' | 'used' | 'unread' | 'payable';
 /**
  * What the card of a request someone sent the owner may say and offer.
  * `session`: the box's reply to a payment made here since the app started.
@@ -436,10 +436,12 @@ export type PayerState = 'settled' | 'unknown' | 'paying' | 'unresolved' | 'unto
  * Pay is not offered.
  * `untold`: tried, expired, and the box has no word of how it ended.
  * Pay is offered only when the box has no payment for it, or one that failed
- * for good; a session that may not read payments (`hidden`) keeps the box's own
+ * for good. `onceOnly`: a box that takes each request once, also after such a failure (`used`;
+ * its 409 `payment_invoice_used`): there a new request is asked for, never this one again.
+ * A session that may not read payments (`hidden`) keeps the box's own
  * refusal of a second payment as its guard.
  */
-export function payerState(o: { settled: Settled | null; record: PaymentRecord | undefined; tried: boolean; session: string | undefined; expired: boolean; unknown?: boolean; paying?: boolean }): PayerState {
+export function payerState(o: { settled: Settled | null; record: PaymentRecord | undefined; tried: boolean; session: string | undefined; expired: boolean; unknown?: boolean; paying?: boolean; onceOnly?: boolean }): PayerState {
   const sent = o.record?.direction === 'sent' ? o.record.state : null;
   if (o.settled?.direction === 'sent' || sent === 'settled' || o.session === 'settled') return 'settled';
   // The box's final "unknown": no Pay, whatever the wallet says or does not say.
@@ -453,5 +455,6 @@ export function payerState(o: { settled: Settled | null; record: PaymentRecord |
   }
   if (o.record === undefined) return 'checking';
   if (o.expired) return 'expired';
+  if (o.onceOnly && sent === 'failed') return 'used';
   return o.record.state === 'unread' ? 'unread' : 'payable';
 }

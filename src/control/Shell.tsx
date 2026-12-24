@@ -5495,6 +5495,7 @@ function Conversation(props: {
                         paidInvoices={paidInvoices()}
                         payCannot={props.actions.payPath?.() === 'cannot'}
                         payCannotWhy={props.actions.payCannotText?.()}
+                        payOnceOnly={props.actions.payPath?.() === 'one_approval'}
                         payHolds={props.actions.payPath?.() === 'one_approval' && props.actions.hostHolds?.() !== false}
                         records={records}
                         callActions={props.actions}
@@ -5643,6 +5644,8 @@ function MessageView(props: {
   /** This box cannot pay a request at all: request cards offer no Pay, only the code for another wallet. */
   payCannot?: boolean;
   payCannotWhy?: string;
+  /** The box takes each request once, also after a failed payment (the same one-payment approval). */
+  payOnceOnly?: boolean;
   /** A payment with no answer holds back the others (the box's one-payment approval). */
   payHolds?: boolean;
   /** The box's own payment record for the requests in this thread. */
@@ -5738,7 +5741,7 @@ function MessageView(props: {
         </Show>}
       >
         {(inv) => <RequestCard inv={inv()} name={moneyName(props.nameOf, props.m.sender)} now={props.now ?? Date.now()} blocked={!!props.moneyBlocked}
-          records={props.records} session={props.paidInvoices?.get(inv().payment_hash)} onPay={props.onPay!} cannotPay={props.payCannot} cannotWhy={props.payCannotWhy} holdsOthers={props.payHolds}
+          records={props.records} session={props.paidInvoices?.get(inv().payment_hash)} onPay={props.onPay!} cannotPay={props.payCannot} cannotWhy={props.payCannotWhy} onceOnly={props.payOnceOnly} holdsOthers={props.payHolds}
           payee={<PayeeLine payee={inv().payee} peer={props.m.sender} name={moneyName(props.nameOf, props.m.sender)} />}
           check={<Show when={props.callActions}>{(acts) => <Reconcile actions={acts()} hasPending />}</Show>} />}
       </Show>
