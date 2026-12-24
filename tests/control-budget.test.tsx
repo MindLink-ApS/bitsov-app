@@ -2374,17 +2374,55 @@ describe('invisible payments in the composer and the context panel', () => {
     expect(sentTexts(host)).toEqual(['gm Robin']);
   }, 25_000);
 
-  it('budget approve & send: an immediate arm with no node request is the plain flow, nothing sent', async () => {
+  /** The box already holds a grant: the approval opens the budget in its own answer, with no node request. */
+  const immediate = (answer: () => BudgetView, start?: BudgetView) => {
     let hostRef!: ReturnType<typeof stubHost>;
-    const host = allowHost('preset', { budget_approve: () => { hostRef.state.budget = armedBy(null); return { ...hostRef.state.budget, request_id: null, granted_op: 'cd34' }; } });
+    const host = allowHost('preset', { budget_approve: () => { hostRef.state.budget = answer(); return { ...hostRef.state.budget, request_id: null, granted_op: 'cd34' }; } }, start);
     hostRef = host;
-    await openShell();
+    return host;
+  };
+  const pressWords = async () => {
     type('[data-composer] textarea', 'gm Robin');
-    await waitFor(() => expect(text('[data-send]')).toBe('Send'));
+    await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
     await submit();
+  };
+
+  it('budget approve & send: an approval that opens the budget in its own answer sends that message once, with no second press', async () => {
+    const view = armedBy(null);
+    const host = immediate(() => view);
+    await openShell();
+    await pressWords();
+    await waitFor(() => expect(sentTexts(host)).toEqual(['gm Robin']), { timeout: 8000 });
+    await nextRead(host);
+    expect(sentTexts(host)).toEqual(['gm Robin']);
+    expect($('[data-unsent]')).toBeNull();
+  }, 20_000);
+
+  it.each([
+    ['another budget was armed since (another end)', () => ({ ...armedBy(null), autopay: { ...armedBy(null).autopay, open_until_ms: Date.now() + DAY / 2 } })],
+    ['a node request armed it since', () => armedBy('op-Z')],
+    ['payments were paused since', () => ({ ...armedBy(null), paused: true, autopay: OFF })],
+  ])('budget approve & send: opened in its own answer, but %s before a fresh read → nothing sent', async (_name, later) => {
+    let approved = false;
+    const host = immediate(() => { approved = true; return armedBy(null); });
+    const status = host.state;
+    await openShell();
+    let view = status.budget;
+    // The first read after the approval already shows something else.
+    let shown = false;
+    Object.defineProperty(status, 'budget', { configurable: true, get: () => (approved && shown ? later() : view), set: (v) => { view = v; if (approved) queueMicrotask(() => { shown = true; }); } });
+    await pressWords();
+    await waitFor(() => expect(host.used('budget_approve')).toHaveLength(1));
+    await nextRead(host); await nextRead(host);
+    expect(host.used('message_send')).toHaveLength(0);
+  }, 20_000);
+
+  it('budget approve & send: an approval whose answer names no request and opens nothing is the plain flow', async () => {
+    const host = immediate(() => budgetView({ rows: ROWS, armed_by_request: null }));
+    await openShell();
+    await pressWords();
     await waitFor(() => expect(text('[data-composer-note]')).toBe('Approved. Press Send to send it.'));
     expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('gm Robin');
-    expect($('[data-sending]')).toBeNull();
     await nextRead(host);
     expect(host.used('message_send')).toHaveLength(0);
   }, 20_000);

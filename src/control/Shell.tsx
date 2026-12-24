@@ -3240,7 +3240,7 @@ export function ControlCenter(props: Props) {
       // The read started next is the first one after this approval returned (approve & send freshness).
       const readsFrom = budgetReadSeq + 1;
       void loadBudget();
-      return { ...approvalResult(r), readsFrom };
+      return { ...approvalResult(r), readsFrom, armedUntil: armedUntil(r) };
     },
     setBudget: async (target, room, limitMsat) => {
       clearContactApprovalError();
@@ -3274,7 +3274,7 @@ export function ControlCenter(props: Props) {
       void loadSpend();
       const readsFrom = budgetReadSeq + 1;
       void loadBudget();
-      return { ...approvalResult(r), readsFrom };
+      return { ...approvalResult(r), readsFrom, armedUntil: armedUntil(r) };
     },
     doorQuote: (peer) => {
       const asked = askNow();
@@ -7953,7 +7953,7 @@ function UndeliveredView(props: {
  * very call armed. Only these bind an Approve & send; nothing observed later
  * does. `bindable`: the host reports these ids at all (absent on older hosts).
  */
-export type ApprovalResult = { ok: boolean; requestId: string | null; grantedOp: string | null; bindable: boolean; waiting: boolean; readsFrom?: number };
+export type ApprovalResult = { ok: boolean; requestId: string | null; grantedOp: string | null; bindable: boolean; waiting: boolean; readsFrom?: number; armedUntil?: number | null };
 /**
  * A Touch ID contact approval. `envelopeId`: the node envelope the action
  * itself returned (relation_envelope_id_v1); null without one. `readsFrom`:
@@ -7961,6 +7961,8 @@ export type ApprovalResult = { ok: boolean; requestId: string | null; grantedOp:
  * returned, so only they can confirm or replace that envelope.
  */
 export type TouchApproval = { ok: boolean; envelopeId: string | null; readsFrom: number; remoteUnsupported?: boolean };
+/** The budget this very answer says is open, by its exact end: what a budget approval with no node request armed. */
+const armedUntil = (r: Outcome<BudgetView>): number | null => r.ok && !r.value.request_id && !r.value.paused && r.value.autopay.state === 'open' ? r.value.autopay.open_until_ms : null;
 const approvalResult = (r: Outcome<SpendView | BudgetView>): ApprovalResult => r.ok
   ? {
       ok: true, requestId: r.value.request_id ?? null, grantedOp: r.value.granted_op ?? null, bindable: 'granted_op' in r.value,
@@ -9762,7 +9764,7 @@ function Composer(props: {
    * (hand-off when a fresh grant read names E for this contact); `readsFrom`
    * the first budget read that started after it; `keySeen`: E was seen live.
    */
-  type Pressed = { bubble: string; track: TrackRef; text: string; msat: number; until: number; taken: boolean; kind: ApprovalKind; approved: boolean; key: string | null; requestId: string | null; keySeen: boolean; requestSeen: boolean; envelope: string | null; readsFrom: number; cancelled: boolean; cancelReason: string | null; doorPass: number | null };
+  type Pressed = { bubble: string; track: TrackRef; text: string; msat: number; until: number; taken: boolean; kind: ApprovalKind; approved: boolean; key: string | null; requestId: string | null; keySeen: boolean; requestSeen: boolean; envelope: string | null; readsFrom: number; cancelled: boolean; cancelReason: string | null; doorPass: number | null; armedUntil: number | null };
   const [consent, setConsent] = createSignal<Pressed | null>(null);
   /** The host names the grant of an open window (#227): only then can grant, preset and resume continue. */
   const bindable = () => props.spend != null && 'granted_op' in props.spend;
@@ -9811,7 +9813,7 @@ function Composer(props: {
     setDrafted(false);
     // The press that waits for its approval takes the pass now; it goes with that message only.
     const doorPass = takePass(untrack(target), msat);
-    setConsent({ bubble, track: props.track, text, msat, until: Date.now() + CONTINUE_MS, taken: false, kind, approved: false, key: null, requestId: null, keySeen: false, requestSeen: false, envelope: null, readsFrom: 0, cancelled: false, cancelReason: null, doorPass });
+    setConsent({ bubble, track: props.track, text, msat, until: Date.now() + CONTINUE_MS, taken: false, kind, approved: false, key: null, requestId: null, keySeen: false, requestSeen: false, envelope: null, readsFrom: 0, cancelled: false, cancelReason: null, doorPass, armedUntil: null });
   };
   const dropConsent = (reason: string) => {
     const c = untrack(consent);
@@ -9932,16 +9934,17 @@ function Composer(props: {
   });
   /**
    * The budget press answered (before busy clears). Refused: the wait ends.
-   * No node request R: nothing names what will arm autopay (an immediate arm
-   * included), the plain flow at once. Else bound only to R, as this very
-   * call returned it.
+   * Bound only to what this very call returned: the node request R that will
+   * arm autopay, or, where the box already held a grant and the answer itself
+   * says the budget is open, that budget by its exact end. Neither: nothing
+   * names what will arm it, the plain flow at once.
    */
   const afterBudget = (r: ApprovalResult, started: Pressed | null) => {
     const c = untrack(consent);
     if (!c || c !== started) return;
     if (!r.ok) { dropConsent(tr('uiItWasNotApproved')); return; }
-    if (r.requestId === null) { backToPlain(); return; }
-    setConsent({ ...c, approved: true, requestId: r.requestId, readsFrom: r.readsFrom ?? Number.MAX_SAFE_INTEGER });
+    if (r.requestId === null && !r.armedUntil) { backToPlain(); return; }
+    setConsent({ ...c, approved: true, requestId: r.requestId, armedUntil: r.requestId === null ? r.armedUntil ?? null : null, readsFrom: r.readsFrom ?? Number.MAX_SAFE_INTEGER });
   };
   /**
    * Autopay is open because R armed it (armed_by_request === R, the one
@@ -9950,7 +9953,7 @@ function Composer(props: {
    */
   const budgetLive = (p: Pressed, b: BudgetView | null, now: number) =>
     !props.budgetStale && props.actions.budgetReadApplied() >= p.readsFrom && !!b && !b.paused &&
-    b.autopay.state === 'open' && b.armed_by_request === p.requestId && b.autopay.open_until_ms != null && b.autopay.open_until_ms > now;
+    b.autopay.state === 'open' && b.armed_by_request === p.requestId && (p.requestId !== null || b.autopay.open_until_ms === p.armedUntil) && b.autopay.open_until_ms != null && b.autopay.open_until_ms > now;
   /**
    * The owner approved a weekly budget on the card of R (node #696): the host
    * withdrew R and asked once more inside the budget. That one replacement
