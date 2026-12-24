@@ -39321,6 +39321,44 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert_eq!((got[0].state, got[1].state), ("unread", "settled"));
     }
 
+    /// The routing fee on a paid card is the wallet's own figure for exactly that payment:
+    /// `fee_msat` on the list, `fee_paid_msat` by hash. Without one, nothing is said.
+    #[tokio::test]
+    async fn a_payment_record_names_the_fee_really_paid_or_none() {
+        let hash = test_invoice_hash();
+        let read = |list: String, single: String| {
+            let node = fake(AuthMode::Local, Arc::new(move |m, p, b| {
+                if p == "/payments?limit=100" { (200, list.clone()) }
+                else if p.starts_with("/payments/") { (200, single.clone()) }
+                else { happy()(m, p, b) }
+            }));
+            async move { do_payment_records(&node.state, &[act::TEST_INVOICE_1000.to_string()]).await.unwrap().remove(0) }
+        };
+        let row = |status: &str, direction: &str, key: &str, fee: serde_json::Value| {
+            let mut row = serde_json::json!({"payment_hash": hash, "amount_msat": 1000, "status": status, "direction": direction, "timestamp": 1_700_000_000u64});
+            if !key.is_empty() { row[key] = fee; }
+            row
+        };
+        for (status, direction, key, fee, said) in [
+            ("settled", "outgoing", "fee_msat", serde_json::json!(1003), Some(1003)),
+            ("settled", "outgoing", "fee_msat", serde_json::json!(0), Some(0)),
+            ("settled", "outgoing", "fee_msat", serde_json::Value::Null, None),
+            ("settled", "outgoing", "", serde_json::Value::Null, None),
+            ("settled", "incoming", "fee_msat", serde_json::json!(0), None),
+            ("inflight", "outgoing", "fee_msat", serde_json::json!(7), None),
+            ("failed", "outgoing", "fee_msat", serde_json::json!(7), None),
+        ] {
+            let got = read(serde_json::json!([row(status, direction, key, fee)]).to_string(), String::new()).await;
+            assert_eq!(got.fee_paid_msat, said, "{status} {direction} {key}");
+            assert_eq!(serde_json::to_value(&got).unwrap().get("fee_paid_msat").is_some(), said.is_some());
+        }
+        // An older payment, asked for by its hash.
+        for (key, said) in [("fee_paid_msat", Some(1003)), ("", None)] {
+            let got = read(payment_rows(100, None), row("Settled", "Outgoing", key, serde_json::json!(1003)).to_string()).await;
+            assert_eq!((got.state, got.fee_paid_msat), ("settled", said), "{key}");
+        }
+    }
+
     /// A node that pays each payment hash once, as the real one does. A repeat under a
     /// grant is refused before the wallet (409 `duplicate_payment`, spend_budget.rs); with
     /// the owner's key the wallet refuses it (ldk-node `DuplicatePayment`, a 502), and the

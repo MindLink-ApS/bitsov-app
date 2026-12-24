@@ -24,7 +24,9 @@ const READ_MAX = 50;
 const KEEP = 300;
 const KEY = 'bitsov.payment-records.v1';
 
-export type Settled = { direction: 'sent' | 'received'; msat: number | null; at: number | null };
+/** `fee`: the routing fee really paid; absent when the box gave none. */
+export type Settled = { direction: 'sent' | 'received'; msat: number | null; at: number | null; fee?: number };
+const feeOf = (fee: unknown): { fee?: number } => (Number.isSafeInteger(fee) && (fee as number) >= 0 ? { fee: fee as number } : {});
 /**
  * One try to pay a request. `before`: what the box's record last said of it before
  * the try (`at`: that failure's own time), so a failure written since can be told
@@ -51,7 +53,7 @@ function load(): Record<string, Book> {
       const book = empty();
       if (isObject(saved.settled)) for (const [hash, s] of Object.entries(saved.settled)) {
         if (isObject(s) && (s.direction === 'sent' || s.direction === 'received')) {
-          book.settled[hash] = { direction: s.direction, msat: typeof s.msat === 'number' ? s.msat : null, at: typeof s.at === 'number' ? s.at : null };
+          book.settled[hash] = { direction: s.direction, msat: typeof s.msat === 'number' ? s.msat : null, at: typeof s.at === 'number' ? s.at : null, ...feeOf(s.fee) };
         }
       }
       if (isObject(saved.closed)) for (const [hash, at] of Object.entries(saved.closed)) if (typeof at === 'number') book.closed[hash] = at;
@@ -319,7 +321,7 @@ export function createPaymentRecords(opts: {
   /** Settled as kept, or as the box just said: the device keeps only the newest, and an older one is no less paid. */
   const settledOf = (hash: string): Settled | null => {
     const read = records()[hash];
-    return book().settled[hash] ?? (read?.state === 'settled' && read.direction !== null ? { direction: read.direction, msat: read.amount_msat, at: read.at_ms } : null);
+    return book().settled[hash] ?? (read?.state === 'settled' && read.direction !== null ? { direction: read.direction, msat: read.amount_msat, at: read.at_ms, ...feeOf(read.fee_paid_msat) } : null);
   };
   /** Newest first: what is on screen is answered first. */
   const open = () => opts.requests().filter((r) => !settledOf(r.hash) && !book().closed[r.hash]).reverse();
@@ -358,7 +360,7 @@ export function createPaymentRecords(opts: {
     }
     if (settled.length || closed.length || failed.length) change(box, (b) => {
       for (const r of failed) if (failedSince(b.tried[r.hash], got[r.hash])) delete b.tried[r.hash];
-      for (const r of settled) { b.settled[r.payment_hash] = { direction: r.direction!, msat: r.amount_msat, at: r.at_ms }; delete b.tried[r.payment_hash]; }
+      for (const r of settled) { b.settled[r.payment_hash] = { direction: r.direction!, msat: r.amount_msat, at: r.at_ms, ...feeOf(r.fee_paid_msat) }; delete b.tried[r.payment_hash]; }
       // "Failed" may be an earlier attempt's: it closes nothing while one is not answered for.
       for (const r of closed) if (!b.tried[r.hash]) b.closed[r.hash] = now;
     });

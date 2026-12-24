@@ -817,6 +817,8 @@ export type PaymentRecord = {
   at_ms: number | null;
   /** The box's clock when it answered this read, Unix ms; absent when it gave none. */
   box_now_ms?: number;
+  /** Sent and settled: the routing fee really paid; absent when the box gives none. */
+  fee_paid_msat?: number;
 };
 export type PaymentReceipt = {
   /** Proven routing fee for a settled payment; absent when unknown or unsupported. */

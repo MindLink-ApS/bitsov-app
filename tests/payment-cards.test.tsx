@@ -599,6 +599,24 @@ describe('what a card may say', () => {
     expect($('[data-request-used]')).toBeNull();
   });
 
+  // What a payment really cost, as the box's wallet has it: kept with "paid" on this device, so a
+  // new start says it too. The figure is the box's or it is not said: never the allowance.
+  it.each([
+    ['en', 1000, 'Paid at 14:02. 400 sats. Network fee: 1 sat.'],
+    ['en', 1003, 'Paid at 14:02. 400 sats. Network fee: about 2 sats.'],
+    ['en', 0, 'Paid at 14:02. 400 sats. Network fee: 0 sats.'],
+    ['da', 1003, 'Betalt kl. 14:02. 400 sats. Netværksgebyr: ca. 2 sats.'],
+    ['en', undefined, 'Paid at 14:02.'],
+  ] as const)('a paid card says the amount and the fee really paid, when the box gives it (%s, %s)', async (lang, fee, words) => {
+    setLanguagePref(lang);
+    const sent = [message('m1', request(), false)];
+    const paid = { ...row(HASH, 'settled', 'sent', PAID_AT), ...(fee === undefined ? {} : { fee_paid_msat: fee }) };
+    await open(box(sent, new Map([[HASH, paid]])).source);
+    await vi.waitFor(() => expect(text('[data-request-paid]')).toBe(words));
+    await open(box(sent, new Map(), { paymentRecords: async () => { throw new Error('down'); } }).source);
+    await vi.waitFor(() => expect(text('[data-request-paid]')).toBe(words));
+  });
+
   it('the chat list names a request, never its text or amount', () => {
     expect(lastLine([message('m', request(), true)])!.text).toBe('Payment request');
   });

@@ -54,6 +54,11 @@ export function RequestCard(props: {
     session: props.session?.status, expired: props.inv.expires_at_ms <= (props.records?.boxNow?.(props.now) ?? props.now),
   });
   const paidAt = () => props.records?.settled(hash())?.at ?? (props.session?.status === 'settled' ? props.session.at : null);
+  /** What it cost, from the box's own record: the amount and the fee really paid. Without a fee there, nothing. */
+  const cost = () => {
+    const paid = props.records?.settled(hash());
+    return paid?.fee === undefined ? '' : ` ${amount(paid.msat ?? props.inv.amount_msat, 'up')}. ${tr('extraNetworkFee', amount(paid.fee, 'up'))}`;
+  };
   const purpose = () => (props.inv.description === null ? null : cleanPurpose(props.inv.description));
   const [asking, setAsking] = createSignal(false);
   const ask = async () => {
@@ -85,7 +90,7 @@ export function RequestCard(props: {
       </Show>
       {props.payee}
       <Switch>
-        <Match when={state() === 'settled'}><span class="request-paid" role="status" data-request-paid>{paidWhen(paidAt(), props.now)}</span></Match>
+        <Match when={state() === 'settled'}><span class="request-paid" role="status" data-request-paid>{paidWhen(paidAt(), props.now)}{cost()}</span></Match>
         <Match when={state() === 'unknown'}>
           <span class="request-paid" role="status" data-request-unknown>{tr('payUnknownFinal')}</span>
           {mostLeft(tr('payBoxStoppedWaiting'))}

@@ -39,7 +39,7 @@ const EXEMPT: Record<string, [number, string]> = {
   'control/ExactAmount.tsx AmountWithExact': [2, WORDS],
   'control/Porch.tsx PorchPanel': [1, WORDS],
   'control/RequestCards.tsx OwnText': [1, WORDS],
-  'control/RequestCards.tsx RequestCard': [1, INSIDE],
+  'control/RequestCards.tsx RequestCard': [3, INSIDE],
   'control/RoomPanel.tsx RoomThread': [3, WORDS],
   'control/RoomPanel.tsx legOutcome': [2, WORDS],
   'control/RoomPanel.tsx roomCostCopy': [2, WORDS],
