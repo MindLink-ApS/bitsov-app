@@ -66,3 +66,16 @@ it('deletes every box’s when all of them are to go', () => {
   reloadCostsForTests();
   expect([keptCost(BOX, 'a'), keptCost(OTHER, 'a')]).toEqual([null, null]);
 });
+
+it('a change of box takes what this device kept of the old one, once the host has taken the new', async () => {
+  const OLD = '11'.repeat(32), NEW = '22'.repeat(32); let fail = true;
+  vi.doMock('@tauri-apps/api/core', () => ({ isTauri: () => false, invoke: async () => { if (fail) throw new Error('no'); return { endpoint: 'x', node_id_fingerprint: `${NEW.slice(0, 8)}…${NEW.slice(-8)}`, restart_required: false }; } }));
+  vi.resetModules();
+  const { hostSource } = await import('../src/control/source'), costs = await import('../src/control/messageCosts');
+  for (const box of [OLD, NEW]) costs.rememberCost(box, 'm', { amount_msat: 1000, fee_paid_msat: 0 });
+  await expect(hostSource.remoteAccessReplace('link')).rejects.toThrow('no');
+  expect(costs.keptCost(OLD, 'm')).toBe(1000);
+  fail = false; await hostSource.remoteAccessReplace('link');
+  expect([costs.keptCost(OLD, 'm'), costs.keptCost(NEW, 'm')]).toEqual([null, 1000]);
+  vi.doUnmock('@tauri-apps/api/core'); vi.resetModules();
+});

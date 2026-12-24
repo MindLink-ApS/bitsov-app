@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { createSignal } from 'solid-js';
 import { render } from 'solid-js/web';
 import { ControlCenter } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID, SAMPLE_PEERS } from '../src/control/sample';
@@ -201,4 +202,48 @@ it('a room can only be written to: no + that offers to attach or pay, and the em
   expect(emoji.getAttribute('aria-label')).toBe('Emoji');
   emoji.click(); await settle();
   expect($('[data-emoji-picker]')).not.toBeNull();
+});
+
+it('the press is the bubble’s own: a phone gives no click to a thing only the page listens for', async () => {
+  await chat([message('theirs', false, 1)]);
+  // WebKit asks the pressed element, and what is around it, whether anyone listens; a listener on the document alone is nobody.
+  const stop = (e: Event) => e.stopPropagation();
+  $('[data-message="theirs"]')!.addEventListener('click', stop);
+  bubble('theirs').click(); await settle();
+  expect($('[data-sheet]')).not.toBeNull();
+  const scrim = $('[data-sheet]')!; scrim.parentElement!.addEventListener('click', stop);
+  scrim.click(); await settle();
+  expect($('[data-sheet]')).toBeNull();
+});
+
+it('words marked in the message field do not keep the press from a bubble; words marked in the bubble do', async () => {
+  await chat([message('theirs', false, 1)]);
+  const marked = vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => 'words', anchorNode: $('[data-composer] textarea') } as unknown as Selection);
+  bubble('theirs').click(); await settle(); expect($('[data-sheet]')).not.toBeNull();
+  $('[data-sheet-close]')!.click(); await settle();
+  marked.mockReturnValue({ toString: () => 'text', anchorNode: bubble('theirs') } as unknown as Selection);
+  bubble('theirs').click(); await settle(); expect($('[data-sheet]')).toBeNull();
+});
+
+it('another box: what was paid for a message at the old one stands at no message of the new', async () => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPhone'); vi.stubGlobal('__TAURI_INTERNALS__', {});
+  vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
+  const OTHER = '9'.repeat(64), [box, setBox] = createSignal(SAMPLE_OWN_ID);
+  const source = sampleSource({ firstLiveMs: 1e9 }); open(source);
+  const sent = (): Message => ({ ...message('one', true, 2, { payment_amount_msat: null }), sender: box() });
+  const history: Message[] = [];
+  source.messages = async (peer) => (peer.toLowerCase() === PEER ? history.map((m) => ({ ...m, sender: box() })) : []);
+  source.send = vi.fn(async () => { history.push(sent()); return { message_id: 'one', recipient: PEER, is_room: false, delivered: true, amount_msat: 3000, total_msat: 3000, max_routing_fee_msat: 0, fee_paid_msat: 0, sent_at_ms: at(2) }; }) as never;
+  dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={box()} firstRun={null} />, document.body);
+  await settle(); $(`[data-phone-list] [data-track="peer:${PEER}"]`)!.click(); await settle();
+  await vi.waitFor(() => expect($('[data-composer]')).not.toBeNull());
+  await write('hello'); await vi.waitFor(() => expect($<HTMLButtonElement>('[data-composer] [data-send]')!.disabled).toBe(false));
+  $('[data-composer] [data-send]')!.click();
+  await vi.waitFor(() => expect($('[data-message="one"]')).not.toBeNull());
+  bubble('one').click(); await settle(); expect(facts().paid).toBe('3 sats');
+  $('[data-sheet-close]')!.click(); await settle();
+  // The new box answers with a message of its own under that id, at its own price.
+  setBox(OTHER); history[0] = { ...history[0], payment_amount_msat: 1000 }; await settle();
+  $('[data-ios-back="thread"]')!.click(); await settle(); $(`[data-phone-list] [data-track="peer:${PEER}"]`)!.click(); await settle();
+  await vi.waitFor(() => { bubble('one').click(); expect(facts().paid).toBe('1 sat plus fee'); });
 });
