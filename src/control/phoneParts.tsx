@@ -46,12 +46,18 @@ const ICONS = {
 } as const;
 export type RowIcon = keyof typeof ICONS;
 
+export function RowGlyph(props: { icon: RowIcon }) {
+  return <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d={ICONS[props.icon]} /><Show when={props.icon === 'look'}><path d="M12 3.500v17a8.5 8.5 0 0 0 0-17z" fill="currentColor" /></Show></svg>;
+}
+
 /** One row that opens a page: what it is, what it is now, and a chevron. */
 export function Row(props: { name: string; icon?: RowIcon; label: string; value?: string | null; onOpen: () => void }) {
   return <button type="button" class="phone-row" data-you-row={props.name} onClick={() => props.onOpen()}>
-    <Show when={props.icon}>{(i) => <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d={ICONS[i()]} /><Show when={i() === 'look'}><path d="M12 3.500v17a8.5 8.5 0 0 0 0-17z" fill="currentColor" /></Show></svg>}</Show>
-    <span class="phone-row-label">{props.label}</span>
-    <Show when={props.value}><span class="phone-row-value">{props.value}</span></Show>
+    <Show when={props.icon}>{(i) => <RowGlyph icon={i()} />}</Show>
+    <span class="phone-row-words">
+      <span class="phone-row-label">{props.label}</span>
+      <Show when={props.value}><span class="phone-row-value">{props.value}</span></Show>
+    </span>
     <i class="phone-chevron" aria-hidden="true" />
   </button>;
 }

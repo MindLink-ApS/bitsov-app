@@ -77,8 +77,9 @@ import { ChainNotice } from './ChainNotice';
 import { DelayedSkeletonRows, DelayedSpinner } from './DelayedSpinner';
 import { StreamFrame, StreamNoteContext } from './StreamFrame';
 import { isChainUnavailable, MONEY_NOT_READY, readinessLine, readinessSource } from './readiness';
-import { PhoneAdvanced, PhoneChats } from './PhoneChats';
-import { avatarHue, FactsSheet, InPhone, PhoneTitle } from './phoneParts';
+import { PhoneChats } from './PhoneChats';
+import { avatarHue, FactsSheet, InPhone, PhoneBar, PhoneTitle } from './phoneParts';
+import { BoxRows, LanguagePage, LookPage, PhoneYou, underBox, youTitle, type YouPage } from './PhoneYou';
 import { keptCost, rememberCost, wholeCost } from './messageCosts';
 import { createPhoneLink, PhoneLinkLine } from './phoneLink';
 import { boxCause, boxCauseLine, causeNeedsReopen } from './boxCause';
@@ -1039,7 +1040,7 @@ export function ControlCenter(props: Props) {
     setIntroNotice(null);
     setTrack({ kind: 'peer', id: card.node_id.toLowerCase() });
   };
-  const [tab, setTab] = createSignal<'general' | 'body' | 'node' | 'devices' | 'wallet' | 'budget' | 'frontdoor' | 'help'>('body');
+  const [tab, setTab] = createSignal<YouPage>('body');
   /** A box this Mac runs and only this Mac can use (the host adds devices only to a remote box): words for that friend. */
   const ownMac = () => props.remote !== true && !isMobilePlatform() && isMacOS();
   // Help's lost-device cap: read when Help opens, on a phone or iPad only (see the Help match). A failed read is null: no sentence, never a guess.
@@ -3764,6 +3765,8 @@ export function ControlCenter(props: Props) {
   };
 
   const openPhoneSettings = (page: ReturnType<typeof tab>) => { if (phoneGuard.check() || walletBusy()) return; setTab(page); setContextOpen(true); };
+  /** The gear: the settings where they are on this device. The chat stays open under its tab. */
+  const openSettings = () => { if (phoneShell()) selectPhoneTab('you'); else setContextOpen(true); };
   const selectPhoneTab = (next: PhoneTab) => {
     if (phoneGuard.check() || walletBusy() || pairingBlockingActions() > 0) return;
     if (next === 'chats' && phoneTab() === 'chats') phoneBack();
@@ -3973,8 +3976,8 @@ export function ControlCenter(props: Props) {
                     peers={peers()}
                     now={now()}
                     onPrefill={openDraft}
-                    onContext={() => setContextOpen(true)}
-                    head={(title, sub) => <TrackHead title={title} sub={sub} onContext={() => setContextOpen(true)} />}
+                    onContext={openSettings}
+                    head={(title, sub) => <TrackHead title={title} sub={sub} onContext={openSettings} />}
                   />
                 </Match>
                 <Match when={t().kind === 'assistant'}>
@@ -3988,8 +3991,8 @@ export function ControlCenter(props: Props) {
                       peers={peers()}
                       now={now()}
                       onPrefill={() => {}}
-                      onContext={() => setContextOpen(true)}
-                      head={(title, sub) => <TrackHead title={title} sub={sub} onContext={() => setContextOpen(true)} />}
+                      onContext={openSettings}
+                      head={(title, sub) => <TrackHead title={title} sub={sub} onContext={openSettings} />}
                     />}
                   </Show>
                 </Match>
@@ -4039,7 +4042,7 @@ export function ControlCenter(props: Props) {
                     now={now()}
                     actions={actions}
                     spendError={errors.spend ?? errors.spendPoll}
-                    onContext={() => setContextOpen(true)}
+                    onContext={openSettings}
                     onIntroduced={(card, follow) => {
                       setIntroduced(card.node_id.toLowerCase(), card);
                       // The originating form decides whether its instance and
@@ -4129,7 +4132,7 @@ export function ControlCenter(props: Props) {
                         setTrack(null);
                         drafts.forget(left);
                       }}
-                      onContext={() => setContextOpen(true)}
+                      onContext={openSettings}
                     />
                   )}
                 </Match>
@@ -4194,7 +4197,7 @@ export function ControlCenter(props: Props) {
                     prefill={prefill()}
                     onPrefillUsed={() => setPrefill(null)}
                     writeSeq={writeSeq()}
-                    onContext={() => setContextOpen(true)}
+                    onContext={openSettings}
                   />
                 </Match>
               </Switch>
@@ -4208,12 +4211,8 @@ export function ControlCenter(props: Props) {
       <Show when={phoneShell()}>
         <Show when={phoneTab() === 'you'}>
           <section class="phone-page" data-phone-you inert={contextOpen()} aria-label={tr('uiYou')}>
-            <PhoneTitle title={tr('uiYou')} link={phoneLine()} />
-            <button class="primary" data-phone-share onClick={() => openPhoneSettings('frontdoor')}>{tr('phoneShare')}</button>
-            <button class="soft" data-phone-settings onClick={() => openPhoneSettings('body')}>{tr('uiProfileAndSettings')}</button>
-            <button class="soft" data-phone-devices onClick={() => openPhoneSettings('devices')}>{tr('phoneAddDevice')}</button>
-            <Show when={approvalsWaiting() > 0}><button class="soft" onClick={() => openPhoneSettings('node')}>{tr('uiApprovalsWaiting')} ({approvalsWaiting()})</button></Show>
-            <PhoneAdvanced onOpen={openPhoneTrack} />
+            <PhoneYou link={phoneLine()} state={linkState()} id={ownId()} name={ownNames()[0] ?? null} approvals={approvalsWaiting()}
+              sound={notifications ? notifications.permission() === 'granted' && !notifications.muted() : null} open={openPhoneSettings} onOpen={openPhoneTrack} />
           </section>
         </Show>
         <Show when={phoneTab() === 'calls'}>
@@ -4247,6 +4246,8 @@ export function ControlCenter(props: Props) {
         data-settings
         data-swipe-approval={contextOpen() && ['budget', 'devices'].includes(tab())}
       >
+        <Show when={!phoneShell()} fallback={
+          <PhoneBar title={youTitle(tab())} route={underBox(tab()) ? 'settings-page' : 'settings'} onBack={() => underBox(tab()) ? setTab('node') : setContextOpen(false)} />}>
         <div class="row settings-head">
           <Show when={tab() !== 'body'}><button type="button" class="link ios-back" data-ios-back="settings-page" onClick={() => setTab('body')}>{tr('uiBack')}</button></Show>
           <div class="tabs" role="tablist" style={{ flex: 1 }}>
@@ -4261,10 +4262,18 @@ export function ControlCenter(props: Props) {
           </div>
           <button class="quiet context-toggle" data-settings-close data-ios-back="settings" onClick={() => setContextOpen(false)} aria-label={tr('uiCloseSettings')}>{tr('uiClose')}</button>
         </div>
+        </Show>
         <Switch>
           {/* The weekly figure is this pairing's own: on a phone or iPad it is what that device could spend if lost. On a
               computer it is not the phone's, so no cap sentence shows there. */}
           <Match when={tab() === 'help'}><HelpPage onDevices={() => { setTab('devices'); setContextOpen(true); }} weeklyMsat={weeklyFigure()} localBox={props.remote !== true && !isMobilePlatform()} liveStoreBackup={isMacOS() ? props.liveStoreBackup ?? null : null} ownMac={ownMac()} /></Match>
+          <Match when={tab() === 'language'}><LanguagePage /></Match>
+          <Match when={tab() === 'look'}><LookPage /></Match>
+          <Match when={tab() === 'privacy'}><div class="panel"><CallSettings own={ownStun()} /></div></Match>
+          <Match when={tab() === 'sound'}>
+            <Show when={notifications}>{n => <NotificationSettings notifications={n()} />}</Show>
+            <DoNotRingSettings doNotRing={doNotRing} />
+          </Match>
           <Match when={tab() === 'general'}>
             <SettingsDisplay own={ownStun()} />
             <Show when={notifications}>{n => <NotificationSettings notifications={n()} />}</Show>
@@ -4302,6 +4311,7 @@ export function ControlCenter(props: Props) {
             />
           </Match>
           <Match when={tab() === 'node'}>
+            <Show when={phoneShell()}><BoxRows open={openPhoneSettings} /></Show>
             <NodePanel connection={<ConnectionCard remote={props.remote === true} link={link()} live={live()} locked={props.nodeLocked} answer={props.nodeAnswer ?? null}
               stun={stunSource()} lastCall={lastCall() && { connected: lastCall()!.connected, route: lastCall()!.route }} onCheck={props.onCheckNode} checking={props.checkingNode} />} deviceApprovals={<>
               {/* Node #696: after an owner device was added or removed, approvals pause; said once, plainly. */}
@@ -4403,7 +4413,7 @@ export function ControlCenter(props: Props) {
         doNotRingHour={() => doNotRing.set('hour')}
         spendingReady={roomCanSpend()} spendBlock={roomSpendBlock()} approveSpending={openCallApproval}
         boxBudget={budget()?.box_budget ?? null}
-        openCallSettings={() => { setTab('general'); setContextOpen(true); }}
+        openCallSettings={() => { setTab(phoneShell() ? 'privacy' : 'general'); setContextOpen(true); }}
         approvalOpen={callApproval()}
         approval={<Show when={callApproval()}>
           <div data-call-approval>

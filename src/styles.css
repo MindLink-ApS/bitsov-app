@@ -1535,7 +1535,8 @@ html[data-regtest-note] :is(#root > .cc, #root > .phone-flow-host, [data-app-scr
 html[data-regtest-note] .phone-flow-host .phone-onboarding { padding-top: 28px; }
 /* Fixed full-screen wallet surfaces (desktop Wallet, the phone Starter layer)
    start below the note, so it stays readable over them. */
-html[data-regtest-note] .wallet-page { top: var(--regtest-note-h, 0px); }
+html[data-regtest-note] :is(.wallet-page, .context, .settings-modal) { top: var(--regtest-note-h, 0px); height: auto; }
+html[data-regtest-note][data-platform='ios'] :is(.context, .settings-modal) { top: calc(var(--visible-top) + var(--regtest-note-h, 0px)); }
 html[data-regtest-note][data-platform='ios'] .wallet-page { top: calc(var(--visible-top) + var(--regtest-note-h, 0px)); }
 html[data-regtest-note]:is([data-platform='ios'], [data-platform='android']) .cc[data-phone-shell='true'] .wallet-page[data-wallet-overlay='true'] {
   top: calc(var(--visible-top, 0px) + var(--regtest-note-h, 0px));
@@ -2429,7 +2430,7 @@ html[data-theme='light'] :is(.chat-avatar, .cc[data-phone-in-chat='true'] .track
 .phone-more-row .meta { color: var(--faint); font-size: clamp(14px, .823529rem, 26px); }
 .phone-empty { display: flex; flex-direction: column; align-items: center; gap: var(--s-4); padding: 22vh var(--s-6) 0; color: var(--muted); text-align: center; }
 .phone-empty p { margin: 0; }
-.phone-page { padding-top: 0; }
+.phone-page { padding-top: 0; gap: 0; }
 .phone-page > :is(.phone-title, .rail-advanced, .phone-more-row) { margin-inline: calc(-1 * var(--s-4)); }
 .phone-page > .rail-advanced > summary { padding: var(--s-3) var(--s-4); min-height: 44px; }
 .wallet-spend-now.stored { display: flex; flex-direction: column; align-items: center; color: var(--muted); }
@@ -2537,6 +2538,43 @@ html:is([data-platform='ios'], [data-platform='android']) .info-modal.sheet {
   .cc[data-phone-in-chat='true'] .track-head .head-refresh::after { content: none; }
   .cc[data-phone-shell='true'][data-phone-in-chat='true'] .track > .phone-back { height: 88px; }
 }
+
+/* Rows on cards: You, and the pages behind it. */
+.phone-group { margin-top: var(--s-4); border-radius: 14px; background: var(--surface); overflow: hidden; }
+.phone-title + .phone-group { margin-top: 8px; }
+.phone-group > .phone-row { position: relative; display: flex; align-items: center; gap: 14px; width: 100%; min-height: 52px; padding: 8px var(--s-4); border: 0; border-radius: 0; background: none; color: var(--ink); font-size: clamp(17px, 1rem, 34px); font-weight: 400; line-height: 1.3; text-align: left; cursor: pointer; }
+.phone-group > .phone-row:active { background: var(--raised); }
+.phone-group > .phone-row:focus-visible { outline-offset: -2px; }
+.phone-row + .phone-row::before { content: ''; position: absolute; inset: 0 0 auto 16px; border-top: 1px solid var(--line); }
+.phone-group.icons .phone-row + .phone-row::before { left: 54px; }
+.phone-row > svg { flex: none; color: var(--muted); fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.phone-row > .phone-tick { color: var(--accent); stroke-width: 2.4; }
+/* A label that does not fit beside its value takes the line, and the value goes under it; a word is never cut, only parted at a soft hyphen. */
+.phone-row-words { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 14px; }
+.phone-row-label { flex: 1 1 auto; min-width: 0; overflow-wrap: break-word; }
+.phone-row-words > .phone-row-label { flex: 1 1 max-content; max-width: 100%; }
+.phone-row-label b { display: block; font-weight: 600; }
+.phone-row-label small { display: block; color: var(--muted); font-size: clamp(15px, .882353rem, 30px); }
+.phone-row-value { flex: none; max-width: 100%; color: var(--muted); text-align: right; }
+.phone-chevron { flex: none; width: 8px; height: 8px; margin: 0 4px 0 -4px; border: solid var(--faint); border-width: 2px 2px 0 0; transform: rotate(45deg); }
+.phone-group > .you-me { min-height: 80px; gap: 12px; }
+.phone-heading { margin: 22px 0 8px; font-family: var(--font-sans); font-size: clamp(15px, .882353rem, 30px); font-weight: 600; color: var(--muted); }
+.phone-note { margin: 8px 0 0; color: var(--muted); font-size: clamp(15px, .882353rem, 30px); line-height: 1.35; }
+.phone-heading + .phone-group { margin-top: 0; }
+/* A page behind You: its bar stays while the page scrolls. */
+.cc[data-phone-shell='true'] .settings-modal { padding: 0 var(--s-4) var(--s-6); gap: 0; background: var(--bg); }
+.cc[data-phone-shell='true'] .settings-modal > * { flex-shrink: 0; }
+.cc[data-phone-shell='true'] .settings-scrim { display: none; }
+html:is([data-platform='ios'], [data-platform='android']) .cc[data-phone-shell='true'] .settings-modal { bottom: var(--keyboard-inset, 0px); padding-bottom: calc(var(--s-6) + var(--safe-area-bottom)); }
+/* The bar says the page's name. */
+.cc[data-phone-shell='true'] .settings-modal > .help-page > h3:first-child { display: none; }
+.cc[data-phone-shell='true'] .settings-modal .row { flex-wrap: wrap; }
+.cc[data-phone-shell='true'] .settings-modal .row > button.soft { flex: none; max-width: 100%; }
+.cc[data-phone-shell='true'] .settings-modal .row > input { min-width: 0; }
+.cc[data-phone-shell='true'] .settings-modal > .panel { margin-top: var(--s-4); }
+.phone-bar { position: sticky; top: 0; z-index: 10; display: grid; place-items: center; min-height: 52px; margin-inline: calc(-1 * var(--s-4)); padding: 4px 52px; background: var(--bg); }
+.phone-bar h1 { margin: 0; font-family: var(--font-sans); font-size: clamp(17px, 1rem, 34px); font-weight: 600; text-align: center; }
+.phone-bar-back { position: absolute; top: 4px; left: 0; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; background: none; color: var(--accent); cursor: pointer; }
 
 /* In a chat the phone gives the whole foot to the message bar; Back leads to the tabs. */
 html:is([data-platform='ios'], [data-platform='android']) .cc[data-phone-in-chat='true']:has(> .track .composer) { grid-template-rows: auto minmax(0, 1fr); grid-template-areas: 'status' 'content'; }

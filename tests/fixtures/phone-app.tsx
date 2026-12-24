@@ -84,6 +84,7 @@ const answer = async (command: string, args: Record<string, unknown> = {}): Prom
     expires_at_ms: Date.now() + 3_600_000, budget_msat: 2_000_000, remaining_msat: 1_900_000, per_call_max_msat: 700_000, message_per_payment_max_msat: 700_000 } };
   if (command === 'op_list') return { operations: own().map((message) => ({ op_id: `op-${message}`, kind: 'message', peer: maja, call_id: null, state: 'delivered', cap_msat: 7000, paid_msat: 2000, message_id: message })), skipped: 0, has_more: false };
   if (command === 'message_delivery') return { type: 'delivery', message_id: args.message_id, status: 'delivered', reason: null };
+  if (command === 'front_door_mine') { const mine = await base.frontDoorMine(); return { ...mine, profile: { ...mine.profile, display_name: 'Karen' } }; }
   if (command === 'node_overview') return { ...await base.nodeOverview(), network: 'regtest', money_ready: true };
   const key = byCommand.get(command);
   if (!key) return null;
