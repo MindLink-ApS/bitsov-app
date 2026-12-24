@@ -1393,7 +1393,7 @@ export function ControlCenter(props: Props) {
   // The connection was removed: the box still answers until the app is closed. Once it does not, nothing of it stays.
   const [boxRemoved, setBoxRemoved] = createSignal(false);
   createComputed(() => { if (boxRemoved() && !live()) dropWallet(); });
-  const removeBox = async () => { await source.remoteAccessForget(); setBoxRemoved(true); };
+  const removeBox = async () => { await source.remoteAccessForget(ownId()); setBoxRemoved(true); };
   // A weekly budget open replaces the waiting request: a spending read that overlaps it can show the
   // replacement before the handoff names it, and a waiting message would take that for another request.
   let weeklyOpening = 0;
@@ -8728,7 +8728,8 @@ function Composer(props: {
     // The picker stays open for several picks; a tap anywhere else (the draft, Send) closes it.
     const outside = (e: PointerEvent) => {
       const target = e.target as Node | null;
-      if (target && (emojiPicker?.contains(target) || emojiBtn?.contains(target))) return;
+      // Its own button puts it away with the click. On a phone that is +, whose next press opens its menu.
+      if (target && (emojiPicker?.contains(target) || emojiBtn?.contains(target) || (emojiInMenu() && plusBtn?.contains(target)))) return;
       setEmojiOpen(false);
     };
     document.addEventListener('pointerdown', outside, true);
@@ -11686,7 +11687,7 @@ function Composer(props: {
               aria-haspopup="menu"
               aria-expanded={menuOpen()}
               title={tr('uiAttachPayOrRequest')}
-              onClick={() => setMenuOpen((v) => !v)}
+              onClick={() => { if (emojiInMenu() && emojiOpen()) { setEmojiOpen(false); return; } setMenuOpen((v) => !v); }}
             >
               <Show when={phone()} fallback="+"><svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg></Show>
             </button>
