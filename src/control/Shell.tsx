@@ -120,7 +120,7 @@ import { ownMacOff, OWN_MAC_OFF_LINES, type OwnMacOff } from './ownMacOff';
 import { callAsks as callAsksFor } from './callAsks';
 import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, rememberUsable, sameBox, settleCard, spendNow, updatePayment, type LoggedActivity, type SpendNow } from './wallet';
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
-import { bookRemaining, doorQuoteProblem, doorQuoteReader, firstContactWanted, gatedPay, liveGrantLeft, meetMessageCost, messageCostMsat, messageSendPath, sendsViaBudget } from './sendPath';
+import { bookRemaining, doorQuoteProblem, doorQuoteReader, firstContactWanted, gatedPay, leftToUse, liveGrantLeft, type GrantInput, meetMessageCost, messageCostMsat, messageSendPath, sendsViaBudget } from './sendPath';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
 import { answerCost, callCost, callErrorLine, callPerPaymentMax, CALL_ANSWER, CALL_OFFER, createCallEngine, RECOVERY_CLOSING, type RingSetup, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
 import { CallReportCopy } from './CallReportCopy';
@@ -9167,11 +9167,12 @@ function Composer(props: {
   /** The book's rolling limits apply even when a separate spending window supplies authority. */
   const appBudgetRemaining = () => bookRemaining(budget(), target(), room());
   /** The current node grant covers this contact and the displayed send ceiling (`liveGrantLeft`, as the meet page reads it). */
-  const liveGrantRemaining = (): number | null => liveGrantLeft({
+  const grantInput = (): GrantInput => ({
     budget: budget(), target: target(), room: room(), costMsat: shown().msat, nowMs: Math.max(props.now, Date.now()),
     budgetStale: !!props.budgetStale, spendPending: props.spend?.state === 'pending', noEnvelopeFor: props.actions.noEnvelopeFor(),
     readmit: readmit(), message: mode() === 'message',
   });
+  const liveGrantRemaining = (): number | null => liveGrantLeft(grantInput());
   // A door total the node refused before paying: never sent again as the cap.
   // Held by the Shell per contact, so it outlives this composer and other chats.
   const refusedFor = (peer: string) => props.actions.doorRefusedFor(peer);
@@ -9457,7 +9458,7 @@ function Composer(props: {
     if (!room() && !cardPriced()) {
       // Priced live, but the send would dial this expired card first.
       if (cardExpired()) return tr('uiTheirCardHasExpired');
-      if (props.quoteError) return quoteProblemMessage(props.quoteError.error, moneyWho(), reachNow()) ?? tr('caPriceUnavailableCouldNotReadPeerPrice');
+      if (props.quoteError) return quoteProblemMessage(props.quoteError.error, moneyWho(), reachNow()) ?? tr('caPriceCannotBeReadNow');
       if (!props.quote) return tr('uiPriceLoading');
       if (props.quote.send_unavailable) return sendUnavailableLine(props.quote.send_unavailable);
     }
@@ -9548,6 +9549,21 @@ function Composer(props: {
     const price = Math.max(0, c.msat - fee);
     if (cap - price <= fee) return null;
     return { msat: cap, text: fmtAmount(cap, 'up'), first: false };
+  };
+  const [priceOpen, setPriceOpen] = createSignal(false);
+  /** What the ceiling over Send is made of, as the header's ⓘ says it on a computer: only parts the box named. */
+  const priceFacts = () => {
+    const cap = pressCost()!, door = doorParts(), b = breakdown();
+    const line = (name: string, msat: number, data: string) => ({ name, value: exactAmount(msat), data });
+    return [
+      ...(door ? [line(tr('priceSheetDoor'), door.admission_msat, 'door'), line(tr('priceSheetMessage'), door.message_msat, 'message'), line(tr('uiRoutingFeeAtMost'), door.max_routing_fee_msat ?? 0, 'fee')] : []),
+      ...(!door && b ? [line(tr('priceSheetMessage'), b.priceMsat, 'message'), line(tr('uiRoutingFeeAtMost'), b.routingMsat, 'fee')] : []),
+      line(tr('uiYouPayAtMost'), cap, 'cap'),
+    ];
+  };
+  const priceNotes = (): string | null => {
+    const left = leftToUse(grantInput(), props.spendableSats);
+    return left === null ? null : tr('priceSheetLeft', fmtAmount(left, 'down'));
   };
   /** On a phone: the most this press can cost, over Send, for every message that is paid for. The same number the send is capped at. */
   const pressCost = (): number | null => {
@@ -11120,6 +11136,8 @@ function Composer(props: {
     if (!draft().trim()) return false;
     const r = disabledReason();
     if (r === null || phoneGate() !== null || busy()) return false;
+    // A phone's bar has no price line: a price that cannot be read is said here, with the way to read it again.
+    if (phone()) return !headLoading() || spinStalled();
     return !(priceProblem() !== null && r === priceProblem());
   };
   /** A room says nothing of a status it does not know: its chip already names the members. */
@@ -11682,6 +11700,9 @@ function Composer(props: {
             the reason is for a screen reader. Only a phone that cannot spend or a box that cannot pay stays in sight. */}
         <p id={sendReasonId} class="hint" classList={{ 'sr-only': mode() === 'message' && !reasonInSight() }} data-send-disabled-reason>{disabledReason()}</p>
       </Show>
+      <Show when={phone() && draft().trim() && !props.linkDown && ((headProblem() && !cardExpired()) || (headLoading() && spinStalled()))}>
+        <button type="button" class="price-again" data-price-retry disabled={busy() || spinning()} onClick={refreshTap}>{tr('obTryAgain')}</button>
+      </Show>
       <Show when={gateInSight()}>{(words) => <p class="hint" aria-hidden="true" data-send-gate-line>{words()}</p>}</Show>
       <div class="composer-meta">
       <Show when={mode() === 'message'}>
@@ -11691,7 +11712,10 @@ function Composer(props: {
           <Show when={firstContactCostLine() && firstContactCostLine() !== priceLine()}><span class="first-contact-cost sr-only" data-first-contact-cost>{firstContactCostLine()}</span></Show>
           {/* Money, one rule for every message: the header shows the price; a first contact, or a press that can cost more than
               that price plus the ordinary fee ceiling, shows the most it can cost here, before the press, whatever approves it. */}
-          <Show when={phone() ? pressCost() : null}>{(cap) => <span class="press-cost" data-press-cost={cap()}>{tr('pressCostsAtMost', fmtAmount(cap(), 'up'))}</span>}</Show>
+          <Show when={phone() ? pressCost() : null}>{(cap) => <button type="button" class="press-cost" data-press-cost={cap()} aria-haspopup="dialog" onClick={() => setPriceOpen(true)}>{tr('pressCostsAtMost', fmtAmount(cap(), 'up'))}</button>}</Show>
+          <Show when={priceOpen() && pressCost() !== null}>
+            <FactsSheet title={tr('priceSheetTitle')} onClose={() => setPriceOpen(false)} facts={priceFacts()} note={priceNotes()} />
+          </Show>
           <Show when={phone() ? null : pressMax()}>{(m) => <span class="first-message-max" data-press-max={m().msat} data-first-message-max={m().first ? m().msat : undefined}>{m().first ? tr('firstMessageAtMost', m().text) : tr('pressAtMost', m().text)}</span>}</Show>
           <Show when={refusedHere()}>
             {(r) => (
@@ -11708,7 +11732,7 @@ function Composer(props: {
           </Show>
         </div>
       </Show>
-      <Show when={!props.headSlot}>{headMeta()}</Show>
+      <Show when={!phone() && !props.headSlot}>{headMeta()}</Show>
       </div>
       <Show when={props.headSlot}>{(slot) => <Portal mount={slot()}>{headMeta()}</Portal>}</Show>
 
@@ -11750,7 +11774,7 @@ function Composer(props: {
       <Show when={mode() === 'message' && draft().trim() !== '' && !room() && doorWanted() && !readmit() && !invitePending(props.ownId, target()) && !notReachedSinceInvite(props.ownId, target()) && props.actions.openInviteFor ? target() : null}>
         {(peer) => <p class="hint" data-card-answer-needs-invite>
           {tr('cardAnswerNeedsInvite', moneyWho())}{' '}
-          <button type="button" class="link" data-card-make-invite onClick={() => props.actions.openInviteFor?.(peer())}>{tr('cardMakeInvite')}</button>
+          <button type="button" class={phone() ? 'phone-pill' : 'link'} data-card-make-invite onClick={() => props.actions.openInviteFor?.(peer())}>{tr('cardMakeInvite')}</button>
         </p>}
       </Show>
       <Show when={!room() && askInviteFor() === target() ? target() : null}>
