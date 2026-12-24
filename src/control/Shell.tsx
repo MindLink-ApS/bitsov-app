@@ -7973,6 +7973,8 @@ const approvalResult = (r: Outcome<SpendView | BudgetView>): ApprovalResult => r
 
 /** How long an Approve & send press waits for its approval before it ends unsent. */
 const CONTINUE_MS = 10 * 60_000;
+/** How long it waits for the read that confirms a budget its own answer already opened. No person is waited for then. */
+const CONFIRM_MS = 60_000;
 /** The draft was paid for: it now lives on the undelivered card, not in the composer. */
 const paidUndelivered = (r: Outcome<unknown>) => !r.ok && r.error.code === 'payment_settled_undelivered';
 /** Outcomes where sats may have moved or the result is not known: never "try again". */
@@ -9868,6 +9870,8 @@ function Composer(props: {
     if (!r.envelopeId) { backToPlain(); return; }
     setConsent({ ...c, approved: true, envelope: r.envelopeId, readsFrom: r.readsFrom });
   };
+  /** Why a wait whose time ran out ends: its approval did not come, or it came and could not be confirmed in time. */
+  const TIMED_OUT = (p: Pressed) => tr(p.armedUntil !== null ? 'uiItCouldNotBeSentAfterTheApproval' : 'uiItWasNotApprovedWithin10Minutes');
   const LAPSED = () => tr('uiTheApprovalWasCancelledOrLapsedBeforeIt');
   const TOUCH_AGAIN = () => tr('uiItNeedsAgainPressSendToAsk', isMobilePlatform() ? tr('uiBiometricApproval') : tr('uiTouchID'));
   const BUDGET_AGAIN = () => tr('uiPaymentsNeedApprovingAgainPressSendToAsk');
@@ -9944,7 +9948,7 @@ function Composer(props: {
     if (!c || c !== started) return;
     if (!r.ok) { dropConsent(tr('uiItWasNotApproved')); return; }
     if (r.requestId === null && !r.armedUntil) { backToPlain(); return; }
-    setConsent({ ...c, approved: true, requestId: r.requestId, armedUntil: r.requestId === null ? r.armedUntil ?? null : null, readsFrom: r.readsFrom ?? Number.MAX_SAFE_INTEGER });
+    setConsent({ ...c, approved: true, requestId: r.requestId, armedUntil: r.requestId === null ? r.armedUntil ?? null : null, until: r.requestId === null ? Math.min(c.until, Date.now() + CONFIRM_MS) : c.until, readsFrom: r.readsFrom ?? Number.MAX_SAFE_INTEGER });
   };
   /**
    * Autopay is open because R armed it (armed_by_request === R, the one
@@ -9961,7 +9965,7 @@ function Composer(props: {
    */
   const weeklyContinues = (c: Pressed) => {
     const handoff = props.actions.weeklyHandoff?.();
-    if (c.key !== null || !handoff || handoff.from !== c.requestId) return false;
+    if (c.key !== null || c.requestId === null || !handoff || handoff.from !== c.requestId) return false;
     setConsent({ ...c, requestId: handoff.to });
     return true;
   };
@@ -9970,7 +9974,9 @@ function Composer(props: {
    * armed some other way (another request, an immediate or local arm, none),
    * paused, or a pending request other than R → lapsed. R pending (or the
    * owner asked) → waiting; after that, neither → lapsed; so is losing R after
-   * it was seen. No armed_by_request field any more: the plain flow.
+   * it was seen. With no R (its own answer opened the budget) there is nothing to
+   * wait for: the first fresh read shows it live, or it ends. No armed_by_request
+   * field any more: the plain flow.
    */
   createEffect(() => {
     const c = consent();
@@ -9988,7 +9994,8 @@ function Composer(props: {
       if (!c.keySeen) setConsent({ ...c, keySeen: true });
       return;
     }
-    if (c.keySeen || b.paused || b.autopay.state === 'open') { dropConsent(LAPSED()); return; }
+    // No request to wait for: its own answer opened the budget, so a fresh read that does not show it means it is gone.
+    if (c.requestId === null || c.keySeen || b.paused || b.autopay.state === 'open') { dropConsent(LAPSED()); return; }
     const sp = props.spend;
     const pendingOp = sp?.state === 'pending' ? sp.pending?.op_id ?? null : null;
     if (pendingOp !== null && pendingOp !== c.requestId) { dropConsent(LAPSED()); return; }
@@ -10041,7 +10048,7 @@ function Composer(props: {
   createEffect(() => { if (props.moneyBlocked) dropConsent(tr(props.linkDown ? 'uiBoxWentOfflineBeforeItWasApproved' : 'uiYourNodeWentOfflineBeforeItWasApproved')); });
   createEffect(on(consent, (c) => {
     if (!c) return;
-    const timer = setTimeout(() => { if (untrack(consent) === c) dropConsent(tr('uiItWasNotApprovedWithin10Minutes')); }, Math.max(0, c.until - Date.now()));
+    const timer = setTimeout(() => { if (untrack(consent) === c) dropConsent(TIMED_OUT(c)); }, Math.max(0, c.until - Date.now()));
     onCleanup(() => clearTimeout(timer));
   }));
   onCleanup(() => { cancelHanded(); dropConsent(tr('uiYouLeftBeforeItWasApproved')); });
@@ -10072,7 +10079,7 @@ function Composer(props: {
       if (sp?.state !== 'open') return;
       if (c.key !== null ? sp.granted_op !== c.key : !(c.requestId !== null && 'armed_by_request' in sp && sp.armed_by_request === c.requestId)) return;
     }
-    if (Date.now() >= c.until) { dropConsent(tr('uiItWasNotApprovedWithin10Minutes')); return; }
+    if (Date.now() >= c.until) { dropConsent(TIMED_OUT(c)); return; }
     if (messageShown().msat === null) {
       // Approved, but the price is not in: it waits while it is read, and ends, with why, when it cannot be.
       if (!priceReading()) dropConsent(priceProblem() ?? PRICE_MOVED());
@@ -10181,7 +10188,7 @@ function Composer(props: {
     if (p.cancelled) return p.cancelReason ?? tr('uiYouLeftThisChatBeforeItWasSent');
     if (trackKey(props.track) !== trackKey(p.track)) return tr('uiYouLeftThisChatBeforeItWasSent');
     if (props.moneyBlocked) return tr(props.linkDown ? 'uiBoxWentOfflineBeforeItWasSent' : 'uiYourNodeWentOfflineBeforeItWasSent');
-    if (Date.now() >= p.until) return tr('uiItWasNotApprovedWithin10Minutes');
+    if (Date.now() >= p.until) return TIMED_OUT(p);
     // A budget read known to be stale proves nothing, for either kind.
     if (props.budgetStale) return p.kind === 'touch' ? TOUCH_AGAIN() : p.kind === 'budget' ? BUDGET_AGAIN() : tr('uiSpendingNeedsApprovingAgainPressSendToAsk');
     // Only at the price it was approved at (null: the price is being read again, so it is not confirmed).
@@ -13685,6 +13692,8 @@ function NewTrack(props: {
   const [meetDoor, setMeetDoor] = createSignal<{ quote: FirstContactQuote | null; error?: unknown } | null>(null);
   /** Their price was read, and there is no plain one to go by: then their door quote is asked for, as Send does. */
   const [meetUnpriced, setMeetUnpriced] = createSignal(false);
+  /** Their price could not be read: the reason as it came. Null while it is read, and once it is. */
+  const [meetUnread, setMeetUnread] = createSignal<{ reason: unknown } | null>(null);
   const meetDoorWanted = (peer: string) => props.payNow().firstContact?.(peer, !meetUnpriced()) ?? false;
   const meetCost = (): number | null => {
     const r = redeemed();
@@ -13693,14 +13702,19 @@ function NewTrack(props: {
   };
   /** Why there is no figure, in Send's words, once their box answered without one (`doorQuoteProblem`). */
   const meetPriceProblem = (peer: string): string | null => {
-    const d = meetDoor();
-    return d && meetDoorWanted(peer) ? doorQuoteProblem(d, peerPlainName(peer), props.actions.reach?.(peer)) : null;
+    const name = peerPlainName(peer), d = meetDoor(), unread = meetUnread();
+    if (meetDoorWanted(peer)) return d ? doorQuoteProblem(d, name, props.actions.reach?.(peer)) : null;
+    // The plain price is the one that counts, and it could not be read. Their door's total is another price: never said here.
+    if (!unread) return null;
+    if (unread.reason === UPGRADE_FOR_ALL_IN) return tr('uiPriceUnavailable', hostText(UPGRADE_FOR_ALL_IN));
+    return quoteProblemMessage(unread.reason, name, props.actions.reach?.(peer)) ?? tr('meetPriceUnread', name);
   };
   const redeemedPeer = createMemo(() => { const r = redeemed(); return r ? props.contacts()?.get(r.inviter.toLowerCase()) : undefined; });
   const sessionUp = createMemo(() => (inviterConnected() && redeemedPeer()?.session === true ? redeemed()!.inviter : null));
   createEffect(on(sessionUp, (id) => {
     setMeetPrice(null);
     setMeetUnpriced(false);
+    setMeetUnread(null);
     setMeetDoor(null);
     if (!id) return;
     let live = true;
@@ -13715,9 +13729,10 @@ function NewTrack(props: {
       void props.source.priceQuote(id).then((q) => {
         if (!live) return;
         setMeetPrice(quoteCost(q));
+        setMeetUnread(q.send_unavailable ? { reason: q.send_unavailable } : null);
         const unpriced = !plainPriced(q);
         if (unpriced !== untrack(meetUnpriced)) { setMeetUnpriced(unpriced); ask(); }
-      }, () => {});
+      }, (reason) => { if (live && untrack(meetPrice) === null) setMeetUnread({ reason }); });
       ask();
     };
     const timer = setInterval(read, 10_000);

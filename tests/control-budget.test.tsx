@@ -2417,6 +2417,44 @@ describe('invisible payments in the composer and the context panel', () => {
     expect(host.used('message_send')).toHaveLength(0);
   }, 20_000);
 
+  // Its own answer opened the budget: no request is waited for, so the first fresh read that does not show it ends it.
+  it.each([
+    ['closed', () => budgetView({ rows: ROWS, armed_by_request: null }), 'The approval was cancelled or lapsed before it went through.'],
+    ['closed, and the box waits for its owner about something else', () => budgetView({ rows: ROWS, armed_by_request: null, waiting_for_owner: true }), 'The approval was cancelled or lapsed before it went through.'],
+  ])('budget approve & send: opened in its own answer, then %s on the next read: ended at once, and the same budget back later sends nothing', async (_name, gone, why) => {
+    const opened = armedBy(null);
+    let approved = false;
+    let back = false;
+    const host = immediate(() => { approved = true; return opened; });
+    const later = () => (back ? opened : gone());
+    let kept = host.state.budget;
+    Object.defineProperty(host.state, 'budget', { configurable: true, get: () => kept, set: (v) => { kept = v; if (approved) queueMicrotask(() => Object.defineProperty(host.state, 'budget', { configurable: true, get: later, set: () => {} })); } });
+    await openShell();
+    await pressWords();
+    await waitFor(() => expect(host.used('budget_approve')).toHaveLength(1));
+    await waitFor(() => expect(unsentReason()).toContain(why), { timeout: 8000 });
+    back = true;
+    await nextRead(host); await nextRead(host);
+    expect(host.used('message_send')).toHaveLength(0);
+  }, 20_000);
+
+  it('budget approve & send: opened in its own answer, but no fresh read for over a minute → ended, and it never goes later by itself', async () => {
+    const opened = armedBy(null);
+    let blind = false;
+    const host = immediate(() => { blind = true; return opened; });
+    const invoke = (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: (c: string, a?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__;
+    const real = invoke.invoke;
+    invoke.invoke = (cmd, args) => (cmd === 'budget_status' && blind ? Promise.reject(new Error('no answer')) : real(cmd, args));
+    await openShell();
+    await pressWords();
+    await waitFor(() => expect(host.used('budget_approve')).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(unsentReason()).toContain('It could not be sent after the approval.');
+    blind = false;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(host.used('message_send')).toHaveLength(0);
+  }, 25_000);
+
   it('budget approve & send: an approval whose answer names no request and opens nothing is the plain flow', async () => {
     const host = immediate(() => budgetView({ rows: ROWS, armed_by_request: null }));
     await openShell();
