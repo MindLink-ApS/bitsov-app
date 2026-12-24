@@ -907,7 +907,7 @@ function CardView(props: { card: Card; nameOf: (id: string) => string; now: numb
                 <dt>{tr('caWaitingToDeliver')}</dt>
                 <dd class="sats">{value(h().pending_deliveries) ?? tr('caUnavailableExtra63')}</dd>
                 <dt>{tr('caBlockHeight')}</dt>
-                <dd class="sats">{value(h().block_height) === null ? tr('caUnavailableExtra63') : satsWhole(value(h().block_height)!, true)}</dd>
+                <dd class="sats">{value(h().block_height) === null ? tr('caUnavailableExtra63') : satsWhole(value(h().block_height)!)}</dd>
                 <dt>{tr('receiveLightning')}</dt>
                 <dd>{h().lightning_backend}{h().lightning_payment_capable ? tr('caCanPay') : tr('caCannotPay')}</dd>
                 <dt>{tr('caUptime')}</dt>
@@ -931,7 +931,7 @@ function CardView(props: { card: Card; nameOf: (id: string) => string; now: numb
                   <>
                     <TestMoneyMark />
                     <span class="sats big" data-ai-balance>
-                      {value(b().wallet_balance) === null ? fig(b().wallet_balance, 'down') : amount(value(b().wallet_balance)!, 'down', true)}
+                      {value(b().wallet_balance) === null ? fig(b().wallet_balance, 'down') : amount(value(b().wallet_balance)!, 'down')}
                     </span>
                     <dl class="facts">
                       <dt>{tr('caLightningYours')}</dt>
@@ -987,10 +987,10 @@ function CardView(props: { card: Card; nameOf: (id: string) => string; now: numb
               <TestMoneyMark />
               <div class="row ai-totals">
                 <span>
-                  <span class="label">{tr('caSpent')}</span> <span class="sats">{value(r().sent_total) === null ? fig(r().sent_total, 'up') : amount(value(r().sent_total)!, 'up', true)}</span>
+                  <span class="label">{tr('caSpent')}</span> <span class="sats">{value(r().sent_total) === null ? fig(r().sent_total, 'up') : amount(value(r().sent_total)!, 'up')}</span>
                 </span>
                 <span>
-                  <span class="label">{tr('extraReceived')}</span> <span class="sats">{value(r().received_total) === null ? fig(r().received_total, 'down') : amount(value(r().received_total)!, 'down', true)}</span>
+                  <span class="label">{tr('extraReceived')}</span> <span class="sats">{value(r().received_total) === null ? fig(r().received_total, 'down') : amount(value(r().received_total)!, 'down')}</span>
                 </span>
               </div>
               <ul class="ai-payments">
@@ -1039,7 +1039,7 @@ function ProposalCard(props: { p: Proposal; onPrefill: (p: Proposal) => void }) 
       </Show>
       <Show when={props.p.kind !== 'message'}>
         <span class="sats big">
-          {amount((props.p as { sats: number }).sats * 1000, 'up', true)}
+          {amount((props.p as { sats: number }).sats * 1000, 'up')}
         </span>
         <TestMoneyMark />
       </Show>

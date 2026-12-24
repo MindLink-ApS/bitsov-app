@@ -62,9 +62,9 @@ it.each(['en', 'da'] as const)('preserves pay review values, recipient and one e
   await vi.waitFor(() => expect(find('[data-send]').textContent).toContain(locale === 'da' ? 'Betal' : 'Pay'));
   find('[data-composer]').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
   await vi.waitFor(() => expect(find('[data-pay-review]')).not.toBeNull());
-  expect(find('[data-review-amount]').textContent).toBe('1\u202f250 sats');
+  expect(find('[data-review-amount]').textContent).toBe(locale === 'da' ? '1.250 sats' : '1,250 sats');
   expect(find('[data-review-fee]').textContent).toBe(locale === 'da' ? 'højst 10 sats' : 'up to 10 sats');
-  expect(find('[data-review-total]').textContent).toBe('1\u202f260 sats');
+  expect(find('[data-review-total]').textContent).toBe(locale === 'da' ? '1.260 sats' : '1,260 sats');
   expect(find('[data-payee]').getAttribute('title')).toBe(payee);
   expect(find('[data-payee]').textContent).toContain(locale === 'da' ? 'Appen kan ikke se, hvis den er' : 'The app can’t tell whose it is');
   expect(find('[data-pay-confirm]').textContent?.trim()).toBe(locale === 'da' ? 'Bekræft og betal' : 'Confirm and pay');
@@ -72,7 +72,7 @@ it.each(['en', 'da'] as const)('preserves pay review values, recipient and one e
   find('[data-pay-confirm]').click();
   await vi.waitFor(() => expect(source.keysend).toHaveBeenCalledOnce());
   expect(vi.mocked(source.keysend).mock.calls[0].slice(0, 3)).toEqual([payee, 1250000, null]);
-  await vi.waitFor(() => expect(find('[data-artifact="payment"]').textContent).toContain('1\u2009250'));
+  await vi.waitFor(() => expect(find('[data-artifact="payment"]').textContent).toContain(locale === 'da' ? '1.250' : '1,250'));
 });
 it.each(['en', 'da'] as const)('uses bare contact names and localized amount guidance in %s', async locale => {
   setLanguagePref(locale);
@@ -83,10 +83,8 @@ it.each(['en', 'da'] as const)('uses bare contact names and localized amount gui
   tabs[1].click();
   expect(find('[data-pay-amount]').getAttribute('aria-label')).toBe(locale === 'da' ? 'Beløb til betaling i sats' : 'Amount to pay in sats');
   type('[data-pay-amount]', '1.250');
-  if (locale === 'da') {
-    expect(find('[data-composer]').textContent).toContain('Brug mellemrum: 1 000');
-    expect(find<HTMLInputElement>('[data-pay-amount]').getAttribute('aria-invalid')).toBe('true');
-  } else expect(find<HTMLInputElement>('[data-pay-amount]').getAttribute('aria-invalid')).toBe('false');
+  expect(find('[data-composer]').textContent).toContain(locale === 'da' ? 'Brug mellemrum: 1 000' : 'Use spaces: 1 000');
+  expect(find<HTMLInputElement>('[data-pay-amount]').getAttribute('aria-invalid')).toBe('true');
   type('[data-pay-amount]', '1 250');
   expect(find<HTMLInputElement>('[data-pay-amount]').getAttribute('aria-invalid')).toBe('false');
   find('[data-composer-mode="request"]').click();

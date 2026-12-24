@@ -40,7 +40,7 @@ describe('denomination formatting', () => {
     expect(sats(1500, 'up')).toBe('about 2');
     expect(sats(999, 'up')).toBe('about 1');
     expect(sats(12_345, 'up')).toBe('about 13');
-    expect(sats(99_999_999_500, 'up')).toBe('about 100\u202f000\u202f000');
+    expect(sats(99_999_999_500, 'up')).toBe('about 100,000,000');
   });
 });
 

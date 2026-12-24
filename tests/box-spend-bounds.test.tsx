@@ -96,13 +96,13 @@ describe('the checks before Confirm use the reported figures', () => {
   it('a payment above what the box takes for one payment is said with the box’s number', () => {
     const r = sendPrecheck(input({ budget: book({ node_grant: null, spend_bounds: bounds({ per_payment_max_msat: 3_000_000, daily_max_msat: 3_000_000, weekly_max_msat: 3_000_000 }) }) }));
     expect(r?.code).toBe('per_payment');
-    expect(r?.line).toBe('One payment can be at most 3\u202f000 sats.');
+    expect(r?.line).toBe('One payment can be at most 3,000 sats.');
   });
 
   it('the box’s 10-minute bound binds without a grant’s breaker view', () => {
     const r = sendPrecheck(input({ budget: book({ spend_bounds: bounds({ max_msat_per_10_minutes: 4_000_000 }) }) }));
     expect(r?.code).toBe('speed');
-    expect(r?.line).toBe('Your box sends at most 4\u202f000 sats per 10 minutes.');
+    expect(r?.line).toBe('Your box sends at most 4,000 sats per 10 minutes.');
   });
 
   it('defaults the box did not report are not used to refuse: the box stays the authority', () => {
@@ -195,10 +195,10 @@ describe('the check before Confirm knows the box’s day', () => {
     const used = input({ budget: book({ node_grant: grant({ remaining_msat: 1_000_000 }), box_budget: day({ day_left_msat: 0, week_left_msat: 12_500_000 }) }) });
     const r = sendPrecheck(used);
     expect(r?.code).toBe('day_used');
-    expect(r?.line.replace(/\u202f/g, ' ')).toBe('Today’s amount is used (12 500 sats a day). It opens again as the last 24 hours roll on; 12 500 sats are left this week.');
+    expect(r?.line.replace(/\u202f/g, ' ')).toBe('Today’s amount is used (12,500 sats a day). It opens again as the last 24 hours roll on; 12,500 sats are left this week.');
     setLanguagePref('da');
     expect(sendPrecheck(used)?.line.replace(/\u202f/g, ' '))
-      .toBe('Dagens beløb er brugt (12 500 sats om dagen). Det åbner igen, efterhånden som de seneste 24 timer går; der er 12 500 sats tilbage denne uge.');
+      .toBe('Dagens beløb er brugt (12.500 sats om dagen). Det åbner igen, efterhånden som de seneste 24 timer går; der er 12.500 sats tilbage denne uge.');
   });
 
   it('without an open approval too, and only for what does not fit the day', () => {
@@ -220,7 +220,7 @@ describe('the check before Confirm knows the box’s day', () => {
   it('the week used up is said as the week', () => {
     const r = sendPrecheck(input({ budget: book({ node_grant: null, box_budget: day({ day_left_msat: 0, week_left_msat: 2_000_000 }) }) }));
     expect(r?.code).toBe('week_left');
-    expect(r?.line.replace(/\u202f/g, ' ')).toBe('At most 2 000 sats are left to send this week.');
+    expect(r?.line.replace(/\u202f/g, ' ')).toBe('At most 2,000 sats are left to send this week.');
   });
 
   it('without a weekly budget at the box, nothing changes', () => {
@@ -253,7 +253,7 @@ describe('the box’s day or week used: said as such, never as a request to the 
     expect(grantUsedHint(null)).toBe('Ask the owner to approve a new node grant, then call again.');
     expect(grantUsedHint(box(0, 12_500_000))).toBe('Your box’s amount for the last 24 hours is used. Calls can be paid again as the 24 hours roll on.');
     expect(grantUsedHint(box(5_000_000, 0))).toBe('Your box’s amount for the last 7 days is used. Calls can be paid again as the days roll on.');
-    expect(grantUsedHint(box(4_000_000, 9_000_000)).replace(/\u202f/g, ' ')).toBe('Your box has 4 000 sats left for the last 24 hours. Call again: it opens a new approval inside the weekly budget by itself.');
+    expect(grantUsedHint(box(4_000_000, 9_000_000)).replace(/\u202f/g, ' ')).toBe('Your box has 4,000 sats left for the last 24 hours. Call again: it opens a new approval inside the weekly budget by itself.');
     setLanguagePref('da');
     expect(grantUsedHint(box(0, 12_500_000))).toBe('Din boks’ beløb for de seneste 24 timer er brugt. Der kan betales for opkald igen, efterhånden som de 24 timer går.');
   });

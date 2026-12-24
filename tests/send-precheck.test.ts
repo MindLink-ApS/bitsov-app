@@ -74,7 +74,7 @@ describe('build flag VITE_BETA_SPEND_LIMITS', () => {
     expect(t.per_call_max_msat).toBe(NODE_WEEKLY_MAX_DAILY_MSAT);
     expect(t.weekly_msat).toBe(NODE_WEEKLY_MAX_DAILY_MSAT * NODE_WEEKLY_MAX_DAYS);
     const signed = { ...betaBook({ per_call_max_msat: t.per_call_max_msat, remaining_msat: t.weekly_msat }) };
-    expect(sendPrecheck(input({ budget: signed }))?.line).toBe('One payment can be at most 2\u202f500 sats.');
+    expect(sendPrecheck(input({ budget: signed }))?.line).toBe('One payment can be at most 2,500 sats.');
     // Never lower than what the card asked before.
     expect(t.per_call_max_msat).toBeGreaterThanOrEqual(WEEKLY_BUDGET_TERMS_STANDARD.per_call_max_msat);
     expect(t.weekly_msat).toBeGreaterThanOrEqual(WEEKLY_BUDGET_TERMS_STANDARD.weekly_msat);
@@ -82,7 +82,7 @@ describe('build flag VITE_BETA_SPEND_LIMITS', () => {
 });
 
 describe('the checks before Confirm', () => {
-  it('flag on: a 5 000-sat send passes every check on a box with the beta defaults', () => {
+  it('flag on: a 5,000-sat send passes every check on a box with the beta defaults', () => {
     expect(FIVE_THOUSAND).toBe(5_010_000);
     expect(sendPrecheck(input({ budget: betaBook() }))).toBeNull();
   });
@@ -115,13 +115,13 @@ describe('the checks before Confirm', () => {
     ['cooldown', { cooldown: true }, 'Payments wait a while after a device change.', 'Betalinger venter lidt efter en enhedsændring.'],
     // The box reported when its key-change pause ends: the hours left, counted while it runs.
     ['cooldown', { cooldownUntilMs: NOW + 5 * 3_600_000 - 60_000 }, 'Payments wait after a device change: 5 hours left while the box is running.', 'Betalinger venter efter en enhedsændring: 5 timer tilbage, mens boksen kører.'],
-    ['spendable', { spendableSats: 3_000 }, 'Your box can send at most 3 000 sats now.', 'Din boks kan højst sende 3 000 sats nu.'],
-    ['per_payment', { budget: betaBook({ per_call_max_msat: 2_500_000 }) }, 'One payment can be at most 2 500 sats.', 'Én betaling kan højst være 2 500 sats.'],
-    ['speed', { budget: betaBook({ breakers: breakers() }) }, 'Your box sends at most 1 000 sats per 10 minutes.', 'Din boks sender højst 1 000 sats pr. 10 minutter.'],
-    ['grant_left', { budget: betaBook({ remaining_msat: 4_000_000 }) }, 'At most 4 000 sats are left in this approval.', 'Der er højst 4 000 sats tilbage i denne godkendelse.'],
-    ['week_left', { budget: { ...betaBook(), week_msat: 25_000_000, week_accounted_msat: 21_000_000 } }, 'At most 4 000 sats are left to send this week.', 'Der er højst 4 000 sats tilbage at sende denne uge.'],
+    ['spendable', { spendableSats: 3_000 }, 'Your box can send at most 3,000 sats now.', 'Din boks kan højst sende 3.000 sats nu.'],
+    ['per_payment', { budget: betaBook({ per_call_max_msat: 2_500_000 }) }, 'One payment can be at most 2,500 sats.', 'Én betaling kan højst være 2.500 sats.'],
+    ['speed', { budget: betaBook({ breakers: breakers() }) }, 'Your box sends at most 1,000 sats per 10 minutes.', 'Din boks sender højst 1.000 sats pr. 10 minutter.'],
+    ['grant_left', { budget: betaBook({ remaining_msat: 4_000_000 }) }, 'At most 4,000 sats are left in this approval.', 'Der er højst 4.000 sats tilbage i denne godkendelse.'],
+    ['week_left', { budget: { ...betaBook(), week_msat: 25_000_000, week_accounted_msat: 21_000_000 } }, 'At most 4,000 sats are left to send this week.', 'Der er højst 4.000 sats tilbage at sende denne uge.'],
     ['day_left', { budget: { ...betaBook(), ceiling_msat: 500_000 } }, 'At most 500 sats are left to send today.', 'Der er højst 500 sats tilbage at sende i dag.'],
-    ['day_left', { budget: { ...betaBook(), rows: [{ target: 'app:invoice-payments', room: false, limit_msat: 2_000_000, spent_msat: 0 }] } }, 'At most 2 000 sats are left to send today.', 'Der er højst 2 000 sats tilbage at sende i dag.'],
+    ['day_left', { budget: { ...betaBook(), rows: [{ target: 'app:invoice-payments', room: false, limit_msat: 2_000_000, spent_msat: 0 }] } }, 'At most 2,000 sats are left to send today.', 'Der er højst 2.000 sats tilbage at sende i dag.'],
     ['invoice', { invoiceOk: false }, 'The invoice does not fit this amount, or it has expired.', 'Fakturaen passer ikke til beløbet, eller den er udløbet.'],
   ];
   it.each(cases)('%s: the first failure is said in one sentence, Danish first', (code, over, en, da) => {
@@ -157,7 +157,7 @@ describe('the checks before Confirm', () => {
   it('the book’s rolling week is checked with the grant’s, whichever is less', () => {
     const r = sendPrecheck(input({ budget: { ...betaBook(), week_msat: BETA_WEEK_MSAT, week_accounted_msat: 22_000_000 } }));
     expect(r?.code).toBe('week_left');
-    expect(r?.line).toBe('At most 3 000 sats are left to send this week.');
+    expect(r?.line).toBe('At most 3,000 sats are left to send this week.');
     expect(sendPrecheck(input({ budget: { ...betaBook(), week_msat: BETA_WEEK_MSAT, week_accounted_msat: 19_000_000 } }))).toBeNull();
   });
 
@@ -166,7 +166,7 @@ describe('the checks before Confirm', () => {
     expect(BETA_BOOK_CEILING_MSAT).toBe(12_500_000);
     const r = sendPrecheck(input({ budget: { ...betaBook(), accounted_msat: 9_500_000 } }));
     expect(r?.code).toBe('day_left');
-    expect(r?.line).toBe('At most 3 000 sats are left to send today.');
+    expect(r?.line).toBe('At most 3,000 sats are left to send today.');
   });
 
   it('runs in the stated order: ready, pause, cooldown, spendable, per payment, what is left of the approval, invoice', () => {

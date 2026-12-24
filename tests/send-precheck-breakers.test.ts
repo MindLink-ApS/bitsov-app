@@ -74,7 +74,7 @@ describe('what is left: the approval and the week are two things', () => {
   it('the book’s rolling week says the week', () => {
     const r = sendPrecheck(input({ budget: book({ week_msat: 25_000_000, week_accounted_msat: 22_000_000 }) }));
     expect(r?.code).toBe('week_left');
-    expect(r?.line).toBe('At most 3\u202f000 sats are left to send this week.');
+    expect(r?.line).toBe('At most 3,000 sats are left to send this week.');
   });
 
   it('a week whose spending is not known makes no claim', () => {

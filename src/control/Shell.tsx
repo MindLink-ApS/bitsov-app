@@ -86,7 +86,7 @@ import { boxCause, boxCauseLine, causeNeedsReopen } from './boxCause';
 import { BoxEndButton, boxEndLine, restarting, startHelps, type BoxEnd } from './boxEnd';
 import { macSaysOffline } from './macOnline';
 import { QuitButton } from './QuitButton';
-import { capNumber, fundingGate, fundingSource, wordsSaved, WORDS_NOT_SAVED, type FundingGate } from './fundingGate';
+import { fundingGate, fundingSource, wordsSaved, WORDS_NOT_SAVED, type FundingGate } from './fundingGate';
 import { WordsFirst } from './FundingGateNote';
 import { batch, createComputed, createEffect, createMemo, createResource, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack, useContext } from 'solid-js';
 import { Dynamic, Portal } from 'solid-js/web';
@@ -4989,7 +4989,7 @@ function Rail(props: {
                 <span class="name">{tr('uiWallet')}</span>
                 <Show when={typeof props.spendableSats === 'number'}>
                   <TestMoneyMark />
-                  <span class="meta sats" data-avatar-balance>{fmtAmount((props.spendableSats as number) * 1000, 'down', true)}</span>
+                  <span class="meta sats" data-avatar-balance>{fmtAmount((props.spendableSats as number) * 1000, 'down')}</span>
                 </Show>
                 <Show when={props.spendableSats === 'connecting'}><span class="meta" data-avatar-connecting>{tr('walletConnectingShort')}</span></Show>
               </button>
@@ -5866,7 +5866,7 @@ function MessageView(props: {
             fallback={
               <span class="sats-meta" title={tr('extraToYou', fmtAmount(amount(), 'down'))}>
                 <Bolt />
-                <span class="sats"><AmountWithExact msat={amount()} round="down" nowrap /></span>
+                <span class="sats"><AmountWithExact msat={amount()} round="down" /></span>
               </span>
             }
           >
@@ -7659,7 +7659,7 @@ function BubbleMark(props: { status: Delivery['status'] | 'sending' }) {
 function BubbleTime(props: { at: number; delivery?: Delivery; sending?: boolean; cost?: number | null; onOpen: () => void }) {
   return <button type="button" class="bubble-time" data-message-facts aria-haspopup="dialog" onClick={() => props.onOpen()}>
     {/* A proven 0 is known: it cost nothing. Only an unknown sum says nothing. */}
-    <Show when={props.cost != null}><span data-message-paid={props.cost!}>{props.cost === 0 ? tr('factsFree') : fmtAmount(props.cost!, 'up', true)}{' · '}</span></Show>
+    <Show when={props.cost != null}><span data-message-paid={props.cost!}>{props.cost === 0 ? tr('factsFree') : fmtAmount(props.cost!, 'up')}{' · '}</span></Show>
     <span>{clock(props.at)}</span>
     <Show when={props.sending ? 'sending' as const : props.delivery?.status}>{(s) => <BubbleMark status={s()} />}</Show>
     <span class="sr-only">{tr('factsOpen')}</span>
@@ -7702,8 +7702,8 @@ function DoorView(props: { card: DoorCard; at: number; nameOf: (id: string) => s
   // A price someone must pay rounds up; money that reached you rounds down,
   // with its exact amount one tap away.
   const amt = (msat: number, round: Rounding) => round === 'down'
-    ? <span class="sats"><AmountWithExact msat={msat} round="down" nowrap /></span>
-    : <><span class="sats">{sats(msat, round, true)}</span> {satUnit(msat, round)}</>;
+    ? <span class="sats"><AmountWithExact msat={msat} round="down" /></span>
+    : <><span class="sats">{sats(msat, round)}</span> {satUnit(msat, round)}</>;
   return (
     <div class="door-card" data-door={`${c.side}-${c.verdict}`} data-code={c.side === 'out' ? c.code : undefined} classList={{ refused: c.verdict === 'refused' }} role="note">
       <p class="door-rule">
@@ -7827,7 +7827,7 @@ function ArtifactView(props: { records?: PaymentRecords; now?: number; /** The c
           // bubble is replaced by its result or card, which ends the count: never after a result.
           const [still, setStill] = createSignal(false);
           const [open, setOpen] = createSignal(false);
-          const cap = () => <span class="sats" classList={{ 'sr-only': phone() && !m().waiting }} data-sending-cap={m().capMsat}>{m().waiting ? (m().waitWord === 'allowed' ? tr('chatSendsWhenAllowed') : tr('chatSendsWhenApproved')) : tr('chatSending')} {tr('chatUpTo')} {fmtAmount(m().capMsat, 'up', true)}</span>;
+          const cap = () => <span class="sats" classList={{ 'sr-only': phone() && !m().waiting }} data-sending-cap={m().capMsat}>{m().waiting ? (m().waitWord === 'allowed' ? tr('chatSendsWhenAllowed') : tr('chatSendsWhenApproved')) : tr('chatSending')} {tr('chatUpTo')} {fmtAmount(m().capMsat, 'up')}</span>;
           // A bubble only ever leaves waiting (never returns to it), so the line starts hidden once.
           createEffect(on(() => [m().id, !!m().waiting] as const, ([id, waiting]) => {
             if (waiting) return;
@@ -7883,14 +7883,14 @@ function ArtifactView(props: { records?: PaymentRecords; now?: number; /** The c
                 <Bolt />
                 <Show
                   when={r().status !== 'failed'}
-                  fallback={<span class="err-note">{tr('chatPaymentOf')} <span class="sats">{sats(r().amount_msat, 'up', true)}</span> {satUnit(r().amount_msat, 'up')} {tr('chatFailed')}</span>}
+                  fallback={<span class="err-note">{tr('chatPaymentOf')} <span class="sats">{sats(r().amount_msat, 'up')}</span> {satUnit(r().amount_msat, 'up')} {tr('chatFailed')}</span>}
                 >
                   {/* Never "Paid" or "sent" while the result is open: say so, and not to pay again. */}
                   <Show
                     when={r().status === 'settled'}
                     fallback={
                       <span data-pay-unknown>
-                        <span class="pay-open-mark" aria-hidden="true">{OPEN_MARK}</span> <span class="sats">{sats(r().amount_msat, 'up', true)}</span> {satUnit(r().amount_msat, 'up')} · {tr('chatPaymentUnknownDontPayAgain')}
+                        <span class="pay-open-mark" aria-hidden="true">{OPEN_MARK}</span> <span class="sats">{sats(r().amount_msat, 'up')}</span> {satUnit(r().amount_msat, 'up')} · {tr('chatPaymentUnknownDontPayAgain')}
                         {/* The app's book learns the outcome only when it is checked: the check is here, on the card. */}
                         <Show when={props.callActions}>{(acts) => <Reconcile actions={acts()} hasPending />}</Show>
                       </span>
@@ -7898,9 +7898,9 @@ function ArtifactView(props: { records?: PaymentRecords; now?: number; /** The c
                   >
                     <Show
                       when={r().method === 'keysend'}
-                      fallback={<span data-pay-settled>{tr('chatYouSent')} <span class="sats">{sats(r().amount_msat, 'up', true)}</span> {satUnit(r().amount_msat, 'up')}</span>}
+                      fallback={<span data-pay-settled>{tr('chatYouSent')} <span class="sats">{sats(r().amount_msat, 'up')}</span> {satUnit(r().amount_msat, 'up')}</span>}
                     >
-                      <span data-pay-settled><span class="sats">{sats(r().amount_msat, 'up', true)}</span> {satUnit(r().amount_msat, 'up')} · {tr('chatPaidToIdYouEntered')}</span>
+                      <span data-pay-settled><span class="sats">{sats(r().amount_msat, 'up')}</span> {satUnit(r().amount_msat, 'up')} · {tr('chatPaidToIdYouEntered')}</span>
                     </Show>
                   </Show>
                 </Show>
@@ -7920,7 +7920,7 @@ function ArtifactView(props: { records?: PaymentRecords; now?: number; /** The c
               <span class="file-name">{r().filename} <span class="hint">{kb(r().size_bytes)}</span></span>
               <span class="stamp">
                 <Bolt />
-                <span class="sats">{sats((r().total_msat ?? r().amount_msat + (r().max_routing_fee_msat ?? 0)), 'up', true)}</span>
+                <span class="sats">{sats((r().total_msat ?? r().amount_msat + (r().max_routing_fee_msat ?? 0)), 'up')}</span>
                 <span>{satUnit((r().total_msat ?? r().amount_msat + (r().max_routing_fee_msat ?? 0)), 'up')} {tr('chatAllInCeiling')}{feeCeiling(r().max_routing_fee_msat ?? 0)}) · {clock(r().sent_at_ms)}</span>
                 <Show when={props.delivery}>
                   <DeliveryMark d={props.delivery!} />
@@ -11250,7 +11250,7 @@ function Composer(props: {
                 <span class="label">{tr('uiCostToSend')}</span>
                 <Show when={shown().msat !== null} fallback={<span class="sats">…</span>}>
                   <span class="sats" data-cost-msat={shown().msat!}>
-                    {estimatedSats(shown().msat!, !!shown().estimate, 'up', true)}
+                    {estimatedSats(shown().msat!, !!shown().estimate, 'up')}
                     <span class="unit">{satUnit(shown().msat!, 'up')}</span>
                   </span>
                 </Show>
@@ -11539,7 +11539,7 @@ function Composer(props: {
                     <span class="label">{tr('uiCostToSend')}</span>
                     <Show when={shown().msat !== null} fallback={<span class="sats">…</span>}>
                       <span class="sats" data-cost-msat={shown().msat!}>
-                        {sats(shown().msat!, 'up', true)}
+                        {sats(shown().msat!, 'up')}
                         <span class="unit">{satUnit(shown().msat!, 'up')}</span>
                       </span>
                     </Show>
@@ -11854,7 +11854,7 @@ function Composer(props: {
         <WordsFirst nodeId={props.ownId} />
       </Show>
       <Show when={mode() === 'request' && lowered()}>
-        {(sats) => <p class="hint" role="status" data-fund-cap-lowered>{tr('fundCapLowered', capNumber(sats()))}</p>}
+        {(sats) => <p class="hint" role="status" data-fund-cap-lowered>{tr('fundCapLowered', satsWhole(sats()))}</p>}
       </Show>
       <Show when={props.noChannel ? starterWaitLine(props.ownId) : null}>
         {(w) => <p class="hint" role="status" data-starter-wait>{w().state ? `${w().line} ${w().state}` : w().line}</p>}
@@ -12771,7 +12771,7 @@ function BudgetPanel(props: {
             <div class="tally" data-tally>
               <span class="label">{tr('caKnownPaidInTheLast24Hours')}</span>
               <span class="sats big" data-tally-total>
-                {fmtAmount(b().spent_msat, 'up', true)} <span class="unit">/ {fmtAmount(b().ceiling_msat, 'down', true)}</span>
+                {fmtAmount(b().spent_msat, 'up')} <span class="unit">/ {fmtAmount(b().ceiling_msat, 'down')}</span>
               </span>
               <span class="meter" aria-hidden="true"><span style={{ width: pct(b().spent_msat, b().ceiling_msat) }} /></span>
               <Show when={b().unsettled_msat > 0}>
@@ -12822,8 +12822,8 @@ function BudgetPanel(props: {
                     <div class="row" style={{ 'justify-content': 'space-between', gap: 'var(--s-2)' }}>
                       <span class="who">{directPaymentName(row.target) ?? (row.room ? props.nameOf(row.target, row.room) : moneyName((id) => props.nameOf(id, false), row.target))}</span>
                       <span class="sats" data-row-tally>
-                        {fmtAmount(row.spent_msat, 'up', true)}
-                        <span class="unit">{row.limit_msat === null ? tr('caApprovedByHand') : `/ ${fmtAmount(row.limit_msat, 'down', true)}`}</span>
+                        {fmtAmount(row.spent_msat, 'up')}
+                        <span class="unit">{row.limit_msat === null ? tr('caApprovedByHand') : `/ ${fmtAmount(row.limit_msat, 'down')}`}</span>
                       </span>
                     </div>
                     <Show when={budgetNote(row)}>{note => <span class="hint">{note()}</span>}</Show>
@@ -14652,7 +14652,7 @@ function NodePanel(props: { ownMac?: boolean; stuck?: 'remote' | 'local' | 'stop
             <dt>{tr('caWaitingToDeliver')}</dt>
             <dd class="sats">{o().pending_deliveries}</dd>
             <dt>{tr('caBlockHeight')}</dt>
-            <dd class="sats">{o().block_height !== null ? satsWhole(o().block_height!, true) : tr('caUnknown')}</dd>
+            <dd class="sats">{o().block_height !== null ? satsWhole(o().block_height!) : tr('caUnknown')}</dd>
             <dt>{tr('receiveLightning')}</dt>
             <dd>{o().lightning_available ? o().lightning_backend ?? tr('caAvailable') : tr('caUnavailableExtra63')}</dd>
             <dt>{tr('caChainSource')}</dt>
@@ -14700,7 +14700,7 @@ function WalletPanel(props: { ownId: string; moneyBlocked: boolean; wallet: Wall
             <>
               <div class="big-balance">
                 <span class="sats" data-balance>
-                  {sats(w().balance_msat, 'down', true)}
+                  {sats(w().balance_msat, 'down')}
                   <span class="unit">{satUnit(w().balance_msat, 'down')}</span>
                 </span>
                 <TestMoneyMark />
@@ -14708,7 +14708,7 @@ function WalletPanel(props: { ownId: string; moneyBlocked: boolean; wallet: Wall
               </div>
               <dl class="facts">
                 <dt>{props.moneyBlocked ? tr('caLightningOutboundCapacityMoneyNotReady') : tr('caLightningOutboundCapacity')}</dt>
-                <dd class="sats">{spendNow(w(), props.moneyBlocked, props.ownId) === 'connecting' ? tr('walletConnectingShort') : fmtAmount(w().lightning_spendable_sats == null ? w().lightning_outbound_msat : w().lightning_spendable_sats! * 1000, 'down', true)}</dd>
+                <dd class="sats">{spendNow(w(), props.moneyBlocked, props.ownId) === 'connecting' ? tr('walletConnectingShort') : fmtAmount(w().lightning_spendable_sats == null ? w().lightning_outbound_msat : w().lightning_spendable_sats! * 1000, 'down')}</dd>
                 <dt>{tr('caOpenChannels')}</dt>
                 <dd class="sats">
                   {active()}{' '}{tr('uiOf')}{' '}{w().channels.length}{' '}{tr('caActive')}</dd>
@@ -14727,8 +14727,8 @@ function WalletPanel(props: { ownId: string; moneyBlocked: boolean; wallet: Wall
                         <div style={{ width: `${share()}%`, opacity: c.active ? 1 : 0.4 }} />
                       </div>
                       <div class="row">
-                        <span class="sats">{fmtAmount(c.local_balance_msat, 'down', true)}{' '}{tr('caYours')}</span>
-                        <span class="sats">{fmtAmount(c.remote_balance_msat, 'down', true)}{' '}{tr('caTheirs')}</span>
+                        <span class="sats">{fmtAmount(c.local_balance_msat, 'down')}{' '}{tr('caYours')}</span>
+                        <span class="sats">{fmtAmount(c.remote_balance_msat, 'down')}{' '}{tr('caTheirs')}</span>
                       </div>
                     </div>
                   );

@@ -191,11 +191,11 @@ it.each(['en', 'da'] as const)('names the node remainder and separate app limits
   };
   await open(source); type('hello');
   expect($('[data-send-budget]')?.textContent).toBe(lang === 'en'
-    ? 'Node grant: 4\u202f368 sats left. Separate app limits apply.'
-    : 'Boksens budget: 4\u202f368 sats tilbage. Appens grænser gælder også.');
+    ? 'Node grant: 4,368 sats left. Separate app limits apply.'
+    : 'Boksens budget: 4.368 sats tilbage. Appens grænser gælder også.');
   expect($('[data-send-app-budget]')?.textContent).toBe(lang === 'en'
-    ? 'App limits for the last 24 hours: 8 sats left for this contact; 4\u202f958 sats left in total. Change these limits in Budget.'
-    : 'Appens grænser for de seneste 24 timer: 8 sats tilbage til denne kontakt; 4\u202f958 sats tilbage i alt. Ret grænserne under Budget.');
+    ? 'App limits for the last 24 hours: 8 sats left for this contact; 4,958 sats left in total. Change these limits in Budget.'
+    : 'Appens grænser for de seneste 24 timer: 8 sats tilbage til denne kontakt; 4.958 sats tilbage i alt. Ret grænserne under Budget.');
   expect(source.relationApprove).not.toHaveBeenCalled();
   expect(source.send).not.toHaveBeenCalled();
 });

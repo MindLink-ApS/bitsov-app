@@ -253,8 +253,8 @@ describe('paying a friend from the chat', () => {
   });
 
   it.each([
-    ['en', 'Your box can pay at most 6 000 sats at once. Robin’s box probably has the same limit, but the app does not know it. Test money'],
-    ['da', 'Din boks kan højst betale 6 000 sats på én gang. Robins boks har nok samme grænse, men appen kender den ikke. Testpenge'],
+    ['en', 'Your box can pay at most 6,000 sats at once. Robin’s box probably has the same limit, but the app does not know it. Test money'],
+    ['da', 'Din boks kan højst betale 6.000 sats på én gang. Robins boks har nok samme grænse, men appen kender den ikke. Testpenge'],
   ] as const)('%s: asking a friend for more than the bound says so at once, with the test-money mark', async (lang, line) => {
     setLanguagePref(lang);
     stubHost({ localOwner: true, caps: CAPS }, { budget_status: () => BOUND(6_010_000) });

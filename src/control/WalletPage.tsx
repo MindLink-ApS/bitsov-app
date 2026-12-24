@@ -10,7 +10,7 @@ import { PhoneTitle } from './phoneParts';
 import { SettledPayment } from './SettledPayment';
 import { NodeText, plainLine, SoftError } from './SoftError';
 import { DelayedSpinner } from './DelayedSpinner';
-import { capInvoiceMsat, capNumber, fundingGate, type FundingGate } from './fundingGate';
+import { capInvoiceMsat, fundingGate, type FundingGate } from './fundingGate';
 import { CapLines, WordsFirst } from './FundingGateNote';
 /**
  * The Wallet page: full screen from the avatar menu. Node-reported balance and
@@ -26,7 +26,7 @@ import { qrSvg } from '../qr';
 import { copyPlainText } from '../assistant/copy';
 import { deviceWord } from '../platform';
 import { AmountWithExact } from './ExactAmount';
-import { amount as fmtAmount, allIn, clock, day, groupDigits, routingFee, sats, satUnit, seenAt, shortId } from './format';
+import { amount as fmtAmount, allIn, clock, day, groupDigits, routingFee, sats, satsWhole, satUnit, seenAt, shortId } from './format';
 import { ambiguousThousands, amountText, inPaymentBounds, MAX_PAYMENT_MSAT, MIN_PAYMENT_MSAT, parseAmount } from './amountInput';
 import { denom } from './prefs';
 import type { BudgetView, CustodyMode, FundingAddress, InvoiceAmount, InvoiceStatus, InvoiceView, Message, PaymentReceipt, SpendView, WalletOverview } from './types';
@@ -280,7 +280,7 @@ export function WalletPage(props: {
                 <Show when={spendNow(props.wallet, notReady(), props.ownId) !== null} fallback={
                   <Show when={stored()} fallback={<p class="wallet-spend-now unknown" data-wallet-spend-unknown>{tr('walletSpendUnknown')}</p>}>
                     {/* The box is away: the figure as last read, with its time, never as what can be spent now. */}
-                    {(v) => <p class="wallet-spend-now stored" data-wallet-spend-stored={v().sats}><span>{fmtAmount(v().sats * 1000, 'down', true)}</span><span class="hint" data-wallet-seen-at>{seenAt(v().at)}</span></p>}
+                    {(v) => <p class="wallet-spend-now stored" data-wallet-spend-stored={v().sats}><span>{fmtAmount(v().sats * 1000, 'down')}</span><span class="hint" data-wallet-seen-at>{seenAt(v().at)}</span></p>}
                   </Show>}>
                   <Show when={spendNow(props.wallet, notReady(), props.ownId) !== 'connecting'} fallback={<p class="wallet-spend-now unknown" data-wallet-spend-connecting>{tr('walletConnecting')}</p>}>
                   {(() => { const n = () => spendNow(props.wallet, notReady(), props.ownId) as number; return <p class="wallet-spend-now" data-wallet-spend-now={n()}>{n() === 1 ? tr('walletSpendNowOne') : tr('walletSpendNow', groupDigits(String(n())))}</p>; })()}
@@ -727,7 +727,7 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
                     {t('receiveBitcoinOnly', a().network ? t('receiveNetwork', a().network!) : '')}
                   </p>
                   <Show when={props.gate.capSats !== null && props.gate.heldSats !== null}>
-                    <p class="hint" data-fund-cap-onchain>{t('fundCapOnchain', capNumber(Math.max(0, props.gate.capSats! - props.gate.heldSats!)))}</p>
+                    <p class="hint" data-fund-cap-onchain>{t('fundCapOnchain', satsWhole(Math.max(0, props.gate.capSats! - props.gate.heldSats!)))}</p>
                   </Show>
                 </div>
               )}
@@ -741,7 +741,7 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
             <button type="submit" class="primary soft money" data-receive-create disabled={props.moneyBlocked || noChannel() || busy() || msat() === null}>
               {busy() ? t('receiveCreating') : t('uiCreateInvoice')}
             </button>
-            <Show when={clamped()}>{(room) => <p class="hint" role="status" data-fund-cap-clamp>{t('fundCapClamp', capNumber(room()))}</p>}</Show>
+            <Show when={clamped()}>{(room) => <p class="hint" role="status" data-fund-cap-clamp>{t('fundCapClamp', satsWhole(room()))}</p>}</Show>
             <Show when={noChannel()} fallback={<p class="hint" data-receive-hint>{t('receiveHint')}</p>}>
               <p class="hint" role="status" data-receive-no-channel>{NO_CHANNELS()}</p>
             </Show>
@@ -963,7 +963,7 @@ function SendView(props: {
               <div class="cost" data-cost>
                 <span class="label">{t('uiTotalAtMost')}</span>
                 <Show when={msat() !== null} fallback={<span class="sats">…</span>}>
-                  <span class="sats" data-cost-msat={allIn(msat()!)}>{sats(allIn(msat()!), 'up', true)}<span class="unit">{satUnit(allIn(msat()!), 'up')}</span></span>
+                  <span class="sats" data-cost-msat={allIn(msat()!)}>{sats(allIn(msat()!), 'up')}<span class="unit">{satUnit(allIn(msat()!), 'up')}</span></span>
                 </Show>
                 <span class="basis">{t('extraTheAmountAndANetworkFeeOfAt')} {fmtAmount(routingFee(msat() ?? 0), 'up')}</span>
               </div>

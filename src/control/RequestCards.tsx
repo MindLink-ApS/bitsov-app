@@ -83,7 +83,7 @@ export function RequestCard(props: {
   return (
     <div class="request-card" data-request-card data-request-msat={props.inv.amount_msat} data-request-status={state()}>
       <span class="kind">{tr('chatPaymentRequestFrom')} {props.name}</span>
-      <span class="sats big">{sats(props.inv.amount_msat, 'up', true)} <span class="unit">{satUnit(props.inv.amount_msat, 'up')}</span></span>
+      <span class="sats big">{sats(props.inv.amount_msat, 'up')} <span class="unit">{satUnit(props.inv.amount_msat, 'up')}</span></span>
       <TestMoneyMark />
       <Show when={purpose()} fallback={<span class="hint">{tr('chatNoPurposeGiven')}</span>}>
         <span class="purpose" data-request-purpose>{tr('chatFor')} {purpose()}</span>
@@ -151,7 +151,7 @@ export function OwnRequestCard(props: { msat: number; purpose: string | null; ex
   return (
     <div class="request-card own" data-own-request data-request-msat={props.msat} data-own-request-status={paid() ? 'paid' : checking() ? 'checking' : expired() ? 'expired' : 'open'}>
       <span class="kind">{props.to ? tr('chatYourRequestTo', peerPlainName(props.to)) : tr('chatYourRequest')}</span>
-      <span class="sats big"><AmountWithExact msat={props.msat} round="down" nowrap /></span>
+      <span class="sats big"><AmountWithExact msat={props.msat} round="down" /></span>
       <TestMoneyMark />
       <Show when={props.purpose}><span class="purpose" data-request-purpose>{tr('chatFor')} {props.purpose}</span></Show>
       <Switch>

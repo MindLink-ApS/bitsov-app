@@ -3181,7 +3181,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     const whole = ring + QUOTE.reservation_max_msat!;
     expect($('[data-call-cost-line]')!.getAttribute('data-call-cost-line')).toBe(String(whole));
     // Each minute's network fee allowance is on the visible line, not only under Details.
-    expect($('[data-call-cost-line]')!.textContent).toBe('10 sats a minute + up to 5 sats network fee · you pay at most 3\u202f642 sats for the whole call (up to 4 hours) · 42 sats of that to ring. Nothing is paid until you press Ring.');
+    expect($('[data-call-cost-line]')!.textContent).toBe('10 sats a minute + up to 5 sats network fee · you pay at most 3,642 sats for the whole call (up to 4 hours) · 42 sats of that to ring. Nothing is paid until you press Ring.');
     // The figure is first, and only one "up to" is left on the sheet.
     expect($('[data-call-confirm-box]')!.textContent).not.toMatch(/Up to \d/);
     // The full rules are one tap away, word for word.
@@ -3402,7 +3402,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     finish({ ...QUOTE, block_msat: 20_000, block_max_routing_fee_msat: 6_000, reservation_max_msat: 6_240_000 });
     await vi.waitFor(() => expect(ring.disabled).toBe(false));
     expect($('[data-call-minute-price]')?.textContent).toBe('Then 20 sats a minute, plus up to 6 sats routing a minute, paid by your node while the call runs.');
-    expect($('[data-call-reservation-max]')?.textContent).toContain('6\u202f240 sats');
+    expect($('[data-call-reservation-max]')?.textContent).toContain('6,240 sats');
     expect(host.used('call_signal')).toHaveLength(0);
     ring.click();
     await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));

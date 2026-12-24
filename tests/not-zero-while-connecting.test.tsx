@@ -171,7 +171,7 @@ describe('on the pages', () => {
     await vi.waitFor(() => expect($('[data-wallet-spend-now]')?.getAttribute('data-wallet-spend-now')).toBe('9000'));
     expect($('[data-wallet-spend-connecting]')).toBeNull();
     expect($('[data-channels-connecting]')).toBeNull();
-    expect(text('[data-channels-summary]').replace(/\s/g, '')).toContain('9000sats');
+    expect(text('[data-channels-summary]').replace(/[\s.,]/g, '')).toContain('9000sats');
   });
 
   it('a true 0 is still 0, on the page and in the menu', async () => {

@@ -106,8 +106,8 @@ it('gated: the total is the tightest whole-sat ceiling, never "about", while the
 it.each([
   ['en', 5_001, 6], ['da', 5_001, 6], ['en', 5_000, 5], ['en', 1, 1], ['da', 999_001, 1000], ['en', 1_234_567, 1235],
 ] as const)('%s: a total of %i msat reads "up to %i" sats: no about or ca., and never below the total', async (lang, total, figure) => {
-  const words = `${satsWhole(figure)} ${figure === 1 ? 'sat' : 'sats'}`;
   setLanguagePref(lang);
+  const words = `${satsWhole(figure)} ${figure === 1 ? 'sat' : 'sats'}`;
   const source = sampleSource(); newContact(source, async () => quote({ admission_msat: total, message_msat: 0, max_routing_fee_msat: 0, total_msat: total }));
   await mount(source, true);
   await vi.waitFor(() => expect(reason()).toContain(words));

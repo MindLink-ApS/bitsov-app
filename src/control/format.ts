@@ -5,15 +5,16 @@ import { t, language } from '../i18n';
 
 import { denom } from './prefs';
 
-/** Use narrow no-break spaces so a number cannot wrap between digit groups.
- * Opt into display-only thin spaces only inside a white-space: nowrap container. */
-export const groupDigits = (value: string, nowrap = false) => value.replace(/\B(?=(\d{3})+(?!\d))/g, nowrap ? '\u2009' : '\u202f');
+/** Thousands as the language writes them: 12.345 in Danish, 12,345 in English. The one place that does. Neither mark lets a
+ * number break over a line. For display only: a field where an amount is typed refuses both marks. */
+export const groupDigits = (value: string) => value.replace(/\B(?=(\d{3})+(?!\d))/g, language() === 'da' ? '.' : ',');
 // Display only: Danish decimal commas are refused by the input parser, never
 // mistaken for thousands. Editable amounts retain amountText()'s exact syntax.
+// BTC follows it too: beside 12.345 for thousands, 0.005 would not say which mark it is.
 const satsDecimal = () => language() === 'da' ? ',' : '.';
-const groupAmount = (value: string, nowrap = false) => {
+const groupAmount = (value: string) => {
   const [whole, fraction] = value.split('.');
-  return groupDigits(whole, nowrap) + (fraction === undefined ? '' : `${satsDecimal()}${fraction}`);
+  return groupDigits(whole) + (fraction === undefined ? '' : `${satsDecimal()}${fraction}`);
 };
 
 /** 1 BTC = 1e8 sats = 1e11 msat. */
@@ -35,51 +36,51 @@ export function wholeSats(msat: number, round: Rounding): { sats: number; rounde
   return { sats: msat < 0 ? -whole : whole, rounded: whole * 1000 !== absolute };
 }
 
-const wholeText = (msat: number, round: Rounding, nowrap: boolean) => {
+const wholeText = (msat: number, round: Rounding) => {
   const shown = wholeSats(msat, round);
-  return `${shown.sats < 0 ? '-' : ''}${groupDigits(String(Math.abs(shown.sats)), nowrap)}`;
+  return `${shown.sats < 0 ? '-' : ''}${groupDigits(String(Math.abs(shown.sats)))}`;
 };
 
 /** Number only (no unit). Sats show whole numbers ("about"/"ca." when rounded); BTC mode keeps every msat digit. */
-export function sats(msat: number, round: Rounding, nowrap = false): string {
-  if (denom() === 'btc') return btc(msat, nowrap);
+export function sats(msat: number, round: Rounding): string {
+  if (denom() === 'btc') return btc(msat);
   const shown = wholeSats(msat, round);
   // Rounding a small incoming amount down to 0 would hide it: say "less than 1".
   if (shown.sats === 0 && msat > 0) return t('amountUnderOne', '1');
-  const number = wholeText(msat, round, nowrap);
+  const number = wholeText(msat, round);
   return shown.rounded ? t('amountAbout', number) : number;
 }
 
 /** An estimate's figure: "≈ 10" (the sign already says it is rounded), otherwise sats(). */
-export function estimatedSats(msat: number, estimate: boolean, round: Rounding, nowrap = false): string {
-  if (!estimate) return sats(msat, round, nowrap);
-  if (denom() === 'btc') return `≈ ${btc(msat, nowrap)}`;
-  return `≈ ${wholeText(msat, round, nowrap)}`;
+export function estimatedSats(msat: number, estimate: boolean, round: Rounding): string {
+  if (!estimate) return sats(msat, round);
+  if (denom() === 'btc') return `≈ ${btc(msat)}`;
+  return `≈ ${wholeText(msat, round)}`;
 }
 
 /** Exact sats with msat decimals, for technical details only. */
-export function exactSats(msat: number, nowrap = false): string {
-  if (!Number.isSafeInteger(msat)) return groupAmount((msat / 1000).toFixed(3).replace(/\.?0+$/, ''), nowrap);
+export function exactSats(msat: number): string {
+  if (!Number.isSafeInteger(msat)) return groupAmount((msat / 1000).toFixed(3).replace(/\.?0+$/, ''));
   const absolute = Math.abs(msat);
   const whole = Math.floor(absolute / 1000);
   const fraction = String(absolute % 1000).padStart(3, '0').replace(/0+$/, '');
-  return `${msat < 0 ? '-' : ''}${groupDigits(String(whole), nowrap)}${fraction ? `${satsDecimal()}${fraction}` : ''}`;
+  return `${msat < 0 ? '-' : ''}${groupDigits(String(whole))}${fraction ? `${satsDecimal()}${fraction}` : ''}`;
 }
 
 /**
  * Exact BTC string from msat. No Math.round — 500 msat is 0.000000005 BTC,
  * and values just under 1 BTC never carry into a different sat.
  */
-export function btc(msat: number, nowrap = false): string {
+export function btc(msat: number): string {
   const n = Math.trunc(msat);
   if (!Number.isFinite(n) || n === 0) return '0';
   const sign = n < 0 ? '-' : '';
   const abs = Math.abs(n);
   const whole = Math.floor(abs / MSAT_PER_BTC);
   const fracMsat = abs - whole * MSAT_PER_BTC;
-  if (fracMsat === 0) return `${sign}${groupDigits(String(whole), nowrap)}`;
+  if (fracMsat === 0) return `${sign}${groupDigits(String(whole))}`;
   const frac = String(fracMsat).padStart(11, '0').replace(/0+$/, '');
-  return `${sign}${groupDigits(String(whole), nowrap)}.${frac}`;
+  return `${sign}${groupDigits(String(whole))}${satsDecimal()}${frac}`;
 }
 
 /** `sat` / `sats` / `BTC`, matching the number returned by sats() with the same rounding. */
@@ -90,7 +91,7 @@ export const satUnit = (msat: number, round: Rounding) => {
 };
 
 /** Number and unit together. Prefer this at every display site. */
-export const amount = (msat: number, round: Rounding, nowrap = false) => `${sats(msat, round, nowrap)} ${satUnit(msat, round)}`;
+export const amount = (msat: number, round: Rounding) => `${sats(msat, round)} ${satUnit(msat, round)}`;
 
 /**
  * A total shown beside its parts. Each part rounds up on its own, so the total
@@ -104,22 +105,22 @@ export function shownTotal(total: number, parts: number[]): string {
 }
 
 /** shownTotal() as a figure and its unit, for a headline that styles the unit apart; an estimate shows "≈". */
-export function shownTotalFigure(total: number, parts: number[], estimate: boolean, nowrap = false): { figure: string; unit: string } {
+export function shownTotalFigure(total: number, parts: number[], estimate: boolean): { figure: string; unit: string } {
   if (denom() === 'btc' || parts.reduce((a, b) => a + b, 0) !== total) {
-    return { figure: estimatedSats(total, estimate, 'up', nowrap), unit: satUnit(total, 'up') };
+    return { figure: estimatedSats(total, estimate, 'up'), unit: satUnit(total, 'up') };
   }
   const shown = parts.map((m) => wholeSats(m, 'up'));
   const sum = shown.reduce((a, b) => a + b.sats, 0);
-  const number = groupDigits(String(sum), nowrap);
+  const number = groupDigits(String(sum));
   const figure = estimate ? `≈ ${number}` : shown.some((p) => p.rounded) ? t('amountAbout', number) : number;
   return { figure, unit: sum === 1 ? 'sat' : 'sats' };
 }
 
 /** Number and unit with every msat digit, for a Details disclosure (where parts must add up exactly). */
-export const exactAmount = (msat: number, nowrap = false) =>
-  denom() === 'btc' ? `${btc(msat, nowrap)} BTC` : `${exactSats(msat, nowrap)} ${msat === 1000 ? 'sat' : 'sats'}`;
+export const exactAmount = (msat: number) =>
+  denom() === 'btc' ? `${btc(msat)} BTC` : `${exactSats(msat)} ${msat === 1000 ? 'sat' : 'sats'}`;
 
-export const satsWhole = (value: number, nowrap = false) => groupAmount(String(value), nowrap);
+export const satsWhole = (value: number) => groupAmount(String(value));
 
 /** `1a2b3c4d…9f8e7d6c` for a 64-hex id. */
 export const shortId = (id: string) => (id.length > 20 ? `${id.slice(0, 8)}…${id.slice(-8)}` : id);
