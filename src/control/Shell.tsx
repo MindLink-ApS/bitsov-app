@@ -3274,7 +3274,7 @@ export function ControlCenter(props: Props) {
       void loadSpend();
       const readsFrom = budgetReadSeq + 1;
       void loadBudget();
-      return { ...approvalResult(r), readsFrom, armedUntil: armedUntil(r) };
+      return { ...approvalResult(r), readsFrom };
     },
     doorQuote: (peer) => {
       const asked = askNow();
@@ -9595,7 +9595,8 @@ function Composer(props: {
       return tr('uiApproveSend');
     }
     if (needsTouch()) return touchLabel();
-    // A budget press only approves or resumes; it sends nothing.
+    // Resume only resumes: the words stay for Send, unless it asks the owner first (then they wait for that answer).
+    // Allow is said as Send, since the message goes with it.
     if (viaBudget() && (mode() === 'message' || mode() === 'file')) {
       const k = stand().kind;
       if (k === 'paused') return tr('uiResumePayments');
@@ -9966,6 +9967,8 @@ function Composer(props: {
     const c = consent();
     if (!c || c.kind !== 'budget' || !c.approved) return;
     if (weeklyContinues(c)) return;
+    // Paused, by any answer: a pause and a resume before the next read would show the same budget end again.
+    if (c.armedUntil !== null && budget()?.paused) { dropConsent(LAPSED()); return; }
     if (props.budgetStale || props.actions.budgetReadApplied() < c.readsFrom) return;
     const b = budget();
     if (!b) return;
@@ -10199,7 +10202,8 @@ function Composer(props: {
    */
   const submit = async (shownMsat?: number | null, pressed: Pressed | null = null, budgetChoice?: FirstSpendChoice) => {
     setPasteNote(false);
-    if (!pressed && consent() && mode() === 'message' && !approvalCleared()) {
+    // One whose budget is open already still waits for the read that confirms it: nothing overtakes it.
+    if (!pressed && consent() && mode() === 'message' && (consent()!.armedUntil !== null || !approvalCleared())) {
       setNote(tr('uiAMessageIsAlreadyWaitingForApprovalIn'));
       return;
     }

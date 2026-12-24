@@ -1914,11 +1914,11 @@ describe('invisible payments in the composer and the context panel', () => {
     // Resume is deferred: nothing may be sent until it clears.
     let release!: () => void;
     let hostRef!: ReturnType<typeof stubHost>;
-    const host = stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 4000 }, { target: ROOM, room: true, limit_msat: 100_000, spent_msat: 3000 }]), {
+    const host = stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 4000 }, { target: ROOM, room: true, limit_msat: 100_000, spent_msat: 3000 }], { armed_by_request: null }), {
       budget_resume: () => new Promise((resolve) => {
         release = () => {
           hostRef.state.spend = { ...armed, open_until_ms: Date.now() + 86_400_000 };
-          hostRef.state.budget = open(hostRef.state.budget.rows);
+          hostRef.state.budget = open(hostRef.state.budget.rows, { armed_by_request: null });
           resolve({ ...hostRef.state.budget, request_id: null, granted_op: 'cd34' });
         };
       }),
@@ -1950,7 +1950,8 @@ describe('invisible payments in the composer and the context panel', () => {
     await waitFor(() => expect($('[data-budget="ok"]')).not.toBeNull());
     expect($('[data-sending]')).toBeNull();
     expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('while paused');
-    await vi.advanceTimersByTimeAsync(300);
+    // Nor at any later read.
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(host.used('message_send')).toHaveLength(0);
   });
 
@@ -2399,7 +2400,8 @@ describe('invisible payments in the composer and the context panel', () => {
   }, 20_000);
 
   it.each([
-    ['another budget was armed since (another end)', () => ({ ...armedBy(null), autopay: { ...armedBy(null).autopay, open_until_ms: Date.now() + DAY / 2 } })],
+    ['another budget was armed since (a later end)', () => ({ ...armedBy(null), autopay: { ...armedBy(null).autopay, open_until_ms: Date.now() + 2 * DAY } })],
+    ['another budget was armed since (an earlier end)', () => ({ ...armedBy(null), autopay: { ...armedBy(null).autopay, open_until_ms: Date.now() + DAY / 2 } })],
     ['a node request armed it since', () => armedBy('op-Z')],
     ['payments were paused since', () => ({ ...armedBy(null), paused: true, autopay: OFF })],
   ])('budget approve & send: opened in its own answer, but %s before a fresh read → nothing sent', async (_name, later) => {
@@ -2461,6 +2463,7 @@ describe('invisible payments in the composer and the context panel', () => {
     await pressWords();
     await waitFor(() => expect(text('[data-composer-note]')).toBe('Approved. Press Send to send it.'));
     expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('gm Robin');
+    expect($('[data-sending]')).toBeNull();
     await nextRead(host);
     expect(host.used('message_send')).toHaveLength(0);
   }, 20_000);
