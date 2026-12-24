@@ -55,7 +55,7 @@ import { DeviceList } from './DeviceList';
 import { DeviceApprovals } from '../onboarding/DeviceApprovals';
 import type { LiveStoreBackup } from '../onboarding/pairing';
 import { approvalMemory, BreakerCard, breakerReason, OwnerApprovals, OwnerApprovalWait, type BreakerReason } from './OwnerApprovals';
-import { directPath, payPath, type PayPath, unsignedOnOneApproval } from './payOnce';
+import { directPath, limitRefusalText, payPath, type PayPath, unsignedOnOneApproval } from './payOnce';
 import { OWNER_DEVICE_APPROVAL, OWNER_DEVICE_BREAKER_RESET, OWNER_DEVICE_FIRST_CONTACT_SELF, OWNER_DEVICE_LOCAL_INVITES, OWNER_DEVICE_LOCAL_SELF, RELATION_ENVELOPE_ID_CAPABILITY, refusalText, weeklyOffer, approveWhere, WEEKLY_BUDGET_TERMS, type ApproveWhere, type ApprovalRequest, type ApprovalView, type DeviceKeysView, type WeeklyOffer } from './ownerApproval';
 import { touchSendFirstEnabled } from './touchSendFirst';
 import { sendPromptReason } from './sendPrompt';
@@ -3583,6 +3583,9 @@ export function ControlCenter(props: Props) {
         if (!r.ok && r.error.code === 'approval_key_cooldown') r = { ok: false, error: { ...r.error, message: await keyChangedText(() => source.deviceKeys(), boxNowMs(box), actions.oneMac?.() === true) } };
         // An earlier payment with no final result holds this one back: what it was, and until when.
         if (!r.ok && r.error.code === 'pay_refused' && r.error.reason === 'payment_unresolved' && box) r = { ok: false, error: { ...r.error, message: heldRefusalText(box, hash, r.error) } };
+        // One of the box's limits: how much it is, when the box reports it.
+        const limit = !r.ok && r.error.code === 'pay_refused' ? limitRefusalText(r.error.reason, budget()?.spend_bounds) : null;
+        if (!r.ok && limit) r = { ok: false, error: { ...r.error, message: limit } };
         // Not final yet: the box's own word on from when it can end as unknown.
         if (r.ok && typeof r.value.unknown_from_ms === 'number' && hash && box && attempt) noteAttemptFrom(box, hash, attempt, r.value.unknown_from_ms);
         // Proof about this attempt only: another window's try at the same request keeps its own mark.
