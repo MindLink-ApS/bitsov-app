@@ -49,6 +49,8 @@ const SWITCH_CONFIRMED: &str = "switch-confirmed";
 const SWITCH_NOTE: &str = "switch.json";
 /// The new box's pin, beside its link until the protected store has it. Public data, signed by its node.
 const BOX_PIN: &str = "box-pin.json";
+/// What the box in use knows of this device's key (`device::RECORD_FILE`).
+pub const DEVICE_RECORD: &str = "device-key.json";
 /// Boxes left for good whose protected items are still to be removed.
 const LEFT_BOXES: &str = "left-boxes.json";
 pub const MAX_NOISE_PLAINTEXT: usize = 16 * 1024;
@@ -1129,13 +1131,11 @@ fn import_view(descriptor: &RemoteDescriptor) -> RemoteImportView {
     }
 }
 
-/// What a switch needs to be undone or finished later. Public data only.
+/// What a switch needs to be finished later. Public data only.
 #[derive(Serialize, Deserialize)]
 pub struct SwitchNote {
     /// The box in use until the switch is confirmed.
     pub old_node: String,
-    /// This device's registration as the old box last answered it.
-    pub device: Option<serde_json::Value>,
 }
 
 /// Holds the new link and its record until the switch is confirmed; laid out as the app data dir.
@@ -1253,6 +1253,7 @@ fn finish_confirmed_switch(app_data_dir: &Path) -> Result<(), RemoteError> {
     for (next, saved) in [
         (from.join(BOX_PIN), dir.join(BOX_PIN)),
         (from.join(PAIRING_STORE_DIR).join(pairing::RECORD_FILE), store.join(pairing::RECORD_FILE)),
+        (from.join(PAIRING_STORE_DIR).join(DEVICE_RECORD), store.join(DEVICE_RECORD)),
         (config_path(&from), config_path(app_data_dir)),
     ] {
         match std::fs::rename(&next, &saved) {

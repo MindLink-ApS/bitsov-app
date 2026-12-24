@@ -1055,6 +1055,10 @@ impl NodeState {
     }
 
     fn checked_token(&self, method: &reqwest::Method, path: &str) -> Result<Option<String>, String> {
+        // Until a switch is settled the new box is asked who it is and for this device's key there, which
+        // is how the words come. Whatever rights it has given by then, nothing else goes to it.
+        let words = path.starts_with("/pair/device-key") || (*method == reqwest::Method::GET && NETWORK_CHECK_ROUTES.contains(&path));
+        if !words && self.box_switching.load(Ordering::SeqCst) { return Err(NOT_COMPARED.into()); }
         self.under_network_check(method, path, || self.token.lock().unwrap().clone())
     }
 
@@ -4973,11 +4977,15 @@ fn settle_switch(state: &NodeState, app_data_dir: &Path) -> Result<(), String> {
     if let Some(pin) = state.box_switch_pins.lock().unwrap().as_ref().and_then(|pins| pins.held()) {
         remote_access::keep_new_pin(app_data_dir, &pin).map_err(|error| error.to_string())?;
     }
-    match state.remote_proxy.lock().unwrap().as_ref() {
-        Some(proxy) => proxy.confirm_switch(app_data_dir),
-        None => remote_access::confirm_switch(app_data_dir),
-    }.map_err(|error| error.to_string())?;
-    state.box_switching.store(false, Ordering::SeqCst);
+    {
+        // What is known of this device's key moves with it, in one step for whoever reads it.
+        let _guard = state.device_lifecycle.lock().unwrap();
+        match state.remote_proxy.lock().unwrap().as_ref() {
+            Some(proxy) => proxy.confirm_switch(app_data_dir),
+            None => remote_access::confirm_switch(app_data_dir),
+        }.map_err(|error| error.to_string())?;
+        state.box_switching.store(false, Ordering::SeqCst);
+    }
     say.settled = true;
     drop(say);
     if let Some(pins) = state.box_switch_pins.lock().unwrap().take() {
@@ -5005,25 +5013,16 @@ fn save_left_pin(state: &NodeState, app_data_dir: &Path) {
     }
 }
 
-/// End an unconfirmed switch on disk. The old link and record were never changed; this device's
-/// registration was, so it goes back first. What fails is done at the next connection.
+/// End an unconfirmed switch on disk. Nothing of the old box was changed for it, so there is nothing to
+/// put back: only the new box's folder goes. If it cannot be removed now, the next connection, the next
+/// switch and the next start each do it first, and until then nothing reads it.
 fn undo_switch(state: &NodeState, app_data_dir: &Path) {
     state.box_switching.store(false, Ordering::SeqCst);
     // The new box's pin was never saved.
     *state.box_switch_pins.lock().unwrap() = None;
     let undo = || -> Result<(), String> {
         let Some(note) = remote_access::pending_switch(app_data_dir).map_err(|e| e.to_string())? else { return Ok(()); };
-        if let Some(note) = note {
-            state.box_switch_undone.store(true, Ordering::SeqCst);
-            let store = app_data_dir.join(PAIRING_STORE_DIR);
-            let before = note.device.and_then(|record| serde_json::from_value::<device::Record>(record).ok());
-            let _guard = state.device_lifecycle.lock().unwrap();
-            if let Some(now) = device::load_record(&store) {
-                let record = before.filter(|record| record.public_key == now.public_key)
-                    .unwrap_or(device::Record { public_key: now.public_key, ..Default::default() });
-                device::save_record(&store, &record).map_err(|e| e.message)?;
-            }
-        }
+        if note.is_some() { state.box_switch_undone.store(true, Ordering::SeqCst); }
         remote_access::drop_switch(app_data_dir).map_err(|e| e.to_string())
     };
     if let Err(error) = undo() { eprintln!("[pairing] {error}"); }
@@ -5066,10 +5065,9 @@ async fn reach_next_box(state: &NodeState, dir: &Path, link: &str, old: &remote_
     let store = dir.join(PAIRING_STORE_DIR);
     // As before a payment: the person at the device says so now, not the key a session keeps in memory.
     let key = fresh_client_key(state, &store)?;
-    let view = remote_access::stage_switch(dir, link, &remote_access::SwitchNote {
-        old_node: old.node_id().into(),
-        device: device::load_record(&store).and_then(|record| serde_json::to_value(record).ok()),
-    }).map_err(|e| ConnectionError::from(&e))?;
+    let changed_node = remote_access::replaces_another_node(old, &next);
+    let view = remote_access::stage_switch(dir, link, &remote_access::SwitchNote { old_node: old.node_id().into() })
+        .map_err(|e| ConnectionError::from(&e))?;
     let staged = NextBox { dir: dir.to_path_buf(), view: Some(view) };
     let pins = Arc::new(bitsov_app::home_node::HeldPins::new(state.remote_pins.clone()));
     *state.box_switch_pins.lock().unwrap() = Some(pins.clone());
@@ -5079,7 +5077,15 @@ async fn reach_next_box(state: &NodeState, dir: &Path, link: &str, old: &remote_
     let dial = remote_access::authenticate_pinned_transport_and_save_record(
         &link_dir, next.with_pin_store(pins), &key, PAIRING_CLIENT_NAME, &records, &retry);
     match tokio::time::timeout(NEXT_BOX_TIMEOUT, dial).await.unwrap_or(Err(RemoteError::HandshakeUnavailable)) {
-        Ok(_) => Ok(staged),
+        Ok(reached) => {
+            // The same key, not yet known to the new box: a new pairing, also with the same box when it
+            // waits for a new approval.
+            let known = device::load_record(&store).map(|record| if changed_node || reached.pending_phone_enrollment() {
+                device::Record { public_key: record.public_key, ..Default::default() }
+            } else { record });
+            if let Some(record) = known { device::save_record(&records, &record).map_err(|_| ConnectionError::other())?; }
+            Ok(staged)
+        }
         Err(error) => Err(ConnectionError::for_endpoint(&error, Some(&endpoint))),
     }
 }
@@ -5200,9 +5206,6 @@ async fn connect_box_at<R: tauri::Runtime>(
         *state.first_contact_armed.lock().unwrap() = None;
         state.budget_after_pairing.store(false, Ordering::SeqCst);
         *state.budget_ask_marker.lock().unwrap() = None;
-        // A new pairing, also with the same box when it waits for a new approval.
-        let waits = remote_access::load_persisted(&remote_access::switch_dir(dir)).ok().flatten().is_none_or(|link| link.pending_phone_enrollment());
-        if changed_node || waits { fresh_registration(state, &dir.join(PAIRING_STORE_DIR)); }
     } else {
         first_contact_self::set_mark(state, None);
         fresh_registration(state, &dir.join(PAIRING_STORE_DIR));
@@ -5220,6 +5223,7 @@ async fn connect_box_at<R: tauri::Runtime>(
 
 /// The same key, not yet known to the new box: the old box's registration is not the new one's.
 fn fresh_registration(state: &NodeState, store: &Path) {
+    let store = &registration_dir(state, store);
     let _guard = state.device_lifecycle.lock().unwrap();
     if let Some(record) = device::load_record(store) {
         let fresh = device::Record { public_key: record.public_key, ..Default::default() };
@@ -13119,6 +13123,14 @@ struct DeviceKeyReply {
 }
 
 /// Read the local key only when its public key agrees with the registration.
+/// Where it is kept what the box in use knows of this device's key. For a box that is not confirmed yet
+/// that is beside its link: what the old box knows is not touched before the switch is settled.
+fn registration_dir(state: &NodeState, store: &Path) -> PathBuf {
+    match store.parent().filter(|_| state.box_switching.load(Ordering::SeqCst)) {
+        Some(app_data_dir) => remote_access::switch_dir(app_data_dir).join(PAIRING_STORE_DIR),
+        None => store.to_path_buf(),
+    }
+}
 /// A bridge/transport failure is retryable, not evidence of invalidation.
 fn local_key(state: &NodeState, store: &Path) -> Result<Option<(DeviceSigningKey, device::Record)>, ActionError> {
     device::retry_forget(store)?;
@@ -13135,11 +13147,12 @@ fn local_key(state: &NodeState, store: &Path) -> Result<Option<(DeviceSigningKey
 /// All status views use this prompt-free path, including the locked home view.
 fn local_device_record(state: &NodeState, store: &Path) -> Result<Option<device::Record>, ActionError> {
     let _guard = state.device_lifecycle.lock().unwrap();
+    let records = registration_dir(state, store);
     if !device::material_present(store).map_err(|e| ActionError::new("device_key", e.to_string()))? {
-        let _ = std::fs::remove_file(store.join(device::RECORD_FILE));
+        let _ = std::fs::remove_file(records.join(device::RECORD_FILE));
         return Ok(None);
     }
-    match device::load_record(store) {
+    match device::load_record(&records) {
         Some(record) => Ok(Some(record)),
         None => device::recover_record(store).map(Some),
     }
@@ -13154,13 +13167,14 @@ fn local_key_with(
     // Keep cleanup in the same critical section as the read, so registration
     // cannot publish a new record between observing absence and removing it.
     let _guard = state.device_lifecycle.lock().unwrap();
-    let record = device::load_record(store);
+    let records = registration_dir(state, store);
+    let record = device::load_record(&records);
     let blob = match device::read_blob(store) {
         Ok(Some(blob)) => blob,
         Ok(None) => {
             // Only a confirmed missing blob makes the record stale. Never
             // remove a blob here, including one created after the read.
-            let _ = std::fs::remove_file(store.join(device::RECORD_FILE));
+            let _ = std::fs::remove_file(records.join(device::RECORD_FILE));
             return Ok(None);
         }
         Err(error) => return Err(ActionError::new("device_key", format!("Could not access the protected device key: {error}"))),
@@ -13172,7 +13186,7 @@ fn local_key_with(
                 None => {
                     // Resume a key published before cancellation or a crash interrupted enrollment.
                     let record = device::Record { public_key: hex::encode(public), ..Default::default() };
-                    device::save_record(store, &record)?;
+                    device::save_record(&records, &record)?;
                     record
                 }
             };
@@ -13211,7 +13225,7 @@ async fn do_device_key_status(state: &NodeState) -> Result<device::DeviceView, A
 
 /// This device's key as the paired box lists it, saved as registered.
 fn known_registration(state: &NodeState, binding: &DeviceBinding) -> Option<device::Record> {
-    let store = device_store(state).ok()?;
+    let store = registration_dir(state, &device_store(state).ok()?);
     let _guard = state.device_lifecycle.lock().unwrap();
     let mut record = device::load_record(&store).filter(|record| !record.registered && record.pending.is_none())?;
     let key_id = device::key_id(&hex::decode(&record.public_key).ok()?);
@@ -13291,11 +13305,12 @@ fn save_device_record_if(
     lapsed: Option<bool>,
 ) -> Result<Option<Option<device::Record>>, ActionError> {
     let _guard = state.device_lifecycle.lock().unwrap();
-    let current = device::load_record(store);
+    let records = registration_dir(state, store);
+    let current = device::load_record(&records);
     if current.as_ref() != Some(before) {
         return Ok(Some(current));
     }
-    device::save_record(store, updated)?;
+    device::save_record(&records, updated)?;
     if let Some(lapsed) = lapsed {
         state.device_lapsed.store(lapsed, Ordering::SeqCst);
     }
@@ -13339,7 +13354,7 @@ async fn do_device_key_register(state: &NodeState) -> Result<device::DeviceView,
             {
                 let _guard = state.device_lifecycle.lock().unwrap();
                 device::save_blob(&store, &blob)?;
-                device::save_record(&store, &record)?;
+                device::save_record(&registration_dir(state, &store), &record)?;
             }
             (device_signing_key(&store, &record, blob)?, record)
         }
@@ -13379,7 +13394,7 @@ async fn do_device_key_register(state: &NodeState) -> Result<device::DeviceView,
     });
     {
         let _guard = state.device_lifecycle.lock().unwrap();
-        device::save_record(&store, &record)?;
+        device::save_record(&registration_dir(state, &store), &record)?;
         state.device_lapsed.store(false, Ordering::SeqCst);
     }
     Ok(device_view(state, Some(&record)))
@@ -13388,7 +13403,7 @@ async fn do_device_key_register(state: &NodeState) -> Result<device::DeviceView,
 /// Withdraw a registration still waiting for the owner.
 async fn do_device_key_cancel(state: &NodeState) -> Result<device::DeviceView, ActionError> {
     allow_device_change(state)?;
-    let store = device_store(state)?;
+    let store = registration_dir(state, &device_store(state)?);
     let Some(mut record) = device::load_record(&store) else { return Ok(device_view(state, None)) };
     if let Some(p) = record.pending.clone() {
         if act::elevation_status_path(&p.op_id).is_ok() {

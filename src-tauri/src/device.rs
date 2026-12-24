@@ -36,7 +36,7 @@ pub fn registration_name(platform: &str) -> &'static str {
 /// The enclave key blob, under the pairing store.
 pub const BLOB_FILE: &str = "device-key.blob";
 /// What the node said about the key, under the pairing store.
-pub const RECORD_FILE: &str = "device-key.json";
+pub const RECORD_FILE: &str = crate::remote_access::DEVICE_RECORD;
 
 /// Contact envelope defaults (research doc: 200 sats in total for the window).
 pub const DEFAULT_BUDGET_MSAT: u64 = 200_000;

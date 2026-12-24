@@ -229,9 +229,11 @@ async fn words_that_differ_or_a_cancel_go_back_to_the_old_box() {
     assert_eq!(boxes.state().status_snapshot().box_switch, Some("pending"));
     assert_eq!(boxes.state().status_snapshot().node_id, Some(node(NEW)));
     let fresh = device::Record { public_key: registered().public_key, ..Default::default() };
-    assert_eq!(device::load_record(&boxes.store()), Some(fresh.clone()), "not registered at the new box");
+    let there = boxes.path().join("remote-access/switch-next/app-client");
+    assert_eq!(device::load_record(&there), Some(fresh.clone()), "not registered at the new box");
+    assert_eq!(device::load_record(&boxes.store()), Some(registered()), "and what is known of the old one is not touched");
     // The new box's own pending request is not the old box's either.
-    device::save_record(&boxes.store(), &device::Record { key_id: Some("n".repeat(32)), ..fresh }).unwrap();
+    device::save_record(&there, &device::Record { key_id: Some("n".repeat(32)), ..fresh }).unwrap();
     keep_old_box(boxes.app.handle(), &boxes.state(), boxes.path()).await;
     boxes.in_use(OLD).await;
     assert_eq!(boxes.state().status_snapshot().box_switch, Some("undone"));
@@ -297,10 +299,11 @@ async fn a_second_new_link_starts_from_the_old_box_again() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_stop_between_any_two_steps_leaves_one_whole_pairing() {
-    const STOPS: [(&str, bool); 13] = [
+    const STOPS: [(&str, bool); 14] = [
         ("the folder is made", false), ("the note is written", false), ("the new link is written", false),
-        ("the new record is written", false), ("the registration is set aside", false), ("the new box's pin is written", false),
+        ("the new record is written", false), ("the registration there is written", false), ("the new box's pin is written", false),
         ("the folder is renamed", true), ("the old box is listed", true), ("the pin is moved", true), ("the record is moved", true),
+        ("the registration is moved", true),
         ("the link is moved", true), ("the note is gone", true), ("the folder is gone", true),
     ];
     for (stop, (name, decided)) in STOPS.into_iter().enumerate() {
@@ -320,18 +323,19 @@ async fn a_stop_between_any_two_steps_leaves_one_whole_pairing() {
         let from = remote.join(if decided { "switch-confirmed" } else { "switch-next" });
         std::fs::create_dir(&from).unwrap();
         let copy = |from: PathBuf, to: PathBuf| { std::fs::create_dir_all(to.parent().unwrap()).unwrap(); std::fs::copy(from, to).unwrap(); };
-        let note = serde_json::json!({"old_node": node(OLD), "device": registered()});
-        if (1..11).contains(&stop) { device::write_private(&from.join("switch.json"), &serde_json::to_vec(&note).unwrap()).unwrap(); }
-        if stop >= 2 { copy(done.path().join("remote-access/descriptor.json"), if stop < 10 { from.join("remote-access/descriptor.json") } else { remote.join("descriptor.json") }); }
+        let note = serde_json::json!({"old_node": node(OLD)});
+        if (1..12).contains(&stop) { device::write_private(&from.join("switch.json"), &serde_json::to_vec(&note).unwrap()).unwrap(); }
+        if stop >= 2 { copy(done.path().join("remote-access/descriptor.json"), if stop < 11 { from.join("remote-access/descriptor.json") } else { remote.join("descriptor.json") }); }
         if stop >= 3 { copy(new_record.clone(), if stop < 9 { from.join("app-client/pairing.json") } else { boxes.store().join("pairing.json") }); }
-        if stop >= 4 { fresh_registration(&boxes.state(), &boxes.store()); }
+        let there = device::Record { public_key: registered().public_key, ..Default::default() };
+        if stop >= 4 { device::save_record(&(if stop < 10 { from.join("app-client") } else { boxes.store() }), &there).unwrap(); }
         // Its pin is beside the new link before the step that decides, and stays until the store has it.
         let (key, signature) = box_proof_of(NEW);
         let endpoint = remote_access::parse_pairing_link(&boxes.next).unwrap().endpoint().to_owned();
         let pin = bitsov_app::home_node::BoxPin::verify(&node(NEW), &endpoint, &key, &signature).unwrap();
         if stop >= 5 { device::write_private(&(if stop < 8 { &from } else { &remote }).join("box-pin.json"), &serde_json::to_vec(&pin).unwrap()).unwrap(); }
         if stop >= 7 { remote_access::save_left_boxes(boxes.path(), &[node(OLD)]).unwrap(); }
-        if stop == 12 { std::fs::remove_dir_all(&from).unwrap(); }
+        if stop == 13 { std::fs::remove_dir_all(&from).unwrap(); }
         boxes.restart().await;
         boxes.in_use(if decided { NEW } else { OLD }).await;
         assert_eq!(boxes.saved(), if decided { new_pair() } else { old_pair() }, "stopped after {name}");
@@ -393,7 +397,7 @@ async fn a_switch_that_cannot_be_saved_keeps_the_old_box() {
     boxes.new.provisional.store(true, Ordering::SeqCst);
     let before = boxes.files();
     std::fs::set_permissions(&remote, std::fs::Permissions::from_mode(0o500)).unwrap();
-    let refused = remote_access::stage_switch(boxes.path(), &boxes.next, &remote_access::SwitchNote { old_node: node(OLD), device: None });
+    let refused = remote_access::stage_switch(boxes.path(), &boxes.next, &remote_access::SwitchNote { old_node: node(OLD) });
     std::fs::set_permissions(&remote, std::fs::Permissions::from_mode(0o700)).unwrap();
     // `restrict_dir` opens the folder again for its owner, so the link may be put aside after all.
     if refused.is_ok() { remote_access::drop_switch(boxes.path()).unwrap(); }
@@ -553,7 +557,7 @@ async fn an_earlier_registration_never_stands_for_a_new_pairing() {
     let endpoint = remote_access::load_persisted(boxes.path()).unwrap().unwrap().endpoint().to_owned();
     connect_box_at(boxes.app.handle(), &boxes.state(), boxes.path(), &four_words_of(endpoint, OLD), None).await.unwrap();
     until("the box waits for its words", || boxes.step() == Some("pending") && boxes.state().status_snapshot().ready).await;
-    assert!(!device::load_record(&boxes.store()).unwrap().registered);
+    assert!(!device::load_record(&boxes.path().join("remote-access/switch-next/app-client")).unwrap().registered);
     assert!(do_device_key_status(&boxes.state()).await.unwrap().second_device);
     end_box_switch(boxes.app.handle(), &boxes.state(), boxes.path()).await;
     assert_eq!(device::load_record(&boxes.store()), Some(registered()), "given back with the old pairing");
@@ -607,6 +611,49 @@ async fn a_box_that_still_lists_this_key_is_believed() {
     let binding = device_binding(&boxes.state()).await.unwrap();
     assert!(known_registration(&boxes.state(), &binding).unwrap().registered);
     assert!(device::load_record(&boxes.store()).unwrap().registered);
+    boxes.close().await;
+}
+
+// The helper approves at the new box before the person here has said yes to the words. The box gives its
+// rights at once; nothing of it can be read, sent or paid here until the switch is settled, and nothing
+// that this device has with the old box is changed.
+#[tokio::test]
+async fn nothing_of_the_new_box_is_usable_before_the_switch_is_settled() {
+    let boxes = Boxes::paired(true).await;
+    let before = std::fs::read(boxes.store().join(device::RECORD_FILE)).unwrap();
+    boxes.switch().await.unwrap();
+    until("the new box shows its words", || boxes.state().status_snapshot().ready).await;
+    let state = boxes.state();
+    drop(state.remote_recovery.lock().await);
+    state.box_switch_say.lock().unwrap().words = Some("one two three four".into());
+    for approved in [false, true] {
+        boxes.new.provisional.store(!approved, Ordering::SeqCst);
+        refresh_paired(&state).await.unwrap();
+        assert_eq!(state.ordinary_token().unwrap_err(), NOT_COMPARED, "approved={approved}");
+        for path in ["/messages/conversations", "/pair/grant", "/payments/balance"] {
+            assert_eq!(call_api(&state, reqwest::Method::GET, path, None).await.unwrap_err(), NOT_COMPARED, "approved={approved} {path}");
+        }
+        let post = call_api(&state, reqwest::Method::POST, "/pair/approval-request", Some(serde_json::json!({}))).await;
+        assert_eq!(post.unwrap_err(), NOT_COMPARED);
+        let sent = call_api(&state, reqwest::Method::POST, "/messages/compose", Some(serde_json::json!({"recipient": "ab"}))).await;
+        assert_eq!(sent.unwrap_err(), NOT_COMPARED);
+        // Who it is and this device's key there: that is how the words come.
+        assert_eq!(fetch_node_id(&state).await.unwrap(), node(NEW));
+        assert!(call_api(&state, reqwest::Method::GET, "/pair/device-keys", None).await.is_ok());
+    }
+    // A login behind the page finds the approval too, and does not open it either.
+    finish_auth(&state, boxes.path()).await;
+    assert!(state.ordinary_token().is_err());
+    assert_eq!(*boxes.new.other_requests.lock().unwrap(), [String::new(); 0], "not one other request reached the new box");
+    assert_eq!(std::fs::read(boxes.store().join(device::RECORD_FILE)).unwrap(), before, "this device at the old box, byte for byte");
+    assert_eq!(boxes.saved(), old_pair());
+    confirm_box_at(&state, boxes.path(), "one two three four").await.unwrap();
+    add_device::complete_second_join(&state).await.unwrap();
+    assert_eq!(boxes.saved(), new_pair());
+    assert!(!device::load_record(&boxes.store()).unwrap().registered, "now it is what the new box knows of it");
+    assert!(state.ordinary_token().unwrap().is_some());
+    assert!(call_api(&state, reqwest::Method::GET, "/messages/conversations", None).await.is_ok());
+    assert_eq!(*boxes.new.other_requests.lock().unwrap(), ["/api/v1/messages/conversations"]);
     boxes.close().await;
 }
 

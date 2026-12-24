@@ -613,7 +613,7 @@ fn accept_enrollment_version(state: &NodeState, store: &Path, record: &mut devic
     });
     {
         let _guard = state.device_lifecycle.lock().unwrap();
-        device::save_record(store, record)?;
+        device::save_record(&registration_dir(state, store), record)?;
         state.device_lapsed.store(false, Ordering::SeqCst);
     }
     let pending: Enrollment = serde_json::from_slice(bytes).map_err(|_| {
@@ -646,7 +646,7 @@ fn accept_enrollment_version(state: &NodeState, store: &Path, record: &mut devic
     });
     {
         let _guard = state.device_lifecycle.lock().unwrap();
-        device::save_record(store, record)?;
+        device::save_record(&registration_dir(state, store), record)?;
         state.device_lapsed.store(false, Ordering::SeqCst);
     }
     Ok(pending)
@@ -746,7 +746,7 @@ async fn join_step(state: &NodeState, input: JoinInput, platform: &str) -> Resul
         return Ok(JoinView::Done { second_device: state.second_join_complete.load(Ordering::SeqCst) || has_second_ticket(state) });
     }
     if let Some(j) = &setup.join {
-        let same_record = device::load_record(&store).is_some_and(|r| {
+        let same_record = device::load_record(&registration_dir(state, &store)).is_some_and(|r| {
             r.public_key == j.public_key && r.pending.as_ref().is_some_and(|p| p.op_id == j.op_id)
         });
         if store != j.store
@@ -762,7 +762,7 @@ async fn join_step(state: &NodeState, input: JoinInput, platform: &str) -> Resul
         }
         return Err(invalid("Compare or cancel the current enrollment first."));
     }
-    if device::load_record(&store).is_some_and(|r| r.pending.is_some()) {
+    if device::load_record(&registration_dir(state, &store)).is_some_and(|r| r.pending.is_some()) {
         return Err(ActionError::new("enrollment_restart",
             "A previous enrollment is pending. Cancel it before starting a new comparison.",
         ));
@@ -806,7 +806,7 @@ async fn join_step(state: &NodeState, input: JoinInput, platform: &str) -> Resul
             };
             let _guard = state.device_lifecycle.lock().unwrap();
             device::save_blob(&store, &blob)?;
-            device::save_record(&store, &record)?;
+            device::save_record(&registration_dir(state, &store), &record)?;
             (device_signing_key(&store, &record, blob)?, record)
         }
     };

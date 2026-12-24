@@ -556,6 +556,8 @@ struct BoxControl {
     identity_delay_ms: std::sync::atomic::AtomicU64,
     /// Its box static key and the node's signature over it, when it sends them.
     box_proof: std::sync::Mutex<Option<(String, String)>>,
+    /// Requests for anything but a login, what the box is, and a device key.
+    other_requests: std::sync::Mutex<Vec<String>>,
     /// The keys the box lists for this app, when it does.
     device_keys: std::sync::Mutex<Option<serde_json::Value>>,
 }
@@ -688,7 +690,10 @@ async fn controlled_box_session(mut stream: tokio::net::TcpStream, node_id: Stri
                 (200, serde_json::json!({"node_id":node_id,"network":"regtest"}))
             } else if path == "/api/v1/pair/device-keys" && control.device_keys.lock().unwrap().is_some() {
                 (200, control.device_keys.lock().unwrap().clone().unwrap())
-            } else { (404, serde_json::json!({"error":"not found"})) };
+            } else {
+                if !path.starts_with("/api/v1/pair/device-key") && !["/api/v1/status", "/api/v1/bootstrap/state"].contains(&path) { control.other_requests.lock().unwrap().push(path.into()); }
+                (404, serde_json::json!({"error":"not found"}))
+            };
             let body = body.to_string();
             let response = format!("HTTP/1.1 {status} Response\r\nContent-Length: {}\r\n\r\n{body}", body.len());
             encrypted_write(&mut stream, &mut noise, response.as_bytes()).await?;
