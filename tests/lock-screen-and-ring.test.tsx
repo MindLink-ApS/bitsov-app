@@ -47,6 +47,28 @@ describe('after unlocking', () => {
     expect($('.remember-line')!.textContent).toBe(line);
     expect(choices).toEqual([]);
   });
+  /** What ends the saved password, under "What does this mean?". */
+  const stops = () => $('details p')!.textContent!;
+  it.each([
+    ['a Mac', 'desktop', null, 'Hvis du ændrer Touch ID på denne Mac, skal du skrive adgangskoden igen og vælge Touch ID en gang til.'],
+    ['an iPhone', 'ios', { width: 393, height: 852 }, 'Hvis du ændrer Face ID på denne iPhone, skal du skrive adgangskoden igen og vælge Face ID en gang til.'],
+    ['an iPhone with a Home button', 'ios', { width: 375, height: 667 }, 'Hvis du ændrer Touch ID på denne iPhone, skal du skrive adgangskoden igen og vælge Touch ID en gang til.'],
+  ] as const)('what ends it names the one sensor of %s, and no other', (_, platform, size, line) => {
+    if (size) vi.stubGlobal('screen', size);
+    show(() => <RememberUnlock platform={platform} onChoose={async () => {}} onDone={() => {}} />);
+    expect(stops()).toBe(line);
+    expect(mount.textContent).not.toMatch(line.includes('Touch ID') ? /ansigt|face/i : /finger|touch/i);
+    setLanguagePref('en');
+    expect(stops()).toBe(line.includes('Touch ID')
+      ? `If you change Touch ID on this ${platform === 'desktop' ? 'Mac' : 'iPhone'}, type the password again and choose Touch ID once more.`
+      : 'If you change Face ID on this iPhone, type the password again and choose Face ID once more.');
+    expect(mount.textContent).not.toMatch(line.includes('Touch ID') ? /face/i : /finger|touch/i);
+  });
+  it('an iPad comes with either sensor, so what ends it names both', () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(IPAD);
+    show(() => <RememberUnlock platform="ios" onChoose={async () => {}} onDone={() => {}} />);
+    expect(stops()).toBe('Hvis du ændrer fingeraftryk eller ansigter på denne iPad, skal du skrive adgangskoden igen og vælge ansigt eller finger en gang til.');
+  });
   it('an iPad comes with either sensor, so its words name neither', () => {
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(IPAD);
     show(() => <RememberUnlock platform="ios" onChoose={async () => {}} onDone={() => {}} />);

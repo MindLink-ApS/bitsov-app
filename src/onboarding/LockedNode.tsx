@@ -21,6 +21,13 @@ const biometricLabel = (props: { platform?: AppPlatform; mobile?: boolean }) => 
   const apple = appleBiometry(platform);
   return apple === null ? t('obFingerprintOrFace') : apple === 'either' ? t('obFaceOrFinger') : apple;
 };
+/** The one sensor this device has, by its name. Null where it can be either: an iPad, an Android phone. */
+const oneSensor = (props: { platform?: AppPlatform; mobile?: boolean }): 'Touch ID' | 'Face ID' | null => {
+  const platform = platformFor(props);
+  if (!isMobilePlatform(platform)) return 'Touch ID';
+  const apple = appleBiometry(platform);
+  return apple === 'Touch ID' || apple === 'Face ID' ? apple : null;
+};
 
 export function LockedNode(props: {
   onUnlock: () => Promise<void>;
@@ -236,7 +243,8 @@ export function RememberUnlock(props: {
         <button type="button" class="remember-no" data-remember-no disabled={busy()} onClick={() => void choose(false)}>{t('obNotNow')}</button>
         <details class="sheet-row">
           <summary>{t('obWhatDoesThisMean')}</summary>
-          <p>{t('obRememberStops', deviceLabel(props), biometricLabel(props))}</p>
+          {/* A sensor the device does not have is never named: a Mac has no face sensor. */}
+          <p>{oneSensor(props) ? t('obRememberStopsSensor', deviceLabel(props), oneSensor(props)!) : t('obRememberStops', deviceLabel(props), biometricLabel(props))}</p>
           <p>{t('obRememberKeyStops', deviceLabel(props))}</p>
         </details>
       </Show>
