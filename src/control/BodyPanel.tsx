@@ -1,4 +1,5 @@
 import { t as tr } from '../i18n';
+import { wordsRecorded } from './fundingGate';
 import { createEffect, createSignal, For, type JSX, Match, on, onCleanup, Show, Switch, untrack } from 'solid-js';
 import { ago, amount, clock, sats, satsWhole, satUnit, shortId } from './format';
 import {
@@ -18,6 +19,7 @@ import { freshness } from './state';
 import type { LinkState, PrePaymentRefusals } from './types';
 import { RefusalCounts } from './RefusalCounts';
 import { onEscape } from './escapeStack';
+import { OWN_MAC_OFF_LINES, type OwnMacOff } from './ownMacOff';
 
 /** One real event brightens its row for this long, then decays. Nothing moves otherwise. */
 const PULSE_MS = 400;
@@ -63,14 +65,6 @@ const INFO: Record<string, { title: string; cards: InfoCard[] }> = {
       { get head() { return tr('caWhatItIs'); }, get body() { return tr('caSpendingLimitsYouChooseEachOneIsALevel'); } },
       { get head() { return tr('caWhatYouSee'); }, get body() { return tr('caHowMuchWasSpentAgainstEachLimitOverThe'); } },
       { get head() { return tr('caWhyItMatters'); }, get body() { return tr('caWhenALimitIsReachedSpendingPausesUntilYou'); } },
-    ],
-  },
-  immune: {
-    get title() { return tr('caImmuneMemory'); },
-    cards: [
-      { get head() { return tr('caWhatItIs'); }, get body() { return tr('caAPlaceToKeepEvidenceOfPastProblemsSuch'); } },
-      { get head() { return tr('caWhatYouSee'); }, get body() { return tr('caForNowNotBuiltNothingIsStoredHereYet'); } },
-      { get head() { return tr('caWhyItMatters'); }, get body() { return tr('caOnceItExistsYourNodeCanRememberBadExperiences'); } },
     ],
   },
 };
@@ -158,8 +152,12 @@ export type OrganismProps = {
   nameOf: (id: string) => string;
   onSetpoints: () => void;
   onPauseAll: () => void;
+  /** Beside the pause button: what it stops, and what brings it back. */
+  pauseLine?: boolean;
   onResume: () => void;
   resumeBlocked?: boolean;
+  /** The box on this Mac cannot approve (`ownMacOff`): nothing here asks for an approval it cannot give. */
+  ownMacOff?: OwnMacOff | null;
 };
 
 /**
@@ -176,9 +174,7 @@ export function Organism(props: OrganismProps) {
       <MetabolismOrgan {...props} fresh={liveFresh()} />
       <MembraneOrgan {...props} fresh={liveFresh()} />
       <SetpointsOrgan {...props} />
-      <Organ id="immune" title={tr('caImmuneMemory')} summary={<span>{tr('caNotBuilt')}</span>} fresh={{ label: tr('caNotBuilt170'), stale: false }} sample={props.sample} source={tr('caEvidenceNotYet')}>
-        <p class="organ-line" data-immune>{tr('caEvidenceKeepingNotBuilt')}</p>
-      </Organ>
+      {/* No card for keeping evidence of bad senders: it does not exist yet, and a card that can only say so leads nowhere. */}
       <NucleusOrgan {...props} />
       <InfoModal />
     </div>
@@ -546,6 +542,9 @@ function SetpointsOrgan(props: OrganismProps) {
             <button type="button" class="link" disabled={props.resumeBlocked} onClick={() => props.onResume()}>{tr('caResume')}</button>
           </p>
         </Match>
+        <Match when={h().state === 'waiting' && props.ownMacOff}>
+          {(why) => <p class="organ-line" data-setpoint-waiting data-own-mac-off-line={why()}>{tr(OWN_MAC_OFF_LINES[why()][0])}</p>}
+        </Match>
         <Match when={h().state === 'waiting'}>
           <p class="organ-line" data-setpoint-waiting>{tr('caWaitingForYourApprovalAtTheNode')}</p>
         </Match>
@@ -582,6 +581,7 @@ function SetpointsOrgan(props: OrganismProps) {
             <button type="button" class="link" data-setpoint-pause onClick={() => props.onPauseAll()}>{tr('uiPauseAppPayments')}</button>
           </Show>
         </p>
+        <Show when={h().state === 'holding' && props.pauseLine}><p class="hint" data-pause-what>{tr('uiPauseWhatStops')}</p></Show>
       </Show>
     </Organ>
   );
@@ -625,7 +625,9 @@ function NucleusOrgan(props: OrganismProps) {
         </Show>
         <span class="organ-note"> · {n().chain_backend ?? tr('caChainSourceUnknown')}</span>
       </p>
-      <p class="organ-line warn-line" data-nucleus-backup>{tr('caRecoveryWordsNotVerifiedInThisApp')}</p>
+      <Show when={wordsRecorded(n().node_id)} fallback={<p class="organ-line warn-line" data-nucleus-backup>{tr('caRecoveryWordsNotVerifiedInThisApp')}</p>}>
+        <p class="organ-line" data-nucleus-backup="saved">{tr('caRecoveryWordsSaved')}</p>
+      </Show>
     </Organ>
   );
 }

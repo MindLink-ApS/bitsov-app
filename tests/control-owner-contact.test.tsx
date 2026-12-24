@@ -25,8 +25,8 @@ async function start(beforeSend?: (source: ReturnType<typeof sampleSource>, appr
   source.budgetStatus = async () => ({ ...budget });
   const approval: OwnerContactApproval = {
     id: 'request-one', ready: false, expires_at_ms: Date.now() + 60000,
-    request: { client_id: 'c1', grant_op_id: 'ab12', recipient: A, max_total_msat: 14000, contact_budget_msat: 50000 },
-    owner_command: `konsensus approve first-contact --client 'c1' --op 'ab12' --to '${A}' --max-msat '14000' --contact-budget-msat '50000'`,
+    request: { client_id: 'c1', grant_op_id: 'ab12', recipient: A, max_total_msat: 14000, contact_budget_msat: 100000 },
+    owner_command: `konsensus approve first-contact --client 'c1' --op 'ab12' --to '${A}' --max-msat '14000' --contact-budget-msat '100000'`,
   };
   source.firstContactRequest = vi.fn(async () => approval);
   source.firstContactStatus = vi.fn(async () => approval);
@@ -48,10 +48,10 @@ it('shows a copyable exact owner handoff, waits, then sends only once after appr
   expect(element<HTMLTextAreaElement>('[data-contact-owner-command]').value).toBe(approval.owner_command);
   expect(JSON.parse(element('[data-contact-approval]').getAttribute('data-contact-request')!)).toEqual(approval.request);
   expect(element<HTMLButtonElement>('[data-send]').disabled).toBe(true);
-  expect(source.firstContactRequest).toHaveBeenCalledWith(A, 14000, 50000);
+  expect(source.firstContactRequest).toHaveBeenCalledWith(A, 14000, 100000);
   source.firstContactStatus = vi.fn(async () => ({ ...approval, ready: true }));
   await vi.waitFor(() => expect(source.send).toHaveBeenCalledTimes(1), { timeout: 2500 });
-  expect(source.send).toHaveBeenCalledWith(A, false, 'hello with an owner approval', 14000, undefined, 50000);
+  expect(source.send).toHaveBeenCalledWith(A, false, 'hello with an owner approval', 14000, undefined, 100000);
   await vi.waitFor(() => expect(element<HTMLTextAreaElement>('[data-composer] textarea').value).toBe(''));
   expect(element('[data-contact-approval]')).toBeNull();
 });
@@ -83,14 +83,19 @@ it('keeps approval pending across unchanged budget refreshes', async () => {
   expect(source.send).not.toHaveBeenCalled();
 });
 
-it('discards a late owner request after the contact budget changes', async () => {
+it('discards a late owner request after the contact budget changes', { timeout: 15_000 }, async () => {
   let finish!: (value: OwnerContactApproval) => void;
   const { source, approval } = await start(source => {
     source.firstContactRequest = vi.fn(() => new Promise<OwnerContactApproval>(resolve => { finish = resolve; }));
   });
   await vi.waitFor(() => expect(finish).toBeDefined());
-  const choices = [...mount.querySelectorAll<HTMLButtonElement>('[data-first-budget]')];
-  choices.find(button => button.getAttribute('aria-checked') === 'false')!.click();
+  // No picker: the budget the request carries moves when the app all-in limit drops below it.
+  const read = source.budgetStatus;
+  source.budgetStatus = async () => {
+    const b = await read();
+    return { ...b, ceiling_msat: 80000, autopay: { ...b.autopay, ceiling_msat: 80000 } };
+  };
+  await vi.waitFor(() => expect(element('[data-first-default]')?.getAttribute('data-first-default')).toBe('80000'), { timeout: 8000 });
   finish(approval);
   await vi.waitFor(() => expect(source.firstContactCancel).toHaveBeenCalledWith(approval.id));
   expect(element('[data-contact-approval]')).toBeNull();
@@ -239,8 +244,8 @@ it('first contact on a remote node without Touch ID: the Touch ID offer leads, t
   source.deviceKeyStatus = async () => ({ available: true, state: 'none', fingerprint: null, owner_action: null, expires_at_ms: null });
   const approval: OwnerContactApproval = {
     id: 'request-two', ready: false, expires_at_ms: Date.now() + 60000,
-    request: { client_id: 'c1', grant_op_id: 'ab12', recipient: A, max_total_msat: 14000, contact_budget_msat: 50000 },
-    owner_command: `konsensus approve first-contact --client 'c1' --op 'ab12' --to '${A}' --max-msat '14000' --contact-budget-msat '50000'`,
+    request: { client_id: 'c1', grant_op_id: 'ab12', recipient: A, max_total_msat: 14000, contact_budget_msat: 100000 },
+    owner_command: `konsensus approve first-contact --client 'c1' --op 'ab12' --to '${A}' --max-msat '14000' --contact-budget-msat '100000'`,
   };
   source.firstContactRequest = vi.fn(async () => approval);
   source.firstContactStatus = vi.fn(async () => approval);
@@ -283,7 +288,7 @@ it('first contact: Cancel in view stops the wait; nothing is sent', async () => 
   source.deviceKeyStatus = async () => ({ available: true, state: 'none', fingerprint: null, owner_action: null, expires_at_ms: null });
   const approval: OwnerContactApproval = {
     id: 'request-three', ready: false, expires_at_ms: Date.now() + 60000,
-    request: { client_id: 'c1', grant_op_id: 'ab12', recipient: A, max_total_msat: 14000, contact_budget_msat: 50000 },
+    request: { client_id: 'c1', grant_op_id: 'ab12', recipient: A, max_total_msat: 14000, contact_budget_msat: 100000 },
     owner_command: 'konsensus approve first-contact …',
   };
   source.firstContactRequest = vi.fn(async () => approval);
@@ -334,7 +339,7 @@ describe('owner approval v1: first contact approved on the owner’s other devic
   };
   const view = (over: Record<string, unknown> = {}) => ({
     op_id: 'op-fc', node: 'n', client_id: 'this-mac', client_pubkey: 'ef'.repeat(32), epoch: 1, grant_op: 'g-fc',
-    request: { kind: 'first_contact', terms: { recipient: A, max_total_msat: 14000, budget_msat: 50000 } },
+    request: { kind: 'first_contact', terms: { recipient: A, max_total_msat: 14000, budget_msat: 100000 } },
     nonce: '22'.repeat(16), expires_at: Math.floor(Date.now() / 1000) + 300, approval_message: 'm', status: 'pending', owner_action: 'konsensus approve …', ...over,
   });
   function setup(capable = true, tweak?: (source: ReturnType<typeof sampleSource>) => void) {
@@ -350,7 +355,7 @@ describe('owner approval v1: first contact approved on the owner’s other devic
     source.approvalStatus = vi.fn(async () => status as never);
     let grantReady = false;
     source.firstContactStatus = vi.fn(async (id: string) => ({ id, ready: grantReady, expires_at_ms: Date.now() + 120_000, owner_command: '',
-      request: { client_id: 'this-mac', grant_op_id: id, recipient: A, max_total_msat: 14000, contact_budget_msat: 50000 } }) as never);
+      request: { client_id: 'this-mac', grant_op_id: id, recipient: A, max_total_msat: 14000, contact_budget_msat: 100000 } }) as never);
     source.send = vi.fn(async (recipient: string) => ({ message_id: 'sent-v1', recipient, is_room: false, delivered: true, amount_msat: 14000, sent_at_ms: Date.now() })) as never;
     mount = document.createElement('div'); document.body.appendChild(mount);
     dispose = render(() => <ControlCenter remote source={source} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mount);
@@ -366,7 +371,7 @@ describe('owner approval v1: first contact approved on the owner’s other devic
     const { source, consume, grant } = setup();
     await press('hello via my phone');
     await vi.waitFor(() => expect(element('[data-owner-approval-wait="pending"]')).not.toBeNull());
-    expect(source.approvalRequest).toHaveBeenCalledWith({ kind: 'first_contact', terms: { recipient: A, max_total_msat: 14000, budget_msat: 50000 } });
+    expect(source.approvalRequest).toHaveBeenCalledWith({ kind: 'first_contact', terms: { recipient: A, max_total_msat: 14000, budget_msat: 100000 } });
     expect(source.firstContactRequest).not.toHaveBeenCalled();
     expect(element('[data-owner-approval-wait]').textContent).toContain('Waiting for your approval on your other owner device');
     expect(element('[data-approval-wait-after]').textContent).toBe('This message sends when approved, exactly as you wrote it.');
@@ -390,7 +395,7 @@ describe('owner approval v1: first contact approved on the owner’s other devic
     source.firstContactStatus = vi.fn(async (id: string, recipient?: string, maxMsat?: number) => {
       if (id !== '' || recipient !== A || maxMsat !== 14000) throw { code: 'owner_only', message: 'waiting' };
       return { id: 'g-fc', ready: true, expires_at_ms: Date.now() + 280_000, owner_command: '', approval_window_secs: 300,
-        request: { client_id: 'this-mac', grant_op_id: 'g-fc', recipient: A, max_total_msat: 14000, contact_budget_msat: 50000 } };
+        request: { client_id: 'this-mac', grant_op_id: 'g-fc', recipient: A, max_total_msat: 14000, contact_budget_msat: 100000 } };
     }) as never;
     await press('hello after the console said yes');
     await vi.waitFor(() => expect(source.firstContactStatus).toHaveBeenCalledWith('', A, 14000), { timeout: 4000 });
@@ -420,7 +425,7 @@ describe('owner approval v1: first contact approved on the owner’s other devic
     expect(source.approvalRequest).not.toHaveBeenCalled();
     expect(source.firstContactRequest).not.toHaveBeenCalled();
     // The app's own contact budget still opens with this first send.
-    expect(vi.mocked(source.send).mock.calls[0][5]).toBe(50000);
+    expect(vi.mocked(source.send).mock.calls[0][5]).toBe(100000);
   });
 
   it('a refused request is said in plain words and nothing is sent', async () => {
@@ -468,9 +473,9 @@ describe('owner approval v1: first contact approved on the owner’s other devic
   it('a node without owner_device_approval_v1 keeps today’s console request', async () => {
     const { source } = setup(false);
     source.firstContactRequest = vi.fn(async () => ({ id: 'old', ready: false, expires_at_ms: Date.now() + 60000, owner_command: 'konsensus approve first-contact …',
-      request: { client_id: 'c1', grant_op_id: 'ab12', recipient: A, max_total_msat: 14000, contact_budget_msat: 50000 } }));
+      request: { client_id: 'c1', grant_op_id: 'ab12', recipient: A, max_total_msat: 14000, contact_budget_msat: 100000 } }));
     source.firstContactStatus = vi.fn(async () => ({ id: 'old', ready: false, expires_at_ms: Date.now() + 60000, owner_command: 'konsensus approve first-contact …',
-      request: { client_id: 'c1', grant_op_id: 'ab12', recipient: A, max_total_msat: 14000, contact_budget_msat: 50000 } }));
+      request: { client_id: 'c1', grant_op_id: 'ab12', recipient: A, max_total_msat: 14000, contact_budget_msat: 100000 } }));
     await press('older node');
     await vi.waitFor(() => expect(mount.querySelector('[data-contact-owner-command]')).not.toBeNull());
     expect(source.approvalRequest).not.toHaveBeenCalled();

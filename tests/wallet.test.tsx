@@ -493,9 +493,21 @@ describe('the Wallet page', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     await vi.waitFor(() => expect($('[data-wallet-page]')).toBeNull());
     expect(inert($('nav.rail'))).toBe(false);
-    // The menu shows the balance once it is read.
+    // The node total is not a spendable balance: with no spendable figure, the menu shows no number.
     click('[data-profile]');
-    await vi.waitFor(() => expect(text('[data-avatar-balance]')).toBe('480\u2009000 sats'));
+    await vi.waitFor(() => expect($('[data-open-wallet]')).not.toBeNull());
+    expect($('[data-avatar-balance]')).toBeNull();
+  });
+
+  it('the avatar menu shows the Wallet headline’s spendable figure, never the node total', async () => {
+    stubHost({ payments_overview: () => ({ ...WALLET, lightning_spendable_sats: 4210 }) });
+    await openWallet();
+    await vi.waitFor(() => expect($('[data-wallet-spend-now]')?.getAttribute('data-wallet-spend-now')).toBe('4210'));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await vi.waitFor(() => expect($('[data-wallet-page]')).toBeNull());
+    click('[data-profile]');
+    await vi.waitFor(() => expect(text('[data-avatar-balance]')).toBe('4\u2009210 sats'));
+    expect(text('[data-avatar-menu]')).not.toMatch(/480/);
   });
 
   it('labels custody under the balance only when the node reports it, and marks unknown amounts as unknown', async () => {
@@ -593,7 +605,7 @@ describe('the Wallet page', () => {
     expect(text('[data-wallet-basis]')).toMatch(/overlap.*do not add up/i);
     expect(text('[data-wallet-basis]')).toMatch(/closing.*before sweep fees.*already.*on-chain/i);
     expect(text('[data-balance-reserved]')).toMatch(/included in.*on-chain total/i);
-    expect(text('[data-wallet-balance]')).toContain('Node-reported total');
+    expect(text('[data-wallet-balance]')).toContain('Total from your box');
     expect(text('[data-balance-total]')).toBe('480\u202f000sats');
     // These deliberately non-reconciling amounts must never become a second total.
     expect(text('[data-wallet-balance]')).not.toMatch(/387\u202f000|412\u202f000|452\u202f000/);
@@ -914,6 +926,22 @@ describe('the Wallet page', () => {
     expect(moneyCalls(host)).toHaveLength(0);
   });
 
+  it('on a test box the review itself carries the test-money mark, beside its amounts', async () => {
+    stubHost({
+      spend_status: () => open(),
+      node_overview: () => ({ node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 2, e2ee_sessions: 2, pending_deliveries: 0,
+        lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(), capabilities: [], network: 'signet' }),
+    });
+    await openWallet('send');
+    await vi.waitFor(() => expect($('[data-send-amount]')).not.toBeNull());
+    type('[data-send-amount]', '2');
+    type('[data-send-to]', INVOICE);
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send-review]')!.disabled).toBe(false));
+    click('[data-send-review]');
+    await vi.waitFor(() => expect($('[data-wallet-review]')).not.toBeNull());
+    expect(text('[data-wallet-review] [data-test-money]')).toBe('Test money');
+  });
+
   it('Send an invoice, amount first: the host reads the invoice, a mismatch blocks, the one review pays once at its all-in cap', async () => {
     const host = stubHost({ spend_status: () => open() });
     await openWallet('send');
@@ -931,7 +959,11 @@ describe('the Wallet page', () => {
     click('[data-send-review]');
     await vi.waitFor(() => expect($('[data-wallet-review]')).not.toBeNull());
     expect($('[data-wallet-review]')!.getAttribute('data-review-max-msat')).toBe('7000');
-    expect(text('[data-review-payee]')).toMatch(/025a5a5a…5a5a5a5a/);
+    // The same short key as the chat's review and the Touch ID text (the host's rule).
+    expect(text('[data-review-payee]')).toBe('The app can’t tell who this bill is from. It pays 025a5a5a…5a5a.');
+    // Everything the chat's review says: their own words, the test-money mark, and that it can't be taken back.
+    expect(text('[data-wallet-review] [data-review-description]')).toMatch(/coffee/);
+    expect(text('[data-wallet-review] [data-review-no-take-back]')).toBe('Once sent, it can’t be taken back.');
     expect(moneyCalls(host)).toHaveLength(0);
     // Back withdraws it; a fresh review is needed.
     click('[data-review-back]');
@@ -996,6 +1028,39 @@ describe('the Wallet page', () => {
     await vi.waitFor(() => expect(host.used('payment_keysend')).toHaveLength(1));
     expect(host.used('payment_keysend')[0].args).toEqual({ dest_pubkey: PAYEE, amount_msat: 1000, memo: 'thanks', max_msat: 6000 });
     expect(host.used('payment_pay')).toHaveLength(0);
+  });
+
+  it('a payment the box cannot make is said before Review, and Review stays off', async () => {
+    const host = stubHost({ spend_status: () => open(), payments_overview: () => ({ ...WALLET, lightning_spendable_sats: 5 }) });
+    await openWallet('send');
+    await vi.waitFor(() => expect($('[data-send-amount]')).not.toBeNull());
+    type('[data-send-amount]', '1');
+    type('[data-send-to]', PAYEE);
+    await vi.waitFor(() => expect(text('[data-send-precheck]')).toBe('Your box can send at most 5 sats now.'));
+    expect($('[data-send-precheck]')!.getAttribute('data-send-precheck')).toBe('spendable');
+    expect($<HTMLButtonElement>('[data-send-review]')!.disabled).toBe(true);
+    click('[data-send-review]');
+    expect($('[data-wallet-review]')).toBeNull();
+    expect(moneyCalls(host)).toHaveLength(0);
+  });
+
+  it('a payment above the signed per-payment limit is said before Review, never after Confirm', async () => {
+    const grant = { expires_at_ms: Date.now() + 86_400_000, budget_msat: 17_500_000, remaining_msat: 17_500_000, per_call_max_msat: 700_000 };
+    const host = stubHost({ spend_status: () => open(), budget_status: () => ({ ...budget(), ceiling_msat: 25_000_000, node_grant: grant }) });
+    await openWallet('send');
+    await vi.waitFor(() => expect($('[data-send-amount]')).not.toBeNull());
+    type('[data-send-amount]', '5000');
+    type('[data-send-to]', PAYEE);
+    await vi.waitFor(() => expect(text('[data-send-precheck]')).toBe('One payment can be at most 700 sats.'));
+    expect($<HTMLButtonElement>('[data-send-review]')!.disabled).toBe(true);
+    // Within the limit, Review and Confirm work as before.
+    type('[data-send-amount]', '600');
+    await vi.waitFor(() => expect($('[data-send-precheck]')).toBeNull());
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send-review]')!.disabled).toBe(false));
+    click('[data-send-review]');
+    await vi.waitFor(() => expect($('[data-wallet-confirm]')).not.toBeNull());
+    expect($<HTMLButtonElement>('[data-wallet-confirm]')!.disabled).toBe(false);
+    expect(moneyCalls(host)).toHaveLength(0);
   });
 
   it('a failed payment says why, and nothing else is tried', async () => {
@@ -1185,7 +1250,7 @@ describe('the Wallet page', () => {
     expect(host.used('spend_reconcile')).toHaveLength(1);
   });
 
-  it('spend now: the host field as is, on screen; the categories fold under "What’s in your wallet"', async () => {
+  it('spend now: the host field as is, on screen; the categories fold under "Details"', async () => {
     stubHost({ payments_overview: () => BREAKDOWN });
     await openWallet();
     await vi.waitFor(() => expect($('[data-wallet-spend-now]')).not.toBeNull());
@@ -1200,7 +1265,7 @@ describe('the Wallet page', () => {
     expect(folded($('[data-wallet-coins-come-back]'))).toBe(false);
     const cats = $<HTMLDetailsElement>('[data-wallet-categories]')!;
     expect(cats.open).toBe(false);
-    expect(cats.querySelector('summary')!.textContent).toBe('What’s in your wallet');
+    expect(cats.querySelector('summary')!.textContent).toBe('Details');
     for (const sel of ['[data-balance-total]', '[data-balance-lightning]', '[data-balance-onchain]', '[data-wallet-basis]']) {
       expect(cats.querySelector(sel), sel).not.toBeNull();
     }
@@ -1253,15 +1318,17 @@ describe('the Wallet page', () => {
     expect(text('[data-wallet-spend-now]').replace(/\s/g, ' ')).toBe('Du kan bruge 4 210 sats nu fra dine kanaler.');
     expect(text('[data-wallet-onchain-more]').replace(/\s/g, ' ')).toBe('12 500 sats mere ligger på kæden; flyt dem til en kanal for at bruge dem her.');
     expect(text('[data-wallet-coins-come-back]')).toBe('Mønter på kæden kommer tilbage med din gendannelsessætning.');
-    expect(text('[data-wallet-channel-comes-back]')).toBe('Når en kanal lukkes, kommer din del selv tilbage til din wallet; det kan tage tid og et lille gebyr.');
-    expect($('[data-wallet-categories] summary')!.textContent).toBe('Hvad er der i din wallet');
+    expect(text('[data-wallet-channel-comes-back]')).toBe('Når en kanal lukkes, kommer din del selv tilbage til din tegnebog; det kan tage tid og et lille gebyr.');
+    expect($('[data-wallet-categories] summary')!.textContent).toBe('Detaljer');
     expect(text('[data-wallet-balance]').toLowerCase()).not.toMatch(/med det samme|alle dine penge/);
   });
 
   it('the review total is the cap in the pay request, rounded up, never the sum of its rounded parts', async () => {
     // 600.5 sats + a 6.005-sat fee: the cap is 606,505 msat, so 607 sats; the parts round to 601 + 7 = 608.
+    // The app all-in limit must hold 607 sats, or the check before Confirm says it is used up (as the host would).
     const host = stubHost({
       spend_status: () => open(),
+      budget_status: () => ({ ...budget(), ceiling_msat: 1_000_000 }),
       invoice_amount: (args) => ({ amount_msat: 600_500, network: 'signet', payee: PAYEE, expires_at_ms: Date.now() + 3_600_000,
         bolt11: String(args!.bolt11).toLowerCase(), payment_hash: '00'.repeat(32), description: null }),
     });

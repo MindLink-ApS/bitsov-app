@@ -46,14 +46,84 @@ export function splitBalance(w: WalletOverview): BalanceSplit {
 }
 
 /**
+ * Channels each box could use at some point and still lists, kept on this device under the box's own id: a
+ * channel id means nothing outside its box. A channel in the list says only whether it can be used this
+ * moment; that it could before tells one that lost its connection from one that is opening for the first time.
+ */
+const USABLE_KEY = 'bitsov.channels.usable.v1';
+const MAX_USABLE = 100;
+const MAX_BOXES = 10;
+const boxId = (box: string | null | undefined) => (box ?? '').trim().toLowerCase();
+/** The same box, however its id is written; a box not known yet is no box. */
+export const sameBox = (a: string | null | undefined, b: string | null | undefined): boolean => boxId(a) !== '' && boxId(a) === boxId(b);
+let usable: Map<string, string[]> | null = null;
+const usableByBox = (): Map<string, string[]> => {
+  if (usable) return usable;
+  usable = new Map();
+  try {
+    const kept = JSON.parse(localStorage.getItem(USABLE_KEY) ?? 'null') as unknown;
+    if (kept && typeof kept === 'object' && !Array.isArray(kept)) {
+      for (const [box, ids] of Object.entries(kept)) {
+        if (Array.isArray(ids)) usable.set(box, ids.filter((id): id is string => typeof id === 'string'));
+      }
+    }
+  } catch { /* damaged or no storage: nothing is known */ }
+  return usable;
+};
+/**
+ * Called with every wallet read, before it is shown. `box` is the box that was asked. A channel it no longer
+ * lists is forgotten, so a later one with the same id starts anew. A box not known yet keeps nothing.
+ */
+export function rememberUsable(w: WalletOverview, box: string | null | undefined): void {
+  const id = boxId(box);
+  if (!id) return;
+  const all = usableByBox();
+  const before = all.get(id) ?? [];
+  const next = w.channels.filter((c) => c.active || before.includes(c.channel_id)).map((c) => c.channel_id).slice(0, MAX_USABLE);
+  if (next.length === before.length && next.every((c) => before.includes(c))) return;
+  // The box read last stands last; the oldest is let go.
+  all.delete(id);
+  if (next.length > 0) all.set(id, next);
+  for (const oldest of [...all.keys()].slice(0, Math.max(0, all.size - MAX_BOXES))) all.delete(oldest);
+  try { localStorage.setItem(USABLE_KEY, JSON.stringify(Object.fromEntries(all))); } catch { /* known until the app closes */ }
+}
+export function resetUsableChannelsForTests(o: { keepStored?: boolean } = {}): void {
+  usable = null;
+  if (!o.keepStored) localStorage.removeItem(USABLE_KEY);
+}
+
+/** Whole sats; or the money is there and its channel is only waiting for its connection; or not known. */
+export type SpendNow = number | 'connecting' | null;
+
+/**
  * What the person can spend now, from the host's `lightning_spendable_sats` only (whole sats,
  * shown as is). Unknown, never 0, when the field is missing or null, or when the box is not
  * ready for money (offline or not caught up).
+ *
+ * The box counts only channels it can use this moment. When it counts 0 because none of them is connected,
+ * and one that worked before still holds money of ours, that is no figure: the money is there. While the box
+ * itself is not known, which of the two it is cannot be said either: not known.
  */
-export function spendNow(w: WalletOverview | null, moneyBlocked: boolean): number | null {
+export function spendNow(w: WalletOverview | null, moneyBlocked: boolean, box: string | null | undefined): SpendNow {
   if (!w || moneyBlocked) return null;
   const n = w.lightning_spendable_sats;
-  return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : null;
+  if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0) return null;
+  if (n > 0 || w.channels.some((c) => c.active)) return n;
+  const away = w.channels.filter((c) => c.local_balance_msat > 0);
+  if (away.length === 0) return n;
+  const id = boxId(box);
+  if (!id) return null;
+  const known = usableByBox().get(id) ?? [];
+  return away.some((c) => known.includes(c.channel_id)) ? 'connecting' : n;
+}
+
+/**
+ * The avatar menu's figure next to "Wallet": the Wallet page headline's own ({@link spendNow}),
+ * and none while this app holds its sends (the headline shows no figure then either). Never the
+ * legacy `balance_msat`, which the host documents as not a spendable balance.
+ */
+export function menuSpendNow(w: WalletOverview | null, notReady: boolean, held: boolean, box: string | null | undefined): SpendNow {
+  return held ? null : spendNow(w, notReady, box);
 }
 
 /** Coins on the chain that a channel could use: shown only when the host reports more than 0. */

@@ -82,8 +82,8 @@ def run(r):
         r.ui('click', selector='[data-tab="body"]', timeoutMs=20000)
         s.need('Body tab opens the organism panel', r.ui_try('wait', selector='[data-panel="body"]'))
         organs = r.ui('attrs', selector='[data-panel="body"] [data-organ]', names=['data-organ'])
-        s.check('Body shows all five organs', {o['data-organ'] for o in organs} ==
-                {'metabolism', 'membrane', 'setpoints', 'immune', 'nucleus'}, organs)
+        s.check('Body shows all four organs', {o['data-organ'] for o in organs} ==
+                {'metabolism', 'membrane', 'setpoints', 'nucleus'}, organs)
         identity = r.ui('attrs', selector='[data-nucleus-id]', names=['title'])
         s.check('Body identifies the running node', identity and identity[0]['title'] == a, identity)
         s.snap('body')
@@ -139,8 +139,8 @@ def run(r):
                 door and int(door[0]['data-door-quote']) == int(quote[0]['data-cost-msat']) == 14000, door)
         s.check('first contact shows the aggregate network fee ceiling', 'up to 10 sats network fee' in r.text('[data-door-quote]'))
         total = int(quote[0]['data-cost-msat'])
-        # Leave room for the entire evening including routing allowances.
-        r.ui('click', selector='[data-first-budget="100000"]')
+        # No picker: the first Send gives the default contact budget (100 sats a day).
+        s.check('first Send uses the default contact budget', r.ui_try('exists', selector='[data-first-default="100000"]'))
         s.snap('first-contact-cost')
         balance_before = r.get('a', '/payments/balance')['balance_msat']
         before_b = r.get('b', '/payments')

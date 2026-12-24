@@ -5,7 +5,6 @@ import { Onboarding } from '../src/onboarding/Onboarding';
 import { LocalOwnerCeremony, type OwnerApi } from '../src/onboarding/LocalOwnerCeremony';
 import { onboardingDa, onboardingEn } from '../src/onboarding/onboardingCopy';
 import { INITIAL_PAIRING } from '../src/onboarding/pairing';
-import { BACKUP_TOUCH_ID_REASON } from '../src/onboarding/backupSheet';
 
 // A decision is a choice, a confirmation, or an entry the user must make.
 // The three check words are one entry (one form). A preselected default the
@@ -49,6 +48,10 @@ it('a fresh Mac create reaches identity saved in at most five decisions', async 
   // This Mac is already the default. The only choice on this screen is create or restore,
   // taken before the ceremony mounts. The ceremony then shows the phrase.
   decisions.push('choice: Create my box on this Mac, or restore');
+  expect(mount.textContent).not.toContain('abandon');
+  decisions.push('confirmation: nobody can see my screen');
+  mount.querySelector<HTMLButtonElement>('[data-words-show]')!.click();
+  await tick();
   expect(mount.textContent).toContain('abandon');
   expect(mount.querySelector('[data-backup-word]')).toBeNull();
 
@@ -64,7 +67,7 @@ it('a fresh Mac create reaches identity saved in at most five decisions', async 
 
   const offer = mount.querySelector('[data-touch-id-offer]')!;
   expect(mount.querySelectorAll('[data-touch-id-offer]')).toHaveLength(1);
-  expect(offer.textContent).toContain(BACKUP_TOUCH_ID_REASON);
+  expect(offer.textContent).toContain(onboardingEn.obBackupTouchIdAsks);
   // One button: the host always asks for Touch ID here, so nothing may offer to skip it.
   expect([...offer.querySelectorAll('button')].map(b => b.textContent)).toEqual([onboardingEn.obConfirmBackupTouchId]);
   // The sheet is not its own decision: its sentence is already in the offer.
@@ -78,6 +81,7 @@ it('a fresh Mac create reaches identity saved in at most five decisions', async 
   expect(decisions.length).toBeLessThanOrEqual(5);
   expect(decisions).toEqual([
     'choice: Create my box on this Mac, or restore',
+    'confirmation: nobody can see my screen',
     'confirmation: I wrote it down',
     'entry: three check words',
     'confirmation: Touch ID',
@@ -109,6 +113,7 @@ it.each(['en', 'da'] as const)('the word check shows the typed words and the tru
   const copy = lang === 'da' ? onboardingDa : onboardingEn;
   [...mount.querySelectorAll('button')].find(b => b.textContent === copy.obCreateIdentity)!.click();
   await tick();
+  mount.querySelector<HTMLButtonElement>('[data-words-show]')?.click();
   [...mount.querySelectorAll('button')].find(b => b.textContent === copy.obWroteItDown)!.click();
   await tick();
   const inputs = typeWords(mount, ['abandon', 'above', 'abuse']);
@@ -121,10 +126,10 @@ it.each(['en', 'da'] as const)('the word check shows the typed words and the tru
   expect(sentence.textContent).toBe(copy.obLocalTrustShort);
   const offer = mount.querySelector('[data-touch-id-offer]')!;
   expect(mount.querySelectorAll('[data-touch-id-offer]')).toHaveLength(1);
-  expect(offer.querySelector('[data-touch-id-once]')!.textContent).toBe(copy.obTouchIdOnce);
+  expect(offer.querySelector('[data-backup-sheet-text]')!.textContent).toBe(copy.obBackupTouchIdAsks);
   expect(offer.querySelectorAll('button')).toHaveLength(1);
   expect(offer.querySelector('[data-backup-confirm]')!.textContent).toBe(copy.obConfirmBackupTouchId);
-  expect(`${copy.obTouchIdOnce}${copy.obSetupAdvanced}`).not.toMatch(/[\u2013\u2014]/);
+  expect(`${copy.obBackupTouchIdAsks}${copy.obSetupAdvanced}`).not.toMatch(/[\u2013\u2014]/);
 });
 
 it('the one Touch ID button confirms the words once and records the trust text it showed', async () => {
@@ -133,6 +138,7 @@ it('the one Touch ID button confirms the words once and records the trust text i
   const { api, mount } = mountCeremony({}, { touchId: true, onTrustReadInSetup });
   [...mount.querySelectorAll('button')].find(b => b.textContent === 'Create identity')!.click();
   await tick();
+  mount.querySelector<HTMLButtonElement>('[data-words-show]')?.click();
   [...mount.querySelectorAll('button')].find(b => b.textContent === 'I wrote it down')!.click();
   await tick();
   expect(mount.querySelectorAll('[data-touch-id-offer]')).toHaveLength(1);
@@ -161,6 +167,17 @@ it('a Mac first screen is one create-or-restore choice; a phone keeps its own pa
   expect(mount.querySelector('[data-target="local"]')!.getAttribute('aria-checked')).toBe('true');
   expect(mount.querySelector('[data-target="local"]')!.closest('details')).toBeNull();
   expect(mount.querySelector('[data-target="network"]')!.closest('details.node-target-advanced')).not.toBeNull();
+  dispose();
+  mount.replaceChildren();
+  // A Mac that opens setup with a pairing link has a home box chosen: it is shown, checked and in the one location group.
+  dispose = render(() => <Onboarding status={() => booting} pairing={() => INITIAL_PAIRING} trustAck={() => false} onRetry={() => {}}
+    onSetupLocal={async () => {}} initialPairingLink="bitsov://pair?x=1" />, mount);
+  const home = mount.querySelector('[data-target="network"]')!;
+  expect(home.getAttribute('aria-checked')).toBe('true');
+  expect(home.closest('details')).toBeNull();
+  expect(mount.querySelector('details.node-target-advanced')).toBeNull();
+  expect(mount.querySelectorAll('[role="radiogroup"]')).toHaveLength(1);
+  expect(home.closest('[role="radiogroup"]')).toBe(mount.querySelector('[data-target="local"]')!.closest('[role="radiogroup"]'));
   dispose();
   mount.replaceChildren();
   dispose = render(() => <Onboarding status={() => ({ ready: false, node_id: null, error: null })} pairing={() => INITIAL_PAIRING}

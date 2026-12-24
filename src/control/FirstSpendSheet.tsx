@@ -1,3 +1,5 @@
+import { composingKey } from '../composingKey';
+import { TestMoneyMark } from './testMoney';
 import { createMemo, createSignal, createUniqueId, For, onCleanup, onMount, Show } from 'solid-js';
 import { isMacOS, isMobilePlatform } from '../platform';
 import { t } from '../i18n';
@@ -103,7 +105,7 @@ export function FirstSpendSheet(props: {
         tabindex="-1" data-first-spend-sheet
         onKeyDown={e => {
           // Enter in a custom amount must not submit the underlying composer.
-          if (e.key === 'Enter' && e.target instanceof HTMLInputElement) { e.preventDefault(); allow(); }
+          if (e.key === 'Enter' && e.target instanceof HTMLInputElement) { e.preventDefault(); if (!composingKey(e)) allow(); }
           if (e.key !== 'Tab') return;
           const focusable = Array.from(dialog.querySelectorAll<HTMLElement>('button:not(:disabled), input, summary'))
             .filter(el => !el.closest('details:not([open])') || el.tagName === 'SUMMARY');
@@ -121,6 +123,7 @@ export function FirstSpendSheet(props: {
           onPointerUp={e => { if (dragY !== null && e.clientY - dragY > 60) props.onCancel(); dragY = null; }}
           onPointerCancel={() => { dragY = null; }} />
         <h2 id={titleId}>{daily() === null ? t('firstSpendTitleUnavailable') : t('firstSpendTitle', daily()!)}</h2>
+        <TestMoneyMark />
         <Show when={props.startsNow} fallback={
           <Show when={props.mayStartNow} fallback={<>
             <p>{t('firstSpendOwnerBox')}</p>

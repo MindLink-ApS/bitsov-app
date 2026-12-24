@@ -1,5 +1,7 @@
 import { t as tr } from '../i18n';
 import type { CallView } from './call';
+import type { BoxBudgetView } from './types';
+import { sats, satUnit } from './format';
 import { STOP_MESSAGE, type MinutesStopCode } from './callMinutes';
 
 /**
@@ -51,6 +53,10 @@ export function callEndLine(v: CallView, name: string): CallEndLine {
     return { text, detail: detail || null };
   };
   if (v.stuck) return { text: tr('uiACallToIsStillClosingAtYour', name), detail: null };
+  // The box itself was gone: whatever a minute or the link met on the way says less.
+  if (v.errorKey === 'caCallEndBoxStopped') return extra(tr(v.errorKey));
+  // Called, and the caller's node said the held time ran out: the call ended as agreed, nothing went wrong.
+  if (v.calleeTimeUp && !v.outgoing) return { text: tr('callTimeUpCallee', name), detail: null };
   const stop = v.minutes?.stop;
   // Cut after the box approval ran out, on a node that does not keep the call: said as that, not as a minute or a link.
   if (v.budgetEnded) return extra(tr('caCallEndedBudgetRanOut'), stop?.raw);
@@ -62,13 +68,16 @@ export function callEndLine(v: CallView, name: string): CallEndLine {
   const limit = stop?.limit?.code;
   if (limit === 'budget_exhausted') return extra(tr('caCallEndedContactLimit'), stop?.raw);
   if (limit === 'ceiling_exhausted') return extra(tr('caCallEndedTotalLimit'), stop?.raw);
+  if (limit === 'week_exhausted' || limit === 'box_week_used') return extra(tr('caCallEndedWeekLimit'), stop?.raw);
+  if (limit === 'box_day_used') return extra(tr('caCallEndedDayLimit'), stop?.raw);
   if (limit === 'grant_exhausted') return extra(tr('caCallEndedGrantLimit'), stop?.raw);
   // The paid minutes were used up (the node's call limit, or the hold's end): said as that, never as a lost connection.
   if (timeUsedUp(v)) return extra(tr('caCallEndTimeUsedUp', String(v.timeUsedUp)), stop?.raw ?? v.error);
   // Their box refusing a minute, a price or hold change, an unknown result: worded from the stop's code.
   if (stop) return extra(stop.theirBox ? tr('caMinutesTheirBoxStopped') : STOP_MESSAGE[stop.code](), stop.raw);
   // A sealed call that could not stay (or become) sealed: its own plain words, never "connection lost".
-  if (v.errorKey) return extra(tr(v.errorKey));
+  // Likewise a call this app ended because no sound had come for half a minute.
+  if (v.errorKey) return extra(tr(v.errorKey, name));
   // An end without a reason that the engine worded: worded again now, with the host's own words under Details.
   if (v.endWords) return extra(v.endWords(), v.endRaw);
   switch (v.reason) {
@@ -83,4 +92,17 @@ export function callEndLine(v: CallView, name: string): CallEndLine {
     // An end nobody worded: a plain generic line; whatever was said goes under Details.
     default: return v.error === null ? extra(tr('callEnded')) : extra(tr('caCallEndStopped'), v.error);
   }
+}
+
+/**
+ * A call's approval used up. Inside a live weekly budget the box opens the
+ * next one by itself, so the owner is never the answer: the box's day or week
+ * when it has no room left (less than a sat), else Call again with what is
+ * left today. Without one: ask the owner, as before.
+ */
+export function grantUsedHint(box: BoxBudgetView | null | undefined): string {
+  if (!box) return tr('caCallNodeGrantApproval');
+  if (box.week_left_msat < 1_000) return tr('caCallBoxWeekUsed');
+  if (box.day_left_msat < 1_000) return tr('caCallBoxDayUsed');
+  return tr('caCallBoxAgain', `${sats(box.day_left_msat, 'down')} ${satUnit(box.day_left_msat, 'down')}`);
 }

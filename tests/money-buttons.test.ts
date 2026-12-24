@@ -37,7 +37,7 @@ const tagWith = (file: string, hook: string) => {
 
 const MONEY: [string, string][] = [
   ['control/Shell.tsx', 'data-send'], ['control/Shell.tsx', 'data-send-in-chat'], ['control/Shell.tsx', 'data-pay-confirm'],
-  ['control/Shell.tsx', 'data-request-pay'], ['control/Shell.tsx', 'data-call-accept'], ['control/Shell.tsx', 'data-meeting-invite'],
+  ['control/RequestCards.tsx', 'data-request-pay'], ['control/Shell.tsx', 'data-call-accept'], ['control/Shell.tsx', 'data-meeting-invite'],
   ['control/Shell.tsx', 'data-meeting-join'], ['control/Shell.tsx', 'data-budget-raise'], ['control/Shell.tsx', 'data-budget-raise-total'],
   ['control/Shell.tsx', 'data-resume'], ['control/Shell.tsx', 'data-starter-approve'],
   ['control/Porch.tsx', 'data-porch-confirm'], ['control/RoomPanel.tsx', 'data-room-confirm'], ['control/RoomPanel.tsx', 'data-send'],
@@ -49,7 +49,7 @@ const NEUTRAL: [string, string][] = [
   ['control/Shell.tsx', 'data-open-wallet-page'], ['control/Shell.tsx', 'data-door-continue'],
   ['control/RoomPanel.tsx', 'data-room-create'], ['control/RoomPanel.tsx', 'data-room-leave-yes'],
   ['control/Discover.tsx', 'data-discover-knock'], ['control/Discover.tsx', 'data-fd-publish'],
-  ['control/ContactPanel.tsx', 'data-contact-verify-start'], ['control/AiTrack.tsx', 'data-ai-prefill'],
+  ['control/ContactPanel.tsx', 'data-contact-verify-confirm'], ['control/AiTrack.tsx', 'data-ai-prefill'],
   ['control/BodyPanel.tsx', 'data-info-close'], ['control/AiTrack.tsx', 'data-ai-send'],
   ['control/Shell.tsx', 'data-door-continue'],
 ];
@@ -61,9 +61,14 @@ const APPROVE_FIRST = ['data-starter-request-submit', 'data-invite-create-submit
 
 describe('money buttons', () => {
   it.each(APPROVE_FIRST)('Shell %s is money while it reads Approve first', (hook) => {
-    for (const tag of tagWith('control/Shell.tsx', hook)) expect(tag).toContain('classList={{ money: !open() }}');
+    // Invites on a Mac's own box (node #821) need no window: there `ready()` is
+    // true, the button reads its act and is no money; elsewhere it is open().
+    const gate = hook === 'data-starter-request-submit' ? 'open()' : 'ready()';
+    for (const tag of tagWith('control/Shell.tsx', hook)) expect(tag).toContain(`classList={{ money: !${gate} }}`);
     const shell = read('control/Shell.tsx');
     expect(shell).toMatch(/const button = \(what: string\) =>\s*open\(\) \? what : [^;]*'caApproveFirst'/);
+    expect(shell).toContain('const ready = () => props.ownInvites === true || open();');
+    expect(shell).toContain('const inviteButton = (what: string) => (ready() ? what : button(what));');
   });
   it.each(MONEY)('%s %s is a money action', (file, hook) => {
     for (const tag of tagWith(file, hook)) expect(classes(tag), tag.slice(0, 120)).toContain('money');

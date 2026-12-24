@@ -56,6 +56,14 @@ async function mount(source: Source, phone: boolean, scoped: () => boolean = () 
 }
 const $ = (s: string) => document.querySelector<HTMLElement>(s);
 const reason = () => $('[data-composer] [data-send-disabled-reason]')?.textContent ?? null;
+
+/** What a sighted owner reads: screen-reader-only text and folded ⓘ panels left out. */
+const onScreen = () => {
+  const copy = document.body.cloneNode(true) as HTMLElement;
+  copy.querySelectorAll('.sr-only').forEach((n) => n.remove());
+  copy.querySelectorAll('details:not([open])').forEach((d) => d.querySelectorAll(':scope > :not(summary)').forEach((n) => n.remove()));
+  return copy.textContent ?? '';
+};
 const prices = () => ({
   itemised: $('[data-first-contact-cost]'),
   sendPrice: $('[data-send-price]')?.textContent ?? '',
@@ -75,8 +83,12 @@ it.each(['en', 'da'] as const)('%s: gated with a fresh quote: one line, the reas
   expect(p.itemised).toBeNull();
   expect(p.doorQuote).toBeNull();
   expect(p.sendPrice).toBe('');
-  // The total is said once on screen.
-  expect((document.body.textContent!.match(/5 sats/g) ?? []).length).toBe(1);
+  // The phone's own words stay in sight under the input.
+  expect($('[data-composer] [data-send-gate-line]')?.textContent).toBe(GATE[lang]);
+  // The chip is the message part; the total is behind the header's ⓘ, not in sight twice. The full reason is the screen reader's.
+  expect((onScreen().match(/5 sats/g) ?? []).length).toBe(0);
+  expect(document.querySelector('.track-head [data-head-chip]')?.textContent).toBe('2 sats');
+  expect(document.querySelector('.track-head [data-head-ceiling]')?.textContent).toMatch(/5 sats/);
 });
 
 it('gated: the total is the tightest whole-sat ceiling, never "about", while the ungated itemised line keeps its own words', async () => {
@@ -173,7 +185,10 @@ it('gated from the start, daily approval off and no grant: the door quote is sti
   await vi.waitFor(() => expect(reason()).toBe(`${GATE.en} Right now, the first message to ${NAME} costs up to 5 sats.`));
   expect(read).toHaveBeenCalled();
   expect($('[data-first-spend-cost]')).toBeNull();
-  expect((document.body.textContent!.match(/5 sats/g) ?? []).length).toBe(1);
+  // The chip is the message part; the total is behind the header's ⓘ, not in sight twice. The full reason is the screen reader's.
+  expect((onScreen().match(/5 sats/g) ?? []).length).toBe(0);
+  expect(document.querySelector('.track-head [data-head-chip]')?.textContent).toBe('2 sats');
+  expect(document.querySelector('.track-head [data-head-ceiling]')?.textContent).toMatch(/5 sats/);
 });
 
 // Review probe (#851): an emoji-only first message while gated says its
@@ -188,7 +203,9 @@ it.each(['en', 'da'] as const)('%s: gated, an emoji-only first message: no emoji
   await vi.waitFor(() => expect(reason()?.endsWith(words)).toBe(true));
   await new Promise(r => setTimeout(r, 50));
   expect($('[data-emoji-price]')).toBeNull();
-  expect((document.body.textContent!.match(/\b5 sats?\b/g) ?? []).length).toBe(1);
+  // Said once, behind the header's ⓘ; nothing in sight repeats it.
+  expect((onScreen().match(/\b5 sats?\b/g) ?? []).length).toBe(0);
+  expect(document.querySelector('.track-head [data-head-ceiling]')?.textContent).toMatch(/\b5 sats\b/);
 });
 
 it('not gated, an emoji-only message keeps its price note', async () => {

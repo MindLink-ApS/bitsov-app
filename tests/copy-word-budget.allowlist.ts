@@ -47,7 +47,7 @@ export const OVER_BUDGET: Record<string, number> = {
   uiPaymentOutcomeUnknownCheckPendingResultBeforePaying169: 9,
   uiRecoveryCouldNotStartStillWaitingForThe: 16,
   weeklyAskOtherHint: 14,
-  weeklyAskSelfHint: 20,
+  weeklyAskSelfHint: 15,
 };
 
 /** Danish lines more than 30 % longer than English, at their current Danish counts. */
@@ -56,7 +56,6 @@ export const DANISH_LONGER: Record<string, number> = {
   extraAcrossAllMembers: 7,
   notificationMute: 7,
   obApprovalLapsed: 9,
-  obBackupTouchIdAsks: 17,
   obImportUnavailable: 8,
   obJoiningAnotherDevice: 7,
   obLocalSecurityLimit: 9,
@@ -67,9 +66,6 @@ export const DANISH_LONGER: Record<string, number> = {
   obTrustSaveFailed: 7,
   obUseOwnerDevice: 20,
   uiApproveAgainToKeepSending: 8,
-  uiCallsMayNotConnectAcrossNetworksYet: 10,
-  uiMicOffNote: 17,
-  uiPriceUnavailableFirstContactQuoteExpired: 9,
   uiPriceUnavailableFirstContactQuoteUnavailable: 9,
   uiYourDailyApprovalEnded: 7,
   undeliveredStopBody: 13,

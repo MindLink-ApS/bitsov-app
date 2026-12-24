@@ -211,7 +211,7 @@ describe('pairing panel', () => {
     form.requestSubmit();
     await vi.waitFor(() => expect(mount!.querySelector('[data-import-result]')).not.toBeNull());
     expect(mount.textContent).toContain('Connecting to your box…');
-    expect(mount.textContent).not.toMatch(/Restart BitSov|next app start/);
+    expect(mount.textContent).not.toMatch(/Quit BitSov|next app start/);
   });
 
   it('previews the exact ticket before confirmation and invalidates the preview after editing', async () => {
@@ -571,8 +571,10 @@ describe('pairing panel', () => {
     expect(el.querySelector('[data-target="cloud"]')).toBeNull();
     expect(el.querySelector('[data-remote-access]')).toBeNull();
     home.click();
-    expect(home.getAttribute('aria-checked')).toBe('true');
-    expect(local.getAttribute('aria-checked')).toBe('false');
+    const chosen = el.querySelector('[data-target="network"]')!;
+    expect(chosen.getAttribute('aria-checked')).toBe('true');
+    expect(chosen.closest('details')).toBeNull();
+    expect(el.querySelector('[data-target="local"]')!.getAttribute('aria-checked')).toBe('false');
     expect(el.querySelector('[data-remote-access]')).not.toBeNull();
   });
 
@@ -695,15 +697,15 @@ describe('pairing panel', () => {
       await submitReview(mount!.querySelector<HTMLFormElement>('form')!);
     };
     await save();
-    await vi.waitFor(() => expect(mount!.textContent).toContain('Restart BitSov to connect'));
+    await vi.waitFor(() => expect(mount!.textContent).toContain('Quit BitSov and open it again to connect'));
     mount.querySelector<HTMLButtonElement>('[data-use-local]')!.click();
     expect(mount.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(true);
     finishForget();
-    await vi.waitFor(() => expect(mount!.textContent).toContain('Restart BitSov to use this Mac'));
-    expect(mount.textContent).not.toContain('Restart BitSov to connect');
+    await vi.waitFor(() => expect(mount!.textContent).toContain('Quit BitSov (Cmd-Q) and open it again to use this Mac'));
+    expect(mount.textContent).not.toContain('Quit BitSov and open it again to connect');
     await save();
-    await vi.waitFor(() => expect(mount!.textContent).toContain('Restart BitSov to connect'));
-    expect(mount.textContent).not.toContain('Restart BitSov to use this Mac');
+    await vi.waitFor(() => expect(mount!.textContent).toContain('Quit BitSov and open it again to connect'));
+    expect(mount.textContent).not.toContain('Quit BitSov (Cmd-Q) and open it again to use this Mac');
     expect(mount.querySelector<HTMLButtonElement>('[data-use-local]')!.disabled).toBe(false);
   });
 
@@ -864,7 +866,7 @@ describe('pairing panel', () => {
     const el = await importWith(async () => ({ endpoint: 'home:4242', node_id_fingerprint: 'ab…cd', restart_required: true }));
     await vi.waitFor(() => expect(el.querySelector('[data-import-result]')).not.toBeNull());
     expect(el.querySelector('[data-import-result]')!.textContent).toBe(
-      'Your box home:4242 saved. Fingerprint: ab…cd. Restart BitSov to connect.',
+      'Your box home:4242 saved. Fingerprint: ab…cd. Quit BitSov and open it again to connect.',
     );
     expect(el.querySelector('[data-hosted-by]')).toBeNull();
     expect(badge().textContent).toBe('Pairing link');
@@ -874,7 +876,7 @@ describe('pairing panel', () => {
     const el = await importWith(async () => ({ endpoint: 'home:4242', node_id_fingerprint: 'ab…cd', hosted_by: "Alex's Pi", restart_required: true }));
     await vi.waitFor(() => expect(el.querySelector('[data-import-result]')).not.toBeNull());
     expect(el.querySelector('[data-import-result]')!.textContent).toBe(
-      "Your box home:4242 (hosted by Alex's Pi) saved. Fingerprint: ab…cd. Restart BitSov to connect.",
+      "Your box home:4242 (hosted by Alex's Pi) saved. Fingerprint: ab…cd. Quit BitSov and open it again to connect.",
     );
     expect(badge().textContent).toBe("Hosted by Alex's Pi");
     expect(badge().getAttribute('title')).toBe("Hosted by Alex's Pi");

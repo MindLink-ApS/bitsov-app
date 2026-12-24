@@ -506,3 +506,81 @@ async fn prompt_limit_preserves_attribution_and_unicode_without_touching_signed_
         }).await.unwrap();
     }
 }
+
+// ---- the Devices list --------------------------------------------------------
+
+fn pair_list() -> Value {
+    json!([
+        {"client_id":"c-mac","name":"Mac\u{202e}book","scopes":["read","admin"],"epoch":3,
+         "created_at":1_790_000_000,"last_seen":1_790_000_100,"spend":{"remaining_msat":5}},
+        {"client_id":"c-phone","name":"  Phone of a very long name that goes on and on past forty  ",
+         "scopes":["read"],"epoch":1,"created_at":1_790_000_500,"last_seen":null},
+    ])
+}
+
+#[test]
+fn device_rows_show_name_day_and_this_device_only() {
+    let rows = paired_device_rows(&pair_list(), Some("c-phone")).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], PairedDevice { name: "Macbook".into(), added_at: 1_790_000_000, this_device: false });
+    assert_eq!(rows[1].name.chars().count(), 40);
+    assert!(rows[1].name.starts_with("Phone of a very long name"));
+    assert!(rows[1].this_device);
+    // Without a pairing session, no row is this device.
+    assert!(paired_device_rows(&pair_list(), None).unwrap().iter().all(|r| !r.this_device));
+    // Nothing but the three fields reaches the renderer: no id, scope, epoch or spend.
+    let sent = serde_json::to_value(&rows).unwrap();
+    for row in sent.as_array().unwrap() {
+        let mut keys: Vec<_> = row.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(keys, ["added_at", "name", "this_device"]);
+    }
+    let text = sent.to_string();
+    for leak in ["c-mac", "c-phone", "admin", "remaining_msat", "epoch", "last_seen"] {
+        assert!(!text.contains(leak), "{leak} reached the renderer");
+    }
+}
+
+#[test]
+fn an_unreadable_device_list_is_refused_whole() {
+    for reply in [
+        json!({"rows": []}),
+        json!([{"client_id":"c","created_at":1}]),
+        json!([{"client_id":"c","name":"n"}]),
+        json!([{"name":"n","created_at":1}]),
+        json!([{"client_id":"c","name":"n","created_at":"yesterday"}]),
+    ] {
+        let err = paired_device_rows(&reply, None).unwrap_err();
+        assert_eq!(err.code, "node");
+        assert_eq!(err.message, "Your node returned an unreadable device list.");
+    }
+    assert_eq!(paired_device_rows(&json!([]), None).unwrap(), vec![]);
+}
+
+#[tokio::test]
+async fn paired_devices_is_one_authenticated_get() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let state = NodeState::for_api(format!("http://127.0.0.1:{}/api/v1", listener.local_addr().unwrap().port()));
+    *state.token.lock().unwrap() = Some("test-pairing-token".into());
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut bytes = Vec::new();
+        let mut chunk = [0u8; 4096];
+        while !bytes.windows(4).any(|w| w == b"\r\n\r\n") {
+            let count = socket.read(&mut chunk).await.unwrap();
+            assert!(count > 0);
+            bytes.extend_from_slice(&chunk[..count]);
+        }
+        let head = String::from_utf8(bytes).unwrap();
+        assert_eq!(head.lines().next().unwrap(), "GET /api/v1/pair HTTP/1.1");
+        assert!(head.to_ascii_lowercase().contains("authorization: bearer test-pairing-token"));
+        let body = pair_list().to_string();
+        socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        // No second request follows.
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(200), listener.accept()).await.is_err());
+    });
+    let rows = paired_devices(&state).await.unwrap();
+    assert_eq!(rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>()[0], "Macbook");
+    server.await.unwrap();
+}

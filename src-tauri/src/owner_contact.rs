@@ -38,6 +38,18 @@ pub struct Pending {
     device_approval: bool,
 }
 
+/// A first-contact authority this device armed with its own approval on a
+/// message's Send press (`first_contact_self`). Kept apart from the pending
+/// record, which a new request or a re-read may replace: only a message spends
+/// it, never a file, until it is used or expires.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Armed {
+    pub grant_op_id: String,
+    pub recipient: String,
+    pub max_total_msat: u64,
+    pub expires_at_ms: u64,
+}
+
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Receipt {
@@ -327,7 +339,9 @@ impl Pending {
             grant.client_id != r.client_id || grant.op_id != r.grant_op_id {
             return Err(ActionError::new("owner_only", "This owner request ended or the budget grant changed. Cancel and request approval again."));
         }
-        grant.check(r.max_total_msat, Some(&r.recipient), now)?;
+        // As the node caps the send this approval covers: its total, at most
+        // 100 sats and the signed per-payment limit, not the message cap.
+        grant.check_under(crate::grant::PaymentCap::FirstContact(r.max_total_msat), r.max_total_msat, Some(&r.recipient), now)?;
         let mut view = self.view.clone();
         if self.remote_started_at.is_some() { return Ok(view); }
         let path = self.dir.as_ref().unwrap().path().join("receipt.json");

@@ -30,7 +30,7 @@ it('starts with one primary action and Paste beside it, without a secret input',
   expect(document.activeElement).toBe(heading);
   expect(heading.getAttribute('aria-describedby')).toBeTruthy();
   // Says where the QR comes from, in the computer's own words, instead of a cryptic arrow.
-  expect(document.getElementById(heading.getAttribute('aria-describedby')!)?.textContent).toBe('On your computer: open BitSov → Settings → Devices → Add a device. A square code appears. Tap the button below and hold your phone up to it.');
+  expect(document.getElementById(heading.getAttribute('aria-describedby')!)?.textContent).toBe('On the computer connected to your box: open BitSov → Settings → Devices → Add a device. A square code appears. Tap the button below and hold your phone up to it.');
   expect(document.querySelector('[data-phone-face]')?.getAttribute('aria-live')).toBeNull();
   expect(document.querySelectorAll('button.primary')).toHaveLength(1);
   expect(button("Scan the code with the camera")).toBeTruthy();
@@ -440,7 +440,7 @@ it('labels the three steps and marks the current one', async () => {
 
 it('Danish copy says where the QR comes from and what to do on an unclaimed box', async () => {
   mount({ locale: 'da-DK', preview: vi.fn().mockResolvedValue({ first_run: true, endpoint: 'box', node_id_fingerprint: '' }) });
-  expect(document.body.textContent).toContain('På computeren: åbn BitSov → Indstillinger → Enheder → Tilføj en enhed.');
+  expect(document.body.textContent).toContain('På computeren, der er forbundet til din boks: åbn BitSov → Indstillinger → Enheder → Tilføj en enhed.');
   expect([...document.querySelectorAll('.phone-progress-label')].map(e => e.textContent)).toEqual(['Scan', 'Sammenlign', 'Færdig']);
   button('Scan koden med kameraet').click(); await tick();
   expect(document.body.textContent).toContain('Åbn BitSov på din computer, og sæt boksen op dér.');
@@ -653,12 +653,12 @@ it('leaves a connection that progresses alone', async () => {
   await vi.advanceTimersByTimeAsync(60_000);
   expect(document.querySelector('[data-phone-onboarding]')?.getAttribute('data-phone-onboarding')).toBe('words');
 });
-// A stale ticket (expired, used, or a code the box no longer accepts) stops at once and offers a new link.
+// A stale ticket (expired, used, or a code the box no longer accepts) stops at once and offers a new scan.
 const USED_TICKET = 'remote node refused pairing: This ticket expired, was already used, or its owner was revoked. Ask an enrolled owner device for a new ticket.';
 it.each([
-  ['en', 'This link no longer works', 'Make a new code on your computer, then paste the new link here.', 'Paste new link'],
-  ['da', 'Linket virker ikke længere', 'Lav en ny kode på computeren, og indsæt så det nye link her.', 'Indsæt nyt link'],
-])('a stale ticket the host reports offers one paste action and keeps the saved box (%s)', async (locale, heading, line, action) => {
+  ['en', 'This link no longer works', 'Make a new code on your computer, then scan it.', 'Scan again'],
+  ['da', 'Linket virker ikke længere', 'Lav en ny kode på computeren, og scan den.', 'Scan igen'],
+])('a stale ticket the host reports offers one scan action and keeps the saved box (%s)', async (locale, heading, line, action) => {
   const props = mount({ locale, status: () => ({ ready: false, node_id: null, error: null, connection_error: { kind: 'used', detail: 'x' } }) });
   await tick();
   expect(document.querySelector('h1')?.textContent).toBe(heading);
@@ -695,9 +695,9 @@ it.each([
   expect(props.forget).not.toHaveBeenCalled();
 });
 it.each([
-  ['en', 'Your box no longer accepts this phone', 'Paste new link', 'Try again'],
-  ['da', 'Din boks godkender ikke længere denne telefon', 'Indsæt nyt link', 'Prøv igen'],
-])('the typed refusal stops at one new-link action and keeps the saved box until a new link replaces it (%s)', async (locale, heading, action, tryAgain) => {
+  ['en', 'Your box no longer accepts this phone', 'Scan again', 'Try again', 'Paste new link'],
+  ['da', 'Din boks godkender ikke længere denne telefon', 'Scan igen', 'Prøv igen', 'Indsæt nyt link'],
+])('the typed refusal stops at one new-link action and keeps the saved box until a new link replaces it (%s)', async (locale, heading, action, tryAgain, pasteNew) => {
   // The host refusal text is localized through the system language.
   vi.stubGlobal('navigator', { language: locale, clipboard: { readText: vi.fn().mockResolvedValue('bitsov://pair/fresh') } });
   const [pairing, setPairing] = createSignal(INITIAL_PAIRING);
@@ -710,8 +710,8 @@ it.each([
   expect(button(tryAgain)).toBeUndefined();
   expect(props.forget).not.toHaveBeenCalled();
   expect(props.retry).not.toHaveBeenCalled();
-  // The one action reviews a new link. The saved box still has not been forgotten.
-  button(action).click(); await tick();
+  // The second way in reviews a pasted link. The saved box still has not been forgotten.
+  button(pasteNew).click(); await tick();
   expect(props.preview).toHaveBeenCalledWith('bitsov://pair/fresh');
   expect(props.forget).not.toHaveBeenCalled();
 });
@@ -889,7 +889,7 @@ it('asks once before forgetting the box, and Keep it changes nothing', async () 
   const props = mount({ pairing: () => ({ ...INITIAL_PAIRING, remote: true }) });
   await tick();
   button('Forget this box').click(); await tick();
-  expect(document.querySelector('[data-phone-forget-confirm]')?.textContent).toContain('Forget this box? This phone deletes its link to the box. A connection that is already open can last until you close BitSov.');
+  expect(document.querySelector('[data-phone-forget-confirm]')?.textContent).toContain('Forget this box? This phone deletes its link to the box. A connection that is already open can last until you quit BitSov.');
   expect(props.forget).not.toHaveBeenCalled();
   button('Keep it').click(); await tick();
   expect(document.querySelector('[data-phone-forget-confirm]')).toBeNull();
@@ -959,8 +959,8 @@ it('hides a loopback address and says host diagnostics in Danish', async () => {
 });
 // Run 3 (simulator) fixes.
 it.each([
-  ['en', 'invalid remote pairing link: ticket is not valid base64', 'This link doesn’t work', 'Paste new link'],
-  ['da', 'invalid remote pairing link: ticket is not valid base64', 'Linket virker ikke', 'Indsæt nyt link'],
+  ['en', 'invalid remote pairing link: ticket is not valid base64', 'This link doesn’t work', 'Scan again'],
+  ['da', 'invalid remote pairing link: ticket is not valid base64', 'Linket virker ikke', 'Scan igen'],
 ])('a malformed link says the link is broken, never "check the connection" (%s)', async (locale, hostText, heading, action) => {
   const props = mount({ locale, preview: vi.fn().mockRejectedValue(hostText) });
   button(locale === 'en' ? 'Scan the code with the camera' : 'Scan koden med kameraet').click(); await tick();

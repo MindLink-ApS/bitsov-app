@@ -218,11 +218,18 @@ What the script does:
    trust are separate checks.
 6. **Inspection.** Prints `file`, `otool -L`, the sidecar's Mach-O `minos`, and
    `codesign -dvv` diagnostics.
-7. **DMG.** With `--dmg`, creates a plain compressed image using
+7. **DMG.** With `--dmg`, creates a compressed image using
    `hdiutil create -volname BitSov -format UDZO`, then requires `hdiutil verify`
-   to pass. The image contains a copy of the **already verified** app and a link
-   to Applications, so the app can be dragged into place. There is no Finder
-   layout, and no Tauri DMG generation before signing.
+   to pass. The image contains a copy of the **already verified** app, a link
+   to `/Applications` and the window it opens with: the app on the left, a grey
+   arrow, and Applications on the right, so the app is dragged across to install
+   it. The picture has no words, so nothing needs translating.
+   `scripts/mac_dmg_layout.py` writes the picture (`.background/background.png`)
+   and the Finder layout (`.DS_Store`) with Python's standard library only: no
+   Finder, no display and nothing downloaded, so CI builds the same image.
+   The layout sets icon view, so a Finder set to list or column view still
+   shows the arrangement.
+   There is no Tauri DMG generation before signing.
    Build, signing, signature verification and image failures are fatal.
 
 It prints `PACKAGE: PASS (structure, source sidecar integrity and final code signature)`.
@@ -335,6 +342,122 @@ The real Developer ID/notarization path still needs credentialed release
 validation; offline tests only cover its command flow. `APPLE_*` environment
 variables do not opt this script into signing/notarization: Tauri runs with
 `--no-sign`, and the final stage uses the explicit `BITSOV_MAC_*` settings.
+
+## Signet beta release DMG (`--release`)
+
+`--release` (with `--beta --dmg`) builds the DMG that goes to testers. It
+refuses to build, before anything is fetched or built (exit 2), unless every
+input is set and real. All values come from the environment of the person who
+builds; none is in this repository.
+
+```
+BITSOV_APP_VERSION=<X.Y.Z, bumped for each drop> \
+BITSOV_EXPECT_NODE_TAG=<the box tag this checkout pins> \
+BITSOV_STARTER_HUB_NODE_ID=<hub mesh id, 64 hex> \
+BITSOV_STARTER_HUB_ADDR=<hub ip:port> \
+BITSOV_STARTER_HUB_LN_PUBKEY=<hub Lightning key, 66 hex> \
+BITSOV_STARTER_HUB_LN_ADDR=<hub host:port> \
+VITE_STARTER_BALANCE=1 VITE_STARTER_AUTO=1 VITE_BETA_SPEND_LIMITS=1 \
+VITE_BETA_FUNDING_CAP_SATS=<sats per box> \
+BITSOV_MAC_SIGNING_IDENTITY=<identity> BITSOV_MAC_PROVISION_PROFILE=<path> \
+BITSOV_MAC_NOTARY_PROFILE=<profile> \
+bash scripts/package-mac.sh --beta --dmg --release
+```
+
+Refused inputs (`scripts/release-mac.py inputs`):
+
+- a missing hub value; a hub id or Lightning key of the wrong shape;
+- a hub address that no tester's Mac can reach: documentation and benchmark
+  ranges (the CI placeholders among them), loopback, unspecified, link-local,
+  multicast, reserved, and `.invalid`, `.test`, `.example`, `.localhost` and
+  `example.*` names. An IPv4 address written as IPv6 (mapped `::ffff:`, NAT64
+  `64:ff9b::`, 6to4 `2002::`) is judged as that IPv4 address. A private
+  address or `.local` name passes only with `BITSOV_HUB_PRIVATE_OK=1`, for a
+  hub on the testers' own network; none of the above ever does;
+- the starter balance, its auto step or the beta spend limits not exactly `1`;
+- a funding ceiling that is not a whole number of sats from 1 to 50000 (the owner's ceiling per box), written as the app reads it: ASCII digits, no leading zero, nothing around them;
+- `BITSOV_EXPECT_NODE_TAG` missing or not the tag `scripts/fetch-node-sidecar.sh` pins;
+- `BITSOV_APP_VERSION` missing, not `X.Y.Z`, or still the repository's version;
+- uncommitted changes in the checkout.
+
+After the build and the bundle checks, and before signing or imaging
+(`release-mac.py inspect`, exit 1 on any miss): the app binary carries the
+four hub values, the frontend's `build-flags.json` (written by
+`vite.config.ts` for a release build only) shows the flags asked for, and the
+bundled box is the pinned build of the expected tag (by its pinned sha256; the
+box is never run). The app version is a build input, and the check reads it
+back: the built app's `Info.plist` (`CFBundleShortVersionString`,
+`CFBundleVersion`), the DMG name and the version the app shows (Copy
+versions) must all be `BITSOV_APP_VERSION`.
+
+A release is always signed by the same Developer ID team: macOS may stop an
+update signed by anyone else from reading the app's own keychain entry, and
+then the box cannot start. So `--release` refuses an ad-hoc or missing
+`BITSOV_MAC_SIGNING_IDENTITY` before anything is built, and needs
+`BITSOV_MAC_EXPECT_TEAM` (the 10-character team). After signing,
+`release-mac.py team` checks the team of the finished app, of every Mach-O
+inside it and of the DMG against it, and names only what differs, by its place
+in the app, without printing either team. The manifest records the team only as `signing_team_sha256`.
+Give the last release's manifest as `BITSOV_PREVIOUS_MANIFEST` and the build is
+refused unless its app version is higher and its signing team the same.
+
+After signing, `release-mac.py image` mounts the finished DMG read-only (not
+shown in Finder) and requires its top level to be exactly the app, a link to
+exactly `/Applications`, `.background/background.png` and a `.DS_Store` that
+opens in icon view, places the two icons and shows the picture. The one thing macOS adds by
+itself is allowed: `.fseventsd`, which a volume gets once it was mounted
+writable (a freshly made image has none; one converted to read-write, mounted
+and back has it). It must be a real folder of plain, non-executable files with
+the names macOS gives them (`fseventsd-uuid` and 16-digit hex ids); a link, a
+subfolder, an executable or another name in it fails. `.Trashes`,
+`.Spotlight-V100` and any other name were not seen on such a volume and fail.
+Anything more or other fails the release before the manifest is written.
+An attach that fails is a failed check. The check reads `.background` and
+`.DS_Store` only as what they are: a link there fails, and nothing is read
+through it. Ctrl-C, a stop or a closed terminal (INT, TERM, HUP) during the
+check, the attach itself included, waits for the attach, detaches and then
+ends the run. A closed terminal sends HUP to the whole job: the package
+script also traps it, and runs its cleanup only after the check has detached.
+The check mounts out of Finder's sight at its own `image-check-*` folder in
+the target folder, not under `/Volumes`. If even a forced detach fails, it
+names that folder and the `hdiutil detach -force` line that ejects it, and
+fails; the next `--dmg` build is refused while that mount stands.
+
+The Mac Package job runs these checks on real `hdiutil` images; the layout
+tests in `scripts/test-package-mac.py` mount real images there and run
+`release-mac.py image` on them. Linux runs them on a copied folder.
+
+### The DMG, with or without `--release`
+
+These apply to every `--dmg` build, not only a release:
+
+- The DMG is built, signed and checked in a private staging folder under the
+  target folder. Only after every check do the manifest (release only) and
+  the DMG move to their final names, as the last step. A failure or a signal
+  at any point before that leaves neither behind.
+- At the start, the dmg folder keeps earlier DMGs under another name (and
+  their manifests); this build's own name and every other stale file there
+  are removed. The local Intel build lists only its own DMG in `SHA256SUMS`.
+- A volume named `BitSov` that is already mounted is refused before anything
+  is built.
+- If the target folder, or any folder between it and the dmg folder, is a
+  link, the build is refused before anything is built or cleaned.
+- The picture and layout are never written through a link.
+- The log names the DMG by its file name only.
+
+A release log never names the signing identity or team: the signing output
+is copied through `release-mac.py redact`, and the closing `codesign -dvv` is
+left out. Lines that only name the signer (`Authority=`, `TeamIdentifier=`,
+`origin=`) are dropped; in any other line the identity becomes
+`[signing identity]` and its team `[team]`, so a failed signing still says why.
+
+Beside the DMG, `BitSov_<version>_<arch>.dmg.manifest.txt` lists the DMG
+sha256, arch, app commit and version, box tag and sha256, network, the hub id
+(first 12 characters), the flags, whether it was notarized (what
+`xcrun stapler validate` finds on both the DMG and the app, not whether a
+notary profile was set), and the date. It
+holds no address, key, path or name. Without `--release` nothing changes: the
+CI nightly's `--beta` build with no hub still builds with the starter balance off.
 
 ## Bundle checks
 

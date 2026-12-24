@@ -1,11 +1,18 @@
 include!("src/build_network.rs");
+include!("src/box_version.rs");
 
 fn main() {
     // Same parent-process rule as vite.config.ts (`n4Flag`): the starter balance
     // is on only in a build for a test network. The value set here is the one
     // the host's option_env!("VITE_STARTER_BALANCE") reads.
     println!("cargo:rerun-if-env-changed=VITE_STARTER_BALANCE");
+    // Beta spend limits (budget::beta_spend_limits): read with option_env!.
+    println!("cargo:rerun-if-env-changed=VITE_BETA_SPEND_LIMITS");
     println!("cargo:rerun-if-env-changed=BITSOV_BUILD_NETWORK");
+    // The box version this checkout bundles (box_version.rs): what its config may hold.
+    println!("cargo:rerun-if-changed=../scripts/fetch-node-sidecar.sh");
+    let fetch = std::fs::read_to_string("../scripts/fetch-node-sidecar.sh").unwrap_or_default();
+    println!("cargo:rustc-env=BITSOV_PINNED_NODE_TAG={}", pinned_node_tag(&fetch).unwrap_or(""));
     let network = std::env::var("BITSOV_BUILD_NETWORK").ok();
     // A mainnet beta build never carries the test-network onboarding flags.
     if std::env::var_os("CARGO_FEATURE_MAINNET_BETA").is_some()
@@ -71,6 +78,8 @@ fn main() {
             "local_owner_cancel",
             "local_owner_finalize",
             "local_owner_reconcile",
+            "app_quit",
+            "box_start_again",
             "node_setup_local",
             "node_repair_initialized",
             "node_repair_price_floor",
@@ -88,6 +97,7 @@ fn main() {
             "pairing_link_take",
             "open_app_settings",
             "open_tailscale",
+            "open_privacy_settings",
             "secure_setup_retry",
             "remote_access_forget",
             "node_overview",
@@ -101,6 +111,12 @@ fn main() {
             "price_quote",
             "first_contact_quote",
             "introduction_mine",
+            "invite_address_mine",
+            "account_first_name",
+            "tailscale_state",
+            "contact_reach",
+            "tailscale_open_app",
+            "tailscale_open_download",
             "introduction_read",
             "introduction_open",
             "front_door_mine",
@@ -133,8 +149,16 @@ fn main() {
             "owner_approvals_pending",
             "owner_approval_approve",
             "weekly_budget_self_approve",
+            "first_contact_self_approve",
+            "first_contact_self_withdraw",
+            "invite_own_ask",
+            "invite_own_approve",
+            "invite_own_settle",
+            "invites_open",
             "weekly_budget_open",
+            "weekly_budget_figure",
             "owner_device_keys",
+            "paired_devices",
             "add_device",
             "join_device",
             "device_key_status",
@@ -158,8 +182,10 @@ fn main() {
             "invoice_create",
             "invoice_amount",
             "invoice_status",
+            "payment_records",
             "payment_outcome",
             "payment_pay",
+            "payment_pay_once",
             "payment_keysend",
             "invite_create",
             "invite_redeem",
@@ -175,6 +201,7 @@ fn main() {
             "call_status",
             "call_block",
             "call_hold",
+            "call_go_on",
             "call_media_open",
             "call_media_send",
             "call_media_video_send",
@@ -191,6 +218,8 @@ fn main() {
             "ai_local_status",
             "ai_local_select",
             "ai_local_clear",
+            "window_hide",
+            "tray_ring_state",
     ];
     // Present only in a call-seal build; without it they are not app commands at all.
     const CALL_SEAL_COMMANDS: &[&str] = &["call_seal_offer", "call_seal_answer", "call_seal_accept", "call_seal_cancel"];

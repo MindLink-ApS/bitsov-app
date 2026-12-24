@@ -264,7 +264,7 @@ describe('acting from the track', () => {
     await waitFor(() => expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('gm Robin'));
   });
 
-  it.each([['another chat', `room:${ROOM}`], ['Discover (the composer unmounts)', 'discover']])('Approve & send: leaving to %s before the grant ends it unsent; a later grant sends nothing', async (_where, key) => {
+  it.each([['another chat', `room:${ROOM}`], ['+ Add someone (the composer unmounts)', 'add']])('Approve & send: leaving to %s before the grant ends it unsent; a later grant sends nothing', async (_where, key) => {
     const host = stubHost();
     await openShell();
     await pressWaiting(host);
@@ -378,7 +378,7 @@ describe('acting from the track', () => {
     submit();
     await waitFor(() => expect(host.used('spend_request')).toHaveLength(1));
     await waitFor(() => expect(mount.querySelectorAll('[data-sending=""]').length).toBe(2));
-    $<HTMLButtonElement>('[data-track="discover"]')!.click();
+    $<HTMLButtonElement>('[data-track="add"]')!.click(); $<HTMLButtonElement>('[data-open-cards]')!.click();
     release();
     await vi.advanceTimersByTimeAsync(500);
     expect(sent).toEqual(['one']);
@@ -702,7 +702,13 @@ describe('acting from the track', () => {
     await waitFor(() => expect(text('[data-send]')).toBe('Send'));
   }, 10_000);
 
-  it('shows a rejection with the recipient node’s own reason', async () => {
+  // Paid, then refused by their box: one plain line that says the money is gone and not to send
+  // it again. The box's own text sits behind Details, never in the line.
+  it.each([
+    ['en', 'Rejected', 'Paid, but Robin did not accept it. The money does not come back. Do not send it again.'],
+    ['da', 'Afvist', 'Betalt, men Robin tog ikke imod den. Pengene kommer ikke tilbage. Send den ikke igen.'],
+  ] as const)('%s: a paid message refused live says so in one line; their text is behind Details', async (locale, word, line) => {
+    setLanguagePref(locale);
     const host = stubHost();
     host.spend.v = openView();
     await openShell();
@@ -710,8 +716,79 @@ describe('acting from the track', () => {
     await waitFor(() => expect($('[data-spend="open"]')).not.toBeNull());
     submit();
     await waitFor(() => expect($('[data-message="sent-1"]')).not.toBeNull());
-    host.emitLive({ type: 'delivery', message_id: 'sent-1', status: 'rejected', reason: 'insufficient payment: required 3000 msat, got 2000 msat' });
-    await waitFor(() => expect(text('[data-message="sent-1"] [data-delivery]')).toBe('Rejected: insufficient payment: required 3000 msat, got 2000 msat'));
+    const reason = 'insufficient payment: required 3000 msat, got 2000 msat';
+    host.emitLive({ type: 'delivery', message_id: 'sent-1', status: 'rejected', reason });
+    await waitFor(() => expect(text('[data-message="sent-1"] [data-paid-refused]')).toBe(line));
+    expect(text('[data-message="sent-1"] [data-delivery]')).toBe(word);
+    expect($('[data-message="sent-1"] [data-delivery]')!.getAttribute('title')).toBe(word);
+    const details = $<HTMLDetailsElement>('[data-message="sent-1"] [data-refused-detail]')!;
+    expect(details.open).toBe(false);
+    expect(details.querySelector('p')!.textContent).toBe(reason);
+    expect(text('[data-message="sent-1"]').replace(details.textContent!, '')).not.toContain('insufficient');
+  });
+
+  it('a refusal the poll reads (their box’s failed_paid state) says paid even with no receipt amount', async () => {
+    const OP = '3f2b8c1e-5a6d-4e7f-9a0b-1c2d3e4f5a6b';
+    const host = stubHost({
+      message_send: (args) => ({ message_id: 'sent-1', recipient: args!.recipient, is_room: false, delivered: true, state: 'sent', operation_id: OP, amount_msat: 0, sent_at_ms: Date.now() }),
+      message_delivery: () => ({ type: 'delivery', message_id: 'sent-1', status: 'rejected', reason: null }),
+    });
+    host.spend.v = openView();
+    await openShell();
+    type('[data-composer] textarea', 'hello');
+    await waitFor(() => expect($('[data-spend="open"]')).not.toBeNull());
+    submit();
+    await waitFor(() => expect(text('[data-message="sent-1"] [data-paid-refused]')).toBe('Paid, but Robin did not accept it. The money does not come back. Do not send it again.'), { timeout: 3000 });
+    expect(host.used('message_delivery').length).toBeGreaterThan(0);
+  });
+
+  it('a message from history whose payment the box recorded says paid when refused, as its cost does', async () => {
+    const host = stubHost({
+      messages_list: (args) => (args!.peer === A ? [{ id: 'old-2', kind: 0, sender: OWN, recipient: A, timestamp: Date.now() - 60_000, plaintext: 'earlier', payment_amount_msat: 2000 }] : []),
+    });
+    await openShell();
+    await waitFor(() => expect($('[data-message="old-2"]')).not.toBeNull());
+    // The bubble already counts this payment (its cost toggle).
+    expect($('[data-message="old-2"] [data-message-cost]')).not.toBeNull();
+    host.emitLive({ type: 'delivery', message_id: 'old-2', status: 'rejected', reason: 'not accepted here' });
+    await waitFor(() => expect(text('[data-message="old-2"] [data-delivery]')).toBe('Rejected'));
+    await waitFor(() => expect(text('[data-message="old-2"] [data-paid-refused]')).toBe('Paid, but Robin did not accept it. The money does not come back. Do not send it again.'));
+  });
+
+  it('a refusal with no proof of payment says only "Rejected", never "Paid"; their text is behind Details', async () => {
+    const host = stubHost({
+      messages_list: (args) => (args!.peer === A ? [{ id: 'old-1', kind: 0, sender: OWN, recipient: A, timestamp: Date.now() - 60_000, plaintext: 'earlier', payment_amount_msat: null }] : []),
+    });
+    await openShell();
+    await waitFor(() => expect($('[data-message="old-1"]')).not.toBeNull());
+    host.emitLive({ type: 'delivery', message_id: 'old-1', status: 'rejected', reason: 'not accepted here' });
+    await waitFor(() => expect(text('[data-message="old-1"] [data-delivery]')).toBe('Rejected'));
+    expect($('[data-message="old-1"] [data-paid-refused]')).toBeNull();
+    expect(text('[data-message="old-1"]')).not.toMatch(/Paid/);
+    expect(text('[data-message="old-1"] [data-refused-detail] p')).toBe('not accepted here');
+  });
+
+  it('the avatar menu shows the spendable figure, and none while sends are held', async () => {
+    const host = stubHost({
+      message_send: () => { throw { code: 'spend_unknown', message: 'Outcome unknown; do not retry.' }; },
+      spend_reconcile: () => 'Previous action settled. Nothing was dispatched again.',
+      payments_overview: () => ({ balance_msat: 1_000_000_000, lightning_outbound_msat: 500_000, channels: [], lightning_spendable_sats: 4210 }),
+    });
+    host.spend.v = openView();
+    await openShell();
+    $<HTMLButtonElement>('[data-profile]')!.click();
+    await waitFor(() => expect(text('[data-avatar-balance]')).toBe('4\u2009210 sats'));
+    $<HTMLButtonElement>('[data-profile]')!.click();
+    type('[data-composer] textarea', 'hi');
+    submit();
+    await waitFor(() => expect($('[data-artifact="failed"]')).not.toBeNull());
+    if (!$('[data-avatar-menu]')) $<HTMLButtonElement>('[data-profile]')!.click();
+    await waitFor(() => expect($('[data-open-wallet]')).not.toBeNull());
+    expect($('[data-avatar-balance]')).toBeNull();
+    $<HTMLButtonElement>('[data-open-wallet]')!.click();
+    await waitFor(() => expect($('[data-wallet-spend-held]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-wallet-page] [data-spend-reconcile]')!.click();
+    await waitFor(() => expect($('[data-wallet-spend-now]')?.getAttribute('data-wallet-spend-now')).toBe('4210'));
   });
 
   it('an expired approval re-prompts, records no failure, and keeps the draft', async () => {
@@ -1161,7 +1238,7 @@ describe('acting from the track', () => {
     expect(document.querySelectorAll('[data-artifact="failed"]')).toHaveLength(1);
   });
 
-  it.each(['en', 'da'] as const)('%s: during the hold, Enter or the form’s own submit in Pay says why, pays nothing and makes no second card', async (locale) => {
+  it.each(['en', 'da'] as const)('%s: during the hold, Enter in Pay’s field does nothing and the form’s own submit says why; nothing paid, no second card', async (locale) => {
     setLanguagePref(locale);
     const host = stubHost({ payment_pay: () => { throw { code: 'node', message: 'x' }; } });
     host.spend.v = openView();
@@ -1172,7 +1249,14 @@ describe('acting from the track', () => {
     type('[data-pay-invoice]', 'lntb10n1second');
     await waitFor(() => expect(text('[data-send-disabled-reason]')).toBe(HOLD[locale]));
     const field = $<HTMLInputElement>('[data-pay-invoice]')!;
+    // Enter in a field of the form is never a press of Send: the browser's submit from it does nothing.
     field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    $<HTMLFormElement>('form[data-composer]')!.requestSubmit();
+    await waitFor(() => true);
+    expect($('[data-pay-review]')).toBeNull();
+    expect(text('[data-send-disabled-reason]')).toBe(HOLD[locale]);
+    field.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
+    // The form's own submit otherwise: the hold says why.
     $<HTMLFormElement>('form[data-composer]')!.requestSubmit();
     await waitFor(() => expect(text('[data-composer-note]')).toBe(HOLD[locale]));
     expect($('[data-pay-review]')).toBeNull();
@@ -1271,7 +1355,11 @@ describe('acting from the track', () => {
     type('[data-request-note]', 'coffee');
     await waitFor(() => expect(text('[data-send]')).toBe('Create invoice'));
     submit();
-    await waitFor(() => expect(text('[data-bolt11]')).toBe('lntb210n1sample'));
+    await waitFor(() => expect(text('[data-artifact="invoice"] [data-own-request]')).toContain('21 sats'));
+    expect(text('[data-artifact="invoice"] [data-request-purpose]')).toBe('For: coffee');
+    // For another wallet there is the QR and a copy button; the text itself is never printed.
+    expect(text('[data-artifact="invoice"]')).not.toContain('lntb210n1sample');
+    expect($('[data-copy-invoice]')).not.toBeNull();
     expect(host.used('invoice_create')[0].args).toEqual({ amount_msat: 21_000, note: 'coffee', expiry_secs: null });
     expect(host.used('spend_request')).toHaveLength(0);
     expect($('[data-artifact="invoice"] svg.qr')).not.toBeNull();
@@ -1308,6 +1396,9 @@ describe('acting from the track', () => {
     expect(ready).not.toBeNull();
     expect(ready.querySelector('.basis summary')?.textContent).toMatch(/about 1 sat/);
     expect(ready.textContent).not.toMatch(/about 2/);
+    // Said before it is sent, with the time the request itself carries: the same as on its card.
+    expect(ready.querySelector('[data-request-final]')?.textContent).toMatch(/^The request cannot be withdrawn\. It expires /);
+    expect(ready.querySelector('[data-request-final]')?.textContent).toBe(card.querySelector('[data-own-request-open]')?.textContent);
   });
 
   it.each(['invoice', 'keysend'])('explains a refused app %s and keeps its draft', async (method) => {
@@ -1332,6 +1423,264 @@ describe('acting from the track', () => {
     expect($('[data-artifact="failed"]')).toBeNull();
     expect(method === 'invoice' ? $<HTMLTextAreaElement>('[data-pay-invoice]')!.value : $<HTMLInputElement>('[data-pay-amount]')!.value)
       .toBe(method === 'invoice' ? 'lntb10n1abc' : '5');
+  });
+
+  describe('the box on this Mac cannot approve: no dead end', () => {
+    const SENDS_AWAY = /person who set it up|den, der har sat den op|only be done on the computer|kun gøres på den computer|nothing more to do here|ikke gøre mere her|konsensus\s|--op\b|Terminal|terminal|kommando|command/;
+    const off = (reason: string | null) => () => ({
+      available: true, state: 'off', fingerprint: null, owner_action: null, expires_at_ms: null,
+      off_reason: reason, off_message: reason ? 'Encrypt your recovery phrase … run `konsensus seed encrypt --config <path>`' : null,
+    });
+    const box = (startedHere: boolean | undefined, reason: string | null, remote = false, cancel?: (host: ReturnType<typeof stubHost>) => Reply, status: Record<string, unknown> = {}) => {
+      const host: ReturnType<typeof stubHost> = stubHost({
+        node_status: () => ({ ready: true, node_id: OWN, error: null, ...(startedHere === undefined ? {} : { box_started_here: startedHere }), ...status }),
+        box_start_again: () => null,
+        pairing_status: () => ({ ...paired, remote }),
+        device_key_status: off(reason),
+        spend_cancel: (args) => (cancel ? cancel(host)(args) : (host.spend.v = view('locked'))),
+      });
+      return host;
+    };
+    const ring = async () => {
+      type('[data-composer] textarea', 'gm Robin');
+      submit();
+      await waitFor(() => expect($('[data-own-mac-off]') ?? $('[data-approval="pending"]')).not.toBeNull());
+    };
+
+    it.each(['da', 'en'] as const)('%s: Touch ID cannot be used now (a closed lid, a lock): the steps, nobody else is asked, and it ends by itself', async (lang) => {
+      let lid: 'closed' | 'open' = 'closed';
+      const host = stubHost({
+        node_status: () => ({ ready: true, node_id: OWN, error: null, local_owner: true, box_started_here: true }),
+        pairing_status: () => ({ ...paired, remote: false }),
+        device_key_status: () => ({ available: lid === 'open', state: lid === 'open' ? 'registered' : 'unavailable', fingerprint: null, owner_action: null, expires_at_ms: null }),
+        spend_cancel: () => (host.spend.v = view('locked')),
+      });
+      await openShell();
+      setLanguagePref(lang);
+      await ring();
+      const card = $('[data-own-mac-off="touch_not_now"]')!;
+      expect(card.textContent).toContain(lang === 'da' ? 'Åbn låget, lås Mac’en op med din adgangskode' : 'Open the lid, unlock the Mac with your password');
+      expect(mount.textContent).not.toMatch(SENDS_AWAY);
+      await waitFor(() => expect(host.used('spend_cancel')).toHaveLength(1));
+      lid = 'open';
+      await waitFor(() => expect($('[data-own-mac-off]')).toBeNull(), { timeout: 20_000 });
+    }, 30_000);
+
+    const INVALID = "This device's approval key no longer works (for example, the enrolled fingerprints or face changed). Set up biometric approvals again.";
+    it.each([['own', false], ['remote', true]] as const)('a key that no longer works after a finger change (%s box)', async (_, remote) => {
+      let gone = false;
+      const host = stubHost({
+        node_status: () => ({ ready: true, node_id: OWN, error: null, local_owner: !remote, box_started_here: !remote }),
+        pairing_status: () => ({ ...paired, remote }),
+        device_key_status: () => ({ available: true, state: gone || !remote ? 'none' : 'registered', fingerprint: null, owner_action: null, expires_at_ms: null, owner_device_count: gone ? 1 : null }),
+        // Whichever approval this box takes, the host's refusal is the same.
+        [remote ? 'relation_approve' : 'spend_request']: () => { gone = true; return Promise.reject({ code: 'device_invalid', message: INVALID }); },
+        spend_cancel: () => (host.spend.v = view('locked')),
+      });
+      await openShell();
+      setLanguagePref('da');
+      type('[data-composer] textarea', 'gm Robin');
+      await waitFor(() => { submit(); expect(gone).toBe(true); });
+      if (remote) {
+        await waitFor(() => expect(mount.textContent).toContain('Sæt biometrisk godkendelse op igen.'));
+        expect(mount.textContent).not.toContain('Denne Macs nøgle til at godkende');
+        return;
+      }
+      await waitFor(() => expect(mount.textContent).toContain('Denne Macs nøgle til at godkende virker ikke længere.'));
+      expect(mount.textContent).not.toContain('op igen.');
+      // The next approval: the card, with the details to copy, and nothing left waiting.
+      host.spend.v = view('pending', { pending: { op_id: 'ab12', owner_action: 'konsensus grant --op ab12', expires_at_ms: Date.now() + 900_000, owner_can_grant: true } });
+      await waitFor(() => expect($('[data-own-mac-off="key_gone"] [data-help-copy]')).not.toBeNull(), { timeout: 20_000 });
+      expect(mount.textContent).not.toMatch(SENDS_AWAY);
+      await waitFor(() => expect(host.used('spend_cancel').length).toBeGreaterThan(0), { timeout: 20_000 });
+    }, 40_000);
+
+    it.each([
+      ['en', false, 'seed_password_not_typed', 'not_started_here', 'The box is running, but BitSov did not start it, so it cannot approve with Touch ID.', 'Quit BitSov (Cmd-Q), restart your Mac, and open BitSov again. BitSov then starts the box itself.'],
+      ['da', false, 'seed_password_not_typed', 'not_started_here', 'Boksen kører, men er ikke startet af BitSov, og kan derfor ikke godkende med Touch ID.', 'Afslut BitSov (Cmd-Q), genstart din Mac, og åbn BitSov igen. Så starter BitSov selv boksen.'],
+      ['da', true, 'seed_not_encrypted', 'no_password', 'Boksen på denne Mac blev sat op, før BitSov kunne godkende med Touch ID, og denne version kan ikke slå det til.', 'Modtagelse virker stadig.'],
+      ['en', true, 'seed_not_encrypted', 'no_password', 'The box on this Mac was set up before BitSov could approve with Touch ID, and this version cannot turn that on.', 'Receiving still works.'],
+      ['da', true, 'owner_key_unavailable', 'reopen', 'Touch ID-godkendelser er slået fra på boksen på denne Mac.', 'Afslut BitSov (Cmd-Q), og åbn den igen.'],
+    ] as const)('%s, started here %s, %s: the true reason, one step, the request withdrawn', async (lang, startedHere, reason, kind, why, step) => {
+      const host = box(startedHere, reason);
+      await openShell();
+      setLanguagePref(lang);
+      await ring();
+      await waitFor(() => expect(host.used('spend_cancel')).toHaveLength(1));
+      const card = $(`[data-own-mac-off="${kind}"]`)!;
+      expect(card.textContent).toContain(why);
+      expect(card.textContent).toContain(step);
+      await waitFor(() => expect($('[data-own-mac-withdrawn="withdrawn"]')).not.toBeNull());
+      expect(text('[data-own-mac-withdrawn]')).toBe(lang === 'da' ? 'Anmodningen er trukket tilbage. Intet er betalt.' : 'The request was withdrawn. Nothing was paid.');
+      // Nowhere on the page: not the old card, not the off line with its command.
+      expect($('[data-approval="pending"]')).toBeNull();
+      expect($('[data-device-settings-hint]')).toBeNull();
+      expect(mount.textContent).not.toMatch(SENDS_AWAY);
+      // One withdrawal per request, however many bars show it.
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(host.used('spend_cancel')).toHaveLength(1);
+    });
+
+    // The app's own box could not start beside the one that runs (#1002's host fact): where its press
+    // can help, the card says that reason and offers the press; "restart your Mac" only where nothing else is true.
+    it.each([
+      ['en', 'other_box', 'Another BitSov is already running on this computer. Quit it, then start the box again.', true],
+      ['da', 'port', 'Et andet program på denne computer bruger boksens port. Afslut det, og start så boksen igen.', true],
+      ['da', 'busy', 'Afslut BitSov (Cmd-Q), genstart din Mac, og åbn BitSov igen. Så starter BitSov selv boksen.', false],
+      ['en', null, 'Quit BitSov (Cmd-Q), restart your Mac, and open BitSov again. BitSov then starts the box itself.', false],
+    ] as const)('%s, not started here, box_end %s: the step that is true', async (lang, end, step, press) => {
+      const host = box(false, 'seed_password_not_typed', false, undefined, { box_end: end });
+      await openShell();
+      setLanguagePref(lang);
+      await ring();
+      const card = $('[data-own-mac-off="not_started_here"]')!;
+      await waitFor(() => expect(card.textContent).toContain(step));
+      expect(Boolean(card.querySelector('[data-box-start-again]'))).toBe(press);
+      if (press) {
+        expect(card.textContent).not.toMatch(/restart your Mac|genstart din Mac/);
+        card.querySelector<HTMLButtonElement>('[data-box-start-again]')!.click();
+        await waitFor(() => expect(host.used('box_start_again')).toHaveLength(1));
+      }
+      expect(mount.textContent).not.toMatch(SENDS_AWAY);
+    });
+
+    it('a box at home keeps its words: the owner is somebody else there', async () => {
+      const host = box(false, 'seed_password_not_typed', true);
+      await openShell();
+      await ring();
+      expect($('[data-own-mac-off]')).toBeNull();
+      expect(host.used('spend_cancel')).toHaveLength(0);
+    });
+
+    const withdrawLine = () => text('[data-own-mac-withdrawn]');
+    const fail = () => () => Promise.reject({ code: 'node', message: 'Your node refused (500).' });
+
+    it.each(['en', 'da'] as const)('a cancel the box refuses twice: never "withdrawn"; one retry, then the true line (%s)', async (lang) => {
+      const host = box(false, 'seed_password_not_typed', false, fail);
+      await openShell();
+      setLanguagePref(lang);
+      await ring();
+      await waitFor(() => expect($('[data-own-mac-withdrawn="failed"]')).not.toBeNull());
+      expect(host.used('spend_cancel')).toHaveLength(2);
+      const at = new Date(host.spend.v.pending!.expires_at_ms).toLocaleTimeString(lang === 'da' ? 'da-DK' : 'en-GB', { hour: '2-digit', minute: '2-digit' });
+      expect(withdrawLine()).toBe(lang === 'da'
+        ? `Anmodningen kunne ikke trækkes tilbage lige nu. Den udløber af sig selv kl. ${at}, og intet betales uden dit ja.`
+        : `The request could not be withdrawn just now. It ends by itself at ${at}, and nothing is paid without your yes.`);
+      expect(mount.textContent).not.toMatch(/The request was withdrawn|Anmodningen er trukket tilbage/);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(host.used('spend_cancel')).toHaveLength(2);
+    });
+
+    it('a cancel whose answer is lost: "withdrawing" until the box itself no longer reports the request', async () => {
+      const host = box(false, 'seed_password_not_typed', false, () => () => new Promise(() => {}));
+      await openShell();
+      await ring();
+      await waitFor(() => expect($('[data-own-mac-withdrawn="withdrawing"]')).not.toBeNull());
+      expect(withdrawLine()).toBe('Withdrawing the request …');
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect($('[data-own-mac-withdrawn="withdrawing"]')).not.toBeNull();
+      // The box's next read has no such request: it ended, which is what was asked.
+      host.spend.v = view('locked');
+      await waitFor(() => expect($('[data-own-mac-withdrawn="withdrawn"]')).not.toBeNull(), { timeout: 15_000 });
+      expect(host.used('spend_cancel')).toHaveLength(1);
+    });
+
+    it('a late answer: the first try fails, the retry answers later; "withdrawn" only then', async () => {
+      let tries = 0;
+      let answer: (() => void) | undefined;
+      const host = box(false, 'seed_password_not_typed', false, (h) => () => {
+        tries += 1;
+        if (tries === 1) return Promise.reject({ code: 'node', message: 'Could not reach your node.' });
+        return new Promise((resolve) => { answer = () => resolve((h.spend.v = view('locked'))); });
+      });
+      await openShell();
+      await ring();
+      await waitFor(() => expect(host.used('spend_cancel')).toHaveLength(2));
+      expect($('[data-own-mac-withdrawn="withdrawing"]')).not.toBeNull();
+      answer!();
+      await waitFor(() => expect($('[data-own-mac-withdrawn="withdrawn"]')).not.toBeNull());
+      expect(withdrawLine()).toBe('The request was withdrawn. Nothing was paid.');
+    });
+
+    // Every bar that can show an approval wait uses the one own-Mac card: none says the old words.
+    const waitingBudget = () => ({
+      paused: false, waiting_for_owner: true, preset: 'careful',
+      autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null },
+      ceiling_msat: 500000, spent_msat: 0, unsettled_msat: 0, rows: [], presets: [], window_ms: WINDOW, max_daily_msat: 100000000, node_grant: null,
+    });
+    const pendingSpend = () => view('pending', { pending: { op_id: 'ab12', expires_at_ms: Date.now() + 900_000, owner_action: 'konsensus grant --op ab12', owner_can_grant: true } });
+    const OLD_WORDS = /Den, der ejer boksen|Whoever owns the box|Your box needs one yes|Din boks skal have ét ja|cannot approve it for you|kan ikke godkende for dig|Waiting for you: approve at your box|Venter på dig: godkend på din boks|One approval covers the next ten minutes|Én godkendelse dækker de næste ti minutter/;
+
+    it.each([
+      ['the chat, through the budget bar (the box waits for its owner)', true, 'chat'],
+      ['the chat, through the spend bar', false, 'chat'],
+      ['the wallet', false, 'wallet'],
+    ] as const)('%s: the own-Mac card, never the old words', async (_, viaBudget, where) => {
+      const host = box(false, 'seed_password_not_typed', false);
+      host.spend.v = pendingSpend();
+      vi.stubGlobal('__TAURI_INTERNALS__', (() => {
+        const internals = (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__;
+        const invoke = internals.invoke;
+        return { ...internals, invoke: (cmd: string, args?: Record<string, unknown>) => (viaBudget && cmd === 'budget_status' ? Promise.resolve(waitingBudget()) : invoke(cmd, args)) };
+      })());
+      await openShell({ waitCost: false });
+      if (where === 'wallet') {
+        await waitFor(() => expect($('[data-profile]')).not.toBeNull());
+        $<HTMLButtonElement>('[data-profile]')!.click();
+        await waitFor(() => expect($('[data-open-wallet]')).not.toBeNull());
+        $<HTMLButtonElement>('[data-open-wallet]')!.click();
+      } else {
+        type('[data-composer] textarea', 'gm Robin');
+      }
+      await waitFor(() => expect($('[data-own-mac-off="not_started_here"]')).not.toBeNull());
+      if (viaBudget) expect($('[data-budget="waiting"] [data-own-mac-off]')).not.toBeNull();
+      await waitFor(() => expect(host.used('spend_cancel')).toHaveLength(1));
+      expect(mount.textContent).not.toMatch(OLD_WORDS);
+      expect(mount.textContent).not.toMatch(SENDS_AWAY);
+      expect($('[data-approval="pending"]')).toBeNull();
+    });
+
+    // Whatever the box reports, the spend bar on this Mac says only the own-Mac card: no waiting
+    // line, no "one approval covers", and no Ask again that would print a request the card withdraws.
+    const ownMacStates = [
+      ['none', () => view('locked')],
+      ['pending', pendingSpend],
+      ['expired, lapsed', () => view('expired', { lapse: 'expired' })],
+      ['expired, lost', () => view('expired', { lapse: 'lost' })],
+      ['expired, no reason', () => view('expired')],
+      ['refused', () => view('unavailable', { pending: { op_id: 'ab12', expires_at_ms: Date.now() + 900_000, owner_action: 'konsensus grant --op ab12', owner_can_grant: false } })],
+    ] as const;
+    it.each(ownMacStates.flatMap(([name, v]) => (['en', 'da'] as const).map((lang) => [name, lang, v] as const)))(
+      'the spend bar, %s (%s): the own-Mac card is the only thing said', async (_, lang, v) => {
+        const host = box(false, 'seed_password_not_typed', false);
+        host.spend.v = (v as () => SpendView)();
+        await openShell({ waitCost: false });
+        setLanguagePref(lang);
+        await waitFor(() => expect($('[data-profile]')).not.toBeNull());
+        $<HTMLButtonElement>('[data-profile]')!.click();
+        await waitFor(() => expect($('[data-open-wallet]')).not.toBeNull());
+        $<HTMLButtonElement>('[data-open-wallet]')!.click();
+        await waitFor(() => expect($('[data-spend] [data-own-mac-off="not_started_here"]')).not.toBeNull());
+        await vi.advanceTimersByTimeAsync(2_000);
+        const bar = $('[data-spend]')!;
+        expect(bar.querySelector('[data-spend-ask-again]')).toBeNull();
+        expect(bar.querySelector('.spend-line')).toBeNull();
+        expect(bar.querySelector('[data-approval="pending"]')).toBeNull();
+        expect(bar.querySelector('[data-approval="unavailable"]')).toBeNull();
+        expect(mount.textContent).not.toMatch(OLD_WORDS);
+        expect(mount.textContent).not.toMatch(SENDS_AWAY);
+        expect(mount.textContent).not.toMatch(/Ask again|Spørg igen|Approve again to keep sending|Godkend igen for at fortsætte/);
+        // Only a request the box still holds is withdrawn, and only once.
+        expect(host.used('spend_cancel')).toHaveLength(_ === 'pending' || _ === 'refused' ? 1 : 0);
+      });
+
+    it('an older host that does not say who started the box changes nothing', async () => {
+      const host = box(undefined, 'seed_password_not_typed');
+      await openShell();
+      await ring();
+      expect($('[data-own-mac-off]')).toBeNull();
+      expect(host.used('spend_cancel')).toHaveLength(0);
+    });
   });
 
   describe('amount-first Pay and Request', () => {
@@ -1362,7 +1711,10 @@ describe('acting from the track', () => {
       await confirmPay();
       await waitFor(() => expect(host.used('payment_keysend')[0]?.args).toEqual({ dest_pubkey: PUB, amount_msat: 5000, memo: 'lunch', max_msat: 10000 }));
       expect(host.used('payment_keysend')).toHaveLength(1);
-      await waitFor(() => expect($<HTMLInputElement>('[data-pay-amount]')!.value).toBe(''));
+      // Paid: the panel closes, with nothing left in it for the next time.
+      await waitFor(() => expect($('[data-composer-panel="pay"]')).toBeNull());
+      $<HTMLButtonElement>('[data-composer-mode="pay"]')!.click();
+      expect($<HTMLInputElement>('[data-pay-amount]')?.value ?? '').toBe('');
       expect($('[data-pay-review]')).toBeNull();
     });
 
@@ -1645,12 +1997,12 @@ describe('acting from the track', () => {
     await openShell();
     $<HTMLButtonElement>('[data-track="new"]')!.click();
     await waitFor(() => expect($('[data-invite-create]')).not.toBeNull());
-    expect(text('[data-invite-create] button')).toBe('Approve first');
+    expect(text('[data-invite-create-submit]')).toBe('Approve first');
     host.spend.v = openView();
-    await waitFor(() => expect(text('[data-invite-create] button')).toBe('Create invite'), { timeout: 5000 });
+    await waitFor(() => expect(text('[data-invite-create-submit]')).toBe('Create invite'), { timeout: 5000 });
     type('[data-invitee]', A);
     type('[data-addr]', '203.0.113.5:9735');
-    $<HTMLButtonElement>('[data-invite-create] button')!.click();
+    $<HTMLButtonElement>('[data-invite-create-submit]')!.click();
     await waitFor(() => expect(text('[data-invite-link]')).toContain('bitsov://invite/tok'));
     expect(host.used('invite_create')[0].args).toEqual({ invitee: A, addr: '203.0.113.5:9735', hours: 72 });
   }, 10_000);
@@ -1715,7 +2067,8 @@ describe('sample source actions', () => {
   it('issues unpayable sample invoices whose amount reads back, and pays only the amount shown', async () => {
     const s = sampleSource({ firstLiveMs: 1e9 });
     const inv = await s.invoiceCreate(21_000, 'coffee');
-    expect(inv.bolt11).toContain('notpayable');
+    // Signed with zeros: no wallet accepts it.
+    expect(inv.bolt11.slice(0, -6).endsWith('q'.repeat(104))).toBe(true);
     expect(sampleInvoiceMsat(inv.bolt11)).toBe(21_000);
     expect(sampleInvoiceMsat('lnbc2500u1x')).toBe(250_000_000);
     expect(sampleInvoiceMsat('lnbc1x')).toBeNull();

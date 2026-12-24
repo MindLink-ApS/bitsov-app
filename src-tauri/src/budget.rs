@@ -58,9 +58,43 @@ pub const MAX_DAILY_MSAT: u64 = 100_000_000;
 /// the owner may approve any preset or total up to [`MAX_DAILY_MSAT`].
 pub const MAINNET_DEFAULT_CEILING_MSAT: u64 = 200_000;
 
-/// The daily total a new book starts with.
-pub fn default_ceiling_msat(mainnet: bool) -> u64 {
-    if mainnet { MAINNET_DEFAULT_CEILING_MSAT } else { preset(PresetId::default()).ceiling_msat }
+/// Build flag `VITE_BETA_SPEND_LIMITS` (exact "1"; off by default), read at
+/// build time like the renderer's (src/control/betaSpendLimits.ts). On, the
+/// limits this app sets up from now on start at the beta figures; a limit
+/// already saved or approved keeps its numbers.
+pub const fn beta_spend_limits() -> bool {
+    match option_env!("VITE_BETA_SPEND_LIMITS") {
+        Some(v) => matches!(v.as_bytes(), b"1"),
+        None => false,
+    }
+}
+
+/// The beta figures: at most 6,000 sats a payment, 12,500 sats a day
+/// (rolling 24 hours) and 25,000 sats a week.
+pub const BETA_PER_PAYMENT_MSAT: u64 = 6_000_000;
+pub const BETA_DAY_MSAT: u64 = 12_500_000;
+pub const BETA_WEEK_MSAT: u64 = 25_000_000;
+/// With the flag, a book this app has never saved starts with this all-in
+/// limit (rolling 24 hours): the beta day, the same as the box's.
+pub const BETA_BOOK_CEILING_MSAT: u64 = BETA_DAY_MSAT;
+
+/// The book's rolling week.
+pub const WEEK_MS: u64 = 7 * DAY_MS;
+
+/// With the flag, an existing book gains the beta week (a narrowing only):
+/// nothing the owner approved is raised.
+pub fn migrate_beta(book: &mut Book, beta: bool) {
+    if beta && book.week_msat.is_none() {
+        book.week_msat = Some(BETA_WEEK_MSAT);
+    }
+}
+
+/// The all-in limit (rolling 24 hours) a book this app never saved starts
+/// with. Every profile's first number goes through here: with the beta flag
+/// no profile may start a book below one beta payment, so no hidden daily
+/// limit refuses what the per-payment and weekly figures allow.
+pub const fn new_book_ceiling_msat(beta: bool) -> u64 {
+    if beta { BETA_BOOK_CEILING_MSAT } else { PRESETS[0].ceiling_msat }
 }
 
 /// Past this many live entries, settled ones are compacted (never dropped),
@@ -154,6 +188,14 @@ pub struct Book {
     /// ledger expiry/compaction: replaying an old receipt is never a new spend.
     #[serde(default)]
     pub accounted_payments: BTreeMap<String, u64>,
+    /// VITE_BETA_SPEND_LIMITS: the most all sends may hold in a rolling seven
+    /// days. Absent (and not saved) without the flag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub week_msat: Option<u64>,
+    /// Settled charges pruned from the ledger that are still inside the week:
+    /// (time, msat). Kept apart, so the ledger and its lookups stay one day.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub week_tally: Vec<(u64, u64)>,
 }
 
 /// One payment's outcome as the book records it, by its ledger id. Display
@@ -187,22 +229,62 @@ fn in_window(entry: &Entry, now_ms: u64) -> bool {
 
 impl Book {
     pub fn new(node_id: &str) -> Self {
-        Self::new_in(node_id, false)
+        Self::new_for(node_id, beta_spend_limits())
     }
 
     /// A new book for this profile; `mainnet` starts at the lower default total.
     pub fn new_in(node_id: &str, mainnet: bool) -> Self {
+        let mut book = Self::new(node_id);
+        if mainnet { book.ceiling_msat = MAINNET_DEFAULT_CEILING_MSAT; }
+        book
+    }
+
+    /// A book never saved before. `beta`: start at the beta all-in limit.
+    pub fn new_for(node_id: &str, beta: bool) -> Self {
+        let p = preset(PresetId::default());
         Self {
             version: BOOK_VERSION,
             node_id: node_id.to_string(),
-            preset: PresetId::default(),
-            ceiling_msat: default_ceiling_msat(mainnet),
+            preset: p.id,
+            ceiling_msat: new_book_ceiling_msat(beta),
             contacts: BTreeMap::new(),
             rooms: BTreeMap::new(),
             paused: false,
             ledger: Vec::new(),
             accounted_payments: BTreeMap::new(),
+            week_msat: beta.then_some(BETA_WEEK_MSAT),
+            week_tally: Vec::new(),
         }
+    }
+
+    /// Everything the rolling week holds: every unsettled reservation, settled
+    /// lines of the last seven days, and the pruned ones still inside it.
+    pub fn spent_week(&self, now_ms: u64) -> u64 {
+        let in_week = |at: u64| at.saturating_add(WEEK_MS) > now_ms;
+        let lines: u64 = self.ledger.iter().filter(|e| !e.settled || in_week(e.at_ms)).map(|e| e.msat).sum();
+        let pruned: u64 = self.week_tally.iter().filter(|(at, _)| in_week(*at)).map(|(_, msat)| msat).sum();
+        lines.saturating_add(pruned)
+    }
+
+    /// When the rolling week first has room for `max_msat`: each settled or pruned
+    /// line leaves seven days after it was counted; an unsettled reservation stays.
+    /// None without a week, or when no amount of waiting makes room.
+    pub fn week_opens_at(&self, max_msat: u64, now_ms: u64) -> Option<u64> {
+        let week = self.week_msat?;
+        let in_week = |at: u64| at.saturating_add(WEEK_MS) > now_ms;
+        let mut leaving: Vec<(u64, u64)> = self.ledger.iter().filter(|e| e.settled && in_week(e.at_ms)).map(|e| (e.at_ms, e.msat))
+            .chain(self.week_tally.iter().copied().filter(|(at, _)| in_week(*at)))
+            .map(|(at, msat)| (at.saturating_add(WEEK_MS), msat))
+            .collect();
+        leaving.sort_unstable();
+        let mut spent = self.spent_week(now_ms);
+        for (at, msat) in leaving {
+            spent = spent.saturating_sub(msat);
+            if spent.saturating_add(max_msat) <= week {
+                return Some(at);
+            }
+        }
+        None
     }
 
     fn map(&self, room: bool) -> &BTreeMap<String, u64> {
@@ -245,6 +327,22 @@ impl Book {
     /// settlement and before journal removal.
     pub fn prune_retaining(&mut self, now_ms: u64, keep: &[&str]) {
         let kept = |e: &Entry| keep.contains(&e.id.as_str());
+        if self.week_msat.is_some() {
+            // A settled line leaving the day still counts in the week.
+            for e in self.ledger.iter().filter(|e| !(in_window(e, now_ms) || kept(e))) {
+                if e.msat > 0 && e.at_ms.saturating_add(WEEK_MS) > now_ms {
+                    self.week_tally.push((e.at_ms, e.msat));
+                }
+            }
+            self.week_tally.retain(|(at, _)| at.saturating_add(WEEK_MS) > now_ms);
+            if self.week_tally.len() > LEDGER_MAX {
+                // Merge into one line at the newest time: counted a little
+                // longer (under-spending), never shorter.
+                let at = self.week_tally.iter().map(|(at, _)| *at).max().unwrap_or(now_ms);
+                let msat = self.week_tally.iter().fold(0u64, |n, (_, m)| n.saturating_add(*m));
+                self.week_tally = vec![(at, msat)];
+            }
+        }
         self.ledger.retain(|e| in_window(e, now_ms) || kept(e));
         if self.ledger.len() <= LEDGER_MAX {
             return;
@@ -547,6 +645,21 @@ pub fn plan(book: &Book, ask: Ask<'_>) -> Result<Plan, ActionError> {
             ),
         ));
     }
+    if let Some(week) = book.week_msat {
+        let spent = book.spent_week(ask.now_ms);
+        if spent.saturating_add(ask.max_msat) > week {
+            return Err(ActionError {
+                opens_at_ms: book.week_opens_at(ask.max_msat, ask.now_ms),
+                ..ActionError::new(
+                    "week_exhausted",
+                    format!(
+                        "You have used {} of your {} weekly limit (rolling 7 days), and this costs {}. Nothing was sent.",
+                        amount(spent), amount(week), amount(ask.max_msat)
+                    ),
+                )
+            });
+        }
+    }
     if ask.autopay.is_some() {
         let confirm = match (known, ask.first_contact_msat) {
             (Some(_), _) => None,
@@ -630,13 +743,14 @@ pub fn load_in(dir: &Path, node_id: &str, mainnet: bool) -> Result<Book, ActionE
     let established = established_path(dir, node_id);
     match read_book(&book_path(dir, node_id)) {
         Ok(bytes) => {
-            let book: Book = serde_json::from_slice(&bytes).map_err(unreadable)?;
+            let mut book: Book = serde_json::from_slice(&bytes).map_err(unreadable)?;
             if book.version != BOOK_VERSION || !book.node_id.eq_ignore_ascii_case(node_id) {
                 return Err(unreadable("it belongs to another version or identity"));
             }
             if crate::pairing::key::nothing_at(&established) {
                 mark_established(dir, node_id).map_err(unreadable)?;
             }
+            migrate_beta(&mut book, beta_spend_limits());
             Ok(book)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && crate::pairing::key::nothing_at(&book_path(dir, node_id)) => {
@@ -823,6 +937,68 @@ pub struct BudgetView {
     /// Too many unresolved sends to track another: `plan` refuses every paid send
     /// (`budget_ledger_full`) until some resolve.
     pub ledger_full: bool,
+    /// VITE_BETA_SPEND_LIMITS: the rolling week's limit and what it holds now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub week_msat: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub week_accounted_msat: Option<u64>,
+    /// What an owner device may approve on this box (`spend_bounds_v1`), or
+    /// this version's fixed numbers when the box does not report them.
+    pub spend_bounds: SpendBoundsView,
+    /// The live weekly budget at the box: room left in its rolling day and in
+    /// its week. Absent without one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub box_budget: Option<BoxBudgetView>,
+    /// The host's open spend record that holds new sends (its id), read from
+    /// the journal's snapshot; null when none. Lets the page end its own hold
+    /// when an answer it missed already ended the record, and never sooner.
+    pub open_record: Option<String>,
+}
+
+/// A live weekly budget as the box counts it (`GET /pair/grant` allowance).
+/// `day_left_msat` leaves out what an open approval already holds.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoxBudgetView {
+    pub daily_msat: u64,
+    pub day_left_msat: u64,
+    pub weekly_msat: u64,
+    pub week_left_msat: u64,
+}
+
+impl BoxBudgetView {
+    pub fn of(allowance: &crate::grant::Allowance, now_s: i64) -> Option<Self> {
+        if !allowance.weekly_live(now_s) {
+            return None;
+        }
+        Some(Self {
+            daily_msat: allowance.daily_msat,
+            day_left_msat: allowance.remaining_msat.min(allowance.daily_msat),
+            weekly_msat: allowance.weekly_msat?,
+            week_left_msat: allowance.weekly_remaining_msat?,
+        })
+    }
+}
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpendBoundsView {
+    #[serde(flatten)]
+    pub bounds: crate::grant::SpendBounds,
+    /// The box reported these; false: the compiled-in defaults.
+    pub reported: bool,
+    /// The box did not answer its last read: these are kept from before (or
+    /// the defaults), and no weekly budget is offered or approved on them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub old: bool,
+}
+
+impl SpendBoundsView {
+    pub fn of(reported: Option<crate::grant::SpendBounds>) -> Self {
+        Self::kept(reported, false)
+    }
+
+    pub fn kept(reported: Option<crate::grant::SpendBounds>, old: bool) -> Self {
+        Self { bounds: reported.unwrap_or(crate::grant::SpendBounds::DEFAULT), reported: reported.is_some(), old }
+    }
 }
 
 pub fn view(book: &Book, autopay: AutopayView, waiting_for_owner: bool, now_ms: u64) -> BudgetView {
@@ -861,6 +1037,11 @@ pub fn view(book: &Book, autopay: AutopayView, waiting_for_owner: bool, now_ms: 
         rows, presets: PRESETS.to_vec(), window_ms: BUDGET_WINDOW_MS,
         max_daily_msat: MAX_DAILY_MSAT, node_grant: None,
         ledger_full: book.full(),
+        week_msat: book.week_msat,
+        week_accounted_msat: book.week_msat.map(|_| book.spent_week(now_ms)),
+        spend_bounds: SpendBoundsView::of(None),
+        box_budget: None,
+        open_record: None,
     }
 }
 
@@ -1002,6 +1183,168 @@ mod tests {
     }
 
     const ME: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+
+    /// The beta week: a rolling seven days in the book, counted after the
+    /// day's ledger lines are pruned, and gone once seven days have passed.
+    #[test]
+    fn beta_week_limit_counts_seven_rolling_days() {
+        const D: u64 = DAY_MS;
+        let t0 = 10 * D;
+        let mut b = Book::new_for(ME, true);
+        assert_eq!(b.week_msat, Some(BETA_WEEK_MSAT));
+        for i in 0..4u64 {
+            let id = format!("p{i}");
+            b.reserve(&id, INVOICE_PAYMENTS, false, 6_000_000, t0 + i * D);
+            b.settle(&id, 6_000_000, t0 + i * D);
+            b.prune(t0 + i * D);
+        }
+        let ask = |b: &Book, max_msat: u64, now_ms: u64| plan(b, Ask {
+            target: INVOICE_PAYMENTS, room: false, max_msat, first_contact_msat: None,
+            autopay: None, window: Ok(()), now_ms,
+        });
+        let now = t0 + 3 * D + 1;
+        b.prune(now);
+        // Only today's payment is still a ledger line; the week still has all four.
+        assert_eq!(b.ledger.len(), 1);
+        assert_eq!(b.spent_week(now), 24_000_000);
+        // The day has room; the week does not.
+        let refused = ask(&b, 2_000_000, now).unwrap_err();
+        assert_eq!(refused.code, "week_exhausted");
+        assert!(refused.message.contains("Nothing was sent"), "{}", refused.message);
+        assert!(ask(&b, 1_000_000, now).is_ok());
+        // Seven days after the first payment, it no longer counts.
+        let later = t0 + 7 * D + 1;
+        b.prune(later);
+        assert_eq!(b.spent_week(later), 18_000_000);
+        assert!(ask(&b, 6_000_000, later).is_ok());
+        let shown = view(&b, Autopay::default().view(later), false, later);
+        assert_eq!((shown.week_msat, shown.week_accounted_msat), (Some(BETA_WEEK_MSAT), Some(18_000_000)));
+        // An unsettled reservation counts in the week whatever its age.
+        b.reserve("open", INVOICE_PAYMENTS, false, 3_000_000, t0);
+        assert_eq!(b.spent_week(later), 21_000_000);
+        // Without the flag there is no week, and the saved and shown JSON are as before.
+        let plain = Book::new_for(ME, false);
+        assert_eq!(plain.week_msat, None);
+        let saved = serde_json::to_value(&plain).unwrap();
+        assert!(saved.get("week_msat").is_none() && saved.get("week_tally").is_none());
+        let shown = serde_json::to_value(view(&plain, Autopay::default().view(1), false, 1)).unwrap();
+        assert!(shown.get("week_msat").is_none() && shown.get("week_accounted_msat").is_none());
+    }
+
+    /// The week refusal names when enough of the week rolls off for this send:
+    /// pruned and settled lines leave seven days after they were counted, an
+    /// unsettled reservation never does, so then no time is known.
+    #[test]
+    fn beta_week_refusal_says_when_the_week_opens_again() {
+        const D: u64 = DAY_MS;
+        let t0 = 10 * D;
+        let mut b = Book::new_for(ME, true);
+        // The week alone: a day as large as the week.
+        b.set_ceiling(BETA_WEEK_MSAT);
+        for (i, msat) in [(0u64, 6_000_000u64), (1, 6_000_000), (2, 6_000_000), (3, 6_000_000)] {
+            let id = format!("p{i}");
+            b.reserve(&id, INVOICE_PAYMENTS, false, msat, t0 + i * D);
+            b.settle(&id, msat, t0 + i * D);
+            b.prune(t0 + i * D);
+        }
+        let ask = |b: &Book, max_msat: u64, now_ms: u64| plan(b, Ask {
+            target: INVOICE_PAYMENTS, room: false, max_msat, first_contact_msat: None,
+            autopay: None, window: Ok(()), now_ms,
+        });
+        let now = t0 + 3 * D + 1;
+        // 24,000 used: 2,000 fits once the first 6,000 leaves; 8,000 once the second does.
+        assert_eq!(ask(&b, 2_000_000, now).unwrap_err().opens_at_ms, Some(t0 + 7 * D));
+        assert_eq!(ask(&b, 8_000_000, now).unwrap_err().opens_at_ms, Some(t0 + D + 7 * D));
+        assert!(ask(&b, 2_000_000, t0 + 7 * D).is_ok(), "open at the time it named");
+        // More than the whole week, or held by a reservation that never rolls off: no time.
+        assert_eq!(ask(&b, BETA_WEEK_MSAT + 1, now).unwrap_err().opens_at_ms, None);
+        b.reserve("open", INVOICE_PAYMENTS, false, 20_000_000, now);
+        assert_eq!(ask(&b, 6_000_000, now).unwrap_err().opens_at_ms, None);
+        // Other refusals carry none.
+        assert_eq!(serde_json::to_value(ActionError::new("ceiling_exhausted", "x")).unwrap().get("opens_at_ms"), None);
+    }
+
+    /// The beta flag adds the week to a book saved before; it never raises a
+    /// number the owner approved, and an owner's lower week stays.
+    #[test]
+    fn beta_flag_adds_the_week_to_an_existing_book_and_never_raises_it() {
+        let mut b = Book::new_for(ME, false);
+        b.set_ceiling(300_000);
+        migrate_beta(&mut b, false);
+        assert_eq!(b.week_msat, None);
+        migrate_beta(&mut b, true);
+        assert_eq!((b.week_msat, b.ceiling_msat), (Some(BETA_WEEK_MSAT), 300_000));
+        b.week_msat = Some(5_000_000);
+        migrate_beta(&mut b, true);
+        assert_eq!(b.week_msat, Some(5_000_000));
+        // load applies this build's flag, which is off in tests.
+        let dir = tempfile::tempdir().unwrap();
+        save(dir.path(), &Book::new_for(ME, false)).unwrap();
+        assert_eq!(load(dir.path(), ME).unwrap().week_msat, None);
+        // A beta book survives a save and load with its week and tally.
+        let mut beta = Book::new_for(ME, true);
+        beta.reserve("x", INVOICE_PAYMENTS, false, 1_000_000, 5);
+        beta.settle("x", 1_000_000, 5);
+        beta.prune(5 + 2 * DAY_MS);
+        let dir = tempfile::tempdir().unwrap();
+        save(dir.path(), &beta).unwrap();
+        let loaded = load(dir.path(), ME).unwrap();
+        assert_eq!(loaded, beta);
+        assert_eq!(loaded.spent_week(5 + 2 * DAY_MS), 1_000_000);
+    }
+
+    /// The box's weekly budget in the view: its day and week left, only while
+    /// it is a live weekly budget; a console allowance or an ended one is none.
+    #[test]
+    fn box_budget_shows_the_day_and_the_week_left_of_a_live_weekly_budget() {
+        let a = crate::grant::Allowance {
+            daily_msat: 12_500_000, per_call_max_msat: 6_000_000, until: 2_000, set_by: "device".into(), set_at: 1_000,
+            remaining_msat: 0, weekly_msat: Some(25_000_000), weekly_remaining_msat: Some(13_000_000),
+        };
+        assert_eq!(BoxBudgetView::of(&a, 1_500), Some(BoxBudgetView {
+            daily_msat: 12_500_000, day_left_msat: 0, weekly_msat: 25_000_000, week_left_msat: 13_000_000,
+        }));
+        assert_eq!(BoxBudgetView::of(&a, 2_000), None, "ended");
+        assert_eq!(BoxBudgetView::of(&crate::grant::Allowance { weekly_msat: None, weekly_remaining_msat: None, ..a.clone() }, 1_500), None);
+        // Never more left in the day than the day.
+        let odd = BoxBudgetView::of(&crate::grant::Allowance { remaining_msat: 99_000_000, ..a }, 1_500).unwrap();
+        assert_eq!(odd.day_left_msat, 12_500_000);
+        let shown = serde_json::to_value(view(&Book::new(ME), Autopay::default().view(1), false, 1)).unwrap();
+        assert!(shown.get("box_budget").is_none());
+    }
+
+    /// VITE_BETA_SPEND_LIMITS: only a book this app never saved starts at the
+    /// beta limit; a saved book keeps the numbers it has, whatever the build.
+    #[test]
+    fn beta_spend_limits_start_only_a_new_book_higher() {
+        // The test build has the flag off: Book::new is unchanged.
+        assert!(!beta_spend_limits());
+        assert_eq!(Book::new(ME).ceiling_msat, preset(PresetId::Careful).ceiling_msat);
+        assert_eq!(Book::new_for(ME, false), Book::new(ME));
+        assert_eq!(BETA_BOOK_CEILING_MSAT, 12_500_000);
+        let beta = Book::new_for(ME, true);
+        assert_eq!(beta.ceiling_msat, BETA_BOOK_CEILING_MSAT);
+        assert_eq!(beta.preset, PresetId::Careful);
+        assert!(beta.ceiling_msat <= MAX_DAILY_MSAT);
+        // The beta day, no lower: the first number of any profile's new book
+        // (a mainnet profile's too) comes from here.
+        assert_eq!(new_book_ceiling_msat(true), BETA_DAY_MSAT);
+        assert!(BETA_DAY_MSAT < BETA_WEEK_MSAT && BETA_DAY_MSAT * 2 >= BETA_WEEK_MSAT);
+        assert!(new_book_ceiling_msat(true) >= BETA_PER_PAYMENT_MSAT);
+        assert_eq!(new_book_ceiling_msat(false), preset(PresetId::Careful).ceiling_msat);
+        assert_eq!(PRESETS[0].id, PresetId::default());
+        // A 5,000-sat payment (5,010 all-in) fits the beta book, not today's.
+        let ask = |b: &Book| plan(b, Ask {
+            target: INVOICE_PAYMENTS, room: false, max_msat: 5_010_000, first_contact_msat: None,
+            autopay: None, window: Ok(()), now_ms: 1,
+        });
+        assert!(ask(&beta).is_ok());
+        assert_eq!(ask(&Book::new(ME)).unwrap_err().code, "ceiling_exhausted");
+        // An existing book is loaded as saved: never raised to the beta number.
+        let dir = tempfile::tempdir().unwrap();
+        save(dir.path(), &Book::new_for(ME, false)).unwrap();
+        assert_eq!(load(dir.path(), ME).unwrap().ceiling_msat, preset(PresetId::Careful).ceiling_msat);
+    }
     const ROBIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const KIM: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     const T: u64 = 1_790_000_000_000;

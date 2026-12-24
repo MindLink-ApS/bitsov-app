@@ -144,7 +144,7 @@ it('asks "You are in a call with X" before closing during a live call, and only 
   const win = fakeWindow();
   const [peer, setPeer] = createSignal<string | null>(null);
   await createRoot(async (stop) => {
-    const guard = createCallQuitGuard(peer, () => win);
+    const guard = createCallQuitGuard(() => { const name = peer(); return name === null ? null : { key: name, name }; }, () => win);
     await Promise.resolve();
     expect(win.listening()).toBe(false);
     setPeer('Robin');

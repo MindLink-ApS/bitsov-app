@@ -91,6 +91,13 @@ pub struct Pending {
     /// Original compose fee cap, preserving omission for first-contact sends.
     #[serde(default)]
     pub compose_fee_msat: Option<u64>,
+    /// The total of the owner's single-use first-contact approval this
+    /// one-recipient compose went out under, capped as the node caps it
+    /// (`PaymentCap::FirstContact`). Only a resume of this same operation, to
+    /// the same contact for the same total, may use it again. Absent (any other
+    /// send, or an older record): the message cap stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_contact_msat: Option<u64>,
     /// The node whose status, read for this very send, showed that a payment it
     /// reports failed is really over (the host's `final_failure_node`). Today's
     /// status cannot say what wrote a row, so a later `released` proves this
@@ -111,6 +118,11 @@ pub struct Pending {
     /// asks no node and decides nothing itself. Written only in that case.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unpaid_release: Option<UnpaidRelease>,
+    /// A request paid by one owner approval (`pay_once`): that approval's
+    /// operation. The approval is the payment, so its record at the box
+    /// settles the attempt, also one that never reached the wallet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_op: Option<String>,
 }
 
 /// A cleanup's saved decision: release the reservation, record the outcome,
@@ -291,6 +303,18 @@ pub fn new_operation_id() -> Result<String, ActionError> {
     Ok(format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]))
 }
 
+/// A new send or payment refused only because an earlier payment by one
+/// approval (`Pending::approval_op`) has no final result yet: this one never
+/// left, and the words say which payment holds it.
+pub const HELD_BY_PAYMENT: &str = "An earlier payment from this Mac has no final result yet, so nothing new is sent or paid until your box knows how it ended. This was not sent. Nothing was paid.";
+
+/// The fence, said for what holds it. An open payment by one approval is
+/// never this send's own, so the send is proven not sent; any other open
+/// record keeps today's words.
+pub fn fenced(open: &Pending, detail: &str) -> ActionError {
+    if open.approval_op.is_some() { ActionError::new("not_dispatched", HELD_BY_PAYMENT) } else { unknown(detail) }
+}
+
 pub fn unknown(detail: impl std::fmt::Display) -> ActionError {
     ActionError::new("spend_unknown", format!("Outcome unknown; another spend is blocked until reconciled. {detail}"))
 }
@@ -391,13 +415,29 @@ impl Journal {
         self.begin_operation(node_id, path, body, max_msat, None)
     }
 
+    /// A new record for a send with no node operation, NOT saved: the caller
+    /// completes it and saves it whole, so no half-made record is ever on
+    /// disk. Refused while a record that may hold a payment is pending.
+    pub fn unsaved(&self, node_id: &str, path: &str, body: &serde_json::Value, max_msat: u64) -> Result<Pending, ActionError> {
+        if let Some(open) = self.pending()?.filter(|p| !p.resumable) { return Err(fenced(&open, "Check the previous action first.")); }
+        Ok(Pending {
+            id: fresh_id()?, rollback_charge_id: None,
+            node_id: node_id.to_string(),
+            request_hash: blake3::hash(format!("{path}\n{body}").as_bytes()).to_hex().to_string(),
+            max_msat, target: None, over_budget: false, accounting_msat: None, evidence_reservation_msat: None, paid: None, undelivered: None, charge_id: None, budgeted: false, all_in: false,
+            peer: None, operation_id: None, dispatched_at: None, op: None, resumable: false, non_dispatch_proven: false, admission_resume: false,
+            compose_fee_msat: body["max_routing_fee_msat"].as_u64(), first_contact_msat: None, failure_final_on: None, operation_record: None,
+            direct: None, unpaid_release: None, approval_op: None,
+        })
+    }
+
     /// `operation`: the node idempotency key and its fingerprint, durable
     /// before the caller posts. Only a record that holds no payment
     /// ([`Pending::resumable`]) may be replaced.
     pub fn begin_operation(&self, node_id: &str, path: &str, body: &serde_json::Value, max_msat: u64, operation: Option<(String, String)>) -> Result<Pending, ActionError> {
         let operation_id = operation.as_ref().map(|(id, _)| id.clone());
         logical_write(|| crate::act::with_op(Active(operation_id.as_deref()), (|| {
-        if self.pending()?.is_some_and(|p| !p.resumable) { return Err(unknown("Check the previous action first.")); }
+        if let Some(open) = self.pending()?.filter(|p| !p.resumable) { return Err(fenced(&open, "Check the previous action first.")); }
         let (operation_id, op) = operation.map_or((None, None), |(id, op)| (Some(id), Some(op)));
         let mut pending = Pending {
             id: fresh_id()?, rollback_charge_id: None,
@@ -405,8 +445,8 @@ impl Journal {
             request_hash: blake3::hash(format!("{path}\n{body}").as_bytes()).to_hex().to_string(),
             max_msat, target: None, over_budget: false, accounting_msat: None, evidence_reservation_msat: None, paid: None, undelivered: None, charge_id: None, budgeted: false, all_in: false,
             peer: operation_id.as_ref().and(body["recipient"].as_str()).map(str::to_string),
-            operation_id, dispatched_at: None, op, resumable: false, non_dispatch_proven: false, admission_resume: false, compose_fee_msat: body["max_routing_fee_msat"].as_u64(), failure_final_on: None, operation_record: None,
-            direct: None, unpaid_release: None,
+            operation_id, dispatched_at: None, op, resumable: false, non_dispatch_proven: false, admission_resume: false, compose_fee_msat: body["max_routing_fee_msat"].as_u64(), first_contact_msat: None, failure_final_on: None, operation_record: None,
+            direct: None, unpaid_release: None, approval_op: None,
         };
         if let Some(id) = &pending.operation_id {
             let signal_kind = body["kind"].as_u64().unwrap_or(0);
@@ -2523,7 +2563,7 @@ mod durable_tests {
             "undelivered": {"peer": long, "paid_msat": u64::MAX, "retry": true, "op": long, "admission_msat": u64::MAX,
                 "in_flight": true, "attempts": u32::MAX, "payment_hash": long},
             "charge_id": long, "budgeted": true, "all_in": true, "operation_id": "0".repeat(36), "dispatched_at": u64::MAX,
-            "op": long, "peer": long, "compose_fee_msat": u64::MAX, "failure_final_on": long,
+            "op": long, "peer": long, "compose_fee_msat": u64::MAX, "first_contact_msat": u64::MAX, "failure_final_on": long,
             "operation_record": {"op_id": "0".repeat(36), "node_id": long, "kind": "call_offer", "peer": long,
                 "call_id": long, "parent_op": long, "request_hash": long, "cap_msat": u64::MAX, "state": "paid_undelivered",
                 "paid_msat": u64::MAX, "message_id": long, "payment_hash": long, "created_ms": u64::MAX, "settled_ms": u64::MAX,
@@ -3129,7 +3169,7 @@ mod tests {
     #[test]
     fn reconciliation_needs_exact_terminal_outgoing_evidence() {
         let p = Pending { id: "attempt".into(), rollback_charge_id: None, node_id:"node".into(), request_hash:"hash".into(), max_msat:2000,
-            target:Some(Target::Payment { hash:"abc".into() }), over_budget:false, accounting_msat: None, evidence_reservation_msat: None, failure_final_on: None, paid: None, undelivered: None, charge_id: None, budgeted: false, all_in: false, operation_id: None, dispatched_at: None, op: None, peer: None, resumable: false, non_dispatch_proven: false, admission_resume: false, compose_fee_msat: None, operation_record: None, direct: None, unpaid_release: None };
+            target:Some(Target::Payment { hash:"abc".into() }), over_budget:false, accounting_msat: None, evidence_reservation_msat: None, failure_final_on: None, paid: None, undelivered: None, charge_id: None, budgeted: false, all_in: false, operation_id: None, dispatched_at: None, op: None, peer: None, resumable: false, non_dispatch_proven: false, admission_resume: false, compose_fee_msat: None, first_contact_msat: None, operation_record: None, direct: None, unpaid_release: None, approval_op: None };
         assert_eq!(terminal(&p, &[]), None);
         assert_eq!(terminal(&p, &[json!({"payment_hash":"other", "amount_msat":2000, "direction":"outgoing", "status":"settled"})]), None);
         for status in ["pending", "inflight", "expired", "unknown"] {
@@ -3145,7 +3185,7 @@ mod tests {
     #[test]
     fn message_reconciliation_rejects_other_sender_and_recipient() {
         let p = Pending { id: "attempt".into(), rollback_charge_id: None, node_id:"node".into(), request_hash:"hash".into(), max_msat:2000,
-            target:Some(Target::Message { id:"abc".into(), peer:"peer".into() }), over_budget:false, accounting_msat: None, evidence_reservation_msat: None, failure_final_on: None, paid: None, undelivered: None, charge_id: None, budgeted: false, all_in: false, operation_id: None, dispatched_at: None, op: None, peer: None, resumable: false, non_dispatch_proven: false, admission_resume: false, compose_fee_msat: None, operation_record: None, direct: None, unpaid_release: None };
+            target:Some(Target::Message { id:"abc".into(), peer:"peer".into() }), over_budget:false, accounting_msat: None, evidence_reservation_msat: None, failure_final_on: None, paid: None, undelivered: None, charge_id: None, budgeted: false, all_in: false, operation_id: None, dispatched_at: None, op: None, peer: None, resumable: false, non_dispatch_proven: false, admission_resume: false, compose_fee_msat: None, first_contact_msat: None, operation_record: None, direct: None, unpaid_release: None, approval_op: None };
         let mut row = json!({"id":"abc", "sender":"other", "recipient":"peer", "payment_amount_msat":2000});
         assert_eq!(terminal(&p, &[row.clone()]), None);
         row["sender"] = json!("node");

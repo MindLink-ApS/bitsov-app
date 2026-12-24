@@ -209,7 +209,28 @@ textarea { resize: none; }
 input:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: var(--accent); background: var(--surface); }
 .hint { font-size: var(--t-sm); color: var(--muted); line-height: var(--lh-body); max-width: 60ch; }
 .ok-note { font-size: var(--t-sm); color: var(--ok); }
+.ok-note [data-redeemed-approve] { color: var(--ink); }
 .err-note { font-size: var(--t-sm); color: var(--err); overflow-wrap: anywhere; }
+/* A code two people read aloud and compare: three equal boxes, so none is passed over. */
+.person-code { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s-2); width: min(340px, 100%); font-family: var(--font-mono); font-size: 1.45em; font-weight: 600; letter-spacing: .04em; user-select: text; }
+.person-code > span { padding: var(--s-2) 0; text-align: center; color: var(--ink); background: var(--sunk); border: 1px solid var(--line-strong); border-radius: var(--r-control); }
+/* Meeting someone: first one choice in large rows, then one job in one column. */
+.meet-choice { margin: auto; width: min(480px, 100%); display: flex; flex-direction: column; gap: var(--s-4); }
+.meet-choice h2 { font-family: var(--font-display); font-weight: 400; font-size: var(--t-3xl); text-align: center; }
+.meet-choice ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s-3); }
+.meet-choice .meet-row { width: 100%; min-height: 72px; padding: var(--s-4); text-align: start; font-size: 1.125rem; background: var(--surface); color: var(--ink); border: 1px solid var(--line-strong); border-radius: var(--r-panel); }
+.meet-choice .meet-row:hover { border-color: var(--muted); background: var(--raised); }
+.meet-back { width: min(480px, 100%); align-self: center; }
+.new-grid.one-job { grid-template-columns: minmax(0, 480px); justify-content: center; margin-top: 0; }
+.new-grid.one-job:empty { display: none; }
+[data-meet-title]:focus { outline: none; }
+.meet-fold > summary { color: var(--muted); font-size: var(--t-sm); }
+.meet-answered { margin: 0; }
+/* One main press on its own line; the two ways out under it. */
+.meet-choices { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+.meet-choices > .primary { flex: 1 0 100%; }
+.meet-field { display: grid; gap: var(--s-1); text-align: start; }
+.calm-note { font-size: var(--t-sm); color: var(--ink); overflow-wrap: anywhere; }
 /* A refusal sits just above the box, where it can't fall off the bottom of a phone screen. */
 .composer > [data-composer-note] { order: -1; width: min(var(--chat-max), 100%); margin: 0; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
@@ -241,6 +262,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: 
 .rail { display: flex; flex-direction: column; gap: var(--s-4); padding: var(--s-5) var(--s-3) var(--s-4); background: var(--sunk); border-right: 1px solid var(--line); min-height: 0; overflow-y: auto; }
 .mark { font-family: var(--font-display); font-size: var(--t-2xl); font-weight: 400; letter-spacing: -0.01em; padding: 0 var(--s-2); }
 .mark span { color: var(--accent); }
+.mark img { display: block; width: 32px; height: 32px; border-radius: 8px; }
 .node-pill { display: flex; align-items: center; gap: var(--s-2); width: 100%; text-align: left; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-chip); padding: 6px 10px 6px 12px; font-size: var(--t-sm); cursor: pointer; transition: background var(--d-fast) var(--ease), border-color var(--d-fast) var(--ease); }
 .node-pill:hover:not(:disabled) { background: var(--raised); border-color: var(--line-strong); }
 .node-pill:disabled { border-color: transparent; cursor: default; }
@@ -322,8 +344,14 @@ label.field input {
   border-radius: var(--r-control); padding: 8px 10px;
 }
 
-.stream { flex: 1; min-height: 0; overflow-y: auto; padding: var(--s-6) var(--s-4); display: flex; flex-direction: column; align-items: center; }
+.stream { flex: 1; min-height: 0; overflow-y: auto; padding: var(--s-6) var(--s-4); display: flex; flex-direction: column; align-items: center; overflow-anchor: none; }
+/* "↓ N new messages": its own row above the composer, so it never covers a card or the composer. */
+.thread-newer-row { flex: none; display: flex; justify-content: center; padding: var(--s-1) var(--s-4) 0; background: var(--bg); }
+.thread-newer { min-height: 2rem; padding: 2px var(--s-3); border-radius: 999px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink); font-size: var(--t-sm); box-shadow: 0 2px 8px rgba(0,0,0,.18); }
+@media (pointer: coarse) { .thread-newer { min-height: 44px; min-width: 44px; } }
 .chat-column { width: min(var(--chat-max), 100%); display: flex; flex-direction: column; gap: var(--s-4); }
+/* Each row's holder only names the row (the view keeps its place by it); its day line and row lay out as before. */
+.row-holder { display: contents; }
 .day { align-self: center; font-size: var(--t-xs); color: var(--faint); padding: 2px 10px; margin: var(--s-2) 0; }
 .msg { max-width: 82%; display: flex; flex-direction: column; gap: 3px; }
 .msg.in { align-self: flex-start; }
@@ -375,10 +403,13 @@ label.field input {
 .file-panel .file-chip { min-width: 0; padding: 0; }
 .file-panel .file-chip > .hint:last-child { flex-basis: 100%; margin: 0; }
 .file-panel .file-chip .file-name { min-width: 0; }
+.file-panel .photo-chip { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.file-panel .photo-preview { width: 56px; height: 56px; object-fit: cover; border-radius: 6px; flex: none; }
+.file-panel .photo-chip .hint { flex-basis: 100%; margin: 0; }
 /* The picker opens over the chat, not under the bar, so nothing moves. */
 .composer-emoji-wrap { position: relative; flex: none; display: flex; }
 /* Fixed over the chat, outside the composer's scroll box; Shell places it above the emoji button. */
-.composer-emoji-wrap .emoji-picker { position: fixed; margin: 0; width: 240px; max-width: calc(100vw - 32px); max-height: min(40vh, var(--overlay-room, 40vh)); overflow-y: auto; z-index: 5; box-shadow: 0 8px 24px rgba(0,0,0,.28); }
+.composer-emoji-wrap .emoji-picker { position: fixed; margin: 0; width: min(352px, calc(100vw - 24px)); max-width: none; height: min(400px, 52vh, var(--overlay-room, 52vh)); z-index: 5; box-shadow: 0 8px 24px rgba(0,0,0,.28); }
 .composer-icon { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; display: block; }
 .passive-status { margin: 0; }
 .passive-status > summary { display: none; }
@@ -528,11 +559,34 @@ select { font: inherit; font-size: max(var(--input-font-min, 0px), var(--t-sm));
 .received-file { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s-1); max-width: min(280px, 100%); }
 .received-file .file-meta { margin: 0; color: var(--faint); font-size: var(--t-xs); }
 .received-file .file-preview { max-width: 100%; max-height: 160px; border-radius: var(--r-control); object-fit: contain; }
-.emoji-picker { display: flex; flex-wrap: wrap; gap: 2px; padding: var(--s-2); margin: var(--s-1) 0 0; background: var(--sunk); border: 1px solid var(--line); border-radius: var(--r-control); max-width: 240px; }
-.emoji-pick { border: none; background: transparent; font-size: var(--t-lg); line-height: 1.2; padding: 4px; cursor: pointer; border-radius: var(--r-chip); }
-.emoji-pick:hover { background: var(--line); }
+/* Emoji picker: search and skin tone, category tabs, then one scrolling list (recent first). */
+.emoji-picker { display: flex; flex-direction: column; min-height: 0; padding: var(--s-2) var(--s-2) 0; margin: var(--s-1) 0 0; background: var(--sunk); border: 1px solid var(--line); border-radius: var(--r-control); overflow: hidden; }
+.emoji-head { display: flex; gap: var(--s-1); align-items: center; flex: none; }
+.emoji-head .emoji-search { flex: 1 1 auto; min-width: 0; padding: 7px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-chip); font-size: max(var(--input-font-min, 0px), var(--t-sm)); }
+.emoji-head .emoji-search::placeholder { color: var(--faint); }
+.emoji-tone-toggle { flex: none; width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); font-size: 18px; line-height: 1; padding: 0; cursor: pointer; }
+.emoji-tone-toggle[aria-expanded='true'] { border-color: var(--line-strong); background: var(--raised); }
+.emoji-tones { display: flex; justify-content: space-between; gap: 2px; flex: none; margin-top: var(--s-1); padding: 2px; background: var(--surface); border-radius: var(--r-chip); }
+.emoji-tone { flex: 1 1 0; border: none; background: transparent; font-size: 20px; line-height: 1; padding: 6px 0; border-radius: var(--r-chip); cursor: pointer; }
+.emoji-tone[aria-pressed='true'] { background: var(--raised); box-shadow: inset 0 0 0 1px var(--line-strong); }
+/* Tabs: one even row of line icons; the one in view gets the accent bar. */
+.emoji-tabs { display: grid; grid-template-columns: repeat(var(--tabs, 9), 1fr); flex: none; margin: var(--s-1) calc(-1 * var(--s-2)) 0; padding: 0 var(--s-1); border-bottom: 1px solid var(--line); }
+.emoji-tab { position: relative; display: grid; place-items: center; height: 36px; border: none; background: transparent; color: var(--faint); padding: 0; cursor: pointer; border-radius: 6px 6px 0 0; }
+.emoji-tab svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.emoji-tab:hover { color: var(--ink); }
+.emoji-tab[aria-current='true'] { color: var(--ink); }
+.emoji-tab[aria-current='true']::after { content: ''; position: absolute; left: 22%; right: 22%; bottom: -1px; height: 2px; border-radius: 2px; background: var(--accent); }
+.emoji-tab:focus-visible { outline-offset: -2px; }
+.emoji-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin: 0 calc(-1 * var(--s-2)); padding: 0 var(--s-2) var(--s-2); scrollbar-width: thin; }
+.emoji-section-title { margin: 0; padding: var(--s-2) 2px var(--s-1); font-size: var(--t-xs); font-weight: 600; color: var(--faint); position: sticky; top: 0; background: var(--sunk); z-index: 1; }
+.emoji-section[data-emoji-section='recent'], .emoji-section[data-emoji-section='search'] { padding-top: var(--s-2); }
+.emoji-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; }
+.emoji-pick { border: none; background: transparent; font-size: 24px; line-height: 1; aspect-ratio: 1; min-width: 0; padding: 0; cursor: pointer; border-radius: 8px; font-family: 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', sans-serif; }
+.emoji-pick:hover { background: var(--raised); }
+.emoji-pick:focus-visible { outline-offset: -2px; background: var(--raised); }
 /* Recently picked, first and on their own line, set off from the full set. */
-.emoji-recent { display: flex; flex-wrap: wrap; gap: 2px; width: 100%; padding-bottom: var(--s-1); margin-bottom: var(--s-1); border-bottom: 1px solid var(--line); }
+.emoji-recent { padding-bottom: var(--s-1); border-bottom: 1px solid var(--line); }
+.emoji-empty { margin: var(--s-4) var(--s-2); color: var(--faint); font-size: var(--t-sm); text-align: center; }
 .voice-note { display: inline-flex; align-items: center; }
 .voice-note audio, .file-chip audio { height: 32px; max-width: min(280px, 100%); }
 .voice-play { border: none; background: none; color: inherit; font: inherit; font-weight: 500; padding: 0; cursor: pointer; }
@@ -964,6 +1018,9 @@ button.small:not(.primary) { font-size: var(--t-xs); padding: 4px 10px; backgrou
 .door-card.refused .door-proof { color: var(--err); }
 .door-card.refused > p:not(.door-rule) { border-color: color-mix(in srgb, var(--err) 45%, transparent); }
 .track-link.knock .name { font-size: var(--t-sm); }
+.door-row .door-add { font-size: var(--t-sm); margin-inline-start: var(--s-3); }
+.door-row .door-add-form { flex-wrap: wrap; margin: var(--s-1) var(--s-3); }
+.door-row .door-add-form input { flex: 1 1 8rem; min-width: 0; }
 @media (prefers-reduced-motion: reduce) {
   .organ-row.hot, .organ-log.hot { background: none; font-weight: 600; }
   .organ.hot .organ-name { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
@@ -1058,6 +1115,9 @@ header > .money-notice { position: fixed; top: max(var(--s-2), env(safe-area-ins
 .media-strip img, .media-strip .thumb-ph { display: block; width: 72px; height: 72px; object-fit: cover; background: var(--surface); font-size: var(--t-xs); }
 .media-strip figcaption { font-size: var(--t-xs); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .discover textarea, [data-panel="front-door"] textarea { width: 100%; }
+/* Discover sits straight in the track, without the stream's inset and scroll: give it both, and keep its text inside the card on a phone. */
+.track > .discover { margin: var(--s-4); min-width: 0; min-height: 0; flex: 0 1 auto; overflow-y: auto; }
+.discover .hint, .discover .field { max-width: min(60ch, 100%); min-width: 0; overflow-wrap: anywhere; }
 [data-fd-link] { display: block; word-break: break-all; font-size: var(--t-xs); margin-top: var(--s-2); }
 
 /* Porch reads */
@@ -1077,6 +1137,11 @@ header > .money-notice { position: fixed; top: max(var(--s-2), env(safe-area-ins
 /* A phone that cannot spend: the reason sits under the header, the full width, never in its one-line row. */
 .call-gate-line { margin: 0; padding: var(--s-2) var(--s-6); border-bottom: 1px solid var(--line); flex-shrink: 0; }
 .track-head:has(.call-confirm) { position: relative; }
+/* A missed call's Call back opens its confirm in the thread, beside the row, not below the window (phones keep the sheet). */
+@media (min-width: 481px) {
+  .msg[data-missed-call] .call-buttons { align-items: flex-start; }
+  .msg[data-missed-call] .call-confirm { position: static; }
+}
 /* Call / Video call ask first: a small confirm under the header buttons, with the price. */
 /* Above the stream and composer (2), below every menu, sheet and modal (avatar 6+, settings 20/21, wallet 18). */
 .call-confirm { position: absolute; top: calc(100% - 4px); right: var(--s-4); z-index: 4; width: max-content; max-width: min(320px, calc(100vw - 2 * var(--s-4))); display: grid; gap: var(--s-2); padding: var(--s-3); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-panel); box-shadow: 0 8px 24px rgb(0 0 0 / 0.18); }
@@ -1139,6 +1204,22 @@ header > .money-notice { position: fixed; top: max(var(--s-2), env(safe-area-ins
 .call-panel .call-head .call-status { margin: 0; color: var(--muted); font-size: var(--t-sm); line-height: 1.4; overflow-wrap: anywhere; }
 /* While the call is under way the head steps back for the call itself. */
 .call-panel:is([data-call-panel="live"], [data-call-panel="reconnecting"], [data-call-panel="ended"]) .call-head .call-avatar { width: 40px; height: 40px; font-size: var(--t-lg); margin-bottom: var(--s-1, 4px); }
+/* A call that waits (sending, ringing, connecting) is alive: a soft ring grows from the avatar. */
+@keyframes call-wait-ring {
+  0% { box-shadow: inset 0 0 0 1px var(--line-strong), 0 0 0 0 color-mix(in srgb, var(--accent) 40%, transparent); }
+  100% { box-shadow: inset 0 0 0 1px var(--line-strong), 0 0 0 14px color-mix(in srgb, var(--accent) 0%, transparent); }
+}
+@keyframes call-wait-fade { 50% { opacity: 0.55; } }
+.call-panel .call-head .call-avatar[data-call-waiting] { animation: call-wait-ring 1.6s ease-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  /* Nothing travels, but a waiting call must not look frozen: a slow fade in place for this one element. */
+  .call-panel .call-head .call-avatar[data-call-waiting] {
+    animation-name: call-wait-fade !important;
+    animation-duration: 2.4s !important;
+    animation-timing-function: ease-in-out !important;
+    animation-iteration-count: infinite !important;
+  }
+}
 button.danger { background: var(--err); color: var(--err-ink); border: none; }
 .call-videos { position: relative; border-radius: 10px; overflow: hidden; background: #000; aspect-ratio: 4 / 3; }
 .call-video.remote { width: 100%; height: 100%; object-fit: cover; }
@@ -1319,6 +1400,16 @@ button.danger { background: var(--err); color: var(--err-ink); border: none; }
 .welcome-cards article:hover { border-color: var(--line-strong); }
 .welcome-cards h2 { font-size: var(--t-lg); }
 .welcome-cards button { margin-top: auto; align-self: flex-start; }
+.ts-help { display: grid; gap: var(--s-2); justify-items: start; padding: var(--s-3) 0; color: var(--ink); }
+.ts-help .row { gap: var(--s-2); }
+/* The second of two equal ways: looks like the soft buttons of the first, and still opens a field. */
+.meet-own-address > summary.as-button { display: inline-flex; align-items: center; list-style: none; cursor: pointer; background: var(--raised); color: var(--ink); border: 1px solid var(--line-strong); border-radius: var(--r-chip); padding: 7px 14px; font-size: var(--t-sm); font-weight: 500; }
+.meet-own-address > summary.as-button::-webkit-details-marker { display: none; }
+.meet-own-address[open] > summary.as-button { margin-bottom: var(--s-3); }
+.meet-choice h3 { font-size: var(--t-md); margin-top: var(--s-5); }
+.meet-open { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); }
+.meet-cards { width: min(480px, 100%); margin: var(--s-5) auto 0; }
+.welcome-meet { display: flex; flex-wrap: wrap; gap: var(--s-3); }
 .soft-error .quiet-detail p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .spinner { display: inline-block; flex-shrink: 0; }
 /* A wait said in words: the spinner beside a line naming what is awaited. */
@@ -1349,7 +1440,7 @@ button.danger { background: var(--err); color: var(--err-ink); border: none; }
 /* A plain .soft button is a neutral pill; money and danger variants keep their own fill. */
 button.soft:not(.primary):not(.attach):not(.icon-btn):not(.danger) { background: var(--raised); color: var(--ink); border: 1px solid var(--line-strong); border-radius: var(--r-chip); padding: 7px 14px; font-size: var(--t-sm); font-weight: 500; transition: background var(--d-fast) var(--ease); }
 button.soft:not(.primary):not(.attach):not(.icon-btn):not(.danger):hover:not(:disabled) { background: var(--line-strong); }
-button.soft[aria-pressed='true'] { background: var(--ink) !important; color: var(--bg) !important; }
+button.soft[aria-pressed='true'], button.soft[data-muted] { background: var(--ink) !important; color: var(--bg) !important; }
 button.danger.soft { border-radius: var(--r-chip); padding: 7px 14px; font-weight: 600; }
 
 /* Calls and meetings: a calm floating card; the price sits on the button that pays it. */
@@ -1564,6 +1655,14 @@ html[data-regtest-note]:is([data-platform='ios'], [data-platform='android']) .cc
   .settings-head { flex-wrap: wrap; }
   .settings-head .tabs { min-width: 0; flex-wrap: wrap; }
   .add-device .form-actions > button { flex: 1 1 180px; }
+}
+
+/* A low window: the list scrolls under + New and You, which stay whole at its foot. A row
+   reached by Tab or scrolled to is never left under them, and the list's last row scrolls free. */
+@media (min-width: 681px) and (max-height: 700px) {
+  /* The foot reaches the window's edge: the rail's own bottom padding moves into it, so no row shows below You. */
+  .rail { scroll-padding-bottom: 7rem; padding-bottom: 0; }
+  .rail > .rail-foot { position: sticky; bottom: 0; z-index: 15; padding-bottom: var(--s-4); background: var(--sunk); }
 }
 
 /* Narrow (rail is a top strip below 680 px): You and + New stay pinned and reachable. */
@@ -1837,6 +1936,7 @@ html:is([data-platform='ios'], [data-platform='android']) :is(.info-modal, .qr-s
   .first-spend-scrim { background: var(--surface); }
 }
 .first-contact-cost { display: block; white-space: normal; overflow-wrap: anywhere; }
+.first-message-max { display: block; white-space: normal; color: var(--money); font-weight: 500; font-variant-numeric: tabular-nums; }
 
 /* M1a: one centred Mac owner approval in the native dialog top layer. */
 .owner-sheet-scrim { margin: 0; border: 0; width: 100%; height: 100%; max-width: none; max-height: none; position: fixed; inset: 0; display: grid; place-items: center; padding: max(var(--s-4), env(safe-area-inset-top)) max(var(--s-4), env(safe-area-inset-right)) max(var(--s-4), env(safe-area-inset-bottom)) max(var(--s-4), env(safe-area-inset-left)); background: rgba(0, 0, 0, .55); }
@@ -2160,6 +2260,10 @@ html[data-platform='ios'] .first-spend-sheet { container: first-spend / inline-s
 }
 .waiting-calls .call-panel { position: relative; right: auto; bottom: auto; }
 .call-panel[data-call-approval-open] { z-index: 52; max-height: calc(100dvh - 48px); overflow-y: auto; }
+/* A flex column that scrolls must not squeeze its rows: they would be cut, not scrolled to (the last
+   button, Close, sat half hidden). The bottom keeps room for the last row above the safe area. */
+.call-panel[data-call-approval-open] > * { flex-shrink: 0; }
+.call-panel[data-call-approval-open] { padding-bottom: max(var(--s-4), env(safe-area-inset-bottom, 0px)); }
 /* The call card sits above the open chat's composer (--call-composer-clear, measured while the
    card shows), never over Send, + or the microphone, and shrinks to the room left above it. Hang-up
    (Accept, Approve) stays in view at the card's foot while the rest of a tall card scrolls. */
@@ -2183,6 +2287,8 @@ html[data-platform='ios'] .call-panel[data-call-panel]:not(.waiting-calls .call-
 }
 /* Only the floating card: a waiting-call card in the stack keeps its actions in place. */
 .call-panel[data-call-panel]:not(.waiting-calls .call-panel) > .call-actions { position: sticky; bottom: 0; z-index: 1; margin-block: calc(-1 * var(--s-2)); padding-block: var(--s-2); background: inherit; }
+/* An approval card has no call buttons yet: the empty sticky bar would cover its own buttons' lower edge. */
+.call-panel > .call-actions:empty { display: none; }
 
 /* The node's approval, step by step. */
 .approval-steps { margin: var(--s-2) 0; padding-left: 1.4em; list-style: decimal; }
@@ -2239,3 +2345,171 @@ html[data-platform='ios'] .call-confirm {
 .wallet-hero > .custody-more > summary { justify-content: center; }
 .custody-more > .hint { margin: var(--s-1) 0 0; text-align: left; max-width: min(60ch, 100%); min-width: 0; overflow-wrap: anywhere; }
 .custody-note { margin: 0; text-align: center; color: var(--warn); max-width: 100%; overflow-wrap: anywhere; }
+
+/* Thread header meta: the rate chip, the contact's status and the price refresh sit beside the name,
+   so nothing is said under the input in the normal case. The name truncates first; the meta never wraps. */
+.track-head { position: relative; }
+.thread-meta { flex: none; position: relative; display: flex; align-items: center; gap: var(--s-1); min-width: 0; }
+.thread-meta > div { display: contents; }
+.head-info > summary { width: auto; height: 28px; display: inline-flex; align-items: center; gap: var(--s-2); padding: 0 var(--s-2); border-radius: 14px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.head-info > summary:hover, .head-info[open] > summary { color: var(--ink); background: var(--raised); }
+.head-chip { color: var(--money); font-size: var(--t-xs); font-weight: 500; font-variant-numeric: tabular-nums; }
+.head-chip.unknown { color: var(--faint); font-weight: 400; }
+.head-status { display: inline-flex; align-items: center; gap: 4px; font-size: var(--t-xs); }
+.head-status .dot { width: 7px; height: 7px; }
+.head-info-mark { color: var(--faint); font-size: var(--t-xs); }
+/* A price problem waits behind ⓘ: the mark says so without a sentence under the input. */
+.head-info > summary.problem .head-info-mark { color: var(--warn); font-weight: 600; }
+.head-info[open] { position: static; display: block; flex-basis: auto; padding: 0; border: 0; background: none; animation: none; }
+.head-info[open] > summary { align-self: auto; }
+.head-info .head-panel { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; width: min(360px, calc(100vw - 2 * var(--s-4))); display: flex; flex-direction: column; gap: var(--s-2); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-panel); padding: var(--s-3); box-shadow: var(--shadow-2, 0 8px 32px rgb(0 0 0 / 0.18)); font-size: var(--t-sm); color: var(--muted); text-align: left; white-space: normal; animation: arrive var(--d-mid) var(--ease-out); }
+.head-info .head-panel p { margin: 0; }
+.head-problem { color: var(--ink); }
+.head-ceiling { color: var(--money); font-weight: 500; font-variant-numeric: tabular-nums; }
+.head-refresh { width: 28px; height: 28px; padding: 0; display: grid; place-items: center; color: var(--muted); }
+.head-refresh.spinning svg { animation: spin 1s linear infinite; }
+.head-refresh:disabled { opacity: 1; }
+.head-refresh:disabled:not(.spinning) { opacity: .5; }
+/* Under reduced motion nothing travels, but a refresh that is working still says so:
+   a slow fade in place instead of the turn, the one exception to the global rule. */
+@keyframes head-refresh-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .head-refresh.spinning svg { animation: head-refresh-pulse 2.4s ease-in-out infinite !important; } }
+@media (max-width: 480px) {
+  /* A phone keeps the dot and the chip; the word is in the summary's label. */
+  .head-status-word { display: none; }
+  .head-status[data-head-status='unknown'] .head-status-word { display: inline; }
+  .head-info > summary { border-color: transparent; background: var(--raised); }
+  /* The panel spans the header, inside the screen, instead of hanging off the chip. */
+  .thread-meta { gap: 0; position: static; }
+  .head-info .head-panel { top: calc(100% - 4px); left: var(--s-4); right: var(--s-4); width: auto; }
+}
+@media (pointer: coarse) {
+  .head-info > summary { min-height: 44px; height: 44px; border-color: transparent; }
+  .head-refresh { min-width: 44px; min-height: 44px; }
+}
+
+/* ---- Phone shell: one nav bar in a chat, an iOS tab bar below ------------------------------
+   Desktop keeps its layout: every rule here is scoped to the phone shell. One quiet bar on top
+   (back chevron, avatar, name over "online · 2 sats", call and settings), one translucent tab
+   bar below (icon over label, the selected tab tinted). Hairlines, no boxes. */
+.head-avatar { display: none; }
+/* The status header keeps its height cap (15% on a phone on its side), so a wrapped status never
+   pushes the chat's message bar out of reach. */
+.cc[data-phone-shell='true'] .phone-status { padding: 0; border-bottom: 0; background: transparent; }
+.cc[data-phone-shell='true'] .phone-status > :not(:empty) { margin: var(--s-2) var(--s-4); }
+/* The box's state stays readable over a chat, Calls and Wallet as one quiet line, not a boxed bar.
+   On Chats and You it sits beside the title instead, so the header leaves it out there. */
+.cc[data-phone-shell='true'] .phone-status > .node-pill { width: auto; margin-block: 0; padding-inline: 0; border-color: transparent; background: none; color: var(--muted); }
+.cc[data-phone-shell='true']:is(:has(.phone-chat-list:not([hidden])), :has([data-phone-you])) .phone-status > .node-pill { display: none; }
+
+/* The box's state: beside the Chats title, and under Dig. */
+.phone-list-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); min-width: 0; }
+.cc[data-phone-shell='true'] .phone-chat-list h1, .cc[data-phone-shell='true'] .phone-page h1 { font-size: clamp(28px, 1.75rem, 36px); font-weight: 700; letter-spacing: -0.01em; }
+.phone-node-status { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 60%; min-height: 44px; padding: 0 2px; border: 0; background: none; color: var(--muted); font-size: clamp(13px, .8125rem, 17px); text-align: right; cursor: pointer; }
+.phone-node-status .what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phone-node-status:not([data-pill='ok']) { color: var(--warn); }
+.phone-node-status:not([data-pill='ok']) .what { white-space: normal; }
+.phone-node-status.in-you { align-self: flex-start; max-width: 100%; margin-top: calc(-1 * var(--s-3)); text-align: left; }
+
+/* The nav bar inside a chat. The back chevron sits in the bar's own left column. */
+.cc[data-phone-shell='true'] > .track { position: relative; }
+.cc[data-phone-shell='true'] .track > .phone-back { position: absolute; top: 0; left: 0; z-index: 2; display: grid; place-items: center; width: 44px; height: 64px; min-height: 0; padding: 0; margin: 0; border: 0; border-radius: 0; background: none; color: var(--accent); }
+/* The bar comes first in the chat, so the chevron pinned to the top of the track lines up with it;
+   a banner above the chat (an intro notice, the notification offer) is drawn under the bar. */
+.cc[data-phone-shell='true'][data-phone-in-chat='true'] .track > .track-head { order: -1; }
+.cc[data-phone-shell='true'] .track > .phone-back:active { color: var(--accent-hi); background: var(--raised); }
+.cc[data-phone-shell='true'][data-phone-in-chat='true'] .track-head {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; grid-template-rows: auto auto; align-items: center;
+  column-gap: 10px; row-gap: 1px; min-height: 64px; padding: 7px var(--s-2) 7px 44px;
+  background: color-mix(in srgb, var(--bg) 86%, transparent);
+  -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px);
+  border-bottom: 0.5px solid var(--line-strong);
+}
+.cc[data-phone-in-chat='true'] .track-head .head-avatar {
+  display: grid; place-items: center; grid-column: 1; grid-row: 1 / 3; width: 36px; height: 36px; border-radius: 50%;
+  background: var(--raised); color: var(--ink); font-size: 13px; font-weight: 600; letter-spacing: .02em;
+}
+.cc[data-phone-in-chat='true'] .track-head > .track-title-btn { grid-column: 2; grid-row: 1; justify-self: start; min-width: 0; max-width: 100%; min-height: 0; padding: 0; }
+.cc[data-phone-in-chat='true'] .track-head > h1, .cc[data-phone-in-chat='true'] .track-head > .track-title-btn h1 { font-size: clamp(16px, 1.0625rem, 21px); font-weight: 600; line-height: 1.2; }
+/* A bare title (a room, a contact not loaded yet) spans both lines only when there is no price
+   line; with one, it keeps the first line above it. */
+.cc[data-phone-in-chat='true'] .track-head > h1 { grid-column: 2; grid-row: 1 / 3; }
+.cc[data-phone-in-chat='true'] .track-head:has(> .thread-meta) > h1 { grid-row: 1; }
+.cc[data-phone-in-chat='true'] .track-head > .thread-meta { grid-column: 2; grid-row: 2; justify-self: start; position: static; gap: 2px; min-width: 0; }
+/* The subtitle stays in its column: a long price ellipsizes, and its hit area is clipped there,
+   so it never reaches over the call buttons (a tap meant for Call must not open the price). */
+.cc[data-phone-in-chat='true'] .track-head > .thread-meta { max-width: 100%; overflow: hidden; }
+.cc[data-phone-in-chat='true'] .track-head .head-info { min-width: 0; max-width: 100%; }
+.cc[data-phone-in-chat='true'] .track-head .head-info > summary { max-width: 100%; }
+.cc[data-phone-in-chat='true'] .track-head .head-chip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc[data-phone-in-chat='true'] .track-head > .sub:not(:has(.endpoint-badge)) { display: none; }
+.cc[data-phone-in-chat='true'] .track-head > .sub:has(.endpoint-badge) { grid-column: 1 / -1; grid-row: 3; }
+.cc[data-phone-in-chat='true'] .track-head > .call-buttons { grid-column: 3; grid-row: 1 / 3; margin-left: 0; }
+.cc[data-phone-in-chat='true'] .track-head > .context-toggle { grid-column: 4; grid-row: 1 / 3; }
+.cc[data-phone-in-chat='true'] .track-head :is(.call-buttons button, .context-toggle) { color: var(--accent); }
+/* The subtitle: "online · 2 sats". It opens the price and ⓘ; the hit area reaches past the text. */
+.cc[data-phone-in-chat='true'] .track-head .head-info > summary {
+  position: relative; height: auto; min-height: 0; min-width: 0; padding: 0; gap: 5px; border: 0; background: none;
+  color: var(--muted); font-size: clamp(12px, .75rem, 16px); line-height: 1.3;
+}
+.cc[data-phone-in-chat='true'] .track-head .head-info > summary::after { content: ''; position: absolute; inset: -8px -10px; }
+.cc[data-phone-in-chat='true'] .track-head .head-info[open] > summary { background: none; color: var(--ink); }
+.cc[data-phone-in-chat='true'] .head-status { order: 1; font-size: inherit; }
+.cc[data-phone-in-chat='true'] .head-status-word { display: inline; }
+.cc[data-phone-in-chat='true'] .head-chip { order: 2; font-size: inherit; font-weight: 400; color: var(--muted); }
+.cc[data-phone-in-chat='true'] .head-chip::before { content: '· '; color: var(--faint); }
+.cc[data-phone-in-chat='true'] .head-info-mark { order: 3; font-size: inherit; }
+.cc[data-phone-in-chat='true'] .head-info .head-panel { top: 100%; left: var(--s-3); right: var(--s-3); width: auto; }
+/* Refresh: a small spinner in the subtitle while connecting, a retry mark after a refusal, else gone. */
+.cc[data-phone-in-chat='true'] .track-head .head-refresh { position: relative; width: 16px; height: 16px; min-width: 0; min-height: 0; padding: 0; border: 0; color: var(--faint); }
+.cc[data-phone-in-chat='true'] .track-head .head-refresh svg { width: 13px; height: 13px; }
+.cc[data-phone-in-chat='true'] .track-head .head-refresh::after { content: ''; position: absolute; inset: -14px; }
+.cc[data-phone-in-chat='true'] .track-head .head-refresh[data-price-retry] { color: var(--warn); }
+.cc[data-phone-in-chat='true'] .track-head .head-refresh:not(.spinning):not([data-price-retry]) { display: none; }
+
+/* On touch, the name and the subtitle are each a 44 px target of their own, in two 44 px rows:
+   the name in line with Call and settings, the subtitle under it across the bar's width (so the
+   price is not cut short beside the call buttons). The Back chevron spans the taller bar. */
+@media (pointer: coarse) {
+  .cc[data-phone-shell='true'][data-phone-in-chat='true'] .track-head { grid-template-rows: 44px 44px; row-gap: 0; padding-block: 0; }
+  .cc[data-phone-in-chat='true'] .track-head > .track-title-btn { min-width: 44px; min-height: 44px; align-self: stretch; }
+  .cc[data-phone-in-chat='true'] .track-head > .thread-meta { grid-column: 2 / -1; align-self: stretch; }
+  .cc[data-phone-in-chat='true'] .track-head > :is(.call-buttons, .context-toggle) { grid-row: 1; }
+  .cc[data-phone-in-chat='true'] .track-head .head-info > summary { min-width: 44px; min-height: 44px; align-items: flex-start; }
+  .cc[data-phone-in-chat='true'] .track-head .head-info > summary::after { content: none; }
+  .cc[data-phone-in-chat='true'] .track-head .head-refresh { min-width: 44px; min-height: 44px; }
+  .cc[data-phone-in-chat='true'] .track-head .head-refresh::after { content: none; }
+  .cc[data-phone-shell='true'][data-phone-in-chat='true'] .track > .phone-back { height: 88px; }
+}
+
+/* The tab bar: icon over label, translucent, one hairline. */
+.cc[data-phone-shell='true'] .phone-tabs {
+  gap: 0; padding: 5px max(var(--s-1), env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(var(--s-1), env(safe-area-inset-left));
+  background: color-mix(in srgb, var(--sunk) 82%, transparent);
+  -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px);
+  border-top: 0.5px solid var(--line-strong);
+}
+.cc[data-phone-shell='true'] .phone-tabs button {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  min-height: 48px; padding: 2px 2px 0; border-radius: 0; background: transparent; box-shadow: none;
+  color: var(--faint); font-size: clamp(11px, .6875rem, 15px); font-weight: 500; letter-spacing: .01em; line-height: 1.1;
+}
+.cc[data-phone-shell='true'] .phone-tabs button[aria-current='page'] { color: var(--accent); background: transparent; box-shadow: none; }
+.cc[data-phone-shell='true'] .phone-tabs button[aria-current='page'] .fillable { fill: currentColor; fill-opacity: .18; }
+.cc[data-phone-shell='true'] .phone-tabs button:active { background: transparent; color: var(--muted); }
+.cc[data-phone-shell='true'] .phone-tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: -4px; border-radius: var(--r-control); }
+.phone-tab-icon { flex: none; }
+.phone-tab-label { white-space: nowrap; }
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .cc[data-phone-shell='true'] .phone-tabs { background: var(--sunk); }
+  .cc[data-phone-in-chat='true'] .track-head { background: var(--bg); }
+}
+/* The emoji picker's eight columns and nine tabs share its width on a phone or touch screen:
+   each control keeps the 44 px height and is as wide as fits (about 42 px at 390 px). */
+.emoji-grid .emoji-pick, .emoji-tabs .emoji-tab, .emoji-tones .emoji-tone { min-width: 0; }
+
+/* Test money: one quiet, permanent mark where money is shown as money (never on message prices). */
+.test-money-mark { display: inline-block; align-self: center; font-size: var(--t-xs); font-weight: 500; letter-spacing: 0.02em; color: var(--muted); border: 1px dashed var(--line, currentColor); border-radius: 999px; padding: 0 var(--s-2); line-height: 1.6; white-space: nowrap; }
+.request-card > .test-money-mark, .artifact > .test-money-mark, .wallet-receive > .test-money-mark { align-self: flex-start; }
+.payment-line .test-money-mark { margin: 0 var(--s-1); }
+.test-money-first { max-width: 32ch; }

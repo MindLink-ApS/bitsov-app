@@ -349,7 +349,7 @@ down per block, released on end, reported on `GET /api/v1/calls?peer=`).
   `peer_not_ready`, a rate breaker or a channel read that failed, is tried again
   every 2 seconds while paid time and grace remain, at most 15 times, each try a
   new operation); a budget with no room for the next minute (`budget_limit`,
-  `budget_exhausted` or `ceiling_exhausted`: a limit the owner set, so the call
+  `budget_exhausted`, `ceiling_exhausted` or `week_exhausted`: a limit, so the call
   ends at once with its own reason); a minute whose outcome
   is unknown (`payment_unknown`: never paid again on top of it); their node
   asking more per minute (`price_changed`); a hold the host refused

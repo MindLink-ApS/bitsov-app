@@ -1,10 +1,11 @@
+import { TestMoneyMark } from './testMoney';
 import { t as tr } from '../i18n';
 import { language, t } from '../i18n';
 import { deviceWord, isMobilePlatform } from '../platform';
 import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { ActionError } from './types';
 import { approvalReason, refusalText, secondsLeft, shortKey, termLines, type ApprovalView, type ApproveWhere } from './ownerApproval';
-import { pausedUntilText } from './WeeklyBudget';
+import { pauseHoursText } from './WeeklyBudget';
 
 type Outcome<T> = { ok: true; value: T } | { ok: false; error: ActionError };
 
@@ -95,6 +96,7 @@ export function OwnerApprovals(props: OwnerApprovalsProps) {
           <For each={shown()}>
             {(v) => (
               <li class="owner-approval" data-owner-approval={v.op_id}>
+                <TestMoneyMark />
                 <ul class="owner-approval-terms" data-approval-terms role="list">
                   <For each={termLines(v, props.nameOf)}>{(line, i) => <li classList={{ lead: i() === 0 }}>{line}</li>}</For>
                 </ul>
@@ -184,7 +186,7 @@ export async function approveOwnerRequest(props: OwnerApprovalsProps, memory: Ap
  */
 /** Where to approve, in words: the owner device by name, or the pause; otherwise the general line. */
 function whereLine(where: ApproveWhere | null | undefined) {
-  if (where?.kind === 'paused') return tr('weeklyPaused', pausedUntilText(where.untilMs));
+  if (where?.kind === 'paused') return tr('weeklyPaused', pauseHoursText(where.untilMs, where.boxNowMs));
   if (where?.kind === 'devices' && where.names.length) return tr('uiApproveOnNamed', where.names.join(tr('uiOrJoin')));
   return tr('caOpenBitSovThereAndApproveItThisDeviceCannot');
 }
@@ -253,6 +255,7 @@ export function OwnerApprovalWait(props: {
         <p>
           <strong>{tr('caWaitingForYourApprovalOnYourOtherOwnerDevice')}</strong>{' '}{whereLine(props.where)}</p>
         <ul class="owner-approval-terms" role="list"><For each={termLines(view())}>{(line, i) => <li classList={{ lead: i() === 0 }}>{line}</li>}</For></ul>
+        <TestMoneyMark />
         <Show when={props.after}><p data-approval-wait-after>{props.after}</p></Show>
         <p class="hint" data-approval-wait-expires>{tr('caExpiresIn')}{' '}{clock(left())}{tr('caCancelOnlyStopsWaitingHereTheRequestExpiresBy')}</p>
         <Show when={error()}><p class="err-note" role="alert">{error()}</p></Show>

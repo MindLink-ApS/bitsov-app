@@ -190,6 +190,9 @@ describe('welcome home', () => {
     button('Add money').click();
     await vi.waitFor(() => expect(mount.querySelector('[data-wallet-receive]')).not.toBeNull());
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    // The older way stays, folded; the first card is the meeting.
+    expect(button('Paste a contact’s card').closest('details:not([open])')).not.toBeNull();
+    expect(welcome.querySelector('[data-welcome-next]')!.textContent).toBe('Write with a friendWrite to a friend who has BitSovI have a code or link from a friend');
     button('Paste a contact’s card').click();
     await vi.waitFor(() => expect(mount.querySelector('[data-discover-paste]')).not.toBeNull());
     expect(send).not.toHaveBeenCalled();
@@ -201,8 +204,7 @@ describe('welcome home', () => {
     home(emptySource());
     await vi.waitFor(() => expect(mount.querySelector('[data-welcome]')).not.toBeNull());
     mount.querySelector<HTMLButtonElement>('[data-track="new"]')!.click();
-    await vi.waitFor(() => expect(mount.querySelector('[data-invite-create]')).not.toBeNull());
-    expect(mount.querySelector('[data-invite-redeem]')).not.toBeNull();
+    for (const form of ['[data-old-own-id]', '[data-invite-create]', '[data-invite-redeem]']) await vi.waitFor(() => expect(mount.querySelector(form)).not.toBeNull());
     await vi.waitFor(() => expect(mount.querySelector('[data-starter-include]')).not.toBeNull());
     expect(mount.querySelector('[data-welcome]')).toBeNull();
   });

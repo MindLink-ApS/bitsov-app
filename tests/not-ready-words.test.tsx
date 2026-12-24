@@ -5,6 +5,7 @@ import { ControlCenter } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import { MONEY_NOT_READY } from '../src/control/readiness';
 import { setLanguagePref } from '../src/i18n';
+import { appEn } from '../src/appCopy';
 
 // A box still getting ready answers reads with `not_ready`. That is said in plain
 // words instead of a spinner that never ends, never as an error, and with no money
@@ -33,7 +34,9 @@ function open(script: { overview?: unknown[]; wallet?: unknown[] }) {
     throw step;
   };
   const overview = source.nodeOverview.bind(source);
-  const wallet = source.wallet.bind(source);
+  // The sample reports no spendable figure; a real box does, and the avatar menu shows only that.
+  const sampleWallet = source.wallet.bind(source);
+  const wallet = async () => ({ ...(await sampleWallet()), lightning_spendable_sats: 4210 });
   source.nodeOverview = scripted(script.overview, overview);
   source.wallet = scripted(script.wallet, wallet);
   dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mount);
@@ -117,7 +120,7 @@ it('shows no money figure from an older read while the box is getting ready', as
   await vi.waitFor(() => expect(panel().querySelector('.big-balance')).not.toBeNull());
   // Not ready: the figure goes, the wallet's own readiness words come, and nothing reads as an error.
   await vi.advanceTimersByTimeAsync(20_000);
-  await vi.waitFor(() => expect(panel().querySelector('[data-money-not-ready]')?.textContent).toBe(MONEY_NOT_READY));
+  await vi.waitFor(() => expect(panel().querySelector('[data-money-not-ready]')?.textContent).toBe(appEn.moneyNotReady));
   expect(panel().querySelector('.big-balance')).toBeNull();
   expect(panel().querySelector('.err-note, [data-soft-summary], [data-delayed-spinner]')).toBeNull();
 });
@@ -131,11 +134,11 @@ it('on the wallet page: words while not ready, no older figure (hero or channels
   click('[data-open-wallet]');
   await vi.waitFor(() => expect($('[data-wallet-page]')).not.toBeNull());
   const hero = () => $('[data-wallet-balance]')!;
-  await vi.waitFor(() => expect(hero().querySelector('[data-money-not-ready]')?.textContent).toBe(MONEY_NOT_READY));
+  await vi.waitFor(() => expect(hero().querySelector('[data-money-not-ready]')?.textContent).toBe(appEn.moneyNotReady));
   expect(hero().querySelector('[data-balance-total]')).toBeNull();
   expect(hero().querySelector('[data-soft-summary]')).toBeNull();
   click('[data-wallet-tab="channels"]');
-  await vi.waitFor(() => expect($('[data-wallet-channels] [data-money-not-ready]')?.textContent).toBe(MONEY_NOT_READY));
+  await vi.waitFor(() => expect($('[data-wallet-channels] [data-money-not-ready]')?.textContent).toBe(appEn.moneyNotReady));
   expect($('[data-channels-summary]')).toBeNull();
   await vi.advanceTimersByTimeAsync(20_000);
   await vi.waitFor(() => expect($('[data-wallet-channels] [data-money-not-ready]')).toBeNull());
@@ -165,12 +168,12 @@ it('an older wallet read that answers after a newer not-ready one puts no figure
   const panel = () => $('[data-panel="wallet"]')!;
   // A newer read finds the box getting ready while the first is still out.
   await vi.waitFor(async () => { await vi.advanceTimersByTimeAsync(5_000); expect(reads).toBeGreaterThan(1); });
-  await vi.waitFor(() => expect(panel().querySelector('[data-money-not-ready]')?.textContent).toBe(MONEY_NOT_READY));
+  await vi.waitFor(() => expect(panel().querySelector('[data-money-not-ready]')?.textContent).toBe(appEn.moneyNotReady));
   // The first read now answers with figures: they are older than what the box said last.
   release!();
   await vi.advanceTimersByTimeAsync(0);
   await Promise.resolve();
-  expect(panel().querySelector('[data-money-not-ready]')?.textContent).toBe(MONEY_NOT_READY);
+  expect(panel().querySelector('[data-money-not-ready]')?.textContent).toBe(appEn.moneyNotReady);
   expect(panel().querySelector('.big-balance')).toBeNull();
 });
 

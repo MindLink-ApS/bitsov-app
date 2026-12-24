@@ -11,6 +11,7 @@ import { resetContactsForTests } from '../src/control/petnames';
 import type { BudgetView, FrontDoor, SpendView } from '../src/control/types';
 import type { StarterStatus as StarterStatusLike } from '../src/control/starter';
 import { waitFor } from './helpers/fake-clock';
+import { showWords } from './helpers/showWords';
 
 const phrase = 'abandon ability able about above absent absorb abstract absurd abuse access accident';
 const OWN = 'a1b2c3d4'.repeat(8);
@@ -278,7 +279,7 @@ describe('shipped build: first paid message to a new contact', () => {
     dispose = render(() => <App />, mount);
     await waitFor(() => expect($('[data-local-setup-confirm]')).not.toBeNull());
     $<HTMLButtonElement>('[data-local-setup-confirm]')!.click();
-    await waitFor(() => expect(mount.textContent).toContain('abandon'));
+    await waitFor(() => expect(showWords(mount)).toContain('abandon'));
     $<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await waitFor(() => expect(mount.querySelectorAll('[data-local-owner] input')).toHaveLength(3));
     const inputs = [...mount.querySelectorAll<HTMLInputElement>('[data-local-owner] input')];
@@ -625,19 +626,19 @@ describe('shipped build: first paid message to a new contact', () => {
     await refusedOnce(host, () => {});
     tryAgain()!.click();
     await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 5_000 });
-    // Their quote runs out and is read again at another total: the pass is void.
+    // Their quote runs out and is read again, on Send, at another total: the pass is void.
     door = 5500;
     await vi.advanceTimersByTimeAsync(61_000);
-    await waitFor(() => expect($('[data-price-retry]')).not.toBeNull(), { timeout: 5_000 });
-    $<HTMLButtonElement>('[data-price-retry]')!.click();
+    expect($('[data-price-retry]')).toBeNull();
+    sendButton().click();
     // A higher total is not the refused one: it asks for a new Touch ID approval at that total.
     await waitFor(() => expect(sendButton().textContent).toBe('Approve with Touch ID'), { timeout: 5_000 });
     expect(mount.textContent).not.toContain(REFUSED);
+    expect(host.used('message_send')).toHaveLength(1);
     // And back at the refused total: blocked, the button offered afresh.
     door = 5000;
     await vi.advanceTimersByTimeAsync(61_000);
-    await waitFor(() => expect($('[data-price-retry]')).not.toBeNull(), { timeout: 5_000 });
-    $<HTMLButtonElement>('[data-price-retry]')!.click();
+    sendButton().click();
     await waitFor(() => expect(mount.textContent).toContain(REFUSED), { timeout: 5_000 });
     expect(tryAgain()).not.toBeNull();
     expect(sendButton().disabled).toBe(true);
@@ -811,7 +812,7 @@ describe('shipped build: first paid message to a new contact', () => {
     await waitFor(() => expect(host.s.refused).toEqual([5000]), { timeout: 5_000 });
     await waitFor(() => expect(mount.textContent).toContain('Their node refused this total before anything was paid.'), { timeout: 5_000 });
     // Away to Discover (the composer goes), then back to Robin's chat.
-    $<HTMLButtonElement>('[data-track="discover"]')!.click();
+    $<HTMLButtonElement>('[data-track="add"]')!.click(); $<HTMLButtonElement>('[data-open-cards]')!.click();
     await waitFor(() => expect($('[data-composer]')).toBeNull(), { timeout: 5_000 });
     await waitFor(() => expect($(`[data-track="peer:${ROBIN}"]`)).not.toBeNull(), { timeout: 60_000 });
     $<HTMLButtonElement>(`[data-track="peer:${ROBIN}"]`)!.click();

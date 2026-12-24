@@ -80,6 +80,15 @@ function decode(raw: string): Decoded | null {
   return d;
 }
 
+/** Any network, expiry aside: enough to show a request instead of its text. Never says it can be paid. */
+export function requestIn(text: string | null | undefined): ChatInvoice | null {
+  for (const network of ['mainnet', 'testnet', 'signet', 'regtest']) {
+    const read = readChatInvoice(text, 0, network);
+    if (read?.ok) return read.invoice;
+  }
+  return null;
+}
+
 /** The payment hash of any well-formed invoice, or null. */
 export function invoicePaymentHash(text: string): string | null {
   const t = text.trim();
@@ -244,13 +253,34 @@ export const BECH32_CHARSET = CHARSET;
 /** Short form of a Lightning node id for display: first 8 and last 4 hex. */
 export const shortPayee = (payee: string) => `${payee.slice(0, 8)}…${payee.slice(-4)}`;
 
+/** A compressed Lightning node key, as the box reports a proven one. */
+const LN_KEY = /^0[23][0-9a-f]{64}$/i;
+
 /**
- * Who an invoice pays, as the owner may be told. Named only when this
- * contact's Lightning node id is known and equals the payee; otherwise the
- * short payee id, explicitly not verified as the contact.
+ * Who an invoice pays, as the owner may be told. `theirs` only when the
+ * payee is the Lightning key the box proved for this contact (their identity
+ * signed it and it signed their identity: `Peer.proven_ln_pubkey`); a key a
+ * contact merely claims (`ln_pubkey`) is never enough. `not_theirs`: the box
+ * proved another key for them. `unknown`: the box proved none.
  */
-export function payeeView(payee: string, contactLn: string | null, name: string): { verified: boolean; text: string } {
-  return contactLn !== null && contactLn.toLowerCase() === payee
-    ? { verified: true, text: name }
-    : { verified: false, text: t('chatLightningNodeNotVerifiedAs', shortPayee(payee), name) };
+/**
+ * The host's own rule for a name it will say in the Touch ID text
+ * (`pay_once::plain_name`): letters only, with single spaces and - ' . between
+ * them, 1 to 32 characters, no digit of any script. The review names a contact
+ * only by such a name, so it and Touch ID always say the same.
+ */
+export function plainName(name: string | null | undefined): string | null {
+  const n = (name ?? '').trim();
+  const chars = [...n];
+  const ok = chars.length >= 1 && chars.length <= 32
+    && chars.every((c) => (/\p{Alphabetic}/u.test(c) && !/\p{N}/u.test(c)) || " -'.".includes(c))
+    && chars.some((c) => /\p{Alphabetic}/u.test(c))
+    && !n.includes('  ');
+  return ok ? n : null;
+}
+
+export type PayeeKnown = { kind: 'theirs' | 'not_theirs' | 'unknown'; name: string };
+export function payeeKnown(payee: string, proven: string | null | undefined, name: string): PayeeKnown {
+  if (typeof proven !== 'string' || !LN_KEY.test(proven)) return { kind: 'unknown', name };
+  return { kind: proven.toLowerCase() === payee.toLowerCase() ? 'theirs' : 'not_theirs', name };
 }

@@ -8,7 +8,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCallEngine, RING_WATCH_MS, type CallDeps, type CallView } from '../src/control/call';
 import { STATUS_POLL_MS, type MinutesDeps } from '../src/control/callMinutes';
-import { callHoldMsat, callMinHoldMsat, currentCallLimit, directChannelTo } from '../src/control/ringBudget';
+import { callFit, callHoldMsat, callMinHoldMsat, currentCallLimit, directChannelTo } from '../src/control/ringBudget';
+import type { MinutesConsent } from '../src/control/types';
 import { setLanguagePref } from '../src/i18n';
 import type { ActionError, CallQuote, CallReceipt, CallStatus, NodeGrantSummary } from '../src/control/types';
 
@@ -33,7 +34,7 @@ const grantOf = (remainingMsat: number): NodeGrantSummary => ({
 } as NodeGrantSummary);
 const ringing = (state: string): CallStatus => ({ id: ID, state, direction: 'outgoing', paid_until_ms: null, next_block_seq: 0, next_block_due_ms: null, reservation: null });
 
-function engine(opts: { minutes: MinutesDeps; grant?: NodeGrantSummary; limit?: number | null; direct?: boolean | null; refuse?: () => Promise<Outcome<CallReceipt>> }) {
+function engine(opts: { minutes: MinutesDeps; grant?: NodeGrantSummary; limit?: number | null; direct?: boolean | null; refuse?: () => Promise<Outcome<CallReceipt>>; over?: Partial<CallDeps> }) {
   const views: CallView[] = [];
   const signals: number[] = [];
   const budgetNeeded: (number | null)[] = [];
@@ -70,6 +71,7 @@ function engine(opts: { minutes: MinutesDeps; grant?: NodeGrantSummary; limit?: 
     onStreams: () => {},
     newCallId: () => ID,
     endCall: async () => ok({ op_id: 'end', kind: 'call_hangup', peer: A, call_id: ID, state: 'settled', cap_msat: 6_000, paid_msat: 0, message_id: 'h' } as never),
+    ...opts.over,
   };
   return { engine: createCallEngine(deps), views, signals, budgetNeeded, last: () => views[views.length - 1] };
 }
@@ -204,7 +206,7 @@ describe('a ringing call follows the node', () => {
     await vi.advanceTimersByTimeAsync(RING_WATCH_MS);
     expect(e.last().phase).toBe('ringing');
     await vi.advanceTimersByTimeAsync(RING_WATCH_MS);
-    expect(e.last()).toMatchObject({ phase: 'ended', error: 'Your node ended the call.' });
+    expect(e.last()).toMatchObject({ phase: 'ended', error: 'The call ended before New contact answered. Maybe their computer is asleep, or BitSov is closed there.' });
     expect(minutes.pay).not.toHaveBeenCalled();
   });
 
@@ -215,7 +217,7 @@ describe('a ringing call follows the node', () => {
     await e.engine.place(A, 'audio', QUOTE);
     listed = false;
     await vi.advanceTimersByTimeAsync(RING_WATCH_MS * 2);
-    expect(e.last()).toMatchObject({ phase: 'ended', error: 'Your node ended the call.' });
+    expect(e.last()).toMatchObject({ phase: 'ended', error: 'The call ended before New contact answered. Maybe their computer is asleep, or BitSov is closed there.' });
   });
 
   it('a failed read is no evidence: the card keeps ringing', async () => {
@@ -299,5 +301,66 @@ describe('whether the callee is a direct channel peer', () => {
     expect(directChannelTo(undefined, [chan()], QUOTE)).toBeNull();
     expect(directChannelTo({ ln_pubkey: LN }, null, QUOTE)).toBeNull();
     expect(directChannelTo({ ln_pubkey: LN }, [chan()], { ...QUOTE, block_msat: null })).toBeNull();
+  });
+});
+
+describe('one figure: what Ring shows is what it authorises, on the route it showed', () => {
+  type Sent = { kind: number; maxMsat: number; consent?: MinutesConsent; maxHangupMsat?: number };
+  const later = () => { let go!: () => void; const p = new Promise<void>((r) => { go = r; }); return { p, go }; };
+  const ring = (direct: boolean | null, wait: 'none' | 'approval' | 'microphone' = 'none') => {
+    let route = direct;
+    const sent: Sent[] = [];
+    const setups: ({ mostMsat: number | null } | null)[] = [];
+    const held = later();
+    const stream = () => {
+      const tracks = [{ kind: 'audio', enabled: true, stop: vi.fn() }];
+      return { getTracks: () => tracks, getAudioTracks: () => tracks, getVideoTracks: () => [], addTrack: () => {}, removeTrack: () => {} } as unknown as MediaStream;
+    };
+    const e = engine({ minutes: idleMinutes(), grant: grantOf(5_000_000), limit: LIMIT, over: {
+      directChannel: () => route,
+      signal: async (_peer, kind, _plain, maxMsat, consent, maxHangupMsat) => {
+        sent.push({ kind, maxMsat, consent, maxHangupMsat });
+        return ok({ operation_id: `op-${kind}`, message_id: 'm', kind, amount_msat: 1, total_msat: 1, max_routing_fee_msat: 0, delivered: true, accepted: true, sent_at_ms: 0 });
+      },
+      authorize: async () => { if (wait === 'approval') await held.p; return true; },
+      getUserMedia: async () => { if (wait === 'microphone') await held.p; return stream(); },
+      onSetup: (s) => setups.push(s),
+    } });
+    const shown = callFit(QUOTE, LIMIT, grantOf(5_000_000), null, Date.now(), direct)!.mostMsat;
+    return { e, sent, setups, shown, held, lose: () => { route = false; } };
+  };
+  const authorised = (s: Sent) => s.maxMsat + s.consent!.max_hold_msat;
+
+  it.each([['a direct channel', true], ['routed', false], ['a route the app cannot tell', null]] as const)('%s: shown = authorised, and the hold the host may confirm is within it', async (_name, direct) => {
+    const r = ring(direct);
+    await r.e.engine.place(A, 'audio', QUOTE);
+    const offer = r.sent.find((s) => s.kind === 400)!;
+    expect(r.setups[0]!.mostMsat).toBe(r.shown);
+    expect(authorised(offer)).toBe(r.shown);
+    if (direct === true) {
+      // No routing allowance on the minutes; the offer and the hangup keep their ceilings, as the card counts them.
+      expect(offer.consent!.block_max_routing_fee_msat).toBe(0);
+      expect(offer.maxMsat).toBe(QUOTE.offer_msat! + QUOTE.offer_max_routing_fee_msat);
+      expect(r.shown).toBe(LIMIT * BLOCK + QUOTE.offer_msat! + QUOTE.offer_max_routing_fee_msat + QUOTE.signal_msat + QUOTE.signal_max_routing_fee_msat);
+      expect(r.shown).toBeLessThan(HOLD);
+    } else {
+      expect(r.shown).toBe(HOLD);
+    }
+    await r.e.engine.hangup();
+  });
+
+  it.each(['approval', 'microphone'] as const)('the direct channel is lost while Ring waits for the %s: nothing more is agreed than the card showed', async (wait) => {
+    const r = ring(true, wait);
+    const placing = r.e.engine.place(A, 'audio', QUOTE);
+    await Promise.resolve();
+    r.lose();
+    r.held.go();
+    await placing;
+    const offer = r.sent.find((s) => s.kind === 400)!;
+    // Bound to the card's direct figure: a routed hold is above this consent and refused by the host, never confirmed.
+    expect(authorised(offer)).toBe(r.shown);
+    expect(offer.consent!.max_hold_msat).toBeLessThan(callHoldMsat(QUOTE, LIMIT)! - QUOTE.offer_msat! - QUOTE.offer_max_routing_fee_msat);
+    expect(offer.consent!.block_max_routing_fee_msat).toBe(0);
+    await r.e.engine.hangup();
   });
 });

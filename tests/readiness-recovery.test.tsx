@@ -50,6 +50,9 @@ it.each([false, true])('clears successfully paid unchanged inputs, intervening o
   ready = true;
   await vi.advanceTimersByTimeAsync(10_000);
   expect(mount.querySelector('[data-money-notice]')).toBeNull();
+  // Paid: the panel closed by itself. Opened again, nothing of that payment is left in it.
+  expect(mount.querySelector('[data-composer-panel="pay"]')).toBeNull();
+  mount.querySelector<HTMLButtonElement>('[data-composer-mode="pay"]')!.click();
   const amount = mount.querySelector<HTMLInputElement>('[data-pay-amount]')!;
   expect(amount.value, 'a successful payment should clear unchanged submitted inputs').toBe('');
   expect(mount.querySelector<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
@@ -134,7 +137,7 @@ it.each(['message', 'pay', 'request', 'file'] as const)('cleans up successful %s
       await pending;
       return { method: 'invoice', status: 'settled', amount_msat: 10000, paid_at_ms: Date.now() };
     });
-    source.invoiceAmount = async (bolt11) => ({ amount_msat: 10000, network: 'testnet', payee: `02${'ab'.repeat(32)}`, expires_at_ms: Date.now() + 3600000, bolt11: bolt11.trim().toLowerCase(), payment_hash: '00'.repeat(32), description: null });
+    source.invoiceAmount = async (bolt11) => ({ amount_msat: 10000, network: base.network ?? 'regtest', payee: `02${'ab'.repeat(32)}`, expires_at_ms: Date.now() + 3600000, bolt11: bolt11.trim().toLowerCase(), payment_hash: '00'.repeat(32), description: null });
     source.invoiceCreate = vi.fn(async (amount_msat, note) => {
       await pending;
       return { bolt11: 'lntb100n1result', amount_msat, note, expires_at_ms: Date.now() + 3600000 };
@@ -177,6 +180,11 @@ it.each(['message', 'pay', 'request', 'file'] as const)('cleans up successful %s
     await vi.advanceTimersByTimeAsync(10000);
     finish();
     await vi.advanceTimersByTimeAsync(0);
+    if (mode === 'pay' && !edited) {
+      // Paid and nothing typed meanwhile: the panel closed; opened again, it is empty.
+      expect(mount.querySelector('[data-composer-panel="pay"]')).toBeNull();
+      mount.querySelector<HTMLButtonElement>('[data-composer-mode="pay"]')!.click();
+    }
     if (mode !== 'file') {
       expect(mount.querySelector<HTMLInputElement>(selector)!.value).toBe(edited ? (mode === 'request' ? '20' : 'new draft') : '');
     }
@@ -238,8 +246,8 @@ it.each([
 });
 
 it.each([
-  ['en', 'Could not read the deposit status from your node. BitSov will not check again by itself. Check that your node is running, then close and reopen BitSov.'],
-  ['da', 'Kunne ikke hente status for indbetalingen fra din node. BitSov tjekker ikke igen af sig selv. Tjek at din node kører, og luk og åbn så BitSov igen.'],
+  ['en', 'Could not read the deposit status from your node. BitSov will not check again by itself. Check that your node is running, then quit BitSov and open it again.'],
+  ['da', 'Kunne ikke hente status for indbetalingen fra din node. BitSov tjekker ikke igen af sig selv. Tjek at din node kører, afslut så BitSov, og åbn den igen.'],
 ] as const)('once the deposit is funded the poll stops, so a status-read failure gives a manual step, not a retry promise (%s)', async (lang, expected) => {
   setLanguagePref(lang);
   const raw = 'Error: GET /onboarding/state returned 500: {"error":"internal"}';
@@ -278,8 +286,8 @@ it.each([
 });
 
 it.each([
-  ['en', 'Could not get a deposit address. Check that your node is running, then try again.'],
-  ['da', 'Kunne ikke hente en indbetalingsadresse. Tjek at din node kører, og prøv så igen.'],
+  ['en', 'Could not get a deposit address. Check that your box is running, then try again.'],
+  ['da', 'Kunne ikke hente en indbetalingsadresse. Tjek, at din boks kører, og prøv igen.'],
 ] as const)('a failed deposit start shows a plain message, never a deposit address (%s)', async (lang, expected) => {
   setLanguagePref(lang);
   const raw = 'Error: POST /onboarding/start returned 502: {"error":"wallet"}';

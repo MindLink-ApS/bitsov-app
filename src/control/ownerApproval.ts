@@ -1,4 +1,5 @@
 import { t } from '../i18n';
+import { BETA_DAY_MSAT, BETA_PER_PAYMENT_MSAT, BETA_WEEK_MSAT, betaSpendLimitsEnabled, type BetaSpendLimitsEnv } from './betaSpendLimits';
 /**
  * Owner approval from an enrolled owner device (node owner-approval-v1,
  * capability `owner_device_approval_v1`, node #303). Renderer contract only:
@@ -17,6 +18,12 @@ import { t } from '../i18n';
  *                                     owner device it is (node #696, OWNER_DEVICE_WEEKLY_BUDGET_SELF): the host reads the
  *                                     op twice, checks every field against the node's bytes, signs, posts
  *   weeklyOpen()                    → weekly_budget_open       withdraws the console request and asks again inside the budget
+ *   pairedDevices()                 → paired_devices           GET  /pair, read only: name, day added, this device (no id, scope or spend)
+ *   weeklyFigure()                  → weekly_budget_figure     GET  /pair/grant, read only: this pairing's live weekly total, or null
+ *   firstContactSelfApprove(opId, message, recipient, maxMsat, budgetMsat)
+ *                                   → first_contact_self_approve  this pairing's own first_contact, on Send, on a box whose only
+ *                                     owner device it is (node #818, OWNER_DEVICE_FIRST_CONTACT_SELF): the same checks and key as
+ *                                     the weekly one, for exactly the pressed contact and cap; then arms the node's one-use grant
  *
  * approvalApprove: the host MUST
  *   1. read the op again over this device's session and refuse (code
@@ -49,6 +56,12 @@ export const OWNER_DEVICE_BREAKER_RESET = 'owner_device_approval_breaker_reset_v
 /** Sub-flags (node #696): a weekly messaging budget an owner device approves once, and its self approval on a box with one owner device. */
 export const OWNER_DEVICE_WEEKLY_BUDGET = 'owner_device_approval_weekly_budget_v1';
 export const OWNER_DEVICE_WEEKLY_BUDGET_SELF = 'owner_device_approval_weekly_budget_self_v1';
+/** Sub-flag (node #818): the box's only owner device approves its own first contact, the way it approves its weekly budget. */
+export const OWNER_DEVICE_FIRST_CONTACT_SELF = 'owner_device_approval_first_contact_self_v1';
+/** Node #820: the app paired with its own box on the same machine approves its own (self-marked) requests on the box's local API. */
+export const OWNER_DEVICE_LOCAL_SELF = 'owner_device_approval_local_self_v1';
+/** Node #821: the app on its own box creates, accepts and cancels invites with one signed approval each. */
+export const OWNER_DEVICE_LOCAL_INVITES = 'owner_device_approval_local_invites_v1';
 /** Node names each contact's relation envelope id on relation-intent approval and grant reads. */
 export const RELATION_ENVELOPE_ID_CAPABILITY = 'relation_envelope_id_v1';
 /** Node requests expire 300 s after creation; there is no decline or cancel endpoint. */
@@ -74,7 +87,7 @@ export type FirstContactTerms = {
 /** A weekly budget as asked. The node writes every default before showing it, so a view carries all four. */
 export type WeeklyBudgetTerms = {
   weekly_msat: number;
-  /** At most 2,500 sats. */
+  /** At most the box's `daily_max_msat` (2,500 sats unless its `[spend]` raises it). */
   daily_msat?: number;
   per_call_max_msat?: number;
   /** 1..7 */
@@ -86,7 +99,59 @@ export type WeeklyBudgetTerms = {
  * choice: yes. Every number is stated in the request, so the signed numbers
  * are the ones shown.
  */
-export const WEEKLY_BUDGET_TERMS = { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 700_000, days: 7 } as const;
+export const WEEKLY_BUDGET_TERMS_STANDARD = { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 700_000, days: 7 } as const;
+/**
+ * With VITE_BETA_SPEND_LIMITS, on a box that reports no bounds: the beta
+ * figures (6,000 sats a payment, 12,500 a day, 25,000 a week) as far as such
+ * a box signs a weekly budget. It takes a daily cap of at most 2,500 sats, a
+ * per-payment cap of at most the daily cap and a week of at most seven days
+ * of it, so this asks for exactly that. Mirrored in weekly_budget.rs `BETA`.
+ */
+export const WEEKLY_BUDGET_TERMS_BETA = { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 2_500_000, days: 7 } as const;
+type WeeklyAsked = { readonly weekly_msat: number; readonly daily_msat: number; readonly per_call_max_msat: number; readonly days: number };
+/** The box's spend bounds when it does not report them (`spend_bounds_v1`): this version's fixed numbers. Mirrored in grant.rs. */
+export const DEFAULT_SPEND_BOUNDS = { per_payment_max_msat: 2_500_000, daily_max_msat: 2_500_000, weekly_max_msat: 17_500_000, max_msat_per_10_minutes: 1_000_000 } as const;
+/** The most a box ever reports (its `[spend]` hard maximums). */
+export const HARD_MAX_SPEND_BOUNDS = { per_payment_max_msat: 6_010_000, daily_max_msat: 25_000_000, weekly_max_msat: 25_000_000, max_msat_per_10_minutes: 12_100_000 } as const;
+type Bounds = { per_payment_max_msat: number; daily_max_msat: number; weekly_max_msat: number };
+/** A signet box with the beta `[spend]` section (local_owner.rs `spend_section`). Mirrored in grant.rs. */
+export const BETA_SPEND_BOUNDS = { per_payment_max_msat: 6_010_000, daily_max_msat: 12_500_000, weekly_max_msat: 25_000_000, max_msat_per_10_minutes: 12_100_000 } as const;
+/** With the flag, the owner's beta figures: 6,000 sats a payment, 12,500 a day, 25,000 in a week. */
+const BETA_FIGURES = { weekly_msat: BETA_WEEK_MSAT, daily_msat: BETA_DAY_MSAT, per_call_max_msat: BETA_PER_PAYMENT_MSAT, days: 7 } as const;
+/**
+ * The weekly card's terms for this build on a box with these bounds (or the
+ * defaults when it reports none): this build's figures, each at most what the
+ * box allows. A card already approved keeps its own numbers. Mirrored in
+ * weekly_budget.rs `asked`.
+ */
+export function weeklyBudgetTerms(env?: BetaSpendLimitsEnv, bounds?: Bounds | null): WeeklyAsked {
+  const beta = betaSpendLimitsEnabled(env);
+  const b = bounds ?? DEFAULT_SPEND_BOUNDS;
+  const want = beta ? BETA_FIGURES : WEEKLY_BUDGET_TERMS_STANDARD;
+  const daily = Math.min(want.daily_msat, b.daily_max_msat);
+  return {
+    weekly_msat: Math.min(want.weekly_msat, b.weekly_max_msat, daily * want.days),
+    daily_msat: daily,
+    per_call_max_msat: Math.min(want.per_call_max_msat, b.per_payment_max_msat, daily),
+    days: want.days,
+  };
+}
+export const WEEKLY_BUDGET_TERMS: WeeklyAsked = weeklyBudgetTerms();
+/** What a box allows when it reported less than the beta's 6,000 a payment, 12,500 a day or 25,000 a week. */
+export type BoxBelowBeta = { perPaymentMsat: number; dayMsat: number; weekMsat: number };
+/**
+ * With the flag, the box's reported bounds when one of them is below the
+ * beta's (a box whose settings a person edited, or one that never got the beta
+ * section): the cards ask for these, and one line says so. The week is as the
+ * box counts it, at most seven of its days. Defaults it did not report: null.
+ */
+export function boxBelowBeta(bounds: (Bounds & { reported?: boolean }) | null | undefined, env?: BetaSpendLimitsEnv): BoxBelowBeta | null {
+  if (!betaSpendLimitsEnabled(env) || !bounds?.reported) return null;
+  const dayMsat = Math.min(BETA_DAY_MSAT, bounds.daily_max_msat);
+  const perPaymentMsat = Math.min(BETA_PER_PAYMENT_MSAT, bounds.per_payment_max_msat, dayMsat);
+  const weekMsat = Math.min(BETA_WEEK_MSAT, bounds.weekly_max_msat, dayMsat * 7);
+  return perPaymentMsat < BETA_PER_PAYMENT_MSAT || dayMsat < BETA_DAY_MSAT || weekMsat < BETA_WEEK_MSAT ? { perPaymentMsat, dayMsat, weekMsat } : null;
+}
 /** What tripped this pairing's spend grant. Only grant_paused needs a reset; the others recover with time. */
 export type BreakerTrip = 'grant_paused' | 'rate_limit_minute' | 'rate_limit_hour' | 'velocity_limit';
 /** The node's breaker state for a grant (all counts u64; `paused` is the failure pause). */
@@ -141,11 +206,14 @@ export type ApprovalView = {
   owner_action: string | null;
   /** breaker_reset only: the node's snapshot of the grant to reset (top level; absent otherwise). */
   breaker_reset?: BreakerSnapshot;
-  /** weekly_budget only: the requesting device is the box's only owner device and approves it itself (signed as a last line). */
+  /** weekly_budget and (node #818) first_contact: the requesting device is the box's only owner device and approves it itself (signed as a last line). */
   self_approval?: boolean;
 };
 
 /** GET /pair/device-keys: whether this pairing can approve, and its owner devices. */
+/** One row of the Devices list, as the host passes it from `GET /pair`: no id, key, scope or spend. */
+export type PairedDevice = { name: string; added_at: number; this_device: boolean };
+
 export type DeviceKeysView = {
   /** "enabled", or the reason approvals are off */
   device_approvals: string;
@@ -155,6 +223,10 @@ export type DeviceKeysView = {
   owner_device_root?: boolean;
   /** Node #696: device approvals pause until then (unix seconds) after an owner device was added or removed; null without a pause. */
   owner_key_cooldown_until?: number | null;
+  /** When this Mac, the box's only owner device, may approve its own payments again after a key change (unix seconds); null without a pause. */
+  self_approval_cooldown_until?: number | null;
+  /** Node #820: this start of the box takes owner approvals from the app paired on it. The capability alone says only that the version can. */
+  local_owner_device?: boolean;
 };
 
 /**
@@ -164,14 +236,15 @@ export type DeviceKeysView = {
  */
 export type ApproveWhere =
   | { kind: 'devices'; names: string[] }
-  | { kind: 'paused'; untilMs: number }
+  /** `untilMs` on the box's clock; `boxNowMs`: the box's now it was read against (`boxNowMs` in paymentRecords). */
+  | { kind: 'paused'; untilMs: number; boxNowMs?: number }
   | { kind: 'none' };
 
 export function approveWhere(keys: DeviceKeysView | null, ownFingerprint: string | null, nowMs: number): ApproveWhere | null {
   if (!keys) return null;
   if (keys.device_approvals !== 'enabled') return { kind: 'none' };
   const until = keys.owner_key_cooldown_until;
-  if (typeof until === 'number' && until * 1000 > nowMs) return { kind: 'paused', untilMs: until * 1000 };
+  if (typeof until === 'number' && until * 1000 > nowMs) return { kind: 'paused', untilMs: until * 1000, boxNowMs: nowMs };
   if (!keys.device_keys.length || !(keys.owner_device_count >= 1)) return { kind: 'none' };
   const own = ownFingerprint?.toLowerCase() || null;
   // Without this device's own fingerprint, any listed device could be this one: name none (the general line).
@@ -188,6 +261,16 @@ export type WeeklyOffer = {
   self: boolean;
   /** A running key-change pause, unix ms; nothing can be approved until then. */
   pausedUntilMs: number | null;
+  /** The box runs on this Mac: the pause also needs the Mac on and awake. */
+  onThisMac?: boolean;
+  /** The box's now the pause was read against; the hours count from it, never the page's clock. */
+  boxNowMs?: number;
+  /** What the card asks for on this box (`weeklyBudgetTerms`); absent: WEEKLY_BUDGET_TERMS. */
+  asked?: WeeklyAsked;
+  /** The box reported less than the beta's figures (`boxBelowBeta`); absent or null: nothing to say. */
+  below?: BoxBelowBeta | null;
+  /** The box did not answer its terms just now: no figures are asked and nothing is approved until it does. */
+  quiet?: true;
 };
 
 /**
@@ -196,7 +279,10 @@ export type WeeklyOffer = {
  * where some owner device could approve: this one alone (self), or another.
  * The node has the last word on self approval (`ApprovalView.self_approval`).
  */
-export function weeklyOffer(caps: readonly string[] | undefined, keys: DeviceKeysView | null, thisDeviceEnrolled: boolean, nowMs: number): WeeklyOffer | null {
+export function weeklyOffer(
+  caps: readonly string[] | undefined, keys: DeviceKeysView | null, thisDeviceEnrolled: boolean, nowMs: number,
+  bounds?: (Bounds & { reported?: boolean; old?: boolean }) | null, env?: BetaSpendLimitsEnv,
+): WeeklyOffer | null {
   if (!caps?.includes(OWNER_DEVICE_APPROVAL) || !caps.includes(OWNER_DEVICE_WEEKLY_BUDGET)) return null;
   if (!keys || keys.device_approvals !== 'enabled' || !(keys.owner_device_count >= 1)) return null;
   // This device is the box's only owner device: no other device exists to
@@ -207,7 +293,10 @@ export function weeklyOffer(caps: readonly string[] | undefined, keys: DeviceKey
   // Otherwise another owner device (two or more, or one that is not this) approves.
   const until = keys.owner_key_cooldown_until;
   const pausedUntilMs = typeof until === 'number' && until * 1000 > nowMs ? until * 1000 : null;
-  return { self, pausedUntilMs };
+  // An old report (the box did not answer just now) is never the ground for an approval.
+  if (bounds?.old === true) return { self, pausedUntilMs, quiet: true };
+  const below = boxBelowBeta(bounds, env);
+  return { self, pausedUntilMs, asked: weeklyBudgetTerms(env, bounds), ...(below ? { below } : {}), ...(pausedUntilMs ? { boxNowMs: nowMs } : {}) };
 }
 
 export const APPROVAL_ERROR_CODES = [

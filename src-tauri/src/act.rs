@@ -151,6 +151,9 @@ pub struct ActionError {
     pub required_msat: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation_id: Option<String>,
+    /// `week_exhausted` only: when the rolling week first has room for this send, if known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opens_at_ms: Option<u64>,
 }
 
 /// Paid, not delivered, as the conversation shows it.
@@ -348,6 +351,54 @@ pub fn reports_no_payment(reply: &serde_json::Value) -> bool {
     matches!(reply.get("state").map(serde_json::Value::as_str), None | Some(Some("prepared" | "released")))
 }
 
+/// The reply leaves room for a payment under this operation: it names a state that
+/// may hold one, a settled amount, or anything but "not paid". Genome wraps every
+/// refusal of a message in the operation's own record, also one about admission
+/// again after the message itself was paid (`rejected_retryable`): there "not
+/// dispatched" is about the admission, and proves nothing about the message.
+pub fn may_hold_payment(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body).ok().is_some_and(|v| {
+        !reports_no_payment(&v)
+            || v.get("settled_msat").is_some_and(|settled| settled != 0)
+            || v.get("paid").is_some_and(|paid| paid != false)
+    })
+}
+
+/// Genome `ApiError::NotDispatched("disk_low")`: `503` with `code: "disk_low"` and
+/// `retry_allowed: true`. For a direct payment (`/payments/pay`, `/payments/keysend`)
+/// it is proof: the disk is checked before the wallet is asked
+/// (`guarded_lightning.rs`), and the route answers it only for the attempt that
+/// recorded this request id, whose reservation and id it then frees (`direct.rs`).
+/// A reply that names an operation is not this one: a message is judged by
+/// [`released_without_payment`].
+pub fn disk_low_refusal(status: u16, body: &str) -> bool {
+    status == 503 && serde_json::from_str::<serde_json::Value>(body).ok().is_some_and(|v| {
+        v["code"] == "disk_low" && v["retry_allowed"] == true
+            && ["state", "payment_hash", "operation_id"].iter().all(|field| v.get(field).is_none())
+    })
+}
+
+/// The owner's words for that refusal: a direct payment is refused for this box's own disk.
+pub const DISK_LOW: &str = "Not sent - nothing was paid. Your box is low on disk space. Free up space, then try again.";
+/// A message is refused the same way for the recipient's disk, and the reply does not say whose.
+pub const DISK_LOW_EITHER: &str = "Not sent - nothing was paid. Your box or theirs is low on disk space. Check yours, then try again.";
+const PEER_CATCHING_UP: &str = "Not sent - nothing was paid. Their box is still catching up. Try again shortly.";
+const PEER_CHAIN_UNAVAILABLE: &str = "Not sent - nothing was paid. Their box cannot reach Bitcoin right now. Try again later.";
+
+/// Genome's call time limit (`400`, `code: 400`, `reason: "call_duration_cap"`) on a
+/// minute. The caller checks that the attempt is a fresh minute. It is refused before
+/// the operation exists (`compose_call`), before it may pay, or with the operation
+/// `released` (`revalidate_outgoing_block`); any other record is not proof.
+pub fn call_duration_cap_refusal(status: u16, body: &str) -> bool {
+    status == 400 && serde_json::from_str::<serde_json::Value>(body).ok().is_some_and(|v| {
+        v["code"] == 400 && v["reason"] == "call_duration_cap" && !may_hold_payment(body)
+            && v.get("state").is_none_or(|state| state == "released")
+            && v.get("payment_hash").is_none_or(serde_json::Value::is_null)
+    })
+}
+
+pub const CALL_DURATION_CAP: &str = "This call has reached its longest time. The next minute was not paid. Call again to keep talking.";
+
 /// The callee's node refused the minute's invoice because it is catching up, and
 /// the caller's node records this attempt as holding no payment: `released`, no
 /// hash, nothing settled, retry allowed, for this operation. Node compose writes
@@ -389,11 +440,16 @@ pub const PEER_NOT_READY_MINUTE: &str = "Their node is catching up and could not
 /// wording promises a queue, but a released operation is not sent later.
 pub const RECIPIENT_OFFLINE: &str = "They’re offline. Nothing was sent or paid.";
 
-/// The owner's words for that refusal. Only the wording reads the node's text.
+/// The owner's words for that refusal. Only the wording reads the node's code and text.
 pub fn released_refusal_message(body: &str) -> String {
-    let offline = serde_json::from_str::<serde_json::Value>(body).ok()
-        .is_some_and(|v| v["error"].as_str().is_some_and(|e| e.starts_with("Recipient is offline")));
-    if offline { RECIPIENT_OFFLINE.to_string() } else { not_dispatched_message(body) }
+    let v = serde_json::from_str::<serde_json::Value>(body).unwrap_or_default();
+    if v["error"].as_str().is_some_and(|e| e.starts_with("Recipient is offline")) { return RECIPIENT_OFFLINE.to_string(); }
+    match (v["code"].as_str(), v["reason"].as_str()) {
+        (Some("disk_low"), _) => DISK_LOW_EITHER.to_string(),
+        (Some("peer_not_ready"), Some("not_synced")) => PEER_CATCHING_UP.to_string(),
+        (Some("peer_not_ready"), Some("chain_unavailable")) => PEER_CHAIN_UNAVAILABLE.to_string(),
+        _ => not_dispatched_message(body),
+    }
 }
 
 /// Genome `room_binding_v1` compose refusals (`reason` on a `not_dispatched`),
@@ -450,6 +506,7 @@ impl ActionError {
             remaining_msat: None,
             required_msat: None,
             operation_id: None,
+            opens_at_ms: None,
         }
     }
     /// Name the durable record this error is about.
@@ -1407,6 +1464,10 @@ pub struct PaymentReceipt {
     /// request id, so two identical payments never share one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_id: Option<String>,
+    /// Not final yet: the earliest the box can end it as unknown, its own
+    /// clock, Unix ms (`unknown_from` in the box's result).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unknown_from_ms: Option<u64>,
 }
 
 impl PaymentReceipt {
@@ -1437,6 +1498,7 @@ impl PayReply {
             status: if self.preimage.is_empty() { "pending" } else { "settled" }.into(),
             paid_at_ms: now_ms,
             pending_id: None,
+            unknown_from_ms: None,
         }
     }
 }
@@ -1455,6 +1517,7 @@ impl KeysendReply {
             },
             paid_at_ms: now_ms,
             pending_id: None,
+            unknown_from_ms: None,
         }
     }
 }
@@ -1528,17 +1591,110 @@ pub fn invoice_status(status: u16, body: &str) -> InvoiceStatus {
     InvoiceStatus { state, amount_msat: reply.amount_msat }
 }
 
+/// What this box's own payment record says about the invoices of request cards.
+/// Only the box's record: nothing a contact wrote is read here. It is the wallet's
+/// own store, written just after a payment leaves (ldk-node `bolt11.rs`): a box
+/// stopped in between never records it, so `none` is not proof of "not paid".
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct PaymentRecord {
+    pub payment_hash: String,
+    /// `sent` or `received`; null when the box has no payment under this hash.
+    pub direction: Option<&'static str>,
+    /// `settled`, `open` (created or in flight), `failed`, `none` (the box has no
+    /// such payment), `unread` (it did not say), or `hidden` (this session may not
+    /// read payments, or the node has no such route).
+    pub state: &'static str,
+    pub amount_msat: Option<u64>,
+    /// `settled` and `failed`: the box's own time for it, Unix ms. Null when only
+    /// the single-payment route answered, which names no time.
+    pub at_ms: Option<u64>,
+    /// The box's clock when it answered this read (its server's `Date`), Unix
+    /// ms: a request expires by it, not by this computer's. Absent when not given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub box_now_ms: Option<u64>,
+}
+
+/// `GET /payments?limit=100`, newest first: the node's maximum. A record missing
+/// from a full page may still exist, so it is asked for by its hash.
+pub const PAYMENT_PAGE: usize = 100;
+/// Most invoices asked about in one read.
+pub const PAYMENT_RECORDS_MAX: usize = 50;
+
+impl PaymentRecord {
+    pub fn without(payment_hash: &str, state: &'static str) -> Self {
+        Self { payment_hash: payment_hash.to_string(), direction: None, state, amount_msat: None, at_ms: None, box_now_ms: None }
+    }
+}
+
+/// One payment as either node route writes it. The preimage and memo are not read.
+#[derive(Deserialize, Debug)]
+pub struct PaymentRow {
+    #[serde(default)]
+    pub payment_hash: String,
+    status: String,
+    direction: String,
+    #[serde(default)]
+    amount_msat: Option<u64>,
+    /// Unix seconds, on the list only.
+    #[serde(default)]
+    timestamp: Option<u64>,
+}
+
+impl PaymentRow {
+    /// The two routes case the same words differently.
+    pub fn record(&self, payment_hash: &str) -> PaymentRecord {
+        let direction = match self.direction.to_ascii_lowercase().as_str() {
+            "outgoing" => "sent",
+            "incoming" => "received",
+            _ => return PaymentRecord::without(payment_hash, "unread"),
+        };
+        let state = match self.status.to_ascii_lowercase().as_str() {
+            "settled" => "settled",
+            "pending" | "inflight" => "open",
+            "failed" | "expired" => "failed",
+            _ => return PaymentRecord::without(payment_hash, "unread"),
+        };
+        PaymentRecord {
+            payment_hash: payment_hash.to_string(),
+            direction: Some(direction),
+            state,
+            amount_msat: self.amount_msat,
+            at_ms: matches!(state, "settled" | "failed").then(|| self.timestamp.filter(|t| *t > 0).and_then(|t| t.checked_mul(1000))).flatten(),
+            box_now_ms: None,
+        }
+    }
+}
+
+/// This session may never read payments here: asking again would not change it.
+pub fn payments_hidden(status: u16) -> bool {
+    matches!(status, 401 | 403 | 404)
+}
+
+/// `GET /payments/{hash}`. "No such payment" only in the node's own words for
+/// exactly this hash (konsensus-core `PaymentNotFound`); any other failure is
+/// not an answer, and never reads as "not paid".
+pub fn payment_record_by_hash(payment_hash: &str, status: u16, body: &str) -> PaymentRecord {
+    if payments_hidden(status) {
+        return PaymentRecord::without(payment_hash, "hidden");
+    }
+    if (200..300).contains(&status) {
+        return serde_json::from_str::<PaymentRow>(body).ok()
+            .filter(|row| row.payment_hash.eq_ignore_ascii_case(payment_hash))
+            .map_or_else(|| PaymentRecord::without(payment_hash, "unread"), |row| row.record(payment_hash));
+    }
+    let absent = status == 502 && serde_json::from_str::<serde_json::Value>(body).ok()
+        .is_some_and(|v| v["error"].as_str().is_some_and(|e| e.ends_with(&format!("payment not found: {payment_hash}"))));
+    PaymentRecord::without(payment_hash, if absent { "none" } else { "unread" })
+}
+
 // ---- invites ------------------------------------------------------------------
 
 /// `POST /invites` body: an invite bound to one invitee's key.
 pub fn invite_body(invitee: &str, addr: &str, hours: u64, now_unix: u64) -> Result<serde_json::Value, ActionError> {
     let invitee = control::node_id(invitee).map_err(ActionError::invalid)?;
     let addr = addr.trim();
-    let port_ok = addr
-        .rsplit_once(':')
-        .is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok_and(|p| p > 0));
-    if !port_ok || addr.len() > 255 || addr.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(ActionError::invalid("your address must be host:port, as the invitee will dial it"));
+    if !crate::invite_address::dialable(addr) {
+        return Err(ActionError::invalid("This address cannot be used in an invite. Write numbers and a port, like 203.0.113.7:9736."));
     }
     if !(1..=INVITE_MAX_HOURS).contains(&hours) {
         return Err(ActionError::invalid("an invite can last from 1 hour to 30 days"));
@@ -1567,7 +1723,12 @@ pub struct InviteView {
 /// The token from a `bitsov://invite/<token>` link or a bare token.
 pub fn invite_token(input: &str) -> Result<String, ActionError> {
     let raw = input.trim();
-    let token = raw.strip_prefix("bitsov://invite/").unwrap_or(raw);
+    // The scheme in any case ("Bitsov://", a keyboard's capital); the token stays exactly as it came.
+    const LINK: &str = "bitsov://invite/";
+    let token = match raw.get(..LINK.len()) {
+        Some(head) if head.eq_ignore_ascii_case(LINK) => &raw[LINK.len()..],
+        _ => raw,
+    };
     if token.is_empty()
         || token.len() > 4096
         || !token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
@@ -2321,7 +2482,7 @@ mod tests {
     }
 
     fn peer(id: &str, connected: bool) -> control::Peer {
-        control::Peer { ln_pubkey: None, node_id: id.into(), addr: None, label: None, connected, fingerprint: None, capabilities: None, meetings: false, rooms: false, session: false, porch: false, free_replies: false }
+        control::Peer { ln_pubkey: None, proven_ln_pubkey: None, node_id: id.into(), addr: None, label: None, connected, fingerprint: None, capabilities: None, meetings: false, rooms: false, session: false, porch: false, free_replies: false }
     }
 
     #[test]
@@ -2473,15 +2634,28 @@ mod tests {
     fn invites_are_bound_to_one_key_and_bounded_in_time() {
         let body = invite_body(A, "203.0.113.5:9735", 24, 1_000).unwrap();
         assert_eq!(body, json!({"invitee_pubkey": A, "expiry_unix": 1_000 + 86_400, "addr": "203.0.113.5:9735"}));
-        assert!(invite_body(A, "nohost", 24, 0).is_err());
-        assert!(invite_body(A, "host:0", 24, 0).is_err());
-        assert!(invite_body(A, "a b:1", 24, 0).is_err());
-        assert!(invite_body(A, "h:1", 0, 0).is_err());
-        assert!(invite_body(A, "h:1", INVITE_MAX_HOURS + 1, 0).is_err());
-        assert!(invite_body("x", "h:1", 1, 0).is_err());
+        for refused in ["nohost", "host:0", "a b:1", "box.example.org:9736", "127.0.0.1:9736", "0.0.0.0:9736", "203.0.113.5:0"] {
+            assert!(invite_body(A, refused, 24, 0).is_err(), "{refused}");
+        }
+        assert!(invite_body(A, "203.0.113.5:1", 1, 0).is_ok());
+        assert!(invite_body(A, "203.0.113.5:1", 0, 0).is_err());
+        assert!(invite_body(A, "203.0.113.5:1", INVITE_MAX_HOURS + 1, 0).is_err());
+        assert!(invite_body("x", "203.0.113.5:1", 1, 0).is_err());
         assert_eq!(invite_token("bitsov://invite/eyJ2Ijoy_-x").unwrap(), "eyJ2Ijoy_-x");
         assert!(invite_token("bitsov://invite/a b").is_err());
         assert!(invite_token("").is_err());
+    }
+
+    #[test]
+    fn an_invite_link_with_a_capital_scheme_is_whole() {
+        // A keyboard's capital, or all caps: the scheme in any case; the token exactly as it came.
+        for link in ["Bitsov://invite/eyJ2Ijoy_-X", "BITSOV://INVITE/eyJ2Ijoy_-X", "bitSov://Invite/eyJ2Ijoy_-X", "  Bitsov://invite/eyJ2Ijoy_-X\n"] {
+            assert_eq!(invite_token(link).unwrap(), "eyJ2Ijoy_-X", "{link}");
+        }
+        // Anything else is still refused: another scheme, a broken one, or none with the separators.
+        for bad in ["bitsov:/invite/eyJ2", "https://invite/eyJ2", "Bitsov://invite/", "Bitsov://invite/a b", "bitsøv://invite/eyJ2"] {
+            assert!(invite_token(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

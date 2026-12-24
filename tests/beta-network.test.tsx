@@ -33,6 +33,8 @@ it.each(['en', 'da'] as const)('renders each beta refusal in %s without a conver
     show(refusal, remote);
     await vi.waitFor(() => expect(root.querySelector('[data-network-refusal]')?.textContent).toContain(text));
     expect(root.querySelector('[data-network-refusal] button')).toBeNull();
+    // Beside the refusal: only the way to Help, never a way round it.
+    expect([...root.querySelectorAll('[data-network-refusal-help] button')].map(b => b.hasAttribute('data-help-open'))).toEqual([true]);
     expect(root.querySelector('[data-identity-gate]')).toBeNull();
     dispose?.(); root.remove();
   }

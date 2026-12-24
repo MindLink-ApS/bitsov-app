@@ -6,6 +6,7 @@ import { PairWords } from './PairWords';
 import { createSignal, For, onCleanup, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { usePairingActivity } from '../pairingActivity';
+import { createWordsCover, ScreenSeen, WordsCovered } from './wordsCover';
 
 export type SetupInput =
   | { action: 'create'; password: string; claim_code: string }
@@ -33,6 +34,7 @@ export function RemoteOwnerCeremony(props: {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
   usePairingActivity(() => busy() || !['start', 'done', 'words_differ', 'uncertain'].includes(step()));
+  const wordsCover = createWordsCover(() => step() === 'phrase');
   let root!: HTMLElement;
   let alive = true;
   let pending = false;
@@ -125,15 +127,19 @@ export function RemoteOwnerCeremony(props: {
       <button disabled={busy()} onClick={() => void run({ action: 'match' })}>{t('obMatchTouchId')}</button>
       <button class="quiet" disabled={busy()} onClick={cancel}>{t('obWordsDiffer')}</button>
     </Show>
-    <Show when={step() === 'phrase'}>
+    <Show when={step() === 'phrase' ? wordsCover.cover() : null}>{why =>
+      <WordsCovered why={why()} count={phrase().split(/\s+/).filter(Boolean).length} busy={busy()} onShow={wordsCover.show} />}</Show>
+    <Show when={step() === 'phrase' && wordsCover.cover() === null}>
       <h3>{t('obWriteRecovery')}</h3>
       <p>{t('obKeepRecoveryPrivate')}</p>
       <p data-phrase-brings-back>{t('obPhraseBringsBack')}</p>
+      <p class="hint" data-never-restore-folder>{t('obNeverRestoreFolderNote')}</p>
       <p class="recovery-phrase" style={{ 'user-select': 'none', 'overflow-wrap': 'anywhere' }}>{phrase()}</p>
-      <button disabled={busy()} onClick={() => { setPhrase(''); setStep('backup'); }}>{t('obWroteItDown')}</button>
+      <button disabled={busy()} onClick={e => { if (e.detail > 1) return; setPhrase(''); setStep('backup'); }}>{t('obWroteItDown')}</button>
     </Show>
     <Show when={step() === 'backup'}>
       <p>{t('obEnterThree')}</p>
+      <ScreenSeen />
       <For each={indices()}>{(index, i) => <div>
         <label for={`remote-backup-${i()}`}>{t('obBackupWord', index + 1)}</label>
         <input id={`remote-backup-${i()}`} data-backup type="password" autocomplete="off" autocapitalize="none" spellcheck={false} disabled={busy()} />

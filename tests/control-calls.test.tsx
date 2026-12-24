@@ -236,13 +236,22 @@ describe('answering and declining within the price shown', () => {
     expect(hangups.slice(1).every(([kind, maxHangup]) => kind !== 400 && maxHangup === undefined)).toBe(true);
   });
 
-  it('a waiting Accept pressed while the engine is starting another call says why nothing happened', async () => {
+  it('while it rings, the view holds the same hangup ceiling the offer carried (the Cancel line reads it)', async () => {
+    const ceilings: (number | undefined)[] = [];
+    const { e, last } = engine({ signal: async (_peer, kind, _plaintext, max, _minutes, maxHangup) => {
+      if (kind === 400) ceilings.push(maxHangup);
+      return { ok: true, value: { message_id: 'm', kind, amount_msat: max, total_msat: max, max_routing_fee_msat: 0, delivered: true, accepted: true, sent_at_ms: 0 } };
+    } });
+    await e.place(A, 'audio', { ...QUOTE, signal_msat: 1_500, signal_max_routing_fee_msat: 5_000 });
+    expect(last()).toMatchObject({ phase: 'ringing', hangupMaxMsat: 6_500 });
+    expect(ceilings).toEqual([6_500]);
+  });
+
+  it('a waiting Accept pressed while a Ring still waits for its approval is answered, and that Ring stops', async () => {
     let allow: (yes: boolean) => void = () => {};
     let gate = false;
-    const waitingViews: CallView[][] = [];
     const { e, sent } = engine({
       authorize: () => (gate ? new Promise<boolean>((resolve) => { allow = resolve; }) : Promise.resolve(true)),
-      onWaiting: (calls) => waitingViews.push(calls),
     });
     await e.place(A, 'audio', QUOTE);
     await e.receive(msg(400, { call_id: 'f'.repeat(32), media: 'audio', sdp: 'second' }), OWN);
@@ -251,13 +260,10 @@ describe('answering and declining within the price shown', () => {
     gate = true;
     const placing = e.place(A, 'audio', QUOTE);
     const before = sent.length;
-    await e.acceptWaiting(`${A}:${'f'.repeat(32)}`, QUOTE);
-    expect(sent.length).toBe(before);
-    expect(waitingViews[waitingViews.length - 1][0]).toMatchObject({ phase: 'incoming', error: expect.stringMatching(/another call is waiting|finish/i) });
     gate = false;
-    allow(false);
-    await placing;
     await e.acceptWaiting(`${A}:${'f'.repeat(32)}`, QUOTE);
+    allow(true);
+    await placing;
     expect(sent.slice(before).map((s) => s.kind)).toEqual([401]);
   });
 });
@@ -1074,7 +1080,13 @@ describe('call lifecycle hardening', () => {
       const { e, sent } = engine({ getUserMedia: async () => { throw new DOMException('capture failed', String(name)); } });
       if (direction === 'incoming') await e.receive(msg(400, { media: 'video', sdp: 'offer' }), OWN);
       await (direction === 'incoming' ? e.accept(QUOTE) : e.place(A, 'video', QUOTE));
-      expect(e.view()).toMatchObject({ phase: 'ended', state: 'ended', error: expect.stringMatching(message) });
+      if (direction === 'incoming') {
+        // The caller still hears it ring: the card rings on with the reason, so Answer can be pressed again.
+        expect(e.view()).toMatchObject({ phase: 'incoming', error: expect.stringMatching(message) });
+        await vi.advanceTimersByTimeAsync(60_000);
+      }
+      expect(e.view()).toMatchObject({ phase: 'ended', state: 'ended' });
+      if (direction === 'outgoing') expect(e.view().error).toMatch(message);
       expect(sent).toEqual([]);
       e.dismiss();
       expect(e.view()).toMatchObject({ phase: 'idle', state: 'idle' });
@@ -1424,7 +1436,8 @@ describe('call engine', () => {
     const { e, sent } = engine({ getUserMedia: () => new Promise((resolve) => { release = resolve; }) });
     if (direction === 'incoming') await e.receive(msg(400, { media: 'video', sdp: 'offer' }), OWN);
     const pending = direction === 'outgoing' ? e.place(A, 'video', QUOTE) : e.accept(QUOTE);
-    await vi.advanceTimersByTimeAsync(15_000);
+    // Answering waits for a slow system dialog as long as the call still rings (60 s); calling out waits 15 s.
+    await vi.advanceTimersByTimeAsync(direction === 'outgoing' ? 15_000 : 60_000);
     expect(e.view()).toMatchObject({ phase: 'ended', paidMsat: 0, error: expect.stringContaining('Camera/microphone not available — check System Settings → Privacy') });
     await pending;
     const late = stream(true);
@@ -2506,6 +2519,28 @@ describe('calls in the shell', () => {
     expect(FakePc.made[0].closed).toBe(false);
   });
 
+  it.each([
+    ['not_dispatched', 'failed', 'Not sent - nothing was paid. Payment failed: no path', 'Payment failed: no path'],
+    ['spend_unknown', 'unknown', 'Outcome unknown; another spend is blocked until reconciled. /payments/keysend failed (502): no answer', '/payments/keysend failed (502): no answer'],
+  ])('in-call Pay keeps the box\'s own reason for %s under Details', async (code, state, message, reason) => {
+    payHost({ payment_keysend: () => { throw { code, message }; } });
+    await liveCall(); enterCallAmount();
+    $<HTMLButtonElement>('[data-call-pay-confirm]')!.click();
+    await vi.waitFor(() => expect($(`[data-call-pay-status="${state}"]`)).not.toBeNull());
+    expect(text('[data-call-pay-status]')).not.toContain(reason);
+    const details = $<HTMLDetailsElement>('[data-in-call-pay] [data-node-text]')!;
+    expect(details.open).toBe(false);
+    expect(details.querySelector('p')!.textContent).toBe(reason);
+  });
+
+  it('in-call Pay shows no Details when the host said it all', async () => {
+    payHost({ payment_keysend: () => { throw { code: 'not_dispatched', message: 'Not sent - nothing was paid. Your box is low on disk space. Free up space, then try again.' }; } });
+    await liveCall(); enterCallAmount();
+    $<HTMLButtonElement>('[data-call-pay-confirm]')!.click();
+    await vi.waitFor(() => expect(text('[data-call-pay-status]')).toContain('Free up space'));
+    expect($('[data-in-call-pay] [data-node-text]')).toBeNull();
+  });
+
   it('in-call Pay cannot dispatch after hangup or while another spend is pending', async () => {
     const host = payHost({ budget_status: () => ({ ...openBudget(), unsettled_msat: 1000 }) });
     await liveCall();
@@ -2680,12 +2715,13 @@ describe('calls in the shell', () => {
     expect($('[data-call-mic-off]')).toBeNull();
     $<HTMLButtonElement>('[data-call-mute]')!.click();
     await vi.waitFor(() => expect($('[data-call-mic-off]')).not.toBeNull());
-    expect(text('[data-call-mic-off]')).toBe('Your microphone is off. They cannot hear you. Press Mute again to talk.');
+    expect(text('[data-call-mic-off]')).toBe('Your microphone is off. They cannot hear you. Press Unmute microphone to talk.');
+    expect(text('[data-call-mute]')).toBe('Unmute microphone');
     expect($('[data-call-camera-off]')).toBeNull();
     try {
       setLanguagePref('da');
-      expect(text('[data-call-mic-off]')).toBe('Din mikrofon er slukket. De kan ikke høre dig. Tryk Slå lyd fra igen for at tale.');
-      expect(text('[data-call-mute]')).toBe('Slå lyd fra');
+      expect(text('[data-call-mic-off]')).toBe('Din mikrofon er slukket. De kan ikke høre dig. Tryk Slå mikrofon til for at tale.');
+      expect(text('[data-call-mute]')).toBe('Slå mikrofon til');
     } finally { setLanguagePref('en'); }
     $<HTMLButtonElement>('[data-call-mute]')!.click();
     await vi.waitFor(() => expect($('[data-call-mic-off]')).toBeNull());
@@ -2741,7 +2777,7 @@ describe('calls in the shell', () => {
     payHost();
     await liveCall(); enterCallAmount('7');
     $<HTMLButtonElement>('[data-call-mute]')!.click();
-    expect($<HTMLButtonElement>('[data-call-mute]')!.getAttribute('aria-pressed')).toBe('true');
+    expect(text('[data-call-mute]')).toBe('Unmute microphone');
     expect($<HTMLInputElement>('[data-in-call-pay] [data-pay-amount]')!.value).toBe('7');
     expect($<HTMLButtonElement>('[data-call-pay-confirm]')!.disabled).toBe(false);
   });
@@ -3062,7 +3098,7 @@ describe('calls in the shell', () => {
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false));
     ring('audio');
     // One plain line; the host's own words wait under Details.
-    await vi.waitFor(() => expect(text('[data-call-ended]')).toBe('The call could not be placed.'));
+    await vi.waitFor(() => expect(text('[data-call-ended]')).toBe('The call could not be placed. Nothing was paid. See why under Details.'));
     expect(text('[data-call-end-detail]')).toContain('token lacks required scope: spend');
     expect($('[data-call-panel="calling"]')).toBeNull();
     expect(FakePc.made[0].closed).toBe(true);
@@ -3105,6 +3141,19 @@ describe('calls in the shell', () => {
     expect(seen).toEqual([]);
     expect(host.used('call_signal')).toHaveLength(0);
     expect(host.used('op_end_call')).toHaveLength(0);
+  });
+
+  it.each([
+    ['call_closing_above_limit', 'Hanging up would cost more than your box allows. Nothing was paid. Ask them about their price.'],
+    ['not_dispatched', 'The call could not be placed. Nothing was paid. See why under Details.'],
+    ['spend_unknown', 'The call could not be placed.'],
+  ])('an offer refused with %s says "nothing was paid" only when that is proven', async (code, line) => {
+    stubHost({ call_signal: () => { throw { code, message: 'raw words from the box' }; }, op_end_call: () => { throw { code: 'call_not_found', message: 'No outgoing admission.' }; } });
+    await openShell();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false));
+    ring('audio');
+    await vi.waitFor(() => expect(text('[data-call-ended]')).toBe(line));
+    expect(text('[data-call-end-detail]')).toContain('raw words from the box');
   });
 
   it.each(['call_id_used', 'call_busy', 'call_signal_in_flight', 'call_signal_invalid', 'call_not_live'])(
@@ -3193,7 +3242,7 @@ describe('calls in the shell', () => {
     await vi.waitFor(() => expect($('[data-call-panel="calling"]')).not.toBeNull());
     const note = $('[data-call-panel] [data-call-network-note]');
     if (stun) expect(note).toBeNull();
-    else expect(note?.textContent).toMatch(/calls may not connect across networks/i);
+    else expect(note?.textContent).toMatch(/calls may not connect between networks/i);
     expect(mount.querySelectorAll('[data-call-network-note]').length).toBe(stun ? 0 : 1);
     $<HTMLButtonElement>('[data-call-hangup]')!.click();
   });
@@ -3326,14 +3375,14 @@ describe('calls in the shell', () => {
 
   it('keeps cancelled calls in the contact thread with time, unread badge and a priced call-back confirmation', async () => {
     const host = stubHost({ messages_list: () => [] }); await openShell();
-    $<HTMLButtonElement>('[data-track="discover"]')!.click();
+    $<HTMLButtonElement>('[data-track="add"]')!.click(); $<HTMLButtonElement>('[data-open-cards]')!.click();
     const offer = msg(400, { media: 'audio', sdp: 'offer' });
     host.emitLive({ type: 'message', room_id: null, message: offer });
     host.emitLive({ type: 'message', room_id: null, message: msg(403, { reason: 'hangup' }) });
     await vi.waitFor(() => expect($(`[data-track="peer:${A}"] .badge`)?.textContent).toBe('1'));
     $<HTMLButtonElement>(`[data-track="peer:${A}"]`)!.click();
     await vi.waitFor(() => expect($('[data-missed-call]')).not.toBeNull());
-    expect(text('[data-missed-call]')).toContain('Missed call');
+    expect(text('[data-missed-call]')).toContain('Missed voice call');
     expect($('[data-missed-call] time')?.getAttribute('datetime')).toBeTruthy();
     expect($(`[data-track="peer:${A}"] .badge`)).toBeNull();
     host.emitLive({ type: 'message', room_id: null, message: offer });
@@ -3459,6 +3508,31 @@ describe('calls in the shell', () => {
     }
   });
 
+  it('on a box on this Mac that cannot approve, the call approval panel shows the own-Mac card and asks nothing again', async () => {
+    let spend: SpendView = { state: 'locked', basis: null, open_until_ms: null, pending: null, window_ms: 600_000 };
+    const host = stubHost({
+      messages_list: () => [],
+      budget_status: () => ({ ...openBudget(), autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null } }),
+      node_status: () => ({ ready: true, node_id: OWN, error: null, box_started_here: false }),
+      device_key_status: () => ({ available: true, state: 'off', fingerprint: null, owner_action: null, expires_at_ms: null, off_reason: 'seed_password_not_typed', off_message: 'Restart your node and type …' }),
+      spend_status: () => spend,
+      spend_cancel: () => (spend = { state: 'locked', basis: null, open_until_ms: null, pending: null, window_ms: 600_000 }),
+    });
+    await openShell();
+    incoming(host);
+    incoming(host, 'f'.repeat(32));
+    await vi.waitFor(() => expect($('[data-waiting-calls] [data-call-spend-approve]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-waiting-calls] [data-call-spend-approve]')!.click();
+    await vi.waitFor(() => expect($('[data-call-approval] [data-own-mac-off="not_started_here"]')).not.toBeNull());
+    expect($('[data-call-approve]')).toBeNull();
+    // A request from before (another device, an older app) waits at the box: it is withdrawn here.
+    spend = { state: 'pending', basis: null, open_until_ms: null, window_ms: 600_000,
+      pending: { op_id: 'ab01', expires_at_ms: Date.now() + 600_000, owner_action: 'konsensus grant --op ab01', owner_can_grant: true } };
+    await vi.waitFor(() => expect(host.used('spend_cancel')).toHaveLength(1), { timeout: 10_000 });
+    expect(mount.textContent).not.toMatch(/Den, der ejer boksen|Whoever owns the box|person who set it up|den, der har sat den op|cannot approve it for you|kan ikke godkende for dig|Approve spending before/);
+    expect(host.used('spend_request')).toHaveLength(0);
+  });
+
   it.each(['pending', 'refused', 'unavailable'] as const)('keeps %s approval visible for a waiting call', async state => {
     const host = stubHost({
       messages_list: () => [],
@@ -3578,8 +3652,8 @@ describe('calls in the shell', () => {
     expect($('[data-call-decline]')!.classList.contains('call-answer')).toBe(false);
     expect(visible('[data-call-panel="incoming"]')).not.toMatch(/\bsats?\b/);
     expect(text('[data-call-decline-note]')).toBe(note);
-    // One way to say no: no second, differently priced button.
-    expect(mount.querySelectorAll('[data-call-panel="incoming"] .call-actions button')).toHaveLength(2);
+    // One way to say no: no second, differently priced button (Stop the sound only quiets the ring here).
+    expect(mount.querySelectorAll('[data-call-panel="incoming"] .call-actions button:not([data-call-stop-sound])')).toHaveLength(2);
     // What answering costs is still there, one tap away under Details.
     const cost = $('[data-call-answer-cost]')!;
     expect(cost.closest('details')?.open).toBe(false);
@@ -3818,14 +3892,15 @@ describe('calls in the shell', () => {
     const pill = $<HTMLButtonElement>('[data-on-call]')!;
     expect(pill?.textContent).toMatch(/Live · 00:0\d/);
     expect(text('[data-call-title]')).toBe('In call');
-    $<HTMLButtonElement>('[data-track="discover"]')!.click();
+    $<HTMLButtonElement>('[data-track="add"]')!.click(); $<HTMLButtonElement>('[data-open-cards]')!.click();
     pill.click();
     await vi.waitFor(() => expect(document.activeElement).toBe($('[data-call-panel="live"]')));
     expect($('[data-track="peer:' + A + '"]')?.getAttribute('aria-current')).toBe('true');
 
     $<HTMLButtonElement>('[data-call-mute]')!.click();
-    await vi.waitFor(() => expect($('[data-call-mute]')!.getAttribute('aria-pressed')).toBe('true'));
-    expect(text('[data-call-mute]')).toBe('Mute');
+    // The words say what a press does; a pressed state beside them would say the opposite.
+    await vi.waitFor(() => expect(text('[data-call-mute]')).toBe('Unmute microphone'));
+    expect($('[data-call-mute]')!.hasAttribute('aria-pressed')).toBe(false);
     $<HTMLButtonElement>('[data-call-hangup]')!.click();
     await vi.waitFor(() => expect($('[data-call-panel="ended"]')).not.toBeNull());
     expect(host.used('call_signal').map((c) => c.args!.kind)).toEqual([401, 403]);
@@ -4046,9 +4121,11 @@ describe('calls in the shell', () => {
     });
     await openShell();
     await vi.waitFor(() => expect($('[data-call="audio"]')!.getAttribute('title')).toBe('Robin is offline, so you can’t call them right now.'));
-    expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(true);
+    // Offline, the icon still takes a press, to say why (`data-call-offline`); it rings nobody.
+    expect($('[data-call="audio"]')!.hasAttribute('data-call-offline')).toBe(true);
+    expect($('[data-call="audio"]')!.getAttribute('aria-disabled')).toBe('true');
     connected = true;
-    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false), { timeout: 20_000 });
+    await vi.waitFor(() => expect($('[data-call="audio"]:not([data-call-offline]):not(:disabled)')).not.toBeNull(), { timeout: 20_000 });
     expect($('[data-call="audio"]')!.getAttribute('title')).not.toMatch(/offline|does not take calls/);
     expect(host.used('call_quote').length).toBeGreaterThan(1);
   }, 30_000);
@@ -4065,9 +4142,9 @@ describe('calls in the shell', () => {
     host.emitLive({ type: 'message', room_id: null, message: msg(403, { reason: 'hangup' }) });
     await vi.waitFor(() => expect($('[data-missed-call] [data-call-back]')).not.toBeNull());
     await vi.waitFor(() => expect($('[data-call-back]')!.getAttribute('title')).toBe('Robin is offline, so you can’t call them right now.'));
-    expect($<HTMLButtonElement>('[data-call-back]')!.disabled).toBe(true);
+    expect($('[data-call-back]')!.hasAttribute('data-call-offline')).toBe(true);
     connected = true;
-    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-back]')!.disabled).toBe(false), { timeout: 20_000 });
+    await vi.waitFor(() => expect($('[data-call-back]:not([data-call-offline]):not(:disabled)')).not.toBeNull(), { timeout: 20_000 });
     expect($('[data-call-back]')!.getAttribute('title')).not.toMatch(/offline|does not take calls/);
     expect(host.used('call_quote').length).toBeGreaterThan(2);
   }, 30_000);
@@ -4090,7 +4167,7 @@ describe('calls in the shell', () => {
     await openShell();
     await vi.waitFor(() => expect(host.used('call_quote').length).toBeGreaterThan(0));
     connected = true;
-    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false), { timeout: 20_000 });
+    await vi.waitFor(() => expect($('[data-call="audio"]:not([data-call-offline]):not(:disabled)')).not.toBeNull(), { timeout: 20_000 });
     const online = $('[data-call="audio"]')!.getAttribute('title');
     answerOffline();
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -4122,7 +4199,7 @@ describe('calls in the shell', () => {
     await openShell();
     await vi.waitFor(() => expect($('[data-call="audio"]')!.getAttribute('aria-label')).toBe('Call Robin, up to 42 sats'));
     expect($('[data-call="video"]')!.getAttribute('aria-label')).toBe('Video call Robin, up to 42 sats');
-    expect($('[data-call="audio"]')!.getAttribute('title')).toMatch(/No helper for finding a way between networks \(STUN\) is chosen/);
+    expect($('[data-call="audio"]')!.getAttribute('title')).toMatch(/No call helper is chosen, so calls connect only on the same network/);
     ring('audio');
     await vi.waitFor(() => expect($('[data-call-panel="calling"]')).not.toBeNull());
     const cancel = $<HTMLButtonElement>('[data-call-hangup]')!;
@@ -4391,7 +4468,9 @@ describe('calls in the shell', () => {
     $<HTMLButtonElement>('[data-open-settings]')!.click();
     $<HTMLButtonElement>('[data-tab="general"]')!.click();
     await vi.waitFor(() => expect($('[data-call-settings]')).not.toBeNull());
-    expect(text('[data-stun-note]')).toMatch(/No STUN server: calls contact no third party/);
+    expect(text('[data-stun-note]')).toMatch(/^No call helper: calls contact no third party\. They work only on the same network or a VPN\. Choose one/);
+    // The line under it follows the state: without a helper, choosing one is the way across networks.
+    expect(text('[data-call-relay-limit]')).toBe('With a call helper, calls get through most networks, but not all.');
     const input = $<HTMLInputElement>('[data-stun-input]')!;
     input.value = 'turn:relay.example.org';
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -4399,17 +4478,20 @@ describe('calls in the shell', () => {
     await vi.waitFor(() => expect(text('[data-stun-error]')).toMatch(/TURN relays are not supported/));
     // A typed turn: entry is refused and changes nothing.
     expect(localStorage.getItem('bitsov.stun')).toBeNull();
-    expect(text('[data-stun-note]')).toMatch(/No STUN server/);
+    expect(text('[data-stun-note]')).toMatch(/^No call helper: calls contact no third party/);
     input.value = 'stun:own-node.example:3478';
     input.dispatchEvent(new Event('input', { bubbles: true }));
     $<HTMLButtonElement>('[data-stun-save]')!.click();
     await vi.waitFor(() => expect(text('[data-stun-note]')).toBe('Server you chose: own-node.example:3478. That server sees your IP when you place or take a call.'));
+    // With a helper, strict networks are what is left, and nothing more can be done yet.
+    expect(text('[data-call-relay-limit]')).toBe('Some networks, often mobile data, still block calls. Nothing more can be done about that yet.');
     // The next call uses it.
     ring('audio');
     await vi.waitFor(() => expect(FakePc.made).toHaveLength(1));
     expect(FakePc.made[0].config.iceServers).toEqual([{ urls: 'stun:own-node.example:3478' }]);
     $<HTMLButtonElement>('[data-stun-clear]')!.click();
-    await vi.waitFor(() => expect(text('[data-stun-note]')).toMatch(/STUN is turned off/));
+    await vi.waitFor(() => expect(text('[data-stun-note]')).toMatch(/^The call helper is turned off: calls contact no third party/));
+    expect(text('[data-call-relay-limit]')).toBe('With a call helper, calls get through most networks, but not all.');
   });
 
   const overviewWith = (extra: Record<string, unknown>) => () => ({ node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0,
@@ -4438,7 +4520,7 @@ describe('calls in the shell', () => {
     $<HTMLButtonElement>('[data-stun-clear]')!.click();
     await vi.waitFor(() => expect($('[data-stun-note]')?.getAttribute('data-stun-using')).toBe('off'));
     expect(localStorage.getItem('bitsov.stun')).toBe('off');
-    expect($('[data-call="audio"]')!.getAttribute('title')).toContain('The helper that finds a way between networks (STUN) is turned off');
+    expect($('[data-call="audio"]')!.getAttribute('title')).toContain('The call helper is turned off, so calls connect only on the same network');
     $<HTMLButtonElement>('[data-call-dismiss]')?.click();
     ring('audio');
     await vi.waitFor(() => expect(FakePc.made).toHaveLength(2));
@@ -4530,12 +4612,12 @@ describe('calls in the shell', () => {
     // The host drops an unclassified URL; cover that projected shape too.
     stubHost({ node_overview: overviewWith({ stun_source: source, stun_port: 3478, stun_url: url }) });
     await openShell();
-    expect($('[data-call="audio"]')!.getAttribute('title')).toContain('No helper for finding a way between networks (STUN) is chosen');
+    expect($('[data-call="audio"]')!.getAttribute('title')).toContain('No call helper is chosen, so calls connect only on the same network');
     $<HTMLButtonElement>('[data-profile]')!.click();
     $<HTMLButtonElement>('[data-open-settings]')!.click();
     $<HTMLButtonElement>('[data-tab="general"]')!.click();
     await vi.waitFor(() => expect($('[data-stun-note]')?.getAttribute('data-stun-using')).toBe('none'));
-    expect(text('[data-stun-note]')).toMatch(/No STUN server: calls contact no third party/);
+    expect(text('[data-stun-note]')).toMatch(/^No call helper: calls contact no third party\. They work only on the same network or a VPN\. Choose one/);
     expect($('[data-stun-own]')).toBeNull();
     expect($('[data-stun-own-hint]')).toBeNull();
     ring('audio');

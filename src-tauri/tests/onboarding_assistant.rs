@@ -82,10 +82,15 @@ fn node(routes: PairRoutes, headers: &[(&str, String)]) -> Node {
     Node { server, dir, codes }
 }
 
+fn elsewhere() -> bitsov_app::box_http::BoxHttp {
+    let client = reqwest::Client::new();
+    bitsov_app::box_http::BoxHttp::new(client.clone(), client, std::sync::Arc::new(bitsov_app::box_http::Elsewhere))
+}
+
 /// The app's first-run pairing, as `main.rs` runs it, mapped to the auth
 /// state the assistant feed sees (`node_auth` in `main.rs`).
 fn pair(node: &Node, app_dir: &std::path::Path) -> NodeAuth {
-    let client = PairingClient::new(reqwest::Client::new(), node.server.api_base())
+    let client = PairingClient::new(elsewhere(), node.server.api_base())
         .expect_challenge_dir(node.dir.path().join("pairing"))
         .with_code_wait(std::time::Duration::from_millis(500));
     let key = ClientKey::generate_ephemeral().unwrap();

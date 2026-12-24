@@ -29,7 +29,20 @@ const WORDS = {
   caPausedNewAppPaymentsBlocked: ['Paused here · new payments from this device blocked', 'Sat på pause her · nye betalinger fra dette apparat blokeres'],
   uiPauseAppPayments: ['Pause payments from this device', 'Sæt dette apparats betalinger på pause'],
   caSpendingIsPausedAfterFailedPayments: ['Spending from this device is paused after failed payments.', 'Forbrug fra dette apparat er sat på pause efter mislykkede betalinger.'],
+  precheckPaused: ['Payments from this device are paused.', 'Betalinger fra dette apparat er sat på pause.'],
+  // The middle of "Not extended: … " after a press to go on, when this device's spending is closed or paused.
+  callGoOnWhyPaused: ['spending from this device is closed or paused.', 'betalinger fra dette apparat er lukket eller sat på pause.'],
   caNothingMoreIsPaidUntilItIsReset: ['Nothing more is paid from it until the pause is reset.', 'Der betales ikke mere fra det, før pausen nulstilles.'],
+  // Help on a box this Mac runs alone: why a call may not start.
+  helpQCall: [
+    'You can only call a friend who is on right now (green dot), and both Macs must have BitSov open. Calls cost test money: with none left, or with payments from this device paused, you can’t call. If your helper asked you to use Tailscale, it must be on, on both Macs.',
+    'Du kan kun ringe til en ven, der er online lige nu (grøn prik), og begge Macs skal have BitSov åben. Opkald koster testpenge: er de brugt, eller er dette apparats betalinger på pause, kan du ikke ringe. Har den, der hjælper dig, bedt dig bruge Tailscale, skal det være tændt på begge Macs.',
+  ],
+  // Beside the pause button, on a box this Mac runs alone: what stops, and what brings it back.
+  uiPauseWhatStops: [
+    'Stops new payments from this device, also messages and calls that cost money. Resume payments turns them on again.',
+    'Stopper nye betalinger fra dette apparat, også beskeder og opkald, der koster penge. Genoptag betalinger slår dem til igen.',
+  ],
 } as const;
 
 const EN: Record<string, string> = { ...appEn, ...controlEn };
@@ -41,6 +54,8 @@ const NOT_THE_PAYMENT_PAUSE: Record<string, string> = {
   caVideoPaused: 'video, not payments',
   approvalRefusalKeyCooldown: 'device approvals cool down after a device change',
   weeklyPaused: 'device approvals cool down after a device change',
+  pauseOneHour: 'a part of weeklyPaused: how long that cooldown still runs',
+  pauseHours: 'a part of weeklyPaused: how long that cooldown still runs',
   caWhenALimitIsReachedSpendingPausesUntilYou: 'a limit being reached, not Pause',
   caRateAndSpeedLimitsClearByThemselvesOnlyThis: 'follows the breaker line, which says whose',
   callSpendingPaused: 'already says "here", on the paused device',

@@ -1,5 +1,6 @@
 import { waitFor } from './helpers/fake-clock';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createSignal } from 'solid-js';
 import { render } from 'solid-js/web';
 import App from '../src/App';
 import { setLanguagePref } from '../src/i18n';
@@ -61,14 +62,14 @@ describe('weekly budget contract (renderer side)', () => {
     expect(weeklyOffer(WEEKLY, { ...keys(1), device_approvals: 'seed_password_not_typed' }, true, now)).toBeNull();
     expect(weeklyOffer(WEEKLY, keys(0), true, now)).toBeNull();
     // This Mac is the only owner device, and the node lets it approve its own.
-    expect(weeklyOffer(SELF, keys(1), true, now)).toEqual({ self: true, pausedUntilMs: null });
+    expect(weeklyOffer(SELF, keys(1), true, now)).toEqual({ self: true, pausedUntilMs: null, asked: WEEKLY_BUDGET_TERMS });
     // This Mac is the only owner device but the node cannot take its own approval: no other device exists, so today's card.
     expect(weeklyOffer(WEEKLY, keys(1), true, now)).toBeNull();
     // With a second device, or when the one owner device is not this one: the other device approves.
-    expect(weeklyOffer(SELF, keys(2), true, now)).toEqual({ self: false, pausedUntilMs: null });
-    expect(weeklyOffer(SELF, keys(1), false, now)).toEqual({ self: false, pausedUntilMs: null });
+    expect(weeklyOffer(SELF, keys(2), true, now)).toEqual({ self: false, pausedUntilMs: null, asked: WEEKLY_BUDGET_TERMS });
+    expect(weeklyOffer(SELF, keys(1), false, now)).toEqual({ self: false, pausedUntilMs: null, asked: WEEKLY_BUDGET_TERMS });
     // A key-change pause, until a future time only.
-    expect(weeklyOffer(SELF, keys(1, now / 1000 + 3600), true, now)).toEqual({ self: true, pausedUntilMs: now + 3_600_000 });
+    expect(weeklyOffer(SELF, keys(1, now / 1000 + 3600), true, now)).toEqual({ self: true, pausedUntilMs: now + 3_600_000, asked: WEEKLY_BUDGET_TERMS, boxNowMs: now });
     expect(weeklyOffer(SELF, keys(1, now / 1000 - 1), true, now)?.pausedUntilMs).toBeNull();
   });
 
@@ -76,8 +77,8 @@ describe('weekly budget contract (renderer side)', () => {
     // `overview` is what the host's projection of `status` gives (control.rs checks it against this same file).
     const now = 1_790_000_000_000;
     const caps = NODE_STATUS_OVERVIEW.overview.capabilities;
-    expect(weeklyOffer(caps, keys(1), true, now)).toEqual({ self: true, pausedUntilMs: null });
-    expect(weeklyOffer(caps, keys(2), true, now)).toEqual({ self: false, pausedUntilMs: null });
+    expect(weeklyOffer(caps, keys(1), true, now)).toEqual({ self: true, pausedUntilMs: null, asked: WEEKLY_BUDGET_TERMS });
+    expect(weeklyOffer(caps, keys(2), true, now)).toEqual({ self: false, pausedUntilMs: null, asked: WEEKLY_BUDGET_TERMS });
   });
 
   it('words the pause refusal plainly in both languages', () => {
@@ -100,7 +101,7 @@ describe('the weekly budget card', () => {
   });
 
   const open = { state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 86_400_000, pending: null, window_ms: 600_000 } as SpendView;
-  function show(self: boolean, actions: Partial<WeeklyActions>, pausedUntilMs: number | null = null) {
+  function show(self: boolean, actions: Partial<WeeklyActions>, pausedUntilMs: number | null = null, onThisMac = false) {
     const calls: string[] = [];
     const all: WeeklyActions = {
       weeklyAsk: async () => { calls.push('ask'); return { ok: true, value: weeklyView(self) }; },
@@ -111,7 +112,7 @@ describe('the weekly budget card', () => {
     };
     mount = document.createElement('div');
     document.body.appendChild(mount);
-    dispose = render(() => <WeeklyBudgetCard offer={{ self, pausedUntilMs }} actions={all} now={Date.now()}
+    dispose = render(() => <WeeklyBudgetCard offer={{ self, pausedUntilMs, onThisMac }} actions={all} now={Date.now()}
       other={<p data-old-card>konsensus grant --op ab12</p>} />, mount);
     return calls;
   }
@@ -123,8 +124,9 @@ describe('the weekly budget card', () => {
   };
 
   it.each([
-    ['en', 'Ask for a weekly budget', 'Approve with Touch ID'],
-    ['da', 'Bed om et ugebudget', 'Godkend med Touch ID'],
+    // Nobody is asked where this Mac approves it itself: the heading names the budget.
+    ['en', 'Weekly budget for messages and calls', 'Approve with Touch ID'],
+    ['da', 'Ugebudget til beskeder og opkald', 'Godkend med Touch ID'],
   ] as const)('on the only owner device, one Touch ID approves its own request with the node bytes (%s)', async (lang, title, button) => {
     setLanguagePref(lang);
     const calls = show(true, {});
@@ -139,7 +141,13 @@ describe('the weekly budget card', () => {
     expect(calls).toEqual(['ask', `self:${v.op_id}:${v.approval_message}`, 'open']);
   });
 
-  it('never prompts Touch ID for numbers other than the ones the card asked for, and shows the node numbers', async () => {
+  it.each([['en', 'Ask for a weekly budget'], ['da', 'Bed om et ugebudget']] as const)('where another device approves it, the card asks for it (%s)', (lang, title) => {
+    setLanguagePref(lang);
+    show(false, {});
+    expect($('[data-weekly-title]')!.textContent).toBe(title);
+  });
+
+  it('never prompts Touch ID for numbers other than the ones the card asked for, and keeps its own numbers', async () => {
     const other = weeklyView(true, { request: { kind: 'weekly_budget', terms: { ...WEEKLY_BUDGET_TERMS, daily_msat: 5_000_000, per_call_max_msat: 2_000_000 } } });
     expect(asksForOurTerms(other)).toBe(false);
     expect(asksForOurTerms(weeklyView(true))).toBe(true);
@@ -148,9 +156,9 @@ describe('the weekly budget card', () => {
     await waitFor(() => expect($('[data-weekly-error]')).not.toBeNull());
     expect(calls).toEqual(['ask']);
     expect($('[data-weekly-error]')!.textContent).toBe('Your box asked for different numbers than this card shows. Nothing was approved.');
-    // The card now states what the node asked for, not the app's numbers.
-    expect(visible()).toContain("5\u202f000 sats");
-    expect(visible()).toContain("2\u202f000 sats");
+    // Idle again, the card states its own offer: never the numbers of a request it did not take up.
+    expect(visible()).not.toContain("5\u202f000 sats");
+    expect(visible()).toContain("2\u202f500 sats");
     expect($<HTMLButtonElement>('[data-weekly-ask]')!.disabled).toBe(false);
   });
 
@@ -289,12 +297,35 @@ describe('the weekly budget card', () => {
     setLanguagePref(lang);
     const until = Date.now() + 3 * 86_400_000;
     const calls = show(true, {}, until);
-    const line = $('[data-weekly-paused]')!.textContent!;
-    expect(line).toMatch(lang === 'da' ? /pause til .+fordi en enhed blev tilføjet eller fjernet/ : /paused until .+because a device was added or removed/);
+    const line = $('[data-weekly-paused]')!.textContent!.trim();
+    // Counted only while the box runs and the Mac is awake: hours, never a date.
+    expect(line).toBe(lang === 'da'
+      ? 'Godkendelser fra dine enheder er sat på pause, fordi en enhed blev tilføjet eller fjernet. Din boks skal køre i omkring 72 timer endnu, før de virker igen.'
+      : 'Approvals from your devices are paused because a device was added or removed. Your box must run for about another 72 hours before they work again.');
+    dispose!(); dispose = undefined; mount.remove();
+    // Only when the box runs on this Mac: it must stay awake too.
+    show(true, {}, until, true);
+    expect($('[data-weekly-paused]')!.textContent!.trim()).toBe(lang === 'da'
+      ? 'Godkendelser fra dine enheder er sat på pause, fordi en enhed blev tilføjet eller fjernet. Din boks skal køre i omkring 72 timer endnu, før de virker igen. Mac’en skal være tændt og vågen imens.'
+      : 'Approvals from your devices are paused because a device was added or removed. Your box must run for about another 72 hours before they work again. Your Mac must be on and awake meanwhile.');
     expect($('[data-weekly-ask]')).toBeNull();
     expect(calls).toEqual([]);
     // The box's own console stays the last resort, under Other ways.
     expect($<HTMLDetailsElement>('[data-other-ways]')!.contains($('[data-old-card]'))).toBe(true);
+  });
+
+  it('the hours left follow the ticking clock: they never stand still', async () => {
+    const start = Date.now();
+    const [clock, setClock] = createSignal(start);
+    const until = start + 3 * 3_600_000;
+    mount = document.createElement('div');
+    document.body.appendChild(mount);
+    const none = async () => ({ ok: false as const, error: { code: 'node', message: 'unused' } as ActionError });
+    dispose = render(() => <WeeklyBudgetCard offer={{ self: true, pausedUntilMs: until }} now={clock()}
+      actions={{ weeklyAsk: none, weeklySelfApprove: none, weeklyOpen: none, approvalStatus: none } as WeeklyActions} />, mount);
+    expect($('[data-weekly-paused]')!.textContent).toContain('about another 3 hours before');
+    setClock(start + 2 * 3_600_000 + 1);
+    expect($('[data-weekly-paused]')!.textContent).toContain('about another 1 hour before');
   });
 });
 
@@ -469,7 +500,8 @@ describe('weekly budget in the app', () => {
     await waitFor(() => expect($('[data-weekly-budget]')).not.toBeNull());
     expect($('[data-approval="pending"]')).toBeNull();
     const shown = visible('[data-weekly-budget]');
-    expect(shown).toContain(lang === 'da' ? 'Bed om et ugebudget' : 'Ask for a weekly budget');
+    expect(shown).toContain(lang === 'da' ? 'Ugebudget til beskeder og opkald' : 'Weekly budget for messages and calls');
+    expect(shown).not.toMatch(/Bed om|Ask for/);
     expect(shown).not.toMatch(CLI);
     expect(shown).not.toContain('ab12');
     expect($('[data-weekly-ask]')!.textContent).toBe(lang === 'da' ? 'Godkend med Touch ID' : 'Approve with Touch ID');
@@ -605,11 +637,20 @@ describe('weekly budget in the app', () => {
     await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
   });
 
+  it('the card counts the pause from the box’s now, not the page’s clock', () => {
+    const boxNow = Date.now() + 5 * 3_600_000;
+    mount = document.createElement('div');
+    document.body.appendChild(mount);
+    dispose = render(() => <WeeklyBudgetCard offer={{ self: true, pausedUntilMs: boxNow + 10 * 3_600_000, boxNowMs: boxNow }}
+      actions={{} as WeeklyActions} now={Date.now()} other={<p />} />, mount);
+    expect($('[data-weekly-paused]')!.textContent).toContain('for about another 10 hours before they work again');
+  });
+
   it('during a key-change pause the card says until when, in one line, and asks nothing', async () => {
     const host = stubHost(SELF, 1, { registered: true, pendingAtStart: true, cooldownUntil: Math.floor(Date.now() / 1000) + 3 * 86_400 });
     await openApp();
     await waitFor(() => expect($('[data-weekly-paused]')).not.toBeNull());
-    expect($('[data-weekly-paused]')!.textContent).toMatch(/paused until .+because a device was added or removed/);
+    expect($('[data-weekly-paused]')!.textContent).toMatch(/paused because a device was added or removed\. Your box must run for about another 72 hours before they work again\./);
     expect($('[data-weekly-ask]')).toBeNull();
     expect(host.used('owner_approval_request')).toHaveLength(0);
   });
@@ -628,3 +669,110 @@ describe('weekly budget in the app', () => {
     expect($('[data-weekly-budget]')).toBeNull();
   });
 });
+
+describe('the weekly card shows what it asks, and asks what it shows', () => {
+  let dispose: (() => void) | undefined;
+  let mount: HTMLElement;
+  afterEach(() => { dispose?.(); dispose = undefined; mount?.remove(); setLanguagePref('en'); });
+  const SMALL = { daily_msat: 1_000_000, weekly_msat: 7_000_000, per_call_max_msat: 700_000, days: 7 };
+  const line = () => (mount.querySelector('[data-weekly-terms-line]')?.textContent ?? '').replace(/\u202f/g, ' ');
+  async function card(offer: () => import('../src/control/ownerApproval').WeeklyOffer, actions: Partial<WeeklyActions>) {
+    const asked: unknown[] = [];
+    const all: WeeklyActions = {
+      weeklyAsk: async (terms) => { asked.push(terms); return { ok: true, value: weeklyView(true) }; },
+      weeklySelfApprove: async () => ({ ok: false, error: { code: 'device_cancelled', message: 'Cancelled.' } }),
+      weeklyOpen: async () => ({ ok: false, error: { code: 'node', message: 'x' } }),
+      approvalStatus: async () => ({ ok: true, value: weeklyView(false) }),
+      ...actions,
+    };
+    mount = document.createElement('div');
+    document.body.appendChild(mount);
+    dispose = render(() => <WeeklyBudgetCard offer={offer()} actions={all} now={Date.now()} />, mount);
+    return asked;
+  }
+
+  it('after a cancelled approval the current offer is shown, and the next press asks exactly that', async () => {
+    const { createSignal } = await import('solid-js');
+    const [offer, setOffer] = createSignal<import('../src/control/ownerApproval').WeeklyOffer>({ self: true, pausedUntilMs: null, asked: WEEKLY_BUDGET_TERMS });
+    const asked = await card(offer, {});
+    expect(line()).toContain('2 500 sats a day');
+    (mount.querySelector('[data-weekly-ask]') as HTMLButtonElement).click();
+    await waitFor(() => expect(mount.querySelector('[data-weekly-error]')).not.toBeNull());
+    expect(asked).toEqual([WEEKLY_BUDGET_TERMS]);
+    // The box now allows less: the idle card says so, not the cancelled request's numbers.
+    setOffer({ self: true, pausedUntilMs: null, asked: SMALL });
+    await waitFor(() => expect(line()).toContain('1 000 sats a day'));
+    (mount.querySelector('[data-weekly-ask]') as HTMLButtonElement).click();
+    await waitFor(() => expect(asked).toHaveLength(2));
+    expect(asked[1]).toEqual(SMALL);
+  });
+
+  it('a request with other numbers than the card shows is refused, and the idle line keeps the card’s own numbers', async () => {
+    const { createSignal } = await import('solid-js');
+    const [offer] = createSignal<import('../src/control/ownerApproval').WeeklyOffer>({ self: false, pausedUntilMs: null, asked: SMALL });
+    let approved = 0;
+    await card(offer, {
+      weeklyAsk: async () => ({ ok: true, value: weeklyView(false) }),
+      weeklySelfApprove: async () => { approved++; return { ok: false, error: { code: 'node', message: 'x' } }; },
+    });
+    (mount.querySelector('[data-weekly-ask]') as HTMLButtonElement).click();
+    await waitFor(() => expect(mount.querySelector('[data-weekly-error]')).not.toBeNull());
+    expect(mount.querySelector('[data-weekly-waiting]')).toBeNull();
+    expect(line()).toContain('1 000 sats a day');
+    expect(line()).not.toContain('2 500');
+    expect(approved).toBe(0);
+  });
+
+  it('a box that is quiet does not hide a request that waits on another device: both are said', async () => {
+    const { createSignal } = await import('solid-js');
+    const [offer, setOffer] = createSignal<import('../src/control/ownerApproval').WeeklyOffer>({ self: false, pausedUntilMs: null, asked: WEEKLY_BUDGET_TERMS });
+    await card(offer, { weeklyAsk: async () => ({ ok: true, value: weeklyView(false) }) });
+    (mount.querySelector('[data-weekly-ask]') as HTMLButtonElement).click();
+    await waitFor(() => expect(mount.querySelector('[data-weekly-waiting]')).not.toBeNull());
+    setOffer({ self: false, pausedUntilMs: null, quiet: true });
+    await waitFor(() => expect(mount.querySelector('[data-weekly-quiet]')).not.toBeNull());
+    expect(mount.querySelector('[data-weekly-waiting]')).not.toBeNull();
+    // Nothing new is offered on an old report.
+    expect(mount.querySelector('[data-weekly-ask]')).toBeNull();
+  });
+
+  it('one value for the press: after a cancel and a changed offer, every state until the answer shows what is asked', async () => {
+    const { createSignal } = await import('solid-js');
+    const [offer, setOffer] = createSignal<import('../src/control/ownerApproval').WeeklyOffer>({ self: true, pausedUntilMs: null, asked: WEEKLY_BUDGET_TERMS });
+    let release: ((v: { ok: true; value: ApprovalView }) => void) | null = null;
+    let releaseSign: ((v: { ok: false; error: ActionError }) => void) | null = null;
+    const asked: unknown[] = [];
+    const states: string[] = [];
+    const look = () => states.push(`${mount.querySelector('[data-weekly-budget]')!.getAttribute('data-weekly-budget')}:${line()}`);
+    await card(offer, {
+      weeklyAsk: (terms) => { asked.push(terms); return new Promise((r) => { release = r as never; }); },
+      weeklySelfApprove: () => new Promise((r) => { releaseSign = r as never; }),
+    });
+    const press = () => (mount.querySelector('[data-weekly-ask]') as HTMLButtonElement).click();
+    // First press, cancelled at Touch ID.
+    press();
+    await waitFor(() => expect(release).not.toBeNull());
+    release!({ ok: true, value: weeklyView(true) });
+    await waitFor(() => expect(releaseSign).not.toBeNull());
+    releaseSign!({ ok: false, error: { code: 'device_cancelled', message: 'Cancelled.' } });
+    await waitFor(() => expect(mount.querySelector('[data-weekly-error]')).not.toBeNull());
+    // The box now allows less; the second press asks it and shows it in every state until the answer.
+    setOffer({ self: true, pausedUntilMs: null, asked: SMALL });
+    await waitFor(() => expect(line()).toContain('1 000 sats a day'));
+    release = null; releaseSign = null;
+    look();
+    press();
+    look();
+    await waitFor(() => expect(release).not.toBeNull());
+    look();
+    release!({ ok: true, value: weeklyView(true, { request: { kind: 'weekly_budget', terms: { ...SMALL } } }) });
+    await waitFor(() => expect(releaseSign).not.toBeNull());
+    look();
+    releaseSign!({ ok: false, error: { code: 'device_cancelled', message: 'Cancelled.' } });
+    await waitFor(() => expect(mount.querySelector('[data-weekly-budget]')!.getAttribute('data-weekly-budget')).toBe('idle'));
+    look();
+    expect(asked[1]).toEqual(SMALL);
+    for (const st of states) expect(st, st).toContain('1 000 sats a day');
+  });
+});
+

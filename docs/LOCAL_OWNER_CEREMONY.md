@@ -128,6 +128,14 @@ The test explicitly lists every permitted difference: absolute scratch roots,
 defaults intentionally omitted by the app (including the empty identity
 passphrase). It checks path suffixes and omitted default values before normalizing;
 unknown fields and changed values fail. Older pins may omit listed defaults too.
+
+One value differs from `init` on purpose: on signet the app writes
+`admission_mode = "price_open"`, so a new box can be reached by anyone who holds
+its card and pays its first-contact price, with no contact list on both sides.
+The node's own default is `whitelist`, and a mainnet config keeps it by leaving
+the key out. The guard checks both and fails on any other value. The node
+refuses to start in this mode unless `[payment_gate] verify_lightning_settlement`
+is on, which the same config writes.
 The rc9 `lightning.lsps2_service` block (node #233) is intentionally omitted from
 bootstrap because the node supplies it through serde defaults. The guard checks
 `enabled = false` and every tariff/resource default individually; it does not

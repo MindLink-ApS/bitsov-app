@@ -18,7 +18,7 @@ fn submitted(state: &NodeState) {
 
 async fn complete(state: &NodeState, completion: Completion) -> Result<(), String> {
     match completion {
-        Completion::Commit => mark_live(state, mock_node::NODE_ID).await,
+        Completion::Commit => mark_live(state, mock_node::NODE_ID, state.box_start()).await,
         Completion::Finalize | Completion::Reconcile => {
             let app = tauri::test::mock_builder()
                 .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();

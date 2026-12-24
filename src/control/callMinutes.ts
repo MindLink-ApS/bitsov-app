@@ -62,6 +62,12 @@ export type MinutesDeps = {
   hold: (peer: string, callId: string, confirmReservedMsat: number | null) => Promise<Outcome<CallStatus>>;
   /** `call_block`: pay block `seq`. The host takes the amount from the node's reservation. */
   pay: (peer: string, callId: string, seq: number) => Promise<Outcome<CallReceipt>>;
+  /**
+   * `call_go_on`: the owner's one press near the end of the agreed time. The host asks the
+   * node to renew this call's hold once by `minutes` at its pinned price, within the most
+   * agreed before Ring; true when the node did. Absent: no going on.
+   */
+  goOn?: (peer: string, callId: string, minutes: number) => Promise<Outcome<boolean>>;
 };
 
 /** The host refused the node's hold for this call (and hung up where it was above the consent): nothing is paid. */
@@ -98,6 +104,32 @@ export function renewalMinutes(hold: CallReservation, renewMinutes: number | nul
 }
 
 /**
+ * The minutes one press to go on adds (beta: no renewal agreed before Ring): the first stretch's
+ * minutes again, never past the 4-hour ceiling. The press is a consent of its own for them, at the
+ * hold's pinned per-minute price plus routing fee: it is not held within the most agreed before Ring.
+ */
+export function pressMinutes(hold: CallReservation, perAsk: number | null): number {
+  if (perAsk === null || !Number.isSafeInteger(perAsk) || perAsk <= 0) return 0;
+  const minute = hold.per_block_msat + hold.per_block_fee_msat;
+  if (!Number.isSafeInteger(minute) || minute <= 0) return 0;
+  return Math.max(0, Math.min(perAsk, minutesLeftToGoOn(hold)));
+}
+
+/**
+ * How many more minutes any press could still add to this call: up to the most minutes one
+ * call may last (240). A box may stop sooner (`[calls] max_renewed_call_minutes`, 120 by
+ * default), but it does not say so before it refuses, so that is said only from its refusal.
+ */
+export function minutesLeftToGoOn(hold: CallReservation): number {
+  return Math.max(0, CALL_MAX_MINUTES - hold.max_call_minutes);
+}
+
+/** What one press asks the box for: its own limit per ask when known, else the first hold's minutes. */
+export function pressAsk(m: Pick<MinutesView, 'boxMinutes' | 'firstMinutes'>): number | null {
+  return m.boxMinutes ?? m.firstMinutes ?? null;
+}
+
+/**
  * Display only: the minute paid last is the call's last one. The node's call limit
  * is reached, or the next minute would not fit the hold. Reads only the node's
  * own figures already on the view; it pays nothing and stops nothing.
@@ -117,6 +149,22 @@ function lastMinuteReached(m: MinutesView): boolean {
   const cap = hold.max_call_minutes;
   return (Number.isSafeInteger(cap) && cap > 0 && m.blocks >= cap) || !minuteFitsHold(hold, m.reservationMaxMsat, m.receiptsMsat);
 }
+
+/**
+ * Display only: when the minutes held for this call run out (node clock, Unix ms): the end of the
+ * last paid minute plus the hold's minutes not yet paid. Null without a live hold or a paid-until
+ * time. It moves only with the node's figures: a renewal shows once the node reports it, and after
+ * a press whose answer was lost the minutes confirmed before it count (`heldMinutes`).
+ */
+export function callEndsAt(m: MinutesView): number | null {
+  const hold = m.reservation;
+  if (!hold || hold.closed || m.paidUntilMs === null || !Number.isSafeInteger(hold.max_call_minutes)) return null;
+  const minutes = m.heldMinutes != null ? Math.min(m.heldMinutes, hold.max_call_minutes) : hold.max_call_minutes;
+  return m.paidUntilMs + Math.max(0, minutes - m.paidUntilBlocks) * CALL_BLOCK_MS;
+}
+
+/** From this long before the held time ends, the card, the pill and one banner say when, to the second. */
+export const ENDS_SOON_MS = 120_000;
 
 /** An end this close to the end of the paid time (app and node clocks) counts as the paid time running out. */
 export const TIME_UP_SLACK_MS = 15_000;
@@ -143,7 +191,7 @@ export function paidTimeUsedUp(m: MinutesView, now: number): number | null {
 // `call_uplink_silent`: this device hands the host no call audio right now. Audio again, and the minute is paid.
 const PASSING_REFUSAL = new Set(['not_ready', 'peer_not_ready', 'grant_rate_limited', 'grant_velocity', 'call_liquidity_unavailable', 'call_uplink_silent']);
 /** A limit the owner set: it stays reached until the owner raises it, so trying again cannot help. */
-const LIMIT_REFUSAL = new Set(['budget_exhausted', 'ceiling_exhausted']);
+const LIMIT_REFUSAL = new Set(['budget_exhausted', 'ceiling_exhausted', 'week_exhausted', 'box_day_used', 'box_week_used']);
 
 /**
  * Why paying stopped. `unpaid`: the paid time ran out and the node ended the
@@ -168,7 +216,7 @@ export type MinutesStop = {
   raw?: string;
   theirBox?: boolean;
   /** The node grant or separate app limit that refused the minute, including its accounted amount. */
-  limit?: Pick<ActionError, 'code' | 'message'>;
+  limit?: Pick<ActionError, 'code' | 'message' | 'opens_at_ms'>;
   /** Display only: a `hold_refused` stop because the next minute would go past the hold (its paid time used up). */
   pastHold?: true;
 };
@@ -209,6 +257,27 @@ export type MinutesView = {
   paidUntilBlocks: number;
   /** Minutes paid so far (the node's next block sequence). */
   blocks: number;
+  /** The minutes of the first hold: the agreed time. */
+  firstMinutes?: number | null;
+  /**
+   * The box's call limit (`max_call_minutes` in its status): the most one press may add, since
+   * the box refuses a renewal of more. Null when not known (then the first hold's minutes).
+   */
+  boxMinutes?: number | null;
+  /** The press to go on is with the host. */
+  goingOn?: boolean;
+  /**
+   * How the last press to go on ended: the node renewed the hold, it did not (`goOnRefusal` says
+   * why), or the answer was lost (`unknown`: neither renewed nor refused, so the end stays as agreed).
+   */
+  goOnAnswer?: 'gone_on' | 'refused' | 'unknown' | null;
+  /** Why the last press to go on was not renewed: the host's code and words. */
+  goOnRefusal?: { code: string; message: string } | null;
+  /**
+   * After a press whose answer was lost: the hold's minutes as confirmed before it. A hold the
+   * node reports grown later was not confirmed by the owner, so the call still ends here.
+   */
+  heldMinutes?: number | null;
   /** Sum of block receipts (each a ceiling), for a node that keeps no reservation (an owner session). */
   receiptsMsat: number;
   /** A block payment is in flight. */
@@ -244,6 +313,8 @@ export type CallMinutes = {
   finish: () => void;
   /** Stop everything (no further reads). */
   dispose: () => void;
+  /** The owner's press to go on for the agreed time again (`MinutesDeps.goOn`). */
+  goOn: () => Promise<void>;
 };
 
 export const STOP_MESSAGE: Record<MinutesStopCode, () => string> = {
@@ -271,6 +342,8 @@ export function createCallMinutes(opts: {
   reservationMaxMsat: number | null;
   /** The call may go on past its first hold, this many minutes per renewal (see `MinutesView.renews`). */
   renewMinutes?: number | null;
+  /** The box's call limit now (see `MinutesView.boxMinutes`), read when a status comes in. */
+  boxMinutes?: () => number | null;
   /** Outgoing: pay the blocks. Incoming: only watch the node end the call (the caller pays). */
   pays: boolean;
   deps: MinutesDeps;
@@ -289,8 +362,13 @@ export function createCallMinutes(opts: {
   confirmWithinAgreed?: boolean;
 }): CallMinutes {
   const { peer, callId, deps, now } = opts;
+  const boxLimit = (): number | null => {
+    const n = opts.boxMinutes?.() ?? null;
+    return n !== null && Number.isSafeInteger(n) && n > 0 ? n : null;
+  };
   let view: MinutesView = {
     agreedBlockMsat: opts.agreedBlockMsat, reservationMaxMsat: opts.reservationMaxMsat, renews: (opts.renewMinutes ?? 0) > 0, renewMinutes: (opts.renewMinutes ?? 0) > 0 ? opts.renewMinutes! : null,
+    boxMinutes: boxLimit(),
     reservation: null, confirmed: false, confirming: false, autoConfirming: false, holdError: null,
     paidUntilMs: null, paidUntilBlocks: 0, blocks: 0, receiptsMsat: 0, paying: false, lostMinute: false, undeliveredMinute: false, undeliveredPendingId: null, stop: null, settled: false, final: false,
   };
@@ -322,12 +400,30 @@ export function createCallMinutes(opts: {
   // The node's latest view replaces the last one: a reservation it no longer reports is not shown as still held.
   const apply = (status: CallStatus) => {
     emit({
+      ...(view.firstMinutes == null && status.reservation ? { firstMinutes: status.reservation.max_call_minutes } : {}),
       reservation: status.reservation ?? null,
       paidUntilMs: status.paid_until_ms ?? view.paidUntilMs,
       paidUntilBlocks: status.paid_until_ms != null ? status.next_block_seq : view.paidUntilBlocks,
       blocks: Math.max(view.blocks, status.next_block_seq),
+      boxMinutes: boxLimit(),
     });
+    takeHostRaise(status);
     confirmWithinAgreed();
+  };
+  /**
+   * The host raised this call's most by a pressed stretch the box applied, and confirmed that
+   * hold: also after a press whose answer was lost, once a later read found exactly the asked
+   * hold. The page follows the host: the call goes on, and the card says so.
+   */
+  const takeHostRaise = (status: CallStatus) => {
+    const most = status.host_most_msat;
+    const hold = status.reservation;
+    if (typeof most !== 'number' || !Number.isSafeInteger(most) || view.reservationMaxMsat === null || most <= view.reservationMaxMsat) return;
+    if (!hold || hold.closed || status.host_confirmed_msat !== hold.reserved_msat) return;
+    emit({
+      reservationMaxMsat: most,
+      ...(view.goOnAnswer === 'unknown' ? { goOnAnswer: 'gone_on' as const, goOnRefusal: null, heldMinutes: null } : {}),
+    });
   };
   /**
    * What the app has confirmed by itself for this call, in total. It never passes the most
@@ -367,7 +463,7 @@ export function createCallMinutes(opts: {
   };
 
   /** Stops while ringing (the hold was refused) or while paying; never after the call ended. */
-  const stopWith = (code: MinutesStopCode, detail: string | null = null, limit?: Pick<ActionError, 'code' | 'message'>, refusal?: ActionError, pastHold = false) => {
+  const stopWith = (code: MinutesStopCode, detail: string | null = null, limit?: Pick<ActionError, 'code' | 'message' | 'opens_at_ms'>, refusal?: ActionError, pastHold = false) => {
     if (stopped || disposed || settling) return;
     stopped = true;
     running = false;
@@ -377,7 +473,7 @@ export function createCallMinutes(opts: {
     const stop: MinutesStop = code === 'payment_failed' && detail && refusal && theirBoxRefused(refusal)
       ? { code, message: tr('caMinutesTheirBoxStopped'), detail, raw: detail, theirBox: true }
       : { code, message: detail ? `${STOP_MESSAGE[code]()} ${detail}` : STOP_MESSAGE[code](), ...(detail ? { raw: detail } : {}) };
-    if (limit) stop.limit = { code: limit.code, message: limit.message };
+    if (limit) stop.limit = { code: limit.code, message: limit.message, ...(limit.opens_at_ms ? { opens_at_ms: limit.opens_at_ms } : {}) };
     if (code === 'hold_refused' && pastHold) stop.pastHold = true;
     emit({ stop });
     opts.onStop(stop);
@@ -456,6 +552,8 @@ export function createCallMinutes(opts: {
       stopWith(lapsed() ? 'unpaid' : 'node_ended');
       return;
     }
+    // The node's time limit for this call: refused before this minute was paid, and no later minute can be.
+    if (code === 'call_duration_cap') { stopWith('node_ended', r.error.message); return; }
     if (LIMIT_REFUSAL.has(code)) { stopWith('budget_limit', null, r.error); return; }
     if (PASSING_REFUSAL.has(code)) {
       if (++passingAttempts < PASSING_MAX_ATTEMPTS && !lapsed()) { schedule(RETRY_MS, () => void tick()); return; }
@@ -518,10 +616,44 @@ export function createCallMinutes(opts: {
     else if (r.error.code === 'call_hold_changed') void checkHold(0);
   };
 
+  const goOn = async (): Promise<void> => {
+    // Taken before the wait: the status poll may replace the reservation meanwhile.
+    const hold = view.reservation;
+    // Exactly what the button shows: what the box can add now, never a fixed figure.
+    const minutes = hold ? pressMinutes(hold, pressAsk(view)) : 0;
+    if (!deps.goOn || !payable() || !view.confirmed || view.goingOn || !hold || minutes <= 0) return;
+    const heldBefore = hold.max_call_minutes;
+    const stretchMsat = minutes * (hold.per_block_msat + hold.per_block_fee_msat);
+    const mostBefore = view.reservationMaxMsat;
+    emit({ goingOn: true, goOnAnswer: null });
+    let r: Outcome<boolean>;
+    try { r = await deps.goOn(peer, callId, minutes); } catch (error) { r = { ok: false, error: asActionError(error) }; }
+    if (disposed) return;
+    // A read while the press was out may already have taken the host's raise (`takeHostRaise`): the
+    // host confirmed the box's renewed hold, so the press went through, whatever its own answer says
+    // later. A raise once taken is never undone, and never taken twice.
+    const raised = mostBefore !== null && view.reservationMaxMsat !== null && view.reservationMaxMsat > mostBefore;
+    const renewed = (r.ok && r.value) || raised;
+    // Lost, or a yes whose longer hold the box does not show yet: either way the end stays as agreed until a read shows it.
+    const lost = !renewed && !r.ok && (r.error.code === 'call_go_on_unknown' || r.error.code === 'call_go_on_pending');
+    emit({
+      goingOn: false,
+      goOnAnswer: renewed ? 'gone_on' : lost ? 'unknown' : 'refused',
+      goOnRefusal: renewed || r.ok ? null : { code: r.error.code, message: r.error.message },
+      ...(lost && view.heldMinutes == null ? { heldMinutes: heldBefore } : {}),
+      ...(renewed ? { heldMinutes: null } : {}),
+      // The press was its own consent for this stretch: the most this call may hold grows by exactly it, once.
+      ...(renewed && !raised && mostBefore !== null ? { reservationMaxMsat: mostBefore + stretchMsat } : {}),
+    });
+    // The renewed hold is read at once: its next minute is due as before.
+    if (renewed && running && !inFlight && !reading) { clearTimeout(timer); timer = undefined; void tick(); }
+  };
+
   return {
     view: () => view,
     refresh: () => checkHold(0),
     confirm,
+    goOn,
     start: () => {
       if (running || disposed || settling || stopped) return;
       running = true;

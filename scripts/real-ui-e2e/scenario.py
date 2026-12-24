@@ -88,7 +88,8 @@ def run(r, fixture, capacities):
         r.ui('wait', selector='[data-door-quote]', timeoutMs=20000)
         total = int(r.ui('attrs',selector='[data-cost-msat]',names=['data-cost-msat'])[0]['data-cost-msat'])
         s.need('all-in quote is 14002 msat', total == 14002, total)
-        r.ui('click', selector='[data-first-budget="100000"]')
+        # No picker: the first Send gives the default contact budget (100 sats a day).
+        r.ui('wait', selector='[data-first-default="100000"]', timeoutMs=20000)
         first = f'REAL-UI-E2E first contact {time.time_ns()}'
         send(first)
         r.ui('wait',selector='[data-contact-approval="pending"]',timeoutMs=20000)
@@ -472,7 +473,9 @@ def run(r, fixture, capacities):
         k0=capacities()
         door=r.api('b','PUT','/front-door',{'display_name':'REAL-UI-E2E B','tagline':'regtest stranger door'},expect=200)[1]
         s.need('B published a front door',door['link'].startswith('bitsov://front-door#'),door['link'][:60])
-        r.ui('click',selector='[data-track="discover"]',timeoutMs=20000)
+        r.ui('click',selector='[data-track="add"]',timeoutMs=20000)
+        r.ui('click',selector='[data-meet-cards] > summary',timeoutMs=20000)
+        r.ui('click',selector='[data-open-cards]',timeoutMs=20000)
         r.ui('fill',selector='[data-discover-paste]',value=door['link'])
         r.ui('click',selector='[data-discover-read]')
         s.need('card read and verified',r.ui_try('wait',selector='[data-panel="discover"] [data-front-door-card]',timeoutMs=20000),r.ui_try('text',within={'selector':'[data-panel="discover"]'}))

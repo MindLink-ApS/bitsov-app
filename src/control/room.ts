@@ -418,3 +418,23 @@ export async function sendRoom(
   }
   return out;
 }
+
+/**
+ * The name a room shows in its title and the room list: its other members, at most two by name,
+ * then a count. A member with no name (null) is counted, never written out, so two of them never
+ * read "New contact, New contact". Not for sentences about money: those name each member plainly.
+ */
+export function roomName(names: (string | null)[]): string {
+  const named = names.filter((n): n is string => n !== null);
+  const unnamed = names.length - named.length;
+  if (named.length === 0) {
+    if (unnamed === 0) return t('caRoom');
+    return unnamed === 1 ? t('contactNew') : t('roomNameNewOnly', unnamed);
+  }
+  if (named.length === 1) {
+    if (unnamed === 0) return named[0];
+    return unnamed === 1 ? t('roomNameNewOne', named[0]) : t('roomNameNewMany', named[0], unnamed);
+  }
+  const rest = names.length - 2;
+  return rest === 0 ? t('roomNameTwo', named[0], named[1]) : t('roomNameMore', named[0], named[1], rest);
+}

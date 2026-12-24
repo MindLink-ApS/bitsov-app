@@ -160,6 +160,8 @@ export function Onboarding(props: {
   formOnly?: boolean;
   /** Asked after review, before anything is saved; false leaves everything as it was. */
   confirmImport?: (view: RemotePreviewView) => Promise<boolean>;
+  /** Kept as it is, but out of sight: another step has the page to itself. */
+  hidden?: boolean;
 }) {
   // Runtime, opt-in only. This changes presentation, never node authority.
   const testNodes = (() => {
@@ -179,13 +181,19 @@ export function Onboarding(props: {
     phone() || props.pairing().remote || props.initialPairingLink !== undefined ? 'network' : 'local',
   );
   const localUnavailable = () => props.status().network_refusal === 'local_unavailable';
+  // Nor is a new box here offered beside somebody's link that could not be read.
+  const noLocal = () => localUnavailable() || props.status().link_unreadable === true;
   // This Mac is the default. A home box stays available under Advanced, so the first screen's choice is create or restore.
-  const foldHome = () => !phone() && !localUnavailable() && stage() === 'node';
-  const target = () => localUnavailable() ? 'network' : props.selectedTarget ?? internalTarget();
+  // Folded only while This Mac is the choice: a home box already chosen (a pairing link, a saved box) stays in view and in one group.
+  const foldHome = () => !phone() && !noLocal() && stage() === 'node' && target() === 'local';
+  const target = () => noLocal() ? 'network' : props.selectedTarget ?? internalTarget();
   const setTarget = (t: NodeTarget) => {
     setInternalTarget(t);
     props.onTargetChange?.(t);
   };
+  // This Mac's own setup, before there is anything to be paired with: the setup below is the step,
+  // so pairing is not announced as done here. Its check code stays, folded.
+  const ownSetup = () => !!props.status().local_owner && !!props.pairing().bootstrap && !props.pairing().remote;
   const isEnrolled = () => props.device?.()?.state === 'registered';
   const [approvalsSkipped, setApprovalsSkipped] = createSignal(false);
   const [remoteLink, setRemoteLink] = createSignal('');
@@ -312,7 +320,7 @@ export function Onboarding(props: {
   };
 
   return (
-    <section class="onboarding" aria-label={props.formOnly ? t('obPairAnother') : t('obFirstRun')} data-stage={stage()}>
+    <section class="onboarding" hidden={props.hidden} aria-label={props.formOnly ? t('obPairAnother') : t('obFirstRun')} data-stage={stage()}>
       <Show when={!props.formOnly}>
       <ol class="steps stepper" aria-label={t('obSetupProgress')}>
         <For each={steps()}>
@@ -363,7 +371,7 @@ export function Onboarding(props: {
         <h2 class="node-target-title" classList={{ 'sr-only': stage() === 'node' }}>{t('obNodeLocation')}</h2>
         <div class="node-target-grid" role="radiogroup" aria-label={t('obChooseLocation')}>
           {/* Option 1: This computer (local node). A phone has no node of its own to run. */}
-          <Show when={!phone() && !localUnavailable()}>
+          <Show when={!phone() && !noLocal()}>
           <button
             type="button"
             class="node-target-card"
@@ -435,11 +443,11 @@ export function Onboarding(props: {
           </details>
         </Show>
         <Show when={!foldHome() && !phone() && stage() === 'node'}>
-          <ChoiceDetails localAvailable={!localUnavailable()} />
+          <ChoiceDetails localAvailable={!noLocal()} />
         </Show>
 
         <p class="hint connect-line">
-          {props.pairing().remote ? t('obConnectsRemote') : phone() ? t('obDeviceNotConnected', device()) : t('obConnectsMac')}
+          {props.pairing().remote || props.status().link_unreadable ? t('obConnectsRemote') : phone() ? t('obDeviceNotConnected', device()) : t('obConnectsMac')}
           <Show when={!props.pairing().remote && target() !== 'local'}> {phone() ? t('obDeviceConnectsOnSave', device()) : t('obLinkNextStart')}</Show>
           <Show when={isEnrolled()}>
             {mobileBiometrics()
@@ -450,11 +458,11 @@ export function Onboarding(props: {
       </div>
 
       {/* "Use this Mac instead" means nothing on a phone. */}
-      <Show when={!phone() && !localUnavailable() && props.onForgetRemote && (props.pairing().remote || target() !== 'local' || remoteChoiceEdited())}>
+      <Show when={!phone() && !noLocal() && props.onForgetRemote && (props.pairing().remote || target() !== 'local' || remoteChoiceEdited())}>
         <LocalNodeSwitch onForget={forgetRemote} disabled={busy()} remoteRevision={remoteRevision()} />
       </Show>
 
-      <Show when={!phone() && !localUnavailable() && props.onSetupLocal && props.status().local_setup_needed && !props.pairing().remote && target() === 'local'}>
+      <Show when={!phone() && !noLocal() && props.onSetupLocal && props.status().local_setup_needed && !props.pairing().remote && target() === 'local'}>
         <LocalNodeSetup onConfirm={props.onSetupLocal!} onIntent={props.onSetupIntent} />
       </Show>
 
@@ -494,6 +502,7 @@ export function Onboarding(props: {
 
         <Match when={props.pairing().state === 'paired'}>
           <div class="panel pairing" data-pairing="paired">
+            <Show when={!ownSetup()}>
             <div class="touchid-hero paired">
               <Show when={props.pairing().remote} fallback={
                 <div class="touchid-badge ok">
@@ -529,11 +538,11 @@ export function Onboarding(props: {
             <p class="pairing-access" hidden={phone()}>
               {t('obAccess')}{' '}<strong>{scopeWords(props.pairing().scopes)}</strong>
             </p>
+            </Show>
 
-
-            <Show when={props.pairing().bootstrap}>
+            <Show when={props.pairing().bootstrap && !ownSetup()}>
               <p class="hint" data-identity-free>
-                {t('obFreshIdentity')}{' '}{props.status().local_owner && !props.pairing().remote ? t('obCreateOwnerBelow') : props.pairing().remote ? t('obSetupBoxBelow') : t('obCanRestoreMac')} {t('obNothingCreated')}</p>
+                {t('obFreshIdentity')}{' '}{props.pairing().remote ? t('obSetupBoxBelow') : t('obCanRestoreMac')} {t('obNothingCreated')}</p>
             </Show>
 
             {/* Progressive disclosure: technical codes & tripwires kept under summary */}

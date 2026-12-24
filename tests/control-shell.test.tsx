@@ -333,14 +333,15 @@ describe('control center shell', () => {
     const before = count();
     await vi.advanceTimersByTimeAsync(35_000);
     expect(count()).toBe(before);
-    expect(calls.filter(c => c.cmd === 'plugin:event|listen')).toHaveLength(1);
+    // The live channel once, and the host's own payment check once (pay_once_watch).
+    expect(calls.filter(c => c.cmd === 'plugin:event|listen').map(c => c.args?.event)).toEqual(['node-live', 'pay-once-settled']);
     retry = null;
     await vi.advanceTimersByTimeAsync(1500);
     expect(count() - before).toBeLessThanOrEqual(2);
     await vi.advanceTimersByTimeAsync(30_000);
     expect(count()).toBeGreaterThan(before);
     expect(peak).toBeLessThanOrEqual(2);
-    expect(calls.filter(c => c.cmd === 'plugin:event|listen')).toHaveLength(1);
+    expect(calls.filter(c => c.cmd === 'plugin:event|listen').map(c => c.args?.event)).toEqual(['node-live', 'pay-once-settled']);
     expect(calls.filter(c => c.cmd === 'plugin:event|unlisten')).toHaveLength(0);
   });
 
@@ -1500,7 +1501,8 @@ describe('control center shell', () => {
     const polls = () => calls.filter((c) => c.cmd === 'node_status').length;
     const seen = polls();
     await waitFor(() => expect(polls()).toBeGreaterThanOrEqual(seen + 2), { timeout: 4000 });
-    expect(calls.filter((c) => c.cmd === 'plugin:event|listen')).toHaveLength(1);
+    // The live channel once, and the host's own payment check once (pay_once_watch).
+    expect(calls.filter((c) => c.cmd === 'plugin:event|listen').map((c) => c.args?.event)).toEqual(['node-live', 'pay-once-settled']);
     expect(calls.filter((c) => c.cmd === 'plugin:event|unlisten')).toHaveLength(0);
   }, 10_000);
 
@@ -1594,8 +1596,8 @@ describe('control center shell', () => {
     // The first Send opens the budget sheet.
     await waitFor(() => expect(mount.querySelector('[data-send]')?.textContent).toBe('Send'));
     click('[data-track="new"]');
-    await waitFor(() => expect(mount.querySelector('[data-new-track]')?.textContent).toContain('Share your node id'));
-    expect(mount.querySelector('[data-new-track]')?.textContent).toContain('Browse');
+    await waitFor(() => expect(mount.querySelector('[data-old-own-id]')?.textContent).toContain('Your id'));
+    expect(mount.querySelector('.send-next')?.textContent).toContain('Advanced');
     expect(mount.querySelector('[data-intro-mine]')).toBeNull();
     expect(mount.querySelector('[data-intro-open]')).toBeNull();
     click('[data-track="ai"]');

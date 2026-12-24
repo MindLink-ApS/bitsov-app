@@ -10,7 +10,8 @@ import App from '../src/App';
 import { setLanguagePref } from '../src/i18n';
 import { resetContactsForTests, setPetname } from '../src/control/petnames';
 import { callMediaPath, nodeRoutedAudio } from '../src/control/callFlags';
-import { createCallEngine, type CallDeps } from '../src/control/call';
+import { createCallEngine, IDLE, type CallDeps, type CallView } from '../src/control/call';
+import { CallPanel } from '../src/control/Shell';
 import { nodeRoutedSdp } from '../src/control/nodeRoutedConnection';
 import type { CallQuote, SpendView } from '../src/control/types';
 import type { PairingView as OnboardingPairingView } from '../src/onboarding/pairing';
@@ -113,6 +114,8 @@ const track = () => ({ kind: 'audio', enabled: true, stop: vi.fn() }) as unknown
 
 /** The least Web Audio the engine needs: a context whose worklet loads and whose nodes connect. */
 class FakeAudioNode {
+  static made: FakeAudioNode[] = [];
+  constructor(_ctx?: unknown, public name = '') { FakeAudioNode.made.push(this); }
   port = { postMessage: vi.fn(), onmessage: null as unknown };
   gain = { value: 1 };
   connect<T>(next: T) { return next; }
@@ -186,7 +189,7 @@ describe('the shell with node-routed audio on (M6 build profile)', () => {
     // Tauri 2 sets window.isTauri; the shell picks the host media bridge on it.
     vi.stubGlobal('isTauri', true);
     FakePc.made = 0;
-    FakeAudioContext.made = [];
+    FakeAudioContext.made = []; FakeAudioNode.made = [];
     vi.stubGlobal('RTCPeerConnection', FakePc);
     vi.stubGlobal('AudioContext', FakeAudioContext);
     vi.stubGlobal('AudioWorkletNode', FakeAudioNode);
@@ -219,6 +222,23 @@ describe('the shell with node-routed audio on (M6 build profile)', () => {
     expect($('[data-call="video"]')).toBeNull();
     expect($('[data-call="meeting"]')).toBeNull();
     expect($('[data-meeting-panel]')).toBeNull();
+  });
+
+  it('the call button names the per-minute price and never says the call is not billed, in English and Danish', async () => {
+    stubHost();
+    await openShell();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false));
+    const title = $('[data-call="audio"]')!.getAttribute('title')!;
+    expect(title).toContain('Then 10 sats a minute, plus up to 5 sats routing a minute, paid by your node while the call runs.');
+    expect(title).not.toMatch(/not billed/);
+    // A screen reader hears the name, not the title: it carries the minute price too.
+    expect($('[data-call="audio"]')!.getAttribute('aria-label')).toMatch(/^Call .+, up to .+, then up to 15 sats a minute$/);
+    try {
+      setLanguagePref('da');
+      await vi.waitFor(() => expect($('[data-call="audio"]')!.getAttribute('aria-label')).toMatch(/^Ring til .+, højst .+, derefter højst 15 sats pr\. minut$/));
+      await vi.waitFor(() => expect($('[data-call="audio"]')!.getAttribute('title')).toContain('Derefter 10 sats pr. minut plus højst 5 sats i routing pr. minut'));
+      expect($('[data-call="audio"]')!.getAttribute('title')).not.toMatch(/faktureres ikke/);
+    } finally { setLanguagePref('en'); }
   });
 
   it('before Ring, the minutes hold is one short plain promise; the full rules wait behind Details, in English and Danish', async () => {
@@ -564,6 +584,41 @@ describe('the shell with node-routed audio on (M6 build profile)', () => {
     host.media({ link: 'open', detail: null });
     await vi.waitFor(() => expect($('[data-call-panel="live"]')).not.toBeNull());
   }
+
+  it.each([
+    ['Macintosh', 'en', 'Your microphone gives no sound. They cannot hear you. Choose a microphone under Sound in System Settings.'],
+    ['Macintosh', 'da', 'Din mikrofon giver ingen lyd. De kan ikke høre dig. Vælg en mikrofon under Lyd i Systemindstillinger.'],
+    ['Windows NT 10.0', 'en', 'Your microphone gives no sound. They cannot hear you.'],
+  ] as const)('a microphone that gives nothing at all for ten seconds is said in the call, and gone when sound comes (%s, %s)', async (agent, lang, words) => {
+    await routedLive(stubHost());
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(agent); vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async () => null, transformCallback: () => 0 });
+    setLanguagePref(lang);
+    const capture = FakeAudioNode.made.find((n) => n.name === 'bitsov-call-capture')!;
+    const hear = (sample: number, frames: number) => { for (let i = 0; i < frames; i++) (capture.port.onmessage as (e: unknown) => void)({ data: { type: 'frame', pcm: new Float32Array(960).fill(sample) } }); };
+    hear(0, 499);
+    expect($('[data-call-mic-silent]')).toBeNull();
+    hear(0, 1);
+    await vi.waitFor(() => expect($('[data-call-mic-silent]')?.textContent).toBe(words));
+    expect($('[data-call-panel="live"]')).not.toBeNull();
+    hear(0.001, 1);
+    await vi.waitFor(() => expect($('[data-call-mic-silent]')).toBeNull());
+  });
+
+  it.each<[string, Partial<CallView>, boolean]>([
+    ['live', {}, true],
+    ['live, but the sound is interrupted', { interruptedUntil: Date.now() + 20_000 }, false],
+    ['connecting', { phase: 'connecting', state: 'connecting' }, false],
+    ['reconnecting', { phase: 'reconnecting', state: 'reconnecting' }, false],
+    ['live and muted', { muted: true }, false],
+  ])('the line about a silent microphone stands only in a live call: %s', (_name, over, shown) => {
+    mount = document.createElement('div'); document.body.append(mount);
+    const noop = () => {};
+    const view = { ...IDLE, phase: 'live', state: 'live', peer: A, callId: '1'.repeat(32), outgoing: true, liveAt: Date.now(), micSilent: true, ...over } as CallView;
+    dispose = render(() => <CallPanel payment={null} panelRef={noop} approvalOpen={false} approval={null} blocked={false} view={view} routed
+      streams={{ local: null, remote: null }} nameOf={() => 'Robin'} quote={(async () => ({ ok: false, error: { code: 'node', message: 'x' } })) as never}
+      accept={noop} decline={noop} ignore={noop} hangup={noop} mute={noop} camera={noop} dismiss={noop} closeAgain={noop} endStuck={noop} callAgain={noop} />, mount);
+    expect($('[data-call-mic-silent]') !== null).toBe(shown);
+  });
 
   it('a short live card: no Pay button or Lightning-address note while the call lasts; the contact can be paid again after it ends', async () => {
     const host = stubHost();

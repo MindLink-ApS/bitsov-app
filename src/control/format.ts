@@ -168,6 +168,21 @@ export function paidAmount(principal: number, fee?: number): string {
   return t('uiPaid498', amount(total, 'up'), known ? '' : t('uiNetworkFeeNotReported'));
 }
 
+/** Refusals after which the composer says what was paid, or that the amount is not known. */
+const PAID_LINE_CODES = new Set(['spend_unknown', 'payment_unknown', 'failed_paid', 'payment_settled_undelivered']);
+
+/**
+ * The composer's paid line after a refused send. Paid, not delivered carries the settled
+ * principal the box reported (`undelivered.paid_msat`, no fee field), so it reads as a receipt
+ * does. `failed_paid` carries no amount, so it stays unknown, as does any missing or zero figure.
+ */
+export function paidLineAfterRefusal(e: { code: string; undelivered?: { paid_msat: number } }): string | null {
+  if (!PAID_LINE_CODES.has(e.code)) return null;
+  const settled = e.code === 'payment_settled_undelivered' ? e.undelivered?.paid_msat : undefined;
+  if (typeof settled === 'number' && Number.isSafeInteger(settled) && settled > 0) return paidAmount(settled);
+  return t('uiPaidAmountUnknownCheckPaymentResult');
+}
+
 /** Additional liabilities never masquerade as paid amounts. */
 export function budgetNote(b?: import('./types').BudgetAccounting): string {
   if (!b) return '';

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { HelpLink, HelpPage, HELP_KEYS } from '../src/control/HelpPage';
+import { HelpLink, HelpPage, HELP_CARD_KEYS, HELP_KEYS } from '../src/control/HelpPage';
 import { InitializationRepair } from '../src/onboarding/InitializationRepair';
 import { ControlCenter } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
@@ -23,11 +23,16 @@ const WORDS: Record<string, [string, string]> = {
     'On the new phone, choose Connect to your box and follow the steps. Your money stays in your box. To pay from the new phone, spending is approved again on the computer connected to your box. Your messages come with you on the new phone. Your names for contacts and the people you muted stay on the old phone.',
     'Vælg Forbind til din boks på den nye telefon, og følg trinnene. Dine penge bliver i din boks. For at betale fra den nye telefon skal forbrug godkendes igen på computeren, der er forbundet med din boks. Dine beskeder følger med til den nye telefon. Dine navne til kontakter og de personer, du har slået lyden fra for, bliver på den gamle telefon.',
   ],
-  helpNewBoxTitle: ['A new box', 'En ny boks'],
+  helpNewBoxTitle: ['If the computer with your box dies or is replaced', 'Hvis computeren med din boks dør eller skiftes ud'],
   helpNewBox: [
-    'A new box is set up from your recovery phrase, together with whoever set up your box. Do this before you add money to the new box.',
-    'En ny boks sættes op ud fra din gendannelsessætning sammen med den, der har sat din boks op. Gør det, før du sætter penge ind i den nye boks.',
+    'Never copy your box’s folder to a new computer. Never restore it from a backup, not even on the same Mac. Your recovery phrase brings back your wallet. Money in open payment channels needs a helper to run the recovery. That takes days. Restore before you add money to the new box.',
+    'Kopiér aldrig boksens mappe til en ny computer. Gendan den aldrig fra en backup, heller ikke på samme Mac. Din gendannelsessætning henter din tegnebog tilbage. Penge i åbne betalingskanaler kræver, at en hjælper kører gendannelsen. Det tager dage. Gendan, før du sætter penge ind i den nye boks.',
   ],
+  helpLostCap: ['This device can spend at most {0} a week. Each device has its own limit.', 'Denne enhed kan højst bruge {0} om ugen. Hver enhed har sin egen grænse.'],
+  helpBackupKept: ['New Time Machine copies leave out your box’s live payment state. Older copies still hold it. Never restore your box’s folder from a backup.', 'Nye Time Machine-kopier tager ikke boksens aktuelle betalingstilstand med. Ældre kopier har den stadig. Gendan aldrig boksens mappe fra en backup.'],
+  helpBackupNotKept: ['Time Machine may still copy your box’s live payment state. Never restore your box’s folder from a backup.', 'Time Machine kan stadig tage boksens aktuelle betalingstilstand med. Gendan aldrig boksens mappe fra en backup.'],
+  helpQuitTitle: ['When you quit BitSov', 'Når du afslutter BitSov'],
+  helpQuit: ['Quit stops your box, so you get no messages. Do not turn off the Mac during a payment.', "Afslut stopper din boks; så kan du ikke få beskeder. Sluk ikke Mac'en midt i en betaling."],
   helpSeeDevices: ['See your devices', 'Se dine enheder'],
   helpCostTitle: ['What things cost', 'Hvad ting koster'],
   helpCost: [
@@ -59,6 +64,11 @@ describe('the words', () => {
     expect(EN[k] + DA[k]).not.toMatch(/\u2014/);
   });
 
+  it.each(HELP_CARD_KEYS)('the card word %s keeps clear of the same words', (k) => {
+    expect(EN[k]).not.toMatch(BANNED_EN);
+    expect(DA[k]).not.toMatch(BANNED_DA);
+  });
+
   it('the guard bites: each banned word is caught', () => {
     for (const w of ['refund', 'money back', 'guaranteed', 'support', 'secure', 'safe', 'private', 'always', 'instantly', 'never lose', 'cannot lose', 'from this Mac', 'run konsensus --x', 'https://x'])
       expect(`a ${w} b`, w).toMatch(BANNED_EN);
@@ -71,14 +81,18 @@ describe('the words', () => {
     expect(DA.helpCost).not.toMatch(/appbetalinger|\balle (betalinger|apparater)\b|hele boksen|intet kan betales|intet apparat kan betale/i);
   });
 
-  // UX-RT 192 P1: no restore screen lists what the phrase brings back, so Help does not promise one.
-  it('the new-box answer promises no restore screen or list of what comes back', () => {
+  // UX-RT 192 P1: Help promises no restore screen. UX-RT 411 M2: it says the phrase brings
+  // back the wallet only, and that channel money needs a helper and days.
+  it('the new-box answer promises no restore screen, and brings back only the wallet', () => {
     for (const k of HELP_KEYS) {
-      expect(EN[k], k).not.toMatch(/restore screen|brings back|bring back|comes back/i);
-      expect(DA[k], k).not.toMatch(/skærmen for gendannelse|henter tilbage|kommer tilbage/i);
+      expect(EN[k], k).not.toMatch(/restore screen|comes back/i);
+      expect(DA[k], k).not.toMatch(/skærmen for gendannelse|kommer tilbage/i);
+      if (k !== 'helpNewBox') { expect(EN[k], k).not.toMatch(/brings? back/i); expect(DA[k], k).not.toMatch(/henter .*tilbage/i); }
     }
-    expect(EN.helpNewBox).toBe('A new box is set up from your recovery phrase, together with whoever set up your box. Do this before you add money to the new box.');
-    expect(DA.helpNewBox).toBe('En ny boks sættes op ud fra din gendannelsessætning sammen med den, der har sat din boks op. Gør det, før du sætter penge ind i den nye boks.');
+    expect(EN.helpNewBox).toContain('Your recovery phrase brings back your wallet.');
+    expect(EN.helpNewBox).toMatch(/needs a helper.*That takes days\./);
+    expect(DA.helpNewBox).toContain('Din gendannelsessætning henter din tegnebog tilbage.');
+    expect(EN.helpNewBox + DA.helpNewBox).not.toMatch(/everything|channels? come|\balt\b/i);
   });
 
   // UX-RT 192 P2: a new phone paired to the same box reads its messages from there;
@@ -176,7 +190,8 @@ describe('on screen', () => {
     const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
     document.dispatchEvent(tab);
     expect(tab.defaultPrevented).toBe(true);
-    expect(document.activeElement).toBe(close);
+    // Close is the last button; Tab wraps to the first one on Help (its copy button), never behind it.
+    expect(document.activeElement).toBe(overlay()!.querySelector('[data-help-copy]'));
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
     expect(document.activeElement).toBe(close);
     close.click();
@@ -237,9 +252,10 @@ describe('on screen', () => {
     expect(tab.getAttribute('aria-selected')).toBe('true');
   });
 
+  // A box elsewhere (remote): the phone answers are for it. A box on this Mac alone has none (help-for-a-friend).
   it.each(['en', 'da'] as const)('%s: a lost phone is one tap from the device list: See your devices opens Devices', async (lang) => {
     setLanguagePref(lang);
-    show(() => <ControlCenter source={sampleSource({ firstLiveMs: 1e9 })} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />);
+    show(() => <ControlCenter source={sampleSource({ firstLiveMs: 1e9 })} active ready remote error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />);
     await vi.waitFor(() => expect(mount.querySelector('[data-tab="help"]')).not.toBeNull());
     mount.querySelector<HTMLButtonElement>('[data-tab="help"]')!.click();
     await vi.waitFor(() => expect(mount.querySelector('[data-help-page]')).not.toBeNull());

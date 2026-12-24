@@ -2,11 +2,15 @@ import { t as tr } from '../i18n';
 import { usePairingActivity } from '../pairingActivity';
 import { createAmountDraft } from './amountDraft';
 import { StarterBalance, type StarterBalanceProps } from './StarterBalance';
-import { activityLabel, onchainMore, spendNow } from './wallet';
+import { activityLabel, onchainMore, spendNow, type SpendNow } from './wallet';
 import { t } from '../i18n';
+import { TestMoneyFirst, TestMoneyMark } from './testMoney';
+import { shortPayee } from './bolt11';
 import { SettledPayment } from './SettledPayment';
-import { SoftError } from './SoftError';
+import { NodeText, plainLine, SoftError } from './SoftError';
 import { DelayedSpinner } from './DelayedSpinner';
+import { capInvoiceMsat, capNumber, fundingGate, type FundingGate } from './fundingGate';
+import { CapLines, WordsFirst } from './FundingGateNote';
 /**
  * The Wallet page: full screen from the avatar menu. Node-reported balance and
  * spendability, Receive, Send, Channels and Activity.
@@ -24,9 +28,11 @@ import { AmountWithExact } from './ExactAmount';
 import { amount as fmtAmount, allIn, clock, day, groupDigits, routingFee, sats, satUnit, shortId } from './format';
 import { ambiguousThousands, amountText, inPaymentBounds, MAX_PAYMENT_MSAT, MIN_PAYMENT_MSAT, parseAmount } from './amountInput';
 import { denom } from './prefs';
-import type { CustodyMode, FundingAddress, InvoiceAmount, InvoiceStatus, InvoiceView, Message, PaymentReceipt, SpendView, WalletOverview } from './types';
+import type { BudgetView, CustodyMode, FundingAddress, InvoiceAmount, InvoiceStatus, InvoiceView, Message, PaymentReceipt, SpendView, WalletOverview } from './types';
+import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
 import { CustodyBadgeView } from './custody';
 import { spendLine } from './state';
+import type { PayPath } from './payOnce';
 import {
   activityTotals, bitcoinUri, channelWords, filterActivity, loggedActivity, mergeActivity, messageActivity, openInvoices, readRecipient,
   sortedChannels, splitBalance, statusWords, updateInvoice,
@@ -39,6 +45,8 @@ export type WalletTab = 'activity' | 'channels' | 'receive' | 'send';
 
 /** The composer's own money actions, bound to the Wallet's receipts. */
 export type WalletActions = {
+  /** A key-change pause the box reported, unix ms; null without one. */
+  approvalsPausedUntil?: () => number | null;
   readInvoice: (bolt11: string) => Promise<Outcome<InvoiceAmount>>;
   /** `maxMsat` is the cap the review showed; it is sent as is. */
   pay: (bolt11: string, msat: number, maxMsat: number) => Promise<Outcome<PaymentReceipt>>;
@@ -46,6 +54,11 @@ export type WalletActions = {
   invoice: (msat: number, note: string) => Promise<Outcome<unknown>>;
   /** The one tap that asks the node to open the ten-minute window. Pays nothing. */
   approve: () => Promise<void>;
+  /** How a request is paid from here (payOnce.ts); absent keeps the window. */
+  payPath?: () => PayPath;
+  payCannotText?: () => string;
+  /** This app runs its box on this Mac: only what that box can do is offered. */
+  oneMac?: () => boolean;
 };
 
 /** Reads only. */
@@ -133,6 +146,9 @@ const typedMsat = (text: string): number | null => {
 };
 
 export function WalletPage(props: {
+  /** The box's own network and Lightning key: a bill for another network or from this box is refused before its review. */
+  homeNetwork?: string | null;
+  ownLightningKey?: string | null;
   tab: WalletTab;
   onTab: (t: WalletTab) => void;
   onClose: () => void;
@@ -150,6 +166,8 @@ export function WalletPage(props: {
   /** This app holds its paid sends until a check knows that result (check first). */
   spendHeld?: boolean;
   spend: SpendView | null;
+  /** The budget book and the node grant: Send checks its limits before Confirm. */
+  budget?: BudgetView | null;
   /** The one tap that opens the ten-minute window (the composer's SpendBar). */
   spendGate: JSX.Element;
   pendingResult?: JSX.Element;
@@ -172,6 +190,8 @@ export function WalletPage(props: {
   /** Where the seed lives, as the node reports it; absent when not reported. */
   custody?: CustodyMode | null;
   reportedCustody?: CustodyMode | null;
+  /** Recovery words and beta cap, as the shell reads them; absent, read here for this box. */
+  fundGate?: FundingGate;
 }) {
   const split = () => (props.wallet && !props.walletWaiting ? splitBalance(props.wallet) : null);
   // A failed reload leaves an old snapshot in props.wallet: what can be spent is then not known.
@@ -230,6 +250,8 @@ export function WalletPage(props: {
         <Show when={!starterOpen()}>
         {props.pendingResult}
         <section class="wallet-hero" data-wallet-balance>
+          <TestMoneyMark />
+          <TestMoneyFirst />
           <Show when={split()} fallback={<Show when={!props.walletError} fallback={<SoftError message={props.walletError!} data="wallet-read" onReconnect={props.onReconnect ?? props.onRefresh} />}><Show when={props.walletWaiting} fallback={<DelayedSpinner />}><p class="hint" role="status" data-money-not-ready>{t('moneyNotReady')}</p></Show></Show>}>
             {(s) => (
               <>
@@ -237,14 +259,17 @@ export function WalletPage(props: {
                 {/* 0 is a known figure, so the test is null, not falsy. */}
                 {/* While this app holds its sends, nothing can be spent from it, so the figure gives way. */}
                 <Show when={!props.spendHeld} fallback={<p class="wallet-spend-now held" data-wallet-spend-held>{tr('walletSpendHeld')}</p>}>
-                <Show when={spendNow(props.wallet, notReady()) !== null} fallback={<p class="wallet-spend-now unknown" data-wallet-spend-unknown>{tr('walletSpendUnknown')}</p>}>
-                  {(() => { const n = () => spendNow(props.wallet, notReady())!; return <p class="wallet-spend-now" data-wallet-spend-now={n()}>{n() === 1 ? tr('walletSpendNowOne') : tr('walletSpendNow', groupDigits(String(n())))}</p>; })()}
+                <Show when={spendNow(props.wallet, notReady(), props.ownId) !== null} fallback={<p class="wallet-spend-now unknown" data-wallet-spend-unknown>{tr('walletSpendUnknown')}</p>}>
+                  <Show when={spendNow(props.wallet, notReady(), props.ownId) !== 'connecting'} fallback={<p class="wallet-spend-now unknown" data-wallet-spend-connecting>{tr('walletConnecting')}</p>}>
+                  {(() => { const n = () => spendNow(props.wallet, notReady(), props.ownId) as number; return <p class="wallet-spend-now" data-wallet-spend-now={n()}>{n() === 1 ? tr('walletSpendNowOne') : tr('walletSpendNow', groupDigits(String(n())))}</p>; })()}
+                  </Show>
                   {/* Unsettled elsewhere does not hold this app, but the figure is not final. */}
                   <Show when={props.paymentOpen}><p class="hint" data-wallet-spend-may-change>{tr('walletSpendableMayChange')}</p></Show>
                 </Show>
                 </Show>
                 <Show when={(props.wallet?.channels.length ?? 0) > 0}>
                   <p class="hint" data-wallet-channel-words-alone>{tr('walletChannelWordsAlone')}</p>
+                  <Show when={props.actions.oneMac?.() === true}><p class="hint" data-wallet-channel-close-cannot>{tr('walletChannelCloseCannotYet')}</p></Show>
                   <p class="hint" data-wallet-channel-comes-back>{tr('walletChannelComesBack')}</p>
                 </Show>
                 <Show when={onchainMore(props.wallet, notReady()) !== null}>
@@ -362,13 +387,16 @@ export function WalletPage(props: {
             />
           </Match>
           <Match when={props.tab === 'channels'}>
-            <ChannelsView wallet={props.wallet} nameOf={props.nameOf} error={props.walletError} waiting={props.walletWaiting} onReconnect={props.onReconnect} />
+            <ChannelsView ownId={props.ownId} wallet={props.wallet} nameOf={props.nameOf} error={props.walletError} waiting={props.walletWaiting} onReconnect={props.onReconnect} />
           </Match>
           <Match when={props.tab === 'receive'}>
-            <ReceiveView moneyBlocked={props.moneyBlocked} wallet={props.wallet} actions={props.actions} reads={props.reads} now={props.now} invoiceCheck={invoiceCheck} />
+            <ReceiveView moneyBlocked={props.moneyBlocked} wallet={props.wallet} actions={props.actions} reads={props.reads} now={props.now} invoiceCheck={invoiceCheck}
+              gate={props.fundGate ?? fundingGate(props.ownId, props.wallet)} />
           </Match>
           <Match when={props.tab === 'send'}>
-            <SendView moneyBlocked={props.moneyBlocked} hold={props.paymentHold ?? null} spend={props.spend} spendGate={props.spendGate} now={props.now} actions={props.actions} />
+            <SendView moneyBlocked={props.moneyBlocked} hold={props.paymentHold ?? null} spend={props.spend} spendGate={props.spendGate} now={props.now} actions={props.actions}
+              budget={props.budget ?? null} spendableSats={spendNow(props.wallet, notReady(), props.ownId)}
+              homeNetwork={props.homeNetwork ?? null} ownLightningKey={props.ownLightningKey ?? null} />
           </Match>
         </Switch>
         </Show>
@@ -454,6 +482,7 @@ function ActivityView(props: {
         </div>
       </div>
       <Show when={!loading() && incomplete()}><p class="err-note" role="status" data-activity-incomplete>{t('caActivityNotComplete')}</p></Show>
+      <TestMoneyMark />
       <p class="wallet-totals" data-activity-totals>
         <span>{t('extraReceived')} <strong data-activity-in={totals().in}><AmountWithExact msat={totals().in} round="down" /></strong></span>
         <span>{t('extraSent')} <strong data-activity-out={totals().out}><AmountWithExact msat={totals().out} round="up" /></strong></span>
@@ -510,19 +539,24 @@ function ActivityView(props: {
 
 // ---- channels ----------------------------------------------------------------
 
-function ChannelsView(props: { wallet: WalletOverview | null; nameOf: (id: string) => string; error?: string; waiting?: boolean; onReconnect?: () => void | Promise<void> }) {
+function ChannelsView(props: { ownId: string; wallet: WalletOverview | null; nameOf: (id: string) => string; error?: string; waiting?: boolean; onReconnect?: () => void | Promise<void> }) {
   const channels = () => sortedChannels(props.wallet?.channels ?? []);
   const open = () => channels().filter((c) => c.active);
+  const connecting = () => spendNow(props.wallet, false, props.ownId) === 'connecting';
   const canSend = () => open().reduce((s, c) => s + c.local_balance_msat, 0);
   const canReceive = () => open().reduce((s, c) => s + c.remote_balance_msat, 0);
   return (
     <section class="wallet-panel" data-wallet-channels>
       <Show when={!props.waiting && props.wallet} fallback={<Show when={!props.error} fallback={<SoftError message={props.error!} data="channels-read" onReconnect={props.onReconnect} />}><Show when={props.waiting} fallback={<DelayedSpinner />}><p class="hint" role="status" data-money-not-ready>{t('moneyNotReady')}</p></Show></Show>}>
+        <TestMoneyMark />
         <p class="wallet-totals" data-channels-summary>
           <span>{open().length}{' '}{tr('uiOf')}{' '}{channels().length}{' '}{tr('caOpen867')}</span>
+          <Show when={!connecting()}>
           <span>{tr('caYouCanSend')}{' '}<strong>{fmtAmount(canSend(), 'down')}</strong></span>
           <span>{tr('caAndReceive')}{' '}<strong>{fmtAmount(canReceive(), 'down')}</strong></span>
+          </Show>
         </p>
+        <Show when={connecting()}><p data-channels-connecting>{tr('walletConnecting')}</p></Show>
         <ul class="wallet-channels">
           <For each={channels()} fallback={<li class="empty hint" data-channels-empty>{NO_CHANNELS()}</li>}>
             {(c) => {
@@ -568,7 +602,7 @@ function invoiceWords(a: Activity, now: number, check: InvoiceCheck | undefined)
   return statusWords(a, now);
 }
 
-function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | null; actions: WalletActions; reads: WalletReads; now: number; invoiceCheck?: (bolt11: string | undefined) => InvoiceCheck | undefined }) {
+function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | null; actions: WalletActions; reads: WalletReads; now: number; invoiceCheck?: (bolt11: string | undefined) => InvoiceCheck | undefined; gate: FundingGate }) {
   const [how, setHow] = createSignal<'lightning' | 'onchain'>('lightning');
   const [amount, setAmount, amountCleared] = createAmountDraft();
   const [note, setNote] = createSignal('');
@@ -583,12 +617,19 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
   // Read and empty: the node would still make an invoice, but nobody could pay it.
   // A wallet not read yet is unknown, not empty.
   const noChannel = () => props.wallet?.channels.length === 0;
+  // No address or invoice is made while the words are not saved or the box is at the beta cap.
+  const held = () => !props.gate.words || props.gate.full;
+  // Under the cap, an invoice asks for at most what is left; say so before it is made.
+  const clamped = () => {
+    const m = msat();
+    return m !== null && props.gate.capSats !== null && capInvoiceMsat(m, props.gate) < m ? props.gate.roomMsat! / 1000 : null;
+  };
 
   // A new amount or note is a new request: the shown invoice was for the old one.
   createEffect(on([amount, note, how], () => { setInvoice(null); setError(null); }, { defer: true }));
   createEffect(() => {
     addressRetry();
-    if (how() !== 'onchain' || address() || props.moneyBlocked) return;
+    if (how() !== 'onchain' || address() || props.moneyBlocked || held()) return;
     void props.reads.fundingAddress().then(
       (a) => { setAddress(a); setAddressError(null); },
       (e) => setAddressError(typeof e === 'string' ? e : (e as { message?: string })?.message ?? String(e)),
@@ -598,7 +639,7 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
   const create = async (e: Event) => {
     e.preventDefault();
     const m = msat();
-    if (props.moneyBlocked || noChannel() || busy() || m === null) return;
+    if (props.moneyBlocked || held() || noChannel() || busy() || m === null) return;
     setBusy(true);
     setError(null);
     const r = await props.actions.invoice(m, note());
@@ -625,6 +666,10 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
 
   return (
     <section class="wallet-panel wallet-receive" data-wallet-receive={how()}>
+      <TestMoneyMark />
+      <Show when={props.gate.words} fallback={<WordsFirst nodeId={props.gate.nodeId} />}>
+      <CapLines gate={props.gate} />
+      <Show when={!props.gate.full}>
       <div class="modes soft" role="tablist" aria-label={t('receiveHow')}>
         <button type="button" role="tab" aria-selected={how() === 'lightning'} data-receive-how="lightning" onClick={() => setHow('lightning')}>{t('receiveLightning')}</button>
         <button type="button" role="tab" aria-selected={how() === 'onchain'} data-receive-how="onchain" onClick={() => setHow('onchain')}>{t('receiveOnChain')}</button>
@@ -658,6 +703,9 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
                   <p class="hint">
                     {t('receiveBitcoinOnly', a().network ? t('receiveNetwork', a().network!) : '')}
                   </p>
+                  <Show when={props.gate.capSats !== null && props.gate.heldSats !== null}>
+                    <p class="hint" data-fund-cap-onchain>{t('fundCapOnchain', capNumber(Math.max(0, props.gate.capSats! - props.gate.heldSats!)))}</p>
+                  </Show>
                 </div>
               )}
             </Show>
@@ -670,6 +718,7 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
             <button type="submit" class="primary soft money" data-receive-create disabled={props.moneyBlocked || noChannel() || busy() || msat() === null}>
               {busy() ? t('receiveCreating') : t('uiCreateInvoice')}
             </button>
+            <Show when={clamped()}>{(room) => <p class="hint" role="status" data-fund-cap-clamp>{t('fundCapClamp', capNumber(room()))}</p>}</Show>
             <Show when={noChannel()} fallback={<p class="hint" data-receive-hint>{t('receiveHint')}</p>}>
               <p class="hint" role="status" data-receive-no-channel>{NO_CHANNELS()}</p>
             </Show>
@@ -698,6 +747,8 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
         </Show>
       </Show>
       <Show when={error()}>{(e) => <div data-receive-error><SoftError message={e()} /></div>}</Show>
+      </Show>
+      </Show>
     </section>
   );
 }
@@ -707,10 +758,17 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
 /** One payment as it will be sent. `maxMsat` is the cap in that request: the review shows it, and the
  *  pay call sends it, so the two can never differ. */
 type Review =
-  | { kind: 'invoice'; bolt11: string; msat: number; maxMsat: number; payee: string }
+  | { kind: 'invoice'; bolt11: string; msat: number; maxMsat: number; payee: string; description?: string | null }
   | { kind: 'keysend'; pubkey: string; msat: number; maxMsat: number; memo: string };
 
-function SendView(props: { moneyBlocked: boolean; hold: string | null; spend: SpendView | null; spendGate: JSX.Element; now: number; actions: WalletActions }) {
+/** An invoice's description, as its payee's own words: never as the app's. */
+const payeeWrites = (words: string) => t('payPayeeWrites', t('payThePayee'), words.trim());
+
+function SendView(props: {
+  moneyBlocked: boolean; hold: string | null; spend: SpendView | null; spendGate: JSX.Element; now: number; actions: WalletActions;
+  budget: BudgetView | null; spendableSats: SpendNow;
+  homeNetwork?: string | null; ownLightningKey?: string | null;
+}) {
   const [amount, setAmount, amountCleared] = createAmountDraft();
   const [to, setTo] = createSignal('');
   const [memo, setMemo] = createSignal('');
@@ -722,6 +780,14 @@ function SendView(props: { moneyBlocked: boolean; hold: string | null; spend: Sp
   const [result, setResult] = createSignal<{ ok: boolean; text: string; settledMsat?: number } | null>(null);
   const line = () => spendLine(props.spend, props.now);
   const recipient = () => readRecipient(to());
+  /** A request on the box's own Mac: one Touch ID pays it, or it cannot be paid yet (payOnce.ts). */
+  const way = (): PayPath => {
+    const r = recipient();
+    if (r.kind === 'invoice') return props.actions.payPath?.() ?? 'window';
+    return r.kind === 'node' && props.actions.oneMac?.() === true ? 'cannot' : 'window';
+  };
+  /** A spend window must be opened before this can pay. */
+  const windowClosed = () => !line().open && way() === 'window';
   const msat = () => typedMsat(amount());
 
   // The host's decode of a pasted invoice: its amount and payee are the only ones shown.
@@ -740,7 +806,7 @@ function SendView(props: { moneyBlocked: boolean; hold: string | null; spend: Sp
   }));
   // Any edit, or spending closing, withdraws the review. Nothing is paid until its own button.
   createEffect(on([amount, to, memo], () => { setReview(null); setResult(null); }, { defer: true }));
-  createEffect(() => { if (props.moneyBlocked || props.hold || !line().open) setReview(null); });
+  createEffect(() => { if (props.moneyBlocked || props.hold || windowClosed() || way() === 'cannot') setReview(null); });
 
   const mismatch = () => {
     const r = read();
@@ -753,15 +819,38 @@ function SendView(props: { moneyBlocked: boolean; hold: string | null; spend: Sp
     if (m === null) return null;
     if (r.kind === 'invoice') {
       const inv = read();
-      return inv && inv.amount_msat === m ? { kind: 'invoice', bolt11: inv.bolt11, msat: inv.amount_msat, maxMsat: allIn(inv.amount_msat), payee: inv.payee } : null;
+      return inv && inv.amount_msat === m ? { kind: 'invoice', bolt11: inv.bolt11, msat: inv.amount_msat, maxMsat: allIn(inv.amount_msat), payee: inv.payee, description: inv.description } : null;
     }
     if (r.kind === 'node') return { kind: 'keysend', pubkey: r.pubkey, msat: m, maxMsat: allIn(m), memo: memo() };
     return null;
   };
-  const ready = () => !props.moneyBlocked && !props.hold && line().open && !busy() && planned() !== null;
+  // Every limit the app already knows, checked before the press: the first that fails says why and keeps Review and Confirm off.
+  const precheck = () => {
+    const p = planned();
+    if (!p) return null;
+    const inv = read();
+    return sendPrecheck({
+      ready: !props.moneyBlocked && !props.hold,
+      cooldown: false,
+      cooldownUntilMs: props.actions.approvalsPausedUntil?.() ?? null,
+      allInMsat: p.maxMsat,
+      spendableSats: props.spendableSats,
+      budget: props.budget,
+      target: p.kind === 'invoice' ? INVOICE_PAYMENTS_TARGET : KEYSEND_PAYMENTS_TARGET,
+      nowMs: props.now,
+      invoiceOk: p.kind !== 'invoice' || (inv !== null && inv.amount_msat === p.msat && inv.expires_at_ms > props.now),
+      oneApproval: way() === 'one_approval',
+      bill: p.kind === 'invoice' ? inv : null,
+      homeNetwork: props.homeNetwork ?? null,
+      ownLightningKey: props.ownLightningKey ?? null,
+    });
+  };
+  // Not ready and an unknown result already have their own line below.
+  const precheckLine = () => { const p = precheck(); return p && p.code !== 'not_ready' ? p : null; };
+  const ready = () => !props.moneyBlocked && !props.hold && !windowClosed() && way() !== 'cannot' && !busy() && planned() !== null && precheck() === null;
   // Closed window: the same button is the one tap that asks for it; the review comes after.
-  const needsApproval = () => !props.moneyBlocked && !line().open;
-  const approvable = () => needsApproval() && !busy() && planned() !== null && props.spend?.state !== 'pending' && props.spend?.state !== 'unavailable';
+  const needsApproval = () => !props.moneyBlocked && windowClosed();
+  const approvable = () => needsApproval() && !busy() && planned() !== null && precheckLine() === null && props.spend?.state !== 'pending' && props.spend?.state !== 'unavailable';
   const buttonLabel = () => {
     if (!needsApproval()) return t('extraReview');
     if (props.spend?.state === 'pending') return t('uiWaitingForApproval');
@@ -782,7 +871,9 @@ function SendView(props: { moneyBlocked: boolean; hold: string | null; spend: Sp
   };
   const confirm = async () => {
     const rv = review();
-    if (!rv || props.moneyBlocked || props.hold || busy() || !line().open) return;
+    if (!rv || props.moneyBlocked || props.hold || busy() || windowClosed() || way() === 'cannot' || precheck() !== null) return;
+    // The route it went by, read now: clearing the form below would read it as a plain window.
+    const path = way();
     // Consumed at dispatch: one review pays at most once.
     setReview(null);
     setBusy(true);
@@ -798,7 +889,7 @@ function SendView(props: { moneyBlocked: boolean; hold: string | null; spend: Sp
         const knownFee = receipt.fee_paid_msat !== undefined && Number.isSafeInteger(receipt.fee_paid_msat) && receipt.fee_paid_msat >= 0;
         setResult({ ok: true, settledMsat: receipt.amount_msat, text: knownFee ? t('extraNetworkFee', fmtAmount(receipt.fee_paid_msat!, 'up')) : t('extraNetworkFeeUnknown') });
       } else {
-        setResult({ ok: receipt.status !== 'failed', text: receipt.status === 'failed' ? t('extraPaymentFailed') : t('extraPaymentInProgressSettlementIsNotConfirmedYet') });
+        setResult({ ok: receipt.status !== 'failed', text: receipt.status === 'failed' ? t('extraPaymentFailed') : path === 'one_approval' ? t('payInFlight') : t('extraPaymentInProgressSettlementIsNotConfirmedYet') });
       }
     } else {
       setResult({ ok: false, text: r.error.message });
@@ -807,7 +898,9 @@ function SendView(props: { moneyBlocked: boolean; hold: string | null; spend: Sp
 
   const hint = (): string | null => {
     const r = recipient();
-    if (r.kind === 'onchain') return t('extraSendingOnChainIsAnOwnerActionAt');
+    if (r.kind === 'onchain') return props.actions.oneMac?.() === true ? t('payOnchainCannotYet') : t('extraSendingOnChainIsAnOwnerActionAt');
+    if (r.kind === 'invoice' && way() === 'cannot') return props.actions.payCannotText?.() ?? t('payCannotYet');
+    if (r.kind === 'node' && way() === 'cannot') return t('payDirectCannotYet');
     if (r.kind === 'unknown' && to().trim()) return t('extraThatIsNotALightningInvoiceOrA');
     if (r.kind === 'invoice' && !read() && !readError()) return t('extraReadingTheInvoice');
     return null;
@@ -815,6 +908,7 @@ function SendView(props: { moneyBlocked: boolean; hold: string | null; spend: Sp
 
   return (
     <section class="wallet-panel wallet-send" data-wallet-send>
+      <TestMoneyMark />
       <Show
         when={review()}
         fallback={
@@ -829,8 +923,8 @@ function SendView(props: { moneyBlocked: boolean; hold: string | null; spend: Sp
             <Show when={read()}>
               {(inv) => (
                 <p class="hint" data-send-invoice={inv().amount_msat}>
-                  {t('uiInvoiceFor')} {fmtAmount(inv().amount_msat, 'up')} {t('extraToNode')} {shortId(inv().payee)}
-                  {inv().description ? ` · “${inv().description}”` : ''}
+                  {t('uiInvoiceFor')} {fmtAmount(inv().amount_msat, 'up')} {t('extraToNode')} {shortPayee(inv().payee)}
+                  {inv().description?.trim() ? ` · ${payeeWrites(inv().description!)}` : ''}
                 </p>
               )}
             </Show>
@@ -852,9 +946,10 @@ function SendView(props: { moneyBlocked: boolean; hold: string | null; spend: Sp
               </div>
               <button type="submit" class="primary soft money" data-send-review disabled={!ready() && !approvable()}>{buttonLabel()}</button>
             </div>
+            <Show when={precheckLine()}>{(p) => <p class="err-note" role="status" data-send-precheck={p().code}>{p().line}</p>}</Show>
             <Show when={props.moneyBlocked}><p class="hint" data-send-blocked>{t('extraPaymentsAreNotReadyYet')}</p></Show>
             <Show when={!props.moneyBlocked && props.hold}><p class="hint" data-send-hold>{props.hold}</p></Show>
-            <Show when={!props.moneyBlocked && !line().open}>
+            <Show when={!props.moneyBlocked && windowClosed()}>
               <p class="hint" data-send-window>{t('extraPaymentsNeedYourTenMinuteApprovalAtYour')}</p>
               {props.spendGate}
             </Show>
@@ -864,9 +959,14 @@ function SendView(props: { moneyBlocked: boolean; hold: string | null; spend: Sp
         {(rv) => (
           <div class="pay-review" data-wallet-review data-review-msat={rv().msat} data-review-max-msat={rv().maxMsat}>
             <p class="pay-review-title">{rv().kind === 'invoice' ? t('uiPayThisLightningInvoice') : t('uiPayALightningNodeDirectly')}</p>
-            <p class="hint" data-review-payee>
-              {t('extraToNode95')} {shortId(rv().kind === 'invoice' ? (rv() as { payee: string }).payee : (rv() as { pubkey: string }).pubkey)}
+            {/* Named as the chat's review and the Touch ID text name it: no contact here, so the key, in the host's short form. */}
+            <p class="hint" data-review-payee data-payee={rv().kind === 'invoice' ? 'unknown' : 'direct'}>
+              {rv().kind === 'invoice' ? t('payeeNoName', shortPayee((rv() as { payee: string }).payee)) : t('payeeDirect', shortPayee((rv() as { pubkey: string }).pubkey))}
             </p>
+            <Show when={rv().kind === 'invoice' && (rv() as { description?: string | null }).description?.trim()}>
+              {(d) => <p class="hint" data-review-description>{payeeWrites(d())}</p>}
+            </Show>
+            <TestMoneyMark />
             <dl>
               <dt>{t('uiAmount')}</dt>
               <dd data-review-amount>{fmtAmount(rv().msat, 'up')}</dd>
@@ -877,13 +977,16 @@ function SendView(props: { moneyBlocked: boolean; hold: string | null; spend: Sp
               <dd data-review-total>{fmtAmount(rv().maxMsat, 'up')}</dd>
               <Show when={rv().kind === 'keysend' && (rv() as { memo: string }).memo.trim()}>
                 <dt>{t('uiNote')}</dt>
-                <dd>{(rv() as { memo: string }).memo.trim()}</dd>
+                <dd data-review-note>{(rv() as { memo: string }).memo.trim()}</dd>
               </Show>
             </dl>
+            {/* Said once, quietly: a payment cannot be pulled back. */}
+            <p class="hint" data-review-no-take-back>{t('payNoTakeBack')}</p>
+            <Show when={precheckLine()}>{(p) => <p class="err-note" role="status" data-send-precheck={p().code}>{p().line}</p>}</Show>
             <div class="composer-bar">
               <button type="button" class="link" data-review-back disabled={busy()} onClick={() => setReview(null)}>{t('uiBack')}</button>
               <span class="basis">{t('uiYouPayTheRealFeeNeverAboveThis')}</span>
-              <button type="button" class="primary soft money" data-wallet-confirm disabled={busy() || props.moneyBlocked || !!props.hold || !line().open} onClick={() => void confirm()}>
+              <button type="button" class="primary soft money" data-wallet-confirm disabled={busy() || props.moneyBlocked || !!props.hold || windowClosed() || precheck() !== null} onClick={() => void confirm()}>
                 {t('uiConfirmAndPay')}
               </button>
             </div>
@@ -894,7 +997,8 @@ function SendView(props: { moneyBlocked: boolean; hold: string | null; spend: Sp
       <Show when={result()}>
         {(r) => <div data-send-result={r().ok ? 'ok' : 'failed'}>
           <Show when={r().settledMsat !== undefined}><SettledPayment direction="sent" msat={r().settledMsat!} /></Show>
-          <p class={r().ok ? 'hint' : 'err-note'} role="status">{r().text}</p>
+          <p class={r().ok ? 'hint' : 'err-note'} role="status">{plainLine(r().text)}</p>
+          <NodeText message={r().text} />
         </div>}
       </Show>
     </section>

@@ -1,3 +1,5 @@
+import { composingKey } from '../composingKey';
+import { TestMoneyMark } from './testMoney';
 import { t as tr } from '../i18n';
 /**
  * Rooms MVP UI (room.ts): the "New room" picker and a room's thread.
@@ -107,6 +109,8 @@ export function RoomThread(props: {
   earlierFailed?: boolean;
   room: LocalRoom;
   ownId: string;
+  /** The room's name, as the room list shows it. */
+  name: string;
   nameOf: (id: string) => string;
   /** This room's chats (every member's copy of ours included). */
   messages: Message[];
@@ -137,7 +141,7 @@ export function RoomThread(props: {
 }) {
   const own = () => props.ownId.toLowerCase();
   const others = () => props.room.roster.filter((p) => p !== own());
-  const title = () => others().map(props.nameOf).join(', ');
+  const title = () => props.name;
 
   // The shown prices, read afresh when the room opens and after each send.
   // `undefined`: still reading; `null`: no price.
@@ -339,7 +343,7 @@ export function RoomThread(props: {
                 <textarea rows={1} data-room-draft placeholder={t('uiMessage', title())} value={draft()} onInput={(e) => setDraft(e.currentTarget.value)}
                   aria-label={t('roomMessage')} disabled={props.moneyBlocked}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+                    if (e.key === 'Enter' && !e.shiftKey && !composingKey(e)) {
                       e.preventDefault();
                       if (!e.repeat) openReview();
                     }
@@ -367,6 +371,7 @@ export function RoomThread(props: {
               <p class="pay-review-title">{t('roomSendTo', rv().legs.filter((l) => l.state === 'pay').length, rv().legs.length)}</p>
               <p>{roomCostCopy(rv().legs.flatMap((l) => l.state === 'pay' ? [l.msat] : []), 'pay', rv().legs.every((l) => l.state === 'pay'))}</p>
               <blockquote class="pay-review-text" data-review-text>{rv().text}</blockquote>
+              <TestMoneyMark />
               <dl>
                 <For each={rv().legs}>
                   {(l) => (

@@ -330,9 +330,9 @@ describe('the call sheet in the app', () => {
   };
 
   it.each([
-    ['en', 'Robin', 'Incoming audio call', 'Answer', 'Decline', 'Details'],
-    ['da', 'Robin', 'Indgående lydopkald', 'Besvar', 'Afvis', 'Detaljer'],
-  ] as const)('incoming (%s): the person first, a big green Answer and a red Decline, no money on its face', async (lang, name, status, answer, decline, details) => {
+    ['en', 'Robin', 'Incoming audio call', 'Answer', 'Decline', 'Details', 'Stop the sound'],
+    ['da', 'Robin', 'Indgående lydopkald', 'Besvar', 'Afvis', 'Detaljer', 'Stop lyden'],
+  ] as const)('incoming (%s): the person first, a big green Answer and a red Decline, no money on its face', async (lang, name, status, answer, decline, details, stopSound) => {
     const host = stubHost();
     await openShell();
     setLanguagePref(lang);
@@ -347,7 +347,8 @@ describe('the call sheet in the app', () => {
     // Their own claimed name is never the heading.
     expect(panel.textContent).not.toContain('Claimed Name');
     const buttons = [...panel.querySelectorAll<HTMLButtonElement>('.call-actions button')];
-    expect(buttons.map((b) => b.textContent)).toEqual([answer, decline]);
+    // After them, Stop the sound: Escape for a mouse (UX-RT 467).
+    expect(buttons.map((b) => b.textContent)).toEqual([answer, decline, stopSound]);
     expect(buttons[0].classList.contains('call-answer')).toBe(true);
     expect(buttons[1].classList.contains('danger')).toBe(true);
     expect(visible(panel)).not.toMatch(MONEY_OR_SETUP);
@@ -364,8 +365,8 @@ describe('the call sheet in the app', () => {
     incoming(host);
     await vi.waitFor(() => expect(document.activeElement).toBe($('[data-call-panel="incoming"]')));
     const focusable = [...$('[data-call-panel="incoming"]')!.querySelectorAll<HTMLElement>('button, summary, a[href], input')]
-      .map((el) => el.matches('[data-call-accept]') ? 'answer' : el.matches('[data-call-decline]') ? 'decline' : el.tagName === 'SUMMARY' ? 'details' : el.outerHTML.slice(0, 40));
-    expect(focusable).toEqual(['answer', 'decline', 'details']);
+      .map((el) => el.matches('[data-call-accept]') ? 'answer' : el.matches('[data-call-decline]') ? 'decline' : el.matches('[data-call-stop-sound]') ? 'stop-sound' : el.tagName === 'SUMMARY' ? 'details' : el.outerHTML.slice(0, 40));
+    expect(focusable).toEqual(['answer', 'decline', 'stop-sound', 'details']);
   });
 
   it.each(['unset', 'closed'] as const)('spending %s: still one Details after Answer and Decline, with the setup inside it', async (block) => {
@@ -385,8 +386,8 @@ describe('the call sheet in the app', () => {
     await vi.waitFor(() => expect($('[data-call-spend-needed]')).not.toBeNull());
     const panel = $('[data-call-panel="incoming"]')!;
     const focusable = [...panel.querySelectorAll<HTMLElement>('button, summary, a[href], input')]
-      .map((el) => el.matches('[data-call-accept]') ? 'answer' : el.matches('[data-call-decline]') ? 'decline' : el.tagName === 'SUMMARY' ? 'details' : el.matches('[data-call-spend-approve]') ? 'setup' : el.outerHTML.slice(0, 40));
-    expect(focusable).toEqual(['answer', 'decline', 'details', 'setup']);
+      .map((el) => el.matches('[data-call-accept]') ? 'answer' : el.matches('[data-call-decline]') ? 'decline' : el.matches('[data-call-stop-sound]') ? 'stop-sound' : el.tagName === 'SUMMARY' ? 'details' : el.matches('[data-call-spend-approve]') ? 'setup' : el.outerHTML.slice(0, 40));
+    expect(focusable).toEqual(['answer', 'decline', 'stop-sound', 'details', 'setup']);
     expect(panel.querySelectorAll('details')).toHaveLength(1);
     expect($('[data-call-spend-approve]')!.closest('details')!.open).toBe(false);
   });
@@ -581,6 +582,8 @@ describe('the call sheet in the app', () => {
     await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
     panel = $('[data-call-panel="ringing"]')!;
     expect($('[data-call-title]')!.textContent).toBe(ringing);
+    // The offer is out and nobody has answered: still Cancel, not Hang up.
+    expect($('[data-call-hangup]')!.textContent).toBe(cancel);
     expect(visible(panel)).not.toMatch(MONEY_OR_SETUP);
     expect(host.used('op_end_call')).toHaveLength(0);
     FakePc.made[0].connect();
@@ -655,6 +658,45 @@ describe('the call sheet in the app', () => {
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-dismiss]')?.disabled).toBe(false));
     expect($('[data-call-close-retry]')).not.toBeNull();
     await escapeKeepsCard(host);
+  });
+
+  // The host's words with no Danish never stand on a Danish card: the general line, the words under Details.
+  const RAW = 'Your box has a mood today and will think about it.';
+  const GENERAL_DA = 'Det svar har appen ingen dansk tekst til endnu. Åbn Detaljer for at læse det.';
+  it('a call the box could not end, in Danish: its English refusal goes under Details', async () => {
+    stubHost({ op_end_call: () => { throw { code: 'node', message: RAW }; } });
+    await openShell(); setLanguagePref('da');
+    await ring();
+    await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-call-hangup]')!.click();
+    await vi.waitFor(() => expect($('[data-call-close="refused"]')).not.toBeNull());
+    expect($('[data-call-close="refused"]')!.textContent).toBe(GENERAL_DA);
+    expect($('[data-soft-detail="call-close"]')?.textContent).toContain(RAW);
+    expect($('[data-soft-detail="call-close"]')?.textContent).toContain('Kunne ikke afslutte opkaldet');
+  });
+  it('a call the box could not end, in Danish: a refusal with Danish is shown as it stands', async () => {
+    stubHost({ op_end_call: () => { throw { code: 'node', message: 'this call has ended; start a new call' }; } });
+    await openShell(); setLanguagePref('da');
+    await ring();
+    await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-call-hangup]')!.click();
+    await vi.waitFor(() => expect($('[data-call-close="refused"]')).not.toBeNull());
+    expect($('[data-call-close="refused"]')!.textContent).toBe('Kunne ikke afslutte opkaldet: Opkaldet er slut. Start et nyt opkald.');
+    expect($('[data-soft-detail="call-close"]')).toBeNull();
+  });
+  it('a recovery that could not start, in Danish: the box\'s English goes under Details', async () => {
+    const original = callEngine.createCallEngine;
+    vi.spyOn(callEngine, 'createCallEngine').mockImplementation((deps) => original({
+      ...deps,
+      onView: (next) => deps.onView(next.phase === 'ringing' ? { ...next, phase: 'reconnecting', error: RAW, recoveryError: RAW } : next),
+    }));
+    stubHost();
+    await openShell(); setLanguagePref('da');
+    await ring();
+    await vi.waitFor(() => expect($('[data-call-error]')).not.toBeNull());
+    expect($('[data-call-error]')!.textContent).toBe(GENERAL_DA);
+    expect($('[data-soft-detail="call-error"]')?.textContent).toContain(RAW);
+    expect($('[data-soft-detail="call-error"]')?.textContent).toContain('Genoprettelsen kunne ikke starte');
   });
 
   it.each([

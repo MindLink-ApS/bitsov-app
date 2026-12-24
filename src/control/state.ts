@@ -1,16 +1,20 @@
 import { cleanSelfName, shownSelfName } from './selfName';
-import { hostText } from './hostCopy';
+import { hostText, markJoined, RECIPIENT_OFFLINE } from './hostCopy';
+import { offlineLine, recipientOffline, type Reach } from './offlineWords';
 import { t as tr } from '../i18n';
+import { betaSpendLimitsEnabled, type BetaSpendLimitsEnv } from './betaSpendLimits';
 import { t, possessive } from '../i18n';
 import { isChainUnavailable, MONEY_NOT_READY } from './readiness';
-import { feeCeiling } from './format';
+import { clock, day, feeCeiling } from './format';
+import { PAY_REFUSAL_REASONS } from './payOnce';
 // Control-center state as pure functions over plain data, so the rules are
 // testable without a window: which track a live message belongs to, how history
 // and live traffic merge, what a send would cost and on what basis, and how
 // fresh the node's figures are.
 
 import { ago, estimatedSats, exactAmount, sats, satUnit, shortId } from './format';
-import { contactRevision, petnameOf } from './petnames';
+import { contactRevision, petnameOf, petnameShownOf } from './petnames';
+import { isStarterHub } from './starterHub';
 import type {
   ActionError,
   AdmissionPrice,
@@ -45,12 +49,17 @@ export const trackKey = (t: TrackRef): string =>
  * A self-chosen name that could pass for one the owner uses is hidden ({@link shownSelfName}).
  * Never the node id (that stays under the contact's Technical details).
  */
-export const peerName = (peer: Peer | undefined, id: string): string => {
+export const peerName = (peer: Peer | undefined, id: string): string => peerKnownName(peer, id) ?? t('contactNew');
+
+/** As {@link peerName}, but null for a contact with no name at all, so a list can count them instead. */
+export const peerKnownName = (peer: Peer | undefined, id: string): string | null => {
   contactRevision();
-  const own = petnameOf(id);
+  const own = petnameShownOf(id);
   if (own) return own;
+  // The starter hub, known by its configured id: named in the owner's language, never by its label.
+  if (isStarterHub(id)) return t('contactStarterHub');
   const self = shownSelfName(id, peer ? peer.label : undefined);
-  return self ? t('contactSelfNamed', self) : t('contactNew');
+  return self ? t('contactSelfNamed', self) : null;
 };
 
 /**
@@ -60,7 +69,7 @@ export const peerName = (peer: Peer | undefined, id: string): string => {
  */
 export const peerPlainName = (id: string): string => {
   contactRevision();
-  return petnameOf(id) || t('contactNew');
+  return petnameShownOf(id) || t('contactNew');
 };
 
 /**
@@ -79,7 +88,7 @@ export const peerAvatarName = (peer: Peer | undefined, id: string): string => {
  */
 export const strangerName = (id: string): string => {
   contactRevision();
-  return petnameOf(id) ?? t('strangerSomeoneNew');
+  return petnameShownOf(id) ?? t('strangerSomeoneNew');
 };
 
 /** Remote-supplied name (peer label / profile card), cleaned. Suggestion only, never truth. */
@@ -221,9 +230,19 @@ export function peerNotReadyMessage(error: unknown, name: string): string | null
   } else if (typeof error === 'string' && error.startsWith('peer_not_ready:')) {
     reason = error.slice('peer_not_ready:'.length);
   }
-  return reason === 'chain_unavailable' || reason === 'not_synced'
-    ? t('extraSNodeIsnTReadyToReceiveYet', possessive(name))
-    : null;
+  return reason === 'chain_unavailable' ? t('extraTheirBoxCannotReachBitcoin', possessive(name))
+    : reason === 'not_synced' ? t('extraTheirBoxIsCatchingUp', possessive(name)) : null;
+}
+
+/**
+ * A failed price read in plain words, in the app's language: the chain, the
+ * peer's readiness or an offline recipient. Null for anything else, so the
+ * caller says its own generic line; host text never reaches the composer.
+ */
+export function quoteProblemMessage(error: unknown, name: string, now: Reach = { connected: false, reached: true }): string | null {
+  if (isChainUnavailable(error)) return tr('chainUnavailable');
+  if (recipientOffline(error)) return offlineLine('price', now, name);
+  return peerNotReadyMessage(error, name);
 }
 
 /** Any rejection from the host, as an action error. */
@@ -231,7 +250,7 @@ export function asActionError(e: unknown): ActionError {
   if (e === 'not_ready:chain_unavailable') return { code: 'not_ready', reason: 'chain_unavailable', message: tr('chainUnavailable') };
   if (e === MONEY_NOT_READY) return { code: 'not_ready', message: MONEY_NOT_READY };
   if (e && typeof e === 'object' && 'code' in e && 'message' in e) {
-    const { code, message, undelivered, admission, pending_id, reason, remaining_msat, required_msat, operation_id } = e as ActionError;
+    const { code, message, undelivered, admission, pending_id, reason, remaining_msat, required_msat, operation_id, opens_at_ms } = e as ActionError;
     // Host refusals with their own plain words, in the app's language.
     const out: ActionError = { code, message: isChainUnavailable(e) ? tr('chainUnavailable') : code === 'not_ready' ? MONEY_NOT_READY
       : code === 'grant_messaging' ? tr('caGrantMessagingPayment')
@@ -239,12 +258,25 @@ export function asActionError(e: unknown): ActionError {
       : code === 'call_hangup_unpayable' ? tr('caCallHangupUnpayable')
       : code === 'call_hangup_above_message_max' ? tr('caCallHangupAboveMessageMax')
       : code === 'call_unsupported' ? tr('caTheirNodeDoesNotTakeCallsYetNothingWas') : hostText(String(message)) };
+    if (code === 'not_dispatched' && message === RECIPIENT_OFFLINE) out.recipient_offline = true;
     if (typeof pending_id === 'string' && pending_id) out.pending_id = pending_id;
     if (typeof operation_id === 'string' && operation_id) out.operation_id = operation_id;
     // Owner approval refusals: only the node's known reasons, and an amount that is one.
     if (isChainUnavailable(e) || (typeof reason === 'string' && APPROVAL_OFF_REASONS.has(reason))) out.reason = reason;
+    // A one-approval refusal: the box's own reason, and for an earlier open payment
+    // from when it can end as unknown (the box's clock); the operation is kept above.
+    if (code === 'pay_refused' && typeof reason === 'string' && PAY_REFUSALS.has(reason)) {
+      out.reason = reason;
+      if (reason === 'payment_unresolved' && msat(opens_at_ms) && opens_at_ms > 0) out.opens_at_ms = opens_at_ms;
+    }
     if (msat(remaining_msat)) out.remaining_msat = remaining_msat;
     if (msat(required_msat)) out.required_msat = required_msat;
+    // The rolling week: when it has room again, in the person's words, when the host knows.
+    if (code === 'week_exhausted' && msat(opens_at_ms) && opens_at_ms > 0) {
+      out.opens_at_ms = opens_at_ms;
+      // Joined from the host's line and the app's own: judged as that line was (`markJoined`).
+      out.message = markJoined(out.message, `${out.message} ${tr('budgetWeekOpensAt', day(opens_at_ms), clock(opens_at_ms))}`);
+    }
     if (undelivered && msat(undelivered.paid_msat)) {
       out.undelivered = {
         paid_msat: undelivered.paid_msat,
@@ -270,6 +302,7 @@ export function asActionError(e: unknown): ActionError {
 }
 
 const msat = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) >= 0;
+const PAY_REFUSALS: ReadonlySet<string> = new Set(PAY_REFUSAL_REASONS);
 const APPROVAL_OFF_REASONS = new Set(['seed_not_encrypted', 'seed_password_not_typed', 'owner_key_unavailable']);
 
 /**
@@ -329,7 +362,7 @@ export const needsApproval = (e: ActionError) =>
 
 /** The host stopped a message on a budget rule: explain in the composer, not as a failed send. */
 export const isBudgetStop = (e: ActionError) =>
-  ['budget_paused', 'budget_exhausted', 'ceiling_exhausted', 'first_contact', 'budget_needed'].includes(e.code) || isGrantStop(e);
+  ['budget_paused', 'budget_exhausted', 'ceiling_exhausted', 'week_exhausted', 'box_day_used', 'box_week_used', 'first_contact', 'budget_needed'].includes(e.code) || isGrantStop(e);
 
 /** A G1 node refused under its spend grant before any payment. Nothing was sent. */
 export const isGrantStop = (e: ActionError) => e.code.startsWith('grant_');
@@ -340,8 +373,16 @@ export type BudgetStand =
   | { kind: 'paused' }
   | { kind: 'waiting' }
   | { kind: 'off' }
-  | { kind: 'grant_limited' }
+  /** `perPaymentMsat`: the per-payment cap this send is under (a first contact's, or the message cap). */
+  | { kind: 'grant_limited'; perPaymentMsat: number }
   | { kind: 'first'; suggest: number; ceiling: number; again?: boolean }
+  /**
+   * A first Send whose budget cannot hold this very message: the most it may get
+   * (`mostMsat`, the app all-in limit, or the budget a contact admitted again keeps)
+   * is below what it costs (`needMsat`). The host would refuse it before anything is
+   * signed, so it is not offered. `raiseTo`: the all-in limit that would hold it.
+   */
+  | { kind: 'first_short'; needMsat: number; mostMsat: number; raiseTo: number | null; again?: boolean }
   | { kind: 'contact_used'; limit: number; spent: number; raiseTo: number | null }
   | { kind: 'total_used'; ceiling: number; spent: number; raiseTo: number | null }
   | { kind: 'ok'; limit: number; spent: number; ceiling: number; totalSpent: number };
@@ -358,6 +399,21 @@ export type BudgetStand =
  */
 export const messagePerPaymentMax = (grant: NodeGrantSummary): number =>
   grant.message_per_payment_max_msat ?? grant.per_call_max_msat;
+
+/** The node's ceiling on one first-contact send (admission, the first message and their fees). */
+export const FIRST_CONTACT_MAX_MSAT = 100_000;
+
+/**
+ * The node's cap on one payment to a single contact. A first contact (or a re-admission) goes out
+ * under the owner's one-time OK for exactly that send's total, which the node caps at min(total,
+ * 100 sats, the signed per-payment limit): so the send fits when its total is at most 100 sats and
+ * the signed limit. A relation grant's envelope maximum is not reported here, so there the message
+ * cap stands. Every other message keeps the message cap.
+ */
+export const grantPaymentMax = (grant: NodeGrantSummary, firstContact: boolean): number =>
+  firstContact && !grant.envelopes
+    ? Math.min(FIRST_CONTACT_MAX_MSAT, grant.per_call_max_msat)
+    : messagePerPaymentMax(grant);
 
 /**
  * What the app may still pay, in total, in the rolling 24 hours, as the host counts it:
@@ -406,24 +462,61 @@ function breakerTripped(b: NonNullable<NonNullable<BudgetView['node_grant']>['br
     || room(l.max_msat_per_10_minutes, b.reserved_msat_last_10_minutes) < MIN_PAYMENT_MSAT;
 }
 
-export function budgetStand(view: BudgetView | null, target: string, room: boolean, costMsat: number | null, readmit = false): BudgetStand {
+/**
+ * The node's 10-minute spending window (`max_msat_per_10_minutes` minus what it
+ * reserved in it, as `breakerTripped` reads it) cannot take `needMsat`: the node
+ * would refuse it as `velocity_limit`. A call reserves its whole hold at once, so
+ * a call is checked against its own hold, not against one message's sat. False
+ * when the grant carries no breaker state: the node stays the authority.
+ */
+export function velocityShort(b: NonNullable<BudgetView['node_grant']>['breakers'] | null | undefined, needMsat: number): boolean {
+  if (!b) return false;
+  return Math.max(0, b.limits.max_msat_per_10_minutes - b.reserved_msat_last_10_minutes) < needMsat;
+}
+
+/**
+ * Does this send go out under the owner's one-time first-contact OK? Only a message to one
+ * contact does: someone new, or a known contact the node asks to admit again. A room never
+ * pays one, and a file (or any other send) keeps the message cap at the host and the node.
+ */
+export const firstContactSend = (view: BudgetView | null | undefined, target: string, room: boolean, readmit: boolean, message: boolean): boolean => {
+  if (room || !message) return false;
+  const row = view?.rows.find((r) => r.target.toLowerCase() === target.toLowerCase() && !r.room);
+  return readmit || !row || row.limit_msat === null;
+};
+
+export function budgetStand(view: BudgetView | null, target: string, room: boolean, costMsat: number | null, readmit = false, message = true): BudgetStand {
   if (!view) return { kind: 'unknown' };
   if (view.paused) return { kind: 'paused' };
   if (view.waiting_for_owner) return { kind: 'waiting' };
   if (view.autopay.state !== 'open') return { kind: 'off' };
   const cost = costMsat ?? 0;
   const grant = view.node_grant;
-  if (grant && (grant.remaining_msat === 0 || messagePerPaymentMax(grant) === 0 || cost > grant.remaining_msat || cost > messagePerPaymentMax(grant))) {
-    return { kind: 'grant_limited' };
+  const row = view.rows.find((r) => r.target === target.toLowerCase() && r.room === room);
+  // A first message, or a known contact the node asks to admit again, goes out under the
+  // owner's one-time OK for this total; a room or a file never does.
+  const perPayment = grant ? grantPaymentMax(grant, firstContactSend(view, target, room, readmit, message)) : 0;
+  if (grant && (grant.remaining_msat === 0 || perPayment === 0 || cost > grant.remaining_msat || cost > perPayment)) {
+    return { kind: 'grant_limited', perPaymentMsat: perPayment };
   }
   const ceiling = Math.min(view.autopay.ceiling_msat ?? 0, view.ceiling_msat);
-  const row = view.rows.find((r) => r.target === target.toLowerCase() && r.room === room);
   const preset = view.presets.find((p) => p.id === view.preset) ?? view.presets[0];
+  // The first budget (`firstBudgetDefault`) never goes past `most`: one below this message's cost
+  // could never pay it, so it is said before Send, never refused after it.
+  const short = (most: number, again: boolean): BudgetStand | null => {
+    if (cost <= most) return null;
+    const want = Math.min(Math.max(ceiling * 2, cost), view.max_daily_msat);
+    // A contact admitted again keeps their own budget: a wider all-in limit does not change it.
+    return { kind: 'first_short', needMsat: cost, mostMsat: most, raiseTo: !again && want >= cost && want > ceiling ? want : null, ...(again ? { again } : {}) };
+  };
   if (!row || row.limit_msat === null) {
     const suggest = Math.min(Math.max(room ? preset?.room_msat ?? 0 : preset?.contact_msat ?? 0, cost), ceiling);
-    return { kind: 'first', suggest, ceiling };
+    return short(Math.min(ceiling, grant?.budget_msat ?? Infinity), false) ?? { kind: 'first', suggest, ceiling };
   }
-  if (readmit && !room) return { kind: 'first', suggest: Math.min(row.limit_msat, ceiling), ceiling, again: true };
+  if (readmit && !room) {
+    const keeps = Math.min(row.limit_msat, ceiling);
+    return short(keeps, true) ?? { kind: 'first', suggest: keeps, ceiling, again: true };
+  }
   const rowAccounted = row.accounted_msat ?? row.spent_msat + (row.unsettled_msat ?? 0);
   const totalAccounted = view.accounted_msat ?? view.spent_msat + view.unsettled_msat;
   if (rowAccounted + cost > row.limit_msat) {
@@ -435,6 +528,41 @@ export function budgetStand(view: BudgetView | null, target: string, room: boole
     return { kind: 'total_used', ceiling, spent: view.spent_msat, raiseTo: want > ceiling ? want : null };
   }
   return { kind: 'ok', limit: row.limit_msat, spent: row.spent_msat, ceiling, totalSpent: view.spent_msat };
+}
+
+/** The daily budget a first Send gives a new contact or room (100 sats), unless that very message costs more. */
+export const FIRST_CONTACT_DEFAULT_MSAT = 100_000;
+/** With VITE_BETA_SPEND_LIMITS: 500 sats, so a first call's hold fits. A cap on what may be spent, never a spend. */
+export const BETA_FIRST_CONTACT_DEFAULT_MSAT = 500_000;
+export const firstContactDefaultMsat = (env?: BetaSpendLimitsEnv): number =>
+  betaSpendLimitsEnabled(env) ? BETA_FIRST_CONTACT_DEFAULT_MSAT : FIRST_CONTACT_DEFAULT_MSAT;
+
+/**
+ * The budget a first Send gives a new contact (or room), with no picker:
+ * 100 sats a day, or this first message's all-in cost when that is more (the
+ * price shown before Send, covering exactly that one message). Never above the
+ * app all-in limit (`ceiling`) or the node grant's total. A contact admitted
+ * again keeps the budget they already have. The host clamps it to its own
+ * all-in limit again, and every per-payment cap still applies.
+ */
+/**
+ * Whether this stand keeps Send off. With Touch ID ahead (`touch`) only a first message its
+ * budget cannot hold stays off: approving the contact never makes the day's limit hold it.
+ * Every reader of a stand that stops Send asks here, never a list of its own.
+ */
+export function sendStopsAt(stand: BudgetStand, touch: boolean): boolean {
+  if (stand.kind === 'first_short') return true;
+  return !touch && ['waiting', 'contact_used', 'total_used', 'grant_limited', 'unknown'].includes(stand.kind);
+}
+
+/** A room member the budget would refuse before paying is skipped, never charged: why, or null to pay. */
+export function roomSkipFor(stand: BudgetStand): 'first' | 'first_short' | 'contact_used' | null {
+  return stand.kind === 'first' || stand.kind === 'first_short' || stand.kind === 'contact_used' ? stand.kind : null;
+}
+
+export function firstBudgetDefault(st: Extract<BudgetStand, { kind: 'first' }>, view: Pick<BudgetView, 'node_grant'> | null, costMsat: number | null): number {
+  if (st.again) return st.suggest;
+  return Math.min(Math.max(firstContactDefaultMsat(), costMsat ?? 0), st.ceiling, view?.node_grant?.budget_msat ?? Infinity);
 }
 
 /** A budget in the recipient's own price as the unit: "about 25 messages". */
@@ -452,15 +580,34 @@ export type Deliveries = Record<string, Delivery>;
  */
 export const deliveryFromReceipt = (r: { delivered: boolean; accepted?: boolean; state?: string }): Delivery =>
   r.accepted || r.state === 'acked' ? { status: 'accepted', reason: null }
-    : r.state === 'failed_paid' ? { status: 'rejected', reason: tr('caRefusedAfterPaymentDoNotSendItAgain') }
+    : r.state === 'failed_paid' ? { status: 'rejected', reason: null, paid: true }
     : r.delivered ? { status: 'sent', reason: null } : { status: 'queued', reason: null };
 
-/** Fold a `/ws` delivery event in. The recipient's node decides; its reason is shown as sent. */
-export function applyDelivery(deliveries: Deliveries, event: LiveEvent): Deliveries {
+/**
+ * Fold a delivery event in. The recipient's node decides; its reason is kept as sent, for
+ * Details only. `provenPaid`: the event came from the box's own `failed_paid` operation state
+ * (the delivery poll). Proof already held for this message is never dropped by a later event.
+ */
+export function applyDelivery(deliveries: Deliveries, event: LiveEvent, provenPaid = false): Deliveries {
   if (event.type !== 'delivery') return deliveries;
   const status = event.status === 'delivered' ? 'delivered' : event.status === 'rejected' ? 'rejected' : null;
   if (!status) return deliveries;
-  return { ...deliveries, [event.message_id]: { status, reason: status === 'rejected' ? event.reason ?? tr('caNoReasonGiven') : null } };
+  if (status !== 'rejected') return { ...deliveries, [event.message_id]: { status, reason: null } };
+  const paid = provenPaid || deliveries[event.message_id]?.paid === true;
+  return { ...deliveries, [event.message_id]: { status, reason: event.reason ?? tr('caNoReasonGiven'), ...(paid ? { paid: true as const } : {}) } };
+}
+
+/**
+ * The one line under a message their box refused after it was paid. Said only when the payment
+ * is proven: this send's own receipt amount, or the box's `failed_paid` state. Otherwise null,
+ * and the bubble keeps its plain "Rejected". The name is the owner's own (`peerPlainName`).
+ * "Does not come back" is true while the box makes no refund; it lives in one copy key.
+ */
+export function paidRefusedLine(d: Delivery | undefined, paidMsat: number | undefined, peer: string | null): string | null {
+  if (!d || d.status !== 'rejected' || !peer) return null;
+  const receiptPaid = typeof paidMsat === 'number' && Number.isSafeInteger(paidMsat) && paidMsat > 0;
+  if (d.paid !== true && !receiptPaid) return null;
+  return `${tr('chatPaidButNotAccepted', peerPlainName(peer))} ${tr('chatMoneyDoesNotComeBack')} ${tr('chatDoNotSendItAgain')}`;
 }
 
 /** The message a send just produced, shown until `/ws` echoes the real one. */
@@ -564,7 +711,7 @@ export const NOT_ANSWERING_AFTER_MS = 5_000;
 export const STALE_OVERVIEW_NOT_ANSWERING_MS = 180_000;
 
 /** Host errors that mean "could not reach the node right now", not a verdict from it. */
-const TRANSIENT_NODE_ERROR = /connection[ _](refused|lost|closed)|ECONN|network[ _]error|failed to fetch|timed?[ _]out|unreachable|remote unavailable|remote handshake limit or endpoint unavailable|remote_handshake_unavailable/i;
+const TRANSIENT_NODE_ERROR = /connection[ _](refused|lost|closed)|\bECONN|network[ _]error|failed to fetch|timed?[ _]out|unreachable|remote unavailable|remote handshake limit or endpoint unavailable|remote_handshake_unavailable|Boksen tager ikke imod flere fjernforbindelser lige nu/i;
 
 export function transientNodeError(error: string | null | undefined): boolean {
   return !!error && TRANSIENT_NODE_ERROR.test(error);
@@ -606,6 +753,10 @@ export function nodePill(input: {
   remote?: boolean;
   /** A phone has no local node: until it is paired to a remote one it is simply not connected. */
   phone?: boolean;
+  /** The box this app started has ended by itself: the host saw its process go. */
+  stopped?: boolean;
+  /** ...and the app is starting it again by itself. */
+  restarting?: boolean;
   retryAfterSecs?: number | null;
   ready: boolean;
   error: string | null;
@@ -621,8 +772,11 @@ export function nodePill(input: {
    */
   statusChecked?: boolean;
 }): Pill {
+  if (input.restarting) return { tone: 'idle', text: t('uiStartingNode'), live: false };
+  if (input.stopped) return { tone: 'err', text: t('uiNodeStopped'), live: false, stuck: true };
   if (input.phone && !input.remote) return { tone: 'idle', text: t('uiConnectToYourNode'), live: false };
-  if (input.retryAfterSecs) return { tone: 'warn', text: t('uiRemoteConnectionWaitingS', input.retryAfterSecs), live: false, stuck: true };
+  // One short line: the wait and its seconds are said once, where the retry is (the offline card's note).
+  if (input.retryAfterSecs) return { tone: 'warn', text: t('uiNotConnected'), live: false, stuck: true };
   if (input.quiet) return { tone: 'warn', text: t('uiNodeNotAnswering'), live: false, stuck: true };
   if (input.remote && input.error) return { tone: 'warn', text: t('uiRemoteConnectionUnavailable'), live: false, stuck: true };
   if (input.remote && !input.ready) return { tone: 'idle', text: t('uiConnectingToRemoteNode'), live: false };

@@ -5,8 +5,10 @@ import type { BreakerStatus } from './ownerApproval';
 
 /** `peers_list` — `GET /peers`. Contacts are private local knowledge, not an allow-list. */
 export type Peer = {
-  /** Optional node-reported Ed25519 contact to Lightning identity mapping. */
+  /** Optional node-reported Ed25519 contact to Lightning identity mapping. A claim: never names who an invoice pays. */
   ln_pubkey?: string | null;
+  /** The contact's Lightning key as the box proved it (their identity signed it, it signed their identity). Absent when not proven. */
+  proven_ln_pubkey?: string | null;
   node_id: string;
   addr: string | null;
   label: string | null;
@@ -199,6 +201,8 @@ export type NodeReadiness = {
 };
 
 export type NodeOverview = {
+  /** This box's own Lightning node key; absent when the box does not say. */
+  lightning_node_pubkey?: string | null;
   chain_view?: { explorer_default?: boolean; trust_level: string } | null;
   money_ready?: boolean | null;
   readiness?: NodeReadiness | null;
@@ -229,6 +233,10 @@ export type NodeOverview = {
   reported_custody_mode?: CustodyMode | null;
   /** The node's call limit (`[calls] max_call_minutes`, 1-240) a new call reserves against; absent from older nodes. */
   max_call_minutes?: number | null;
+  /** The starter hub's node id as the app's build configures it (the box's `starter.hub_node_id`); absent: none known. */
+  starter_hub_node_id?: string | null;
+  /** The running box's own release from owner `/status` (`0.3.0-rc25`); absent when it does not say. */
+  node_version?: string | null;
   /** Unix ms when the host read it. */
   read_at: number;
 };
@@ -433,6 +441,8 @@ export type RestoreOutcome = { node_id: string; restart_required: boolean; resta
 
 /** A refused or failed action, as the host rejects it. */
 export type ActionError = {
+  /** Refused before any payment because the recipient's box is not connected. */
+  recipient_offline?: true;
   // Unknown includes transport loss after dispatch: it must never mean "not sent".
   code:
     | 'spend_unknown'
@@ -441,10 +451,14 @@ export type ActionError = {
     | 'spend_expired'
     | 'spend_refused'
     // Call-rules refusals proven by the host to precede payment.
+    | 'call_duration_cap' | 'call_closing_above_limit'
+    // A press to go on that the box did not renew (nothing reserved or paid), or whose answer was lost.
+    | 'call_renew_unsupported' | 'call_renew_not_due' | 'call_renew_past_agreed' | 'call_renew_spending_closed'
+    | 'call_renew_not_live' | 'call_renew_not_applied' | 'call_total_cap' | 'call_go_on_unknown' | 'call_go_on_pending'
     | 'call_id_used' | 'call_busy' | 'call_signal_in_flight' | 'call_signal_invalid' | 'call_not_live'
     | 'owner_only' | 'owner_contact_expired' | 'owner_contact_unavailable'
     | 'sponsor_owner_approval_required'
-    | 'budget_paused' | 'budget_exhausted' | 'ceiling_exhausted' | 'first_contact' | 'budget_needed' | 'budget_unreadable'
+    | 'budget_paused' | 'budget_exhausted' | 'ceiling_exhausted' | 'week_exhausted' | 'box_day_used' | 'box_week_used' | 'box_quiet' | 'budget_ledger_full' | 'first_contact' | 'budget_needed' | 'budget_unreadable'
     // G1 node grants: refused before any payment (see src-tauri/src/grant.rs).
     | 'grant_ended' | 'grant_exhausted' | 'grant_per_call' | 'grant_recipient' | 'grant_unpriced' | 'grant_ledger' | 'grant_refused' | 'grant_unknown' | 'grant_first_contact' | 'grant_readmission'
     | 'grant_no_envelope'
@@ -472,6 +486,8 @@ export type ActionError = {
     // signed quote (`admission`) is the new all-in price; nothing was paid. The
     // owner sends once more at that price; the same message keeps its operation.
     | 'readmission_quoted'
+    // A request paid by one approval (pay_once.rs), and the box's shared limits: refused before paying.
+    | 'pay_refused' | 'pay_once_unavailable' | 'grant_box_limit' | 'payment_unknown_final'
     // Porch reads (src-tauri/src/porch.rs). Refused before paying:
     | 'porch_knock_first' | 'porch_unreachable' | 'porch_busy' | 'porch_own_node' | 'porch_path_invalid'
     | 'porch_not_found' | 'porch_quote_unavailable' | 'porch_quote_invalid' | 'porch_room'
@@ -482,10 +498,14 @@ export type ActionError = {
     // Genome #115: the node proved nothing left the wallet (a room leg it could not bind, a fee ceiling).
     | 'not_dispatched'
     // Owner approval from an enrolled owner device (src/control/ownerApproval.ts has the HTTP mapping).
+    /** The box already has an open invite for this person; or holds as many open questions as it takes. */
+    | 'invite_pending' | 'invite_wait'
     | 'approval_off' | 'approval_forbidden' | 'approval_budget_exceeded' | 'approval_expired' | 'approval_unknown'
     | 'approval_rate_limited' | 'approval_invalid' | 'approval_unsaved' | 'approval_changed' | 'approval_self'
     // Node #696: device approvals pause after an owner device change; no weekly budget to open from yet.
     | 'approval_key_cooldown' | 'weekly_budget_unknown'
+    // App funding guards (src/control/fundingGate.ts), refused before the box is asked:
+    | 'words_not_saved' | 'reply_not_admitted' | 'call_not_admitted' | 'invite_unknown' | 'invite_not_done' | 'beta_cap_reached' | 'beta_cap_unread'
     // The window opened, but not by this call: the waiting budget approval was not added to it.
     | 'budget_not_armed'
     // The withdrawn request's absence could not be saved: payments were locked (fail closed).
@@ -530,6 +550,8 @@ export type ActionError = {
   pending_id?: string;
   /** H1: the host's id for the operation this error is about (kept whole, never parsed). */
   operation_id?: string;
+  /** `week_exhausted` only: when the rolling week first has room for this send, if the host knows. */
+  opens_at_ms?: number;
 };
 
 /** H1 `op_list`: the host's own record of a paid operation (read only; never a spending authority). */
@@ -672,8 +694,37 @@ export type BudgetView = BudgetAccounting & {
   max_daily_msat: number;
   /** The live G1 node grant (`GET /pair/grant`) bounding this session's approvals. */
   node_grant: NodeGrantSummary | null;
+  /** VITE_BETA_SPEND_LIMITS: the book's rolling seven-day limit, and what it holds now. Absent without one. */
+  week_msat?: number;
+  week_accounted_msat?: number;
   /** Too many unresolved sends to track another: the host refuses every paid send. Absent on older hosts. */
   ledger_full?: boolean;
+  /** What an owner device may approve on this box (`spend_bounds_v1`), or this version's defaults (`reported` false). Absent on older hosts. */
+  spend_bounds?: SpendBoundsView;
+  /** This pairing's live weekly budget at the box: its rolling day and week left. Absent without one, and on older hosts. */
+  box_budget?: BoxBudgetView;
+  /** The host's open spend record that holds new sends; null when none. Absent on older hosts. */
+  open_record?: string | null;
+};
+
+/** A live weekly budget as the box counts it, msat. `day_left_msat` leaves out what an open approval already holds. */
+export type BoxBudgetView = {
+  daily_msat: number;
+  day_left_msat: number;
+  weekly_msat: number;
+  week_left_msat: number;
+};
+
+/** The box's spend bounds, msat. `max_msat_per_10_minutes` is the bound, not the room left. */
+export type SpendBoundsView = {
+  per_payment_max_msat: number;
+  daily_max_msat: number;
+  weekly_max_msat: number;
+  max_msat_per_10_minutes: number;
+  /** The box reported these; false: the compiled-in defaults, which never refuse a send here. */
+  reported: boolean;
+  /** The box did not answer its last read: these are its last report to this pairing (or the defaults), kept but old. Absent: read now. */
+  old?: boolean;
 };
 
 /** What the node reports about its budget grant. No credentials or authority. */
@@ -749,6 +800,17 @@ export type InvoiceAmount = {
 };
 /** `invoice_status`: an invoice we issued, as the node reports it. Read only. */
 export type InvoiceStatus = { state: 'paid' | 'waiting' | 'failed' | 'unknown'; amount_msat: number | null };
+/** `payment_records`: what the box's own payment record says about one invoice (`act::PaymentRecord`). */
+export type PaymentRecord = {
+  payment_hash: string;
+  direction: 'sent' | 'received' | null;
+  state: 'settled' | 'open' | 'failed' | 'none' | 'unread' | 'hidden';
+  amount_msat: number | null;
+  /** `settled` and `failed`: the box's own time, Unix ms; null when it named none. */
+  at_ms: number | null;
+  /** The box's clock when it answered this read, Unix ms; absent when it gave none. */
+  box_now_ms?: number;
+};
 export type PaymentReceipt = {
   /** Proven routing fee for a settled payment; absent when unknown or unsupported. */
   fee_paid_msat?: number;
@@ -759,11 +821,35 @@ export type PaymentReceipt = {
   paid_at_ms: number;
   /** While not final: this payment's ledger id in the box's budget book, for `payment_outcome`. */
   pending_id?: string;
+  /** Not final yet: the earliest the box can end it as unknown, its own clock (`unknown_from`). */
+  unknown_from_ms?: number;
 };
 /** What the box's budget book records about one payment: display only. */
 export type PaymentOutcome = { status: 'settled' | 'open' | 'unknown' };
 export type InviteView = { invite_id: string; invite_link: string; invitee: string; expires_at_ms: number };
+/** `invites_open`: an invite of this box that nobody has used yet, with its link again. */
+export type OpenInvite = InviteView & { addr: string };
 export type RedeemView = { inviter_pubkey: string; addr: string };
+/**
+ * Node #821: an invite act on a Mac's own box, asked first. The box states it as
+ * signed lines; `peer`, `address` and `expiry_unix` are those lines, the only
+ * things shown before the Touch ID press. `asked` goes back unchanged.
+ */
+export type InviteOwnAsked =
+  | { kind: 'invite_create'; terms: { invitee_pubkey: string; addr: string; expiry_unix: number } }
+  | { kind: 'invite_accept'; terms: { token: string } }
+  | { kind: 'invite_cancel'; terms: { invite_id: string } };
+export type InviteOwnAsk = { op_id: string; approval_message: string; asked: InviteOwnAsked; kind: InviteOwnAsked['kind']; peer: string; address: string; expiry_unix: number };
+export type InviteOwnDone =
+  | ({ kind: 'invite_create' } & InviteView)
+  | ({ kind: 'invite_accept' } & RedeemView)
+  | { kind: 'invite_cancel'; invite_id: string }
+  /** A cancel whose answer was lost, where the box shows the invite was used just before: they are a contact now. */
+  | { kind: 'invite_used'; invite_id: string; invitee: string };
+export type InviteOwnRequest =
+  | { kind: 'create'; invitee: string; addr: string; hours: number }
+  | { kind: 'accept'; invite: string }
+  | { kind: 'cancel'; invite_id: string };
 export type FileReceipt = {
   readmission_msat?: number;
   fee_paid_msat?: number;
@@ -838,6 +924,12 @@ export type CallStatus = {
   next_block_seq: number;
   next_block_due_ms: number | null;
   reservation: CallReservation | null;
+  /**
+   * This app's host, not the node: the most the host lets the node hold for this call now (a
+   * pressed stretch the box applied included), and the hold the owner's confirmation names.
+   */
+  host_most_msat?: number | null;
+  host_confirmed_msat?: number | null;
 };
 /** `call_signal`: one paid call signal. `total_msat` is a ceiling, not a settled amount. */
 export type CallReceipt = {
@@ -858,12 +950,16 @@ export type VoiceBlob = { filename: string; mime_type: string; size_bytes: numbe
 /** `file_save`: wrote only if the owner confirmed the native save dialog. */
 export type FileSaveResult = { saved: boolean; filename: string; mime_type: string; size_bytes: number };
 
-/** Delivery of one sent message, from the send reply and then `/ws`. */
-export type Delivery = { status: 'accepted' | 'sent' | 'queued' | 'delivered' | 'rejected'; reason: string | null };
+/**
+ * Delivery of one sent message, from the send reply and then `/ws`. `paid`: the box's own
+ * `failed_paid` state proved this refusal came after payment (a live event alone does not).
+ */
+export type Delivery = { status: 'accepted' | 'sent' | 'queued' | 'delivered' | 'rejected'; reason: string | null; paid?: true };
 
 /** A local, inline artifact in a track: the result of an action taken there. */
 export type Artifact =
-  | { id: string; at: number; type: 'missed-call'; peer: string; media: 'audio' | 'video' }
+  /** `count`/`callIds`: missed calls from one person close together, shown as one row (`foldMissed`). */
+  | { id: string; at: number; type: 'missed-call'; peer: string; media: 'audio' | 'video'; count?: number; callIds?: string[] }
   /** One system line per call in the chat, from its call traffic (never the traffic itself). */
   | { id: string; at: number; type: 'call-line'; callId: string; media: 'audio' | 'video'; minutes: number | null }
   | { id: string; at: number; type: 'invoice'; invoice: InvoiceView }
@@ -905,7 +1001,7 @@ export type Artifact =
    * `refused` (the send was refused before paying) or `held` (never dispatched
    * because an earlier payment's result is not known yet).
    */
-  | { id: string; at: number; type: 'unsent'; text: string; why: 'refused' | 'held'; reason: string }
+  | { id: string; at: number; type: 'unsent'; text: string; why: 'refused' | 'held'; reason: string; /** The refusal behind `reason`, when its words depend on what is known now. */ error?: ActionError }
   /**
    * A message this app sent whose result its host never saw (a restart, a lost
    * reply), restored from the host's op list. The host keeps no text: only

@@ -19,6 +19,17 @@ export function appPlatform(
   return 'desktop';
 }
 
+/**
+ * The Mac app keeps running when its window closes: the window hides and the
+ * box stays reachable. Windows and Linux quit with their last window.
+ */
+export function keepsRunningOnClose(
+  userAgent = typeof navigator === 'undefined' ? '' : navigator.userAgent,
+  platform: AppPlatform = appPlatform(),
+): boolean {
+  return platform === 'desktop' && /\bMacintosh\b/i.test(userAgent);
+}
+
 /** Distinguish iPadOS (including its desktop UA) when copy names this device. */
 export function isIpad(
   platform: AppPlatform = appPlatform(),

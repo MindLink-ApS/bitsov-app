@@ -2,13 +2,14 @@ import type { StarterStatus } from './starter';
 import type { AddInput, AddView, JoinInput, JoinView } from '../onboarding/AddDevice';
 import type { WatchSample, WatchUpdate } from './watches';
 import type { AssistantId, AssistantThread, ThreadRequest, LocalTurn } from './assistants';
-import type { ApprovalRequest, ApprovalView, DeviceKeysView } from './ownerApproval';
+import type { ApprovalRequest, ApprovalView, DeviceKeysView, PairedDevice } from './ownerApproval';
 // Where the shell's data comes from: the Rust host (Tauri commands + the
 // `node-live` event), or sample data in dev mode. The renderer never talks to
 // the node directly — no socket, no HTTP, no token (Gate G2). Every node call
 // is a host command.
 
 import { isMobilePlatform } from '../platform';
+import { language } from '../i18n';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { NodeStatus, PairingView } from '../onboarding/pairing';
@@ -45,7 +46,13 @@ import type {
   InvoiceAmount,
   InvoiceStatus,
   InvoiceView,
+  PaymentRecord,
   InviteView,
+  OpenInvite,
+  InviteOwnAsk,
+  InviteOwnAsked,
+  InviteOwnDone,
+  InviteOwnRequest,
   PaymentReceipt,
   RedeemView,
   RoomQuote,
@@ -68,7 +75,15 @@ import type {
   MembraneRead,
   RestoreOutcome,
   Room,
-  WalletOverview, PaymentOutcome } from './types';
+  WalletOverview, PaymentOutcome, ActionError } from './types';
+
+
+/**
+ * For the Touch ID text only: the app's language, and the contact the owner
+ * means to pay with the owner's own name for them, sent only when the box
+ * proved the payee is theirs. The host checks that again itself.
+ */
+export type PayWho = { lang: 'en' | 'da'; contact?: string; name?: string };
 
 export type RemotePreviewView = {
   second_device?: boolean;
@@ -85,6 +100,12 @@ export type RemoteImportView = {
   restart_required: boolean;
 };
 
+/** `off`: the app is there, but it is not on or nobody is signed in; which one is not seen. */
+export type TailscaleState = 'missing' | 'off' | 'on';
+
+/** Whether a contact's computer answers on the private network this Mac is on. `no_box`: it does, but no box listens there. */
+export type ContactReach = 'answers' | 'no_box' | 'silent';
+
 export interface Source {
   readonly mode: 'node' | 'sample';
   // first run
@@ -96,6 +117,10 @@ export interface Source {
   nodeUnlockRemember(remember: boolean): Promise<void>;
   /** Fresh Mac only: the owner's explicit choice to create a node (recovery phrase and wallet) here. */
   nodeSetupLocal(confirmed: boolean): Promise<void>;
+  /** Quit BitSov as Cmd-Q does, box first (a computer only). */
+  appQuit(): Promise<void>;
+  /** Start this computer's stopped box again. The host makes the one start; the status says how it goes. */
+  boxStartAgain(): Promise<void>;
   nodeRepairInitialized(confirmed: boolean): Promise<void>;
   nodeRepairPriceFloor(confirmed: boolean): Promise<void>;
   pairingStatus(): Promise<PairingView>;
@@ -125,6 +150,18 @@ export interface Source {
   firstContactQuote(peer: string): Promise<FirstContactQuote>;
   /** K1: this node's signed introduction for the QR (read). */
   introductionMine(): Promise<Introduction>;
+  /** This Mac's private-network address with its box's port, when the box listens there. Null otherwise. */
+  inviteAddressMine(): Promise<string | null>;
+  /** Whether this Mac has Tailscale and whether it is on, by looking only. Null: not a Mac, or the box is elsewhere. */
+  tailscaleState(): Promise<TailscaleState | null>;
+  /** Tries the address the box holds for a contact, when it is on a private network. Opens a connection and closes it. */
+  contactReach(peer: string): Promise<ContactReach | null>;
+  /** Opens the Tailscale app, on a press. */
+  tailscaleOpenApp(): Promise<void>;
+  /** Opens Tailscale's own download page, on a press. */
+  tailscaleOpenDownload(): Promise<void>;
+  /** The first name on this Mac's own user account, to start the name field with. Null when there is none. */
+  accountFirstName(): Promise<string | null>;
   /** K1: verify a scanned or pasted introduction. Local only: nothing is sent. */
   introductionRead(text: string): Promise<Introduction>;
   /** K1: Continue: the node dials the introduced node, unprivileged. Pays nothing. */
@@ -181,6 +218,11 @@ export interface Source {
   /** Subscribe to live events; resolves to an unsubscribe. */
   onLive(handler: (event: LiveEvent) => void): Promise<() => void>;
   /**
+   * The host's own check settled this Mac's open payment by one approval: what a
+   * press on Check would have answered. Resolves to an unsubscribe.
+   */
+  onPaySettled?(handler: (said: PaySettled) => void): Promise<() => void>;
+  /**
    * Ask the host to re-send the current `/ws` link state as a `link` live event.
    * Call it after `onLive` resolves: the socket may have opened before anyone listened.
    */
@@ -214,8 +256,25 @@ export interface Source {
   deviceKeys(): Promise<DeviceKeysView>;
   /** Node #696: approve this pairing's own weekly_budget with Touch ID (the box's only owner device); the host re-reads and checks the node's bytes first. */
   weeklySelfApprove(opId: string, approvalMessage: string): Promise<ApprovalView>;
+  /**
+   * Whether this device's signature of the named approval would bring a Touch ID sheet now, by the
+   * host's own rule (the one that decides at signing). Optional: without it, every signature asks.
+   */
+  approvalPrompts?(kind: 'weekly_budget' | 'first_contact' | 'invite', budgetMsat?: number): Promise<boolean>;
   /** Node #696: after a weekly budget was approved, withdraw the console request and ask again inside it. */
   weeklyOpen(): Promise<SpendView>;
+  /** Read only: the devices paired to the box (GET /pair), by name and day added. */
+  pairedDevices(): Promise<PairedDevice[]>;
+  /** Read only: this pairing's live weekly budget total in msat, or null without one. */
+  weeklyFigure(): Promise<number | null>;
+  /**
+   * Node #818, called only from the composer's Send: approve this pairing's own
+   * first_contact request (the box's only owner device), for exactly this
+   * contact, cap and contact budget; resolves with the node's armed one-use grant.
+   */
+  firstContactSelfApprove(opId: string, approvalMessage: string, recipient: string, maxMsat: number, budgetMsat?: number): Promise<OwnerContactApproval>;
+  /** The owner left the chat or changed the draft while that approval was being made: the host posts nothing after this. */
+  firstContactSelfWithdraw(): Promise<void>;
   /** One contact's envelope, signed with Touch ID; null takes the host default. */
   /** The host names the contact in the Touch ID dialog from the node's own peer list. */
   relationApprove(peer: string, budgetMsat: number | null, perActMaxMsat: number | null): Promise<SpendView>;
@@ -255,10 +314,22 @@ export interface Source {
   invoiceAmount(bolt11: string): Promise<InvoiceAmount>;
   /** Read only: whether an invoice we issued was paid to this node. */
   invoiceStatus(bolt11: string): Promise<InvoiceStatus>;
+  /** Read only: the box's own payment record for each of these invoices, in order. */
+  paymentRecords(bolt11: string[]): Promise<PaymentRecord[]>;
   pay(bolt11: string, amountMsat: number, maxMsat: number): Promise<PaymentReceipt>;
+  /** One Touch ID approval for exactly this invoice; the box pays it (payOnce.ts). */
+  payOnce?(bolt11: string, amountMsat: number, maxMsat: number, who?: PayWho): Promise<PaymentReceipt>;
   keysend(destPubkey: string, amountMsat: number, memo: string | null, maxMsat: number): Promise<PaymentReceipt>;
   inviteCreate(invitee: string, addr: string, hours: number): Promise<InviteView>;
   inviteRedeem(invite: string): Promise<RedeemView>;
+  /** Node #821, first press: the box states the invite act; nothing changes there. */
+  inviteOwnAsk(request: InviteOwnRequest): Promise<InviteOwnAsk>;
+  /** Node #821, second press: Touch ID signs exactly what was shown, and the box carries it out. */
+  inviteOwnApprove(opId: string, approvalMessage: string, asked: InviteOwnAsked): Promise<InviteOwnDone>;
+  /** The box's own invites that nobody has used yet, newest first, each with its link. A read. */
+  invitesOpen(): Promise<OpenInvite[]>;
+  /** An approved invite act whose answer was lost: what the box lists now settles it (reads only). */
+  inviteOwnSettle(opId: string, asked: InviteOwnAsked, signed: { peer: string; address: string; expiry_unix: number; invite: string }): Promise<InviteOwnDone>;
   filePrice(): Promise<PaymentQuote>;
   fileSend(recipient: string, filename: string, mimeType: string, dataB64: string, maxMsat: number, firstContactMsat?: number): Promise<FileReceipt>;
   /** Read-only: a received voice note (kind 200, audio/*) by its message id. Never pays. */
@@ -281,6 +352,8 @@ export interface Source {
   callBlock(peer: string, callId: string, seq: number): Promise<CallReceipt>;
   /** M6: the host checks the node's hold against the agreed minutes (hangs up above them); with an amount, the owner confirms that hold. */
   callHold(peer: string, callId: string, confirmReservedMsat: number | null): Promise<CallStatus>;
+  /** `call_go_on`: renew this call's hold once by `minutes` (the owner's press); true when the node did. */
+  callGoOn(peer: string, callId: string, minutes: number): Promise<boolean>;
   // AI track: the host reads through its broker; a remote model gets only a body the owner saw
   aiRead(topic: AiTopic, sinceMs: number | null, assistant?: AssistantId): Promise<TopicRead>;
   aiLocalTurn(assistant: AssistantId, question: string, draftText: string): Promise<LocalTurn>;
@@ -301,6 +374,15 @@ export interface Source {
 }
 
 export const LIVE_EVENT = 'node-live';
+/** The host's own check of an open payment by one approval (`pay_once_watch`). */
+export const PAY_ONCE_SETTLED_EVENT = 'pay-once-settled';
+/** What that check answered, as a press on Check would have. */
+export type PaySettled = ({ ok: true; value: string } | { ok: false; error: ActionError }) & {
+  /** The host record the check was about (`pay_once_watch`). */
+  pending_id?: string;
+  /** The box that record belongs to. */
+  node_id?: string | null;
+};
 
 export const hostSource: Source = {
   mode: 'node',
@@ -329,6 +411,8 @@ export const hostSource: Source = {
   },
   remoteAccessReplace: (link) => invoke<RemoteImportView>('remote_access_connect', { link }),
   nodeSetupLocal: (confirmed) => invoke<void>('node_setup_local', { confirmed }),
+  appQuit: () => invoke<void>('app_quit'),
+  boxStartAgain: () => invoke<void>('box_start_again'),
   nodeRepairInitialized: (confirmed) => invoke<void>('node_repair_initialized', { confirmed }),
   nodeRepairPriceFloor: (confirmed) => invoke<void>('node_repair_price_floor', { confirmed }),
   identityRestore: (mnemonic) => invoke<RestoreOutcome>('identity_restore', { mnemonic }),
@@ -345,6 +429,12 @@ export const hostSource: Source = {
   priceQuote: (peer) => invoke<PriceQuote>('price_quote', { peer: peer ?? null }),
   firstContactQuote: (peer) => invoke<FirstContactQuote>('first_contact_quote', { peer }),
   introductionMine: () => invoke<Introduction>('introduction_mine'),
+  inviteAddressMine: () => invoke<string | null>('invite_address_mine'),
+  tailscaleState: () => invoke<TailscaleState | null>('tailscale_state'),
+  contactReach: (peer) => invoke<ContactReach | null>('contact_reach', { peer }),
+  tailscaleOpenApp: () => invoke<void>('tailscale_open_app'),
+  tailscaleOpenDownload: () => invoke<void>('tailscale_open_download'),
+  accountFirstName: () => invoke<string | null>('account_first_name'),
   introductionRead: (text) => invoke<Introduction>('introduction_read', { text }),
   introductionOpen: (text, allowLocal) => invoke<Introduction>('introduction_open', { text, allow_local: allowLocal }),
   frontDoorMine: () => invoke<FrontDoor>('front_door_mine'),
@@ -387,6 +477,7 @@ export const hostSource: Source = {
   energy: (span) => invoke<EnergyRead>('energy_read', { span }),
   membrane: (limit) => invoke<MembraneRead>('membrane_read', { limit: limit ?? null }),
   onLive: (handler) => listen<LiveEvent>(LIVE_EVENT, (e) => handler(e.payload)),
+  onPaySettled: (handler) => listen<PaySettled>(PAY_ONCE_SETTLED_EVENT, (e) => handler(e.payload)),
   liveLink: () => invoke<LinkState | null>('live_link'),
   // Keep request_id and granted_op exactly as returned by the host.
   spendStatus: () => invoke<SpendView>('spend_status'),
@@ -405,7 +496,15 @@ export const hostSource: Source = {
   approvalApprove: (opId, approvalMessage) => invoke<ApprovalView>('owner_approval_approve', { opId, approvalMessage }),
   deviceKeys: () => invoke<DeviceKeysView>('owner_device_keys'),
   weeklySelfApprove: (opId, approvalMessage) => invoke<ApprovalView>('weekly_budget_self_approve', { opId, approvalMessage }),
+  // A host without the rule's command (no prompt-free signing) asks every time: say Touch ID.
+  // A first contact is answered for its contact budget: without one the host says a prompt will come.
+  approvalPrompts: (kind, budgetMsat) => invoke<boolean>('approval_prompts', { kind, budgetMsat: budgetMsat ?? null }).then((v) => v !== false, () => true),
   weeklyOpen: () => invoke<SpendView>('weekly_budget_open'),
+  pairedDevices: () => invoke<PairedDevice[]>('paired_devices'),
+  weeklyFigure: () => invoke<number | null>('weekly_budget_figure'),
+  firstContactSelfApprove: (opId, approvalMessage, recipient, maxMsat, budgetMsat) =>
+    invoke<OwnerContactApproval>('first_contact_self_approve', { opId, approvalMessage, recipient, maxMsat, budgetMsat: budgetMsat ?? null }),
+  firstContactSelfWithdraw: () => invoke<void>('first_contact_self_withdraw'),
   deviceKeyCancel: () => invoke<DeviceView>('device_key_cancel'),
   relationApprove: (peer, budgetMsat, perActMaxMsat) =>
     invoke<SpendView>('relation_approve', { peer, budget_msat: budgetMsat, per_act_max_msat: perActMaxMsat }),
@@ -428,11 +527,20 @@ export const hostSource: Source = {
   invoiceCreate: (amountMsat, note) => invoke<InvoiceView>('invoice_create', { amount_msat: amountMsat, note, expiry_secs: null }),
   invoiceAmount: (bolt11) => invoke<InvoiceAmount>('invoice_amount', { bolt11 }),
   invoiceStatus: (bolt11) => invoke<InvoiceStatus>('invoice_status', { bolt11 }),
+  paymentRecords: (bolt11) => invoke<PaymentRecord[]>('payment_records', { bolt11 }),
   pay: (bolt11, amountMsat, maxMsat) => invoke<PaymentReceipt>('payment_pay', { bolt11, amount_msat: amountMsat, max_msat: maxMsat }),
+  payOnce: (bolt11, amountMsat, maxMsat, who) => invoke<PaymentReceipt>('payment_pay_once', { bolt11, amount_msat: amountMsat, max_msat: maxMsat, ...who }),
   keysend: (destPubkey, amountMsat, memo, maxMsat) =>
     invoke<PaymentReceipt>('payment_keysend', { dest_pubkey: destPubkey, amount_msat: amountMsat, memo, max_msat: maxMsat }),
   inviteCreate: (invitee, addr, hours) => invoke<InviteView>('invite_create', { invitee, addr, hours }),
   inviteRedeem: (invite) => invoke<RedeemView>('invite_redeem', { invite }),
+  inviteOwnAsk: (request) => invoke<InviteOwnAsk>('invite_own_ask', request.kind === 'create'
+    ? { kind: 'create', invitee: request.invitee, addr: request.addr, hours: request.hours }
+    : request.kind === 'accept' ? { kind: 'accept', invite: request.invite } : { kind: 'cancel', invite_id: request.invite_id }),
+  // The page picks only the sheet's fixed wording; its code and date come from the box's signed lines.
+  inviteOwnApprove: (opId, approvalMessage, asked) => invoke<InviteOwnDone>('invite_own_approve', { op_id: opId, approval_message: approvalMessage, asked, lang: language() }),
+  invitesOpen: () => invoke<OpenInvite[]>('invites_open'),
+  inviteOwnSettle: (opId, asked, signed) => invoke<InviteOwnDone>('invite_own_settle', { op_id: opId, asked, signed }),
   filePrice: () => invoke<PaymentQuote>('file_price'),
   fileSend: (recipient, filename, mimeType, dataB64, maxMsat, firstContactMsat) =>
     invoke<FileReceipt>('file_send', { recipient, filename, mime_type: mimeType, data_b64: dataB64, max_msat: maxMsat, first_contact_msat: firstContactMsat ?? null }),
@@ -446,6 +554,7 @@ export const hostSource: Source = {
   callStatus: (peer, callId) => invoke<CallStatus | null>('call_status', { peer, call_id: callId }),
   callBlock: (peer, callId, seq) => invoke<CallReceipt>('call_block', { peer, call_id: callId, seq }),
   callHold: (peer, callId, confirmReservedMsat) => invoke<CallStatus>('call_hold', { peer, call_id: callId, ...(confirmReservedMsat === null ? {} : { confirm_reserved_msat: confirmReservedMsat }) }),
+  callGoOn: (peer, callId, minutes) => invoke<boolean>('call_go_on', { peer, call_id: callId, minutes }),
   aiRead: (topic, sinceMs, assistant) => invoke<TopicRead>('ai_read', { topic, since_ms: sinceMs, ...(assistant ? { assistant } : {}) }),
   aiLocalTurn: (assistant, question, draftText) => invoke<LocalTurn>('ai_read', { assistant, local_turn: { question, draft_text: draftText } }),
   aiWatchPoll: (assistant, sample, revision) => invoke<WatchUpdate | null>('ai_read', { assistant, watch: { sample, revision } }),

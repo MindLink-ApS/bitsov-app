@@ -13,7 +13,8 @@
 #   --from-dmg  take the app out of this image instead. FILE must match --sha256,
 #               is never changed, and needs a Developer ID identity
 #   --work-dir  directory for temporary signing files
-#   --dmg       create a .dmg with the verified app and a link to Applications
+#   --dmg       create a .dmg with the verified app and a link to Applications,
+#               laid out to drag the app onto it (scripts/mac_dmg_layout.py)
 #
 # Settings (docs/MAC_PACKAGE.md): BITSOV_MAC_SIGNING_IDENTITY, default ad-hoc;
 # BITSOV_MAC_PROVISION_PROFILE; BITSOV_MAC_ENTITLEMENTS; BITSOV_MAC_NOTARY_PROFILE.
@@ -154,7 +155,7 @@ if [ "$SIGNING_IDENTITY" != - ]; then
   security cms -D -i "$PROVISION_PROFILE" -o "$PROFILE_PLIST"
   CERTIFICATE_PREFIX="$WORK_DIR/mac-signing-certificate-"
   rm -f "${CERTIFICATE_PREFIX}0"
-  codesign --display --extract-certificates "$CERTIFICATE_PREFIX" "$APP"
+  codesign --display --extract-certificates="$CERTIFICATE_PREFIX" "$APP"
   python3 "$ROOT/scripts/mac-keychain-entitlements.py" \
     "$ENTITLEMENTS" \
     "$KEYCHAIN_ENTITLEMENTS" "$TEAM_ID" "$BUNDLE_ID" "$PROFILE_PLIST" "${CERTIFICATE_PREFIX}0"
@@ -203,6 +204,9 @@ if [ -n "$DMG" ]; then
   mkdir "$IMAGE_DIR"
   ditto "$APP" "$IMAGE_DIR/$(basename "$APP")"
   ln -s /Applications "$IMAGE_DIR/Applications"
+  # The window it opens with: the app left, an arrow, Applications right
+  # (a picture without words and a Finder layout, written without a display).
+  python3 "$ROOT/scripts/mac_dmg_layout.py" write "$IMAGE_DIR" "$(basename "$APP")"
   # Hosted runners sometimes report a transient busy device. Retry that one
   # error once, from a clean path; every other failure stops at once.
   for attempt in 1 2; do

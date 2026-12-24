@@ -345,7 +345,7 @@ fn a_delayed_exit_report_cannot_terminate_or_offer_repair_for_the_replacement() 
     let new = state
         .spawn_child(std::process::Command::new("/bin/sleep").arg("30"))
         .unwrap();
-    state.record_node_exit(&old, true, true);
+    state.record_node_exit(&old, true, true, box_restart::End::Closed);
     assert!(!state.sidecar_terminated.load(Ordering::SeqCst));
     assert!(!state.initialization_refused.load(Ordering::SeqCst));
     assert_eq!(
@@ -354,7 +354,7 @@ fn a_delayed_exit_report_cannot_terminate_or_offer_repair_for_the_replacement() 
     );
     new.kill().unwrap();
     new.wait().unwrap();
-    state.record_node_exit(&new, false, false);
+    state.record_node_exit(&new, false, false, box_restart::End::Closed);
     assert!(state.sidecar_terminated.load(Ordering::SeqCst));
     state.stop_for_restart(Duration::from_secs(1));
 }
@@ -567,6 +567,7 @@ fn scripted_first_run_node(dir: &Path) -> (PathBuf, PathBuf) {
     std::fs::write(&program, format!(r#"#!/bin/sh
 printf '%s\n' "$*" >> '{}'
 if [ "$1" = init ]; then
+  ls -A "$3" > '{}.before-init'
   mkdir -p "$3/identity" "$3/ldk"
   printf placeholder > "$3/identity/mnemonic.txt"
   printf placeholder > "$3/ldk/wallet"
@@ -574,7 +575,7 @@ if [ "$1" = init ]; then
   exit 0
 fi
 exit 1
-"#, calls.display())).unwrap();
+"#, calls.display(), calls.display())).unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
     (program, calls)
 }
@@ -646,6 +647,16 @@ async fn fresh_profile_startup_creates_nothing_until_the_owner_chooses_this_mac(
     );
     assert!(lines[1].starts_with("start --config "), "{log}");
     assert_eq!(created_node_files(&app_data).len(), 5);
+    // Nothing box start runs before init creates anything in the data dir (the
+    // Time Machine exclusion runs only after a start, and creates nothing either):
+    // init found only what the app itself keeps there.
+    let before_init = std::fs::read_to_string(dir.path().join("calls.before-init")).unwrap();
+    for entry in before_init.lines() {
+        assert!(
+            entry == PAIRING_STORE_DIR || app_data.join(entry) == local_setup_consent_path(&app_data),
+            "{entry} was in the data dir before init"
+        );
+    }
     assert!(!state.status_snapshot().local_setup_needed);
 
     // The choice is used once; a second call cannot run init again.
@@ -854,4 +865,177 @@ async fn a_home_node_link_import_waits_for_the_setup_lock() {
     assert!(waited.is_err(), "import did not wait for the setup lock");
     drop(held);
     assert!(remote_access::load_persisted(&app_data).unwrap().is_none(), "nothing saved while it waited");
+}
+
+// ---- a returning owner's start ---------------------------------------------
+
+#[cfg(unix)]
+fn box_script(dir: &Path, body: &str) -> std::process::Command {
+    use std::os::unix::fs::PermissionsExt;
+    let program = dir.join("stand-in-box");
+    std::fs::write(&program, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::process::Command::new(program)
+}
+
+#[test]
+fn only_a_box_with_an_identity_or_an_accepted_link_is_a_returning_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let app_data = dir.path();
+    assert!(!has_box(app_data), "a fresh profile");
+    std::fs::create_dir_all(app_data.join(PAIRING_STORE_DIR)).unwrap();
+    std::fs::write(local_setup_consent_path(app_data), "{}").unwrap();
+    assert!(!has_box(app_data), "the choice of this Mac alone is no box");
+    // What the owner setup writes before the words are confirmed: the config, naming a file not made yet.
+    let named = |file: &str| format!("[identity]\nmnemonic_file = {:?}\n", app_data.join("identity").join(file));
+    std::fs::write(app_data.join("konsensus.toml"), named("mnemonic.txt")).unwrap();
+    assert!(!has_box(app_data), "a setup that was begun but made no identity");
+    std::fs::write(app_data.join("konsensus.toml"), named("mnemonic.enc")).unwrap();
+    assert!(has_box(app_data), "a finished setup names its encrypted identity");
+    std::fs::write(app_data.join("konsensus.toml"), "not a config [").unwrap();
+    assert!(has_box(app_data), "a damaged config is somebody's box, never offered a new one");
+    // Before startup has looked, nobody is told either way.
+    let launching = NodeState::for_profile(crate::profile::AppProfile::for_identifier("com.bitsov.app"));
+    assert_eq!(launching.status_snapshot().returning, None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_saved_link_that_cannot_be_read_is_somebodys_and_offers_no_new_box() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let app_data = dir.path().join("app-data");
+    let (program, calls) = scripted_first_run_node(dir.path());
+    let link = super::remote_connect_tests::ticket("127.0.0.1:5678".into(), false);
+    remote_access::import_pairing_link(&app_data, &link).unwrap();
+    let app = first_run_app(program);
+    note_box(&app.state::<NodeState>(), &app_data);
+    let status = app.state::<NodeState>().status_snapshot();
+    assert_eq!((status.returning, status.link_unreadable), (Some(false), false), "a link whose terms were never read here");
+    // The one saved file: damaged, or not ours to open.
+    let saved = std::fs::read_dir(&app_data).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_dir())
+        .flat_map(|d| std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path()))
+        .find(|p| p.extension().is_some_and(|x| x == "json")).expect("the saved link");
+    let open_to_all = std::fs::Permissions::from_mode(0o644);
+    let own = std::fs::metadata(&saved).unwrap().permissions();
+    let damage: [&dyn Fn(); 2] = [&|| std::fs::write(&saved, "{").unwrap(), &|| std::fs::set_permissions(&saved, open_to_all.clone()).unwrap()];
+    for hurt in damage {
+        hurt();
+        assert!(has_box(&app_data));
+        let app = first_run_app(dir.path().join("scripted-node"));
+        bootstrap_node_at(app.handle(), app_data.clone()).await;
+        let status = app.state::<NodeState>().status_snapshot();
+        assert_eq!((status.returning, status.link_unreadable), (Some(true), true));
+        assert!(!status.local_setup_needed && status.error.is_some());
+        assert!(!calls.exists() && created_node_files(&app_data).is_empty(), "no box is made here");
+        std::fs::set_permissions(&saved, own.clone()).unwrap();
+    }
+}
+
+#[test]
+fn an_accepted_link_is_known_by_its_own_kind_only() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(!bitsov_app::trust::any(dir.path(), true));
+    bitsov_app::trust::acknowledge(dir.path(), "ab", false, false).unwrap();
+    assert!(bitsov_app::trust::any(dir.path(), false));
+    assert!(!bitsov_app::trust::any(dir.path(), true));
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_slow_box_is_waited_for_and_said_slow_and_never_started_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = Arc::new(NodeState::for_api("http://127.0.0.1:1/api/v1"));
+    let child = state.spawn_child(&mut box_script(dir.path(), "exec sleep 600")).unwrap();
+    let waiting = tokio::spawn({ let state = state.clone(); async move { wait_while_starting(&state).await } });
+    while !state.status_snapshot().box_slow { tokio::time::sleep(Duration::from_secs(1)).await; }
+    tokio::time::sleep(Duration::from_secs(300)).await;
+    assert!(!waiting.is_finished(), "it is still this app's running box");
+    let status = state.status_snapshot();
+    assert!(status.error.is_none() && !status.box_stopped);
+    assert!(status.box_started_here, "this app's own running box");
+    assert!(Arc::ptr_eq(state.child.lock().unwrap().as_ref().unwrap(), &child));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    state.record_node_exit(&child, false, false, box_restart::End::Closed);
+    assert!(waiting.await.unwrap().is_err());
+    let status = state.status_snapshot();
+    assert!(!status.box_slow && status.box_stopped);
+    assert!(!status.box_started_here, "its process ended");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_box_that_ends_by_itself_is_not_ready_and_a_stop_of_ours_is_no_surprise() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = NodeState::for_api("http://127.0.0.1:1/api/v1");
+    *state.ready.lock().unwrap() = true;
+    assert!(state.status_snapshot().ready, "no box of ours: nothing changes");
+    // A box answers, and this app never started one: it was started some other way.
+    assert!(!state.status_snapshot().box_started_here);
+
+    let child = state.spawn_child(&mut box_script(dir.path(), "exit 0")).unwrap();
+    child.wait().unwrap();
+    assert!(!state.status_snapshot().box_stopped, "not before its exit is recorded");
+    state.record_node_exit(&child, false, false, box_restart::End::Closed);
+    let status = state.status_snapshot();
+    assert!(status.box_stopped);
+    assert!(!status.ready, "nothing may be sent through a box that is gone");
+
+    // A refusal the owner is asked about has its own page.
+    state.record_node_exit(&child, true, false, box_restart::End::Closed);
+    assert!(!state.status_snapshot().box_stopped);
+
+    // A restart of ours: neither while it stops nor after.
+    let child = state.spawn_child(&mut box_script(dir.path(), "exec sleep 600")).unwrap();
+    assert!(!state.status_snapshot().ready, "a new process is not signed in to yet");
+    *state.ready.lock().unwrap() = true;
+    state.box_stop_expected.store(true, Ordering::SeqCst);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    state.record_node_exit(&child, false, false, box_restart::End::Closed);
+    assert!(!state.status_snapshot().box_stopped);
+    assert!(state.stop_for_restart(Duration::from_secs(1)));
+    assert!(!state.status_snapshot().box_stopped);
+}
+
+/// A setup's first start of its box: its API opens only once the whole node is built, which
+/// can take more than a minute. Waited for while its process lives, up to three minutes.
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_setup_waits_for_its_running_box_past_a_minute_and_then_says_still_starting() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = Arc::new(NodeState::for_api("http://127.0.0.1:1/api/v1"));
+    let child = state.spawn_child(&mut box_script(dir.path(), "exec sleep 600")).unwrap();
+    let began = tokio::time::Instant::now();
+    let waiting = tokio::spawn({ let state = state.clone(); async move { wait_for_setup_box(&state, true).await } });
+    tokio::time::sleep(Duration::from_secs(70)).await;
+    assert!(!waiting.is_finished(), "a minute is not enough for a box that is building itself");
+    assert!(state.status_snapshot().setup_box_starting, "the page may say the box is set up");
+    tokio::time::sleep(Duration::from_secs(100)).await;
+    assert!(!waiting.is_finished());
+    assert_eq!(waiting.await.unwrap().unwrap_err(), SETUP_STILL_STARTING);
+    assert!(began.elapsed() >= SETUP_WAIT && began.elapsed() < SETUP_WAIT + Duration::from_secs(10));
+    assert!(!state.status_snapshot().setup_box_starting);
+    assert!(Arc::ptr_eq(state.child.lock().unwrap().as_ref().unwrap(), &child), "nothing was started twice");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_setup_is_told_at_once_when_its_box_ends_and_its_reason_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = Arc::new(NodeState::for_api("http://127.0.0.1:1/api/v1"));
+    let child = state.spawn_child(&mut box_script(dir.path(), "exec sleep 600")).unwrap();
+    let waiting = tokio::spawn({ let state = state.clone(); async move { wait_for_setup_box(&state, false).await } });
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(!state.status_snapshot().setup_box_starting, "not committed: never said to be set up");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    state.record_node_exit(&child, false, false, box_restart::End::Port);
+    let ended = tokio::time::Instant::now();
+    assert!(waiting.await.unwrap().is_err());
+    assert!(ended.elapsed() <= Duration::from_secs(2), "not after the whole wait");
+    assert_eq!(state.box_keeper.undecided(), Some(box_restart::End::Port));
 }
