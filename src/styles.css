@@ -1506,15 +1506,25 @@ input[type='checkbox'], input[type='radio'] { width: auto; flex: none; padding: 
 
 /* Debug `regtest-test` builds say so on every screen. The note owns its own
    row and the top safe area; the active screen gets the remaining height. */
+/* A note that is a banner in full: a build for real money uses it as it stands. */
 .regtest-test-build {
+  margin: 0;
+  padding: var(--s-2) max(var(--s-3), var(--safe-area-right, 0px)) var(--s-2) max(var(--s-3), var(--safe-area-left, 0px));
+  padding-top: max(var(--s-2), env(safe-area-inset-top, 0px));
+  background: var(--warn);
+  color: #1a1405;
+  font-size: var(--t-sm);
+}
+/* Test money: one thin line, never a banner. */
+.test-line {
   position: relative; z-index: 1; display: block; width: 100%; margin: 0; border: 0; border-radius: 0; cursor: pointer;
   padding: env(safe-area-inset-top, 0px) 0 0;
   background: var(--bg); color: var(--warn); text-align: center;
   font-size: clamp(12px, .75rem, 16px); font-weight: 600; line-height: 24px;
 }
 /* The colour is a thin strip under the status bar; the finger's area reaches a little past it. */
-.regtest-test-build > span { display: block; background: color-mix(in srgb, var(--warn) 16%, var(--bg)); }
-.regtest-test-build::after { content: ''; position: absolute; inset: auto 0 -10px; height: 44px; }
+.test-line > span { display: block; background: color-mix(in srgb, var(--warn) 16%, var(--bg)); }
+.test-line::after { content: ''; position: absolute; inset: auto 0 -10px; height: 44px; }
 html[data-regtest-note] #root { display: flex; flex-direction: column; }
 html[data-regtest-note] #root > * { flex-shrink: 0; }
 html[data-regtest-note] :is(#root > .cc, #root > .phone-flow-host, [data-app-screen] > .cc, [data-app-screen] > .phone-flow-host) {
@@ -2387,7 +2397,7 @@ html[data-platform='ios'] .call-confirm {
 .cc[data-phone-shell='true'] .phone-status > :not(:empty) { margin: var(--s-2) var(--s-4); }
 
 /* The phone's own pages speak in the phone's own typeface. */
-:is(.cc[data-phone-shell='true'], .sheet-scrim, .regtest-test-build) { --font-sans: -apple-system, system-ui, Roboto, sans-serif; --font-display: var(--font-sans); font-family: var(--font-sans); }
+:is(.cc[data-phone-shell='true'], .sheet-scrim, .test-line) { --font-sans: -apple-system, system-ui, Roboto, sans-serif; --font-display: var(--font-sans); font-family: var(--font-sans); }
 .cc[data-phone-shell='true'] h1[tabindex='-1']:focus { outline: none; }
 /* A phone page's title: large, with the one line about the box beside it and the page's action at the far end. */
 .phone-title { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 10px; padding: 4px 60px 4px var(--s-4); background: var(--bg); }

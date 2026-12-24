@@ -25,7 +25,7 @@ export function RegtestTestBuildNote() {
     document.documentElement.style.removeProperty('--regtest-note-h');
   });
   return <>
-    <button type="button" ref={note} class="regtest-test-build" data-regtest-test-build aria-haspopup="dialog" onClick={() => setOpen(true)}><span>{t('testMoneyMark')}</span></button>
+    <button type="button" ref={note} class="test-line" data-regtest-test-build aria-haspopup="dialog" onClick={() => setOpen(true)}><span>{t('testMoneyMark')}</span></button>
     <Show when={open()}>
       <Sheet title={t('testMoneyMark')} onClose={() => setOpen(false)}>
         <p>{t('obTestBuild')}</p>
