@@ -455,7 +455,7 @@ async fn failed_import_replaces_surviving_proxy_and_finishes_auth() {
 async fn connect_reports_the_sealed_window_rejection() {
     let app = app();
     let window = tauri::WebviewWindowBuilder::new(&app, "assistant", Default::default()).build().unwrap();
-    let error = remote_access_connect(window, app.handle().clone(), app.state::<NodeState>(), "".into()).await.unwrap_err();
+    let error = remote_access_connect(window, app.handle().clone(), app.state::<NodeState>(), "".into(), None).await.unwrap_err();
     assert_eq!(error.detail, "this command is only available to the main window");
 }
 
@@ -552,6 +552,10 @@ struct BoxControl {
     client_id: std::sync::Mutex<Option<String>>,
     /// Paired without rights until its owner approves (a four-word pairing).
     provisional: std::sync::atomic::AtomicBool,
+    /// Hold each identity reply this long.
+    identity_delay_ms: std::sync::atomic::AtomicU64,
+    /// The keys the box lists for this app, when it does.
+    device_keys: std::sync::Mutex<Option<serde_json::Value>>,
 }
 
 /// The box static a locked box presents, and the node's signature over it.
@@ -668,7 +672,11 @@ async fn controlled_box_session(mut stream: tokio::net::TcpStream, node_id: Stri
             } else if path == "/api/v1/node/lock" {
                 (control.lock_status.load(Ordering::SeqCst), serde_json::json!({"error":"unavailable"}))
             } else if path == "/api/v1/identity" {
+                let delay = control.identity_delay_ms.load(Ordering::SeqCst);
+                if delay > 0 { tokio::time::sleep(Duration::from_millis(delay)).await; }
                 (200, serde_json::json!({"node_id":node_id,"network":"regtest"}))
+            } else if path == "/api/v1/pair/device-keys" && control.device_keys.lock().unwrap().is_some() {
+                (200, control.device_keys.lock().unwrap().clone().unwrap())
             } else { (404, serde_json::json!({"error":"not found"})) };
             let body = body.to_string();
             let response = format!("HTTP/1.1 {status} Response\r\nContent-Length: {}\r\n\r\n{body}", body.len());

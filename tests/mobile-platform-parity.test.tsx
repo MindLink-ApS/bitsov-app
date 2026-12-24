@@ -169,7 +169,7 @@ describe.each([
     expect(save).not.toHaveBeenCalled();
   });
 
-  it('App pairing names the device in first run and the incoming-link dialog, with a native scanner on both mobile platforms', async () => {
+  it('App pairing names the device in first run, and an opened link leads to the one pairing flow', async () => {
     let link: string | null = 'bitsov://pair/test-ticket';
     vi.stubGlobal('__TAURI_INTERNALS__', { invoke: (cmd: string) => {
       if (cmd === 'pairing_link_take') { const pending = link; link = null; return Promise.resolve(pending); }
@@ -184,13 +184,11 @@ describe.each([
     expect($('[data-step="node"]')).toBeNull();
     expect(mount.textContent).not.toMatch(/This Mac|Use this Mac instead|Start local node/);
     $<HTMLButtonElement>('[data-review-pairing]').click();
-    const dialog = $('[data-pairing-link-screen]');
-    expect(dialog.getAttribute('aria-label')).toBe(`Pair this ${device} with your box`);
-    expect(dialog.querySelector('h1')?.textContent).toBe(`Pair this ${device} with your box`);
-    expect(dialog.textContent).toContain(`does not pair this ${device}`);
-    expect(!!dialog.querySelector('[data-scan-pairing-qr]')).toBe(true);
-    cleanCopy(dialog);
-    if (device === 'iPad') expect(dialog.textContent).not.toMatch(/this phone|iPhone/);
+    // The one pairing flow, also for a link opened on the phone.
+    const flow = $('[data-switch-box]');
+    await vi.waitFor(() => expect(flow.querySelector('h1')).not.toBeNull());
+    expect($('form[data-remote-access]')).toBeNull();
+    cleanCopy(flow);
   });
 
   it('Settings wires mobile approvals, including pending device naming', async () => {

@@ -71,6 +71,37 @@ pub trait BoxPinStore: Send + Sync {
     fn forget(&self, _node_id: &str) -> Result<(), RemoteError> { Ok(()) }
 }
 
+/// The pin of a box that is not confirmed yet, in memory only: what is saved for that box, or for the
+/// same box at another address, stays as it was until `confirm`. After it this is the saved store.
+pub struct HeldPins {
+    saved: std::sync::Arc<dyn BoxPinStore>,
+    held: std::sync::Mutex<(bool, Option<BoxPin>)>,
+}
+
+impl HeldPins {
+    pub fn new(saved: std::sync::Arc<dyn BoxPinStore>) -> Self { Self { saved, held: Default::default() } }
+
+    pub fn confirm(&self) -> Result<(), RemoteError> {
+        let mut held = self.held.lock().unwrap();
+        held.0 = true;
+        held.1.take().map_or(Ok(()), |pin| self.saved.save(&pin))
+    }
+}
+
+impl BoxPinStore for HeldPins {
+    fn read(&self, node_id: &str) -> Result<Option<BoxPin>, RemoteError> {
+        let held = self.held.lock().unwrap();
+        if held.0 { return self.saved.read(node_id); }
+        Ok(held.1.clone().filter(|pin| pin.node_id == node_id))
+    }
+    fn save(&self, pin: &BoxPin) -> Result<(), RemoteError> {
+        let mut held = self.held.lock().unwrap();
+        if held.0 { return self.saved.save(pin); }
+        held.1 = Some(pin.clone());
+        Ok(())
+    }
+}
+
 pub fn identity_fingerprint(node: &str) -> String {
     let digest = blake3::keyed_hash(
         blake3::hash(b"bitsov-identity-fingerprint-v1").as_bytes(),

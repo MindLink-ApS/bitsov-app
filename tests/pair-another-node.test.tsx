@@ -108,7 +108,7 @@ describe('Settings → Node: Pair another node', () => {
     const { replace } = setup(async () => saved);
     await reviewAndChoose();
     mount.querySelector<HTMLButtonElement>('[data-pair-another-confirm-yes]')!.click();
-    await vi.waitFor(() => expect(replace).toHaveBeenCalledExactlyOnceWith(LINK));
+    await vi.waitFor(() => expect(replace).toHaveBeenCalledExactlyOnceWith(LINK, 'cd…ef'));
     await vi.waitFor(() => expect(mount.querySelector('[data-import-result]')?.textContent).toContain('Connecting to your box…'));
     mount.querySelector<HTMLButtonElement>('[data-pair-another-close]')!.click();
     await vi.waitFor(() => expect(mount.querySelector('[data-pair-another-saved]')).not.toBeNull());

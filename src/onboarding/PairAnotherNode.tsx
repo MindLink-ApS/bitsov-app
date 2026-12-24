@@ -12,7 +12,7 @@ export function PairAnotherNode(props: {
   currentNodeId: () => string | null | undefined;
   currentHostedBy?: () => string | null | undefined;
   onPreview: (link: string) => Promise<RemotePreviewView>;
-  onReplace: (link: string) => Promise<RemoteImportView>;
+  onReplace: (link: string, compared: string) => Promise<RemoteImportView>;
   onScan?: () => Promise<string>;
   mobile?: boolean;
   phone?: boolean;
@@ -70,10 +70,10 @@ export function PairAnotherNode(props: {
         pairingInputId="pair-another-link"
         onPreviewRemote={link => props.onPreview(link)}
         confirmImport={confirm}
-        onImportRemote={async link => {
+        onImportRemote={async (link, compared) => {
           setStillOld(false);
           try {
-            const result = await props.onReplace(link);
+            const result = await props.onReplace(link, compared);
             setSaved(result);
             return result;
           } catch (error) { setStillOld(true); throw error; }

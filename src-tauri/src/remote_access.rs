@@ -441,6 +441,8 @@ pub enum ConnectionErrorKind {
     DeviceUnavailable,
     /// No Secure Enclave on this Mac. Permanent; never the passcode message.
     SecureStorageUnavailable,
+    /// The person closed the Face ID, fingerprint or passcode question.
+    BiometryCancelled,
     Other,
 }
 
@@ -1127,11 +1129,9 @@ fn import_view(descriptor: &RemoteDescriptor) -> RemoteImportView {
 
 /// What a switch needs to be undone or finished later. Public data only.
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct SwitchNote {
     /// The box in use until the switch is confirmed.
     pub old_node: String,
-    pub new_node: String,
     /// This device's registration as the old box last answered it.
     pub device: Option<serde_json::Value>,
 }

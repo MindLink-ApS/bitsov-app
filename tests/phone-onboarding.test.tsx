@@ -124,8 +124,10 @@ it('uses a persisted retry on foreground return, without scanning or reimporting
   document.dispatchEvent(new Event('visibilitychange')); await tick();
   expect(props.retry).toHaveBeenCalledOnce(); expect(props.scan).not.toHaveBeenCalled(); expect(props.connect).not.toHaveBeenCalled();
 });
-it('consumes an incoming cold link directly without a review banner', async () => {
+it('offers a link opened on the phone, and takes it only after a tap', async () => {
   const props = mount({ incoming: { link: 'bitsov://pair/synthetic' }, onConsumeLink: vi.fn() });
+  await tick(); expect(props.preview).not.toHaveBeenCalled(); expect(props.onConsumeLink).not.toHaveBeenCalled();
+  button('Use that link').click();
   await tick(); expect(props.onConsumeLink).toHaveBeenCalledOnce(); expect(props.connect).toHaveBeenCalledOnce();
   expect(document.querySelector('[data-pairing-link-banner]')).toBeNull();
 });
@@ -355,7 +357,7 @@ it.each(['incoming', 'scan', 'paste'] as const)('compares a legacy %s preview be
     preview: vi.fn().mockResolvedValue({ second_device: false, endpoint: 'box', node_id_fingerprint: 'ABCD' }),
     device: () => ({ available: false, delegation_supported: false, state: 'unavailable', fingerprint: null, owner_action: null, expires_at_ms: null }),
   });
-  if (route !== 'incoming') button(route === 'scan' ? "Scan the code with the camera" : 'Paste link').click();
+  button(route === 'incoming' ? 'Use that link' : route === 'scan' ? "Scan the code with the camera" : 'Paste link').click();
   await tick();
   expect(vi.mocked(props.connect).mock.calls.length).toBe(0);
   expect(document.querySelector('.phone-fingerprint')?.textContent).toBe('ABCD');
@@ -411,7 +413,7 @@ it.each(['en', 'da'])('rejects a legacy comparison through a visible quiet butto
   expect(props.connect).toHaveBeenCalledExactlyOnceWith('bitsov://pair/replacement');
 });
 it('shows connecting progress without a dummy primary action', async () => {
-  mount({ incoming: { link: 'bitsov://pair/synthetic' }, connect: () => new Promise(() => {}) });
+  mount({ incoming: { link: 'bitsov://pair/synthetic', reviewed: true }, connect: () => new Promise(() => {}) });
   await tick();
   expect(document.querySelectorAll('button.primary')).toHaveLength(0);
   expect(document.querySelector('[role="status"]')?.textContent).toBe('Please wait…');

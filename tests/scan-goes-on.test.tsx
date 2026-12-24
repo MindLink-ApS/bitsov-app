@@ -33,18 +33,18 @@ async function pairedPhone(opts: Opts = {}) {
   vi.useFakeTimers();
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(IPHONE);
   setLanguagePref('da');
-  const box = { id: OLD, ready: true, approved: false, trusted: [OLD] as string[] };
+  const box = { pending: false, id: OLD, ready: true, approved: false, trusted: [OLD] as string[] };
   const calls: [string, any][] = [];
   const invoke = vi.fn(async (cmd: string, args?: any) => {
     calls.push([cmd, args]);
-    if (cmd === 'node_status') return { phone_setup: false, ready: box.ready, node_id: box.id, error: null };
+    if (cmd === 'node_status') return { phone_setup: false, ready: box.ready, node_id: box.id, error: null, box_switch: box.pending ? 'pending' : null };
     if (cmd === 'pairing_status') return { ...INITIAL_PAIRING, remote: true, state: 'paired', scopes: ['read'], trust_acknowledged_node_id: box.trusted.includes(box.id) ? box.id : null };
     if (cmd === 'pairing_link_take') return null;
     if (cmd === 'remote_access_preview') { if (opts.preview) throw opts.preview; return { first_run: false, second_device: opts.second === true, endpoint: 'new-box:443', node_id_fingerprint: 'bbbb…bbbb' }; }
-    if (cmd === 'remote_access_connect') { if (opts.refuse) throw opts.refuse; if (!opts.sameBox) box.id = NEW; return { restart_required: false, endpoint: 'new-box:443', node_id_fingerprint: 'bbbb…bbbb' }; }
+    if (cmd === 'remote_access_connect') { if (opts.refuse) throw opts.refuse; if (!opts.sameBox) box.id = NEW; box.pending = opts.second === true; return { restart_required: false, endpoint: 'new-box:443', node_id_fingerprint: 'bbbb…bbbb' }; }
     if (cmd === 'device_key_status') return { available: true, delegation_supported: opts.second === true, second_device: opts.second === true, state: box.id === OLD && opts.pending ? 'pending' : 'none' };
     if (cmd === 'join_device') {
-      if (box.approved) return { state: 'done', second_device: true };
+      if (box.approved) { box.pending = false; return { state: 'done', second_device: true }; }
       return args.input.action === 'status' ? { state: 'idle', second_device: true } : { state: 'waiting', second_device: true, words: ['en', 'to', 'tre', 'fire'], expires_at: Date.now() / 1000 + 300 };
     }
     if (cmd === 'trust_acknowledge') { box.trusted.push(args.node_id); return true; }
@@ -92,7 +92,7 @@ describe('"Par en anden boks" on a phone that has a box', () => {
     expect(document.querySelector('.phone-fingerprint')?.textContent).toBe('bbbb…bbbb');
     expect(named('remote_access_connect')).toHaveLength(0);
     button('De er ens')!.click(); await tick();
-    expect(named('remote_access_connect').map(([, a]) => a)).toEqual([{ link: LINK }]);
+    expect(named('remote_access_connect').map(([, a]) => a)).toEqual([{ link: LINK, compared: 'bbbb…bbbb' }]);
     await vi.advanceTimersByTimeAsync(3000); await tick();
     expect(screen()).toBe('done');
     button('Åbn BitSov')!.click(); await tick();
@@ -137,15 +137,16 @@ describe('"Par en anden boks" on a phone that has a box', () => {
     for (const cmd of ['remote_access_connect', 'remote_access_forget']) expect(named(cmd), cmd).toHaveLength(0);
   });
 
-  it('a switch the host refuses keeps the old box: the way on is a new scan, never a retry of the old box', async () => {
+  it('a switch the host refuses keeps the old box: the way on is the same link again, never a retry of the old box', async () => {
     const { named } = await pairedPhone({ second: true, refuse: { kind: 'busy', detail: '' } });
     await openAndScan();
     button('Skift boks')!.click(); await tick();
     await vi.advanceTimersByTimeAsync(3000); await tick();
     expect(h1()).toBe('Din boks er optaget');
-    scanner.scan.mockResolvedValueOnce({ content: LINK });
+    // Its code was never used, so no new scan is asked for.
     button('Prøv igen')!.click(); await tick();
-    expect(screen()).toBe('replace');
+    expect(named('remote_access_connect').map(([, a]) => a.link)).toEqual([LINK, LINK]);
+    expect(scanner.scan).toHaveBeenCalledTimes(1);
     for (const cmd of ['pairing_retry', 'remote_access_forget']) expect(named(cmd), cmd).toHaveLength(0);
   });
 

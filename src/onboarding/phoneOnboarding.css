@@ -49,6 +49,9 @@
 .phone-words { list-style: none; counter-reset: none; }
 .phone-fingerprint { display: block; padding: 16px; border: 1px solid var(--line-strong, #555); border-radius: 12px; font-size: max(1.4em, 22px); letter-spacing: 0.06em; text-align: center; overflow-wrap: anywhere; }
 .phone-toast { font-size: 14px; }
+/* A link opened outside this page, with its own button. */
+.phone-opened { display: flex; flex-direction: column; gap: 12px; }
+.phone-onboarding .phone-opened .phone-hint { margin: 0; }
 /* Which box now and which one next, by name and by the code each box shows. */
 .phone-boxes { font-size: max(1em, 17px); display: grid; grid-template-columns: auto 1fr; gap: 12px 16px; margin: 0; }
 .phone-boxes dt { color: var(--muted); }

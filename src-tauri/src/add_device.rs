@@ -106,6 +106,10 @@ pub struct Setup {
 }
 
 impl Setup {
+    /// The four words on this device's screen, as one line.
+    pub fn second_words(&self) -> Option<String> {
+        self.join.as_ref().filter(|join| join.second_device).map(|join| join.words.join(" "))
+    }
     pub fn is_active(&self) -> bool { self.ticket.is_some() || self.second.as_ref().is_some_and(second::Session::is_active) || self.join.is_some() }
 }
 
@@ -658,6 +662,7 @@ pub fn second_completion_pending(state: &NodeState) -> bool {
 /// device-status polling. The renderer must never observe completion first.
 pub async fn complete_second_join(state: &NodeState) -> Result<(), ActionError> {
     if !second_completion_pending(state) { return Ok(()); }
+    if !switch_agreed(state) { return Err(invalid("The four words are not confirmed on this device yet.")); }
     refresh_paired(state).await.map_err(|_| invalid("Device approved. Reconnect to refresh its access."))?;
     if is_second_join(state) { return Err(invalid("The node has not granted this device access yet.")); }
     let dir = state.pairing.lock().unwrap().as_ref().map(|c| c.data_dir.clone()).ok_or_else(|| refusal(403))?;
@@ -667,6 +672,8 @@ pub async fn complete_second_join(state: &NodeState) -> Result<(), ActionError> 
     }
     // Approved, and the box answers with the new access: now it replaces the old one.
     settle_switch(state, &dir).map_err(|_| invalid("Device approved. Reconnect to finish setup."))?;
+    let node = state.node_id.lock().unwrap().clone().ok_or_else(|| refusal(403))?;
+    home_unlock::remember_binding(state, &node).map_err(|_| invalid("Device approved. Reconnect to finish setup."))?;
     {
         let mut descriptor = state.remote_descriptor.lock().unwrap();
         let descriptor = descriptor.as_mut().ok_or_else(|| refusal(403))?;
@@ -689,12 +696,23 @@ pub(super) async fn join_on_platform(state: &NodeState, input: JoinInput, platfo
     }
     let store = device_store(state)?;
     if matches!(input, JoinInput::Cancel) {
-        do_device_key_cancel(state).await?;
+        let view = do_device_key_cancel(state).await?;
         setup.join = None;
+        // Approved before this Cancel: there is nothing left to withdraw, and the box has this device.
+        if view.state == device::DeviceState::Registered {
+            return Ok(JoinView::Done { second_device: has_second_ticket(state) });
+        }
         return Ok(JoinView::Idle { second_device: has_second_ticket(state) });
     }
     let view = do_device_key_status_local(state).await?;
     if view.state == device::DeviceState::Registered {
+        // The box says yes. Before the person here has too, the words stay; without words, the code is compared.
+        if second_completion_pending(state) && !switch_agreed(state) {
+            return Ok(match &setup.join {
+                Some(join) => join.view(),
+                None => { ask_comparison(state); JoinView::Idle { second_device: true } }
+            });
+        }
         complete_second_join(state).await?;
         setup.join = None;
         return Ok(JoinView::Done { second_device: state.second_join_complete.load(Ordering::SeqCst) || has_second_ticket(state) });
@@ -1042,5 +1060,14 @@ mod tests {
         assert!(enrollment_lost(true)
             .message
             .contains("may still be approved"));
+    }
+}
+
+#[cfg(test)]
+impl Setup {
+    /// Words on the screen, without the hardware key a real comparison starts with.
+    pub fn showing(words: [&'static str; 4]) -> Self {
+        Self { join: Some(Joining { op_id: "0".repeat(24), store: PathBuf::new(), public_key: String::new(), words,
+            expires_at: now_unix() + 300, deadline: Instant::now() + Duration::from_secs(300), second_device: true }), ..Self::default() }
     }
 }

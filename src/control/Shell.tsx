@@ -290,7 +290,7 @@ type Props = {
   /** A phone pairs another box in its own full-page flow, kept by the app above this shell. */
   onPairAnother?: () => void;
   /** The host's word on a switch to another box (`box_switch`). */
-  boxSwitch?: 'pending' | 'undone' | null;
+  boxSwitch?: 'pending' | 'compare' | 'undone' | null;
   retryAfterSecs?: number | null;
   offline?: JSX.Element;
   onReconnect?: () => Promise<void>;
@@ -4327,7 +4327,7 @@ export function ControlCenter(props: Props) {
               currentNodeId={() => overview()?.node_id ?? props.ownId}
               currentHostedBy={() => props.hostedBy}
               onPreview={link => source.remoteAccessPreview(link)}
-              onReplace={link => source.remoteAccessReplace(link)}
+              onReplace={(link, compared) => source.remoteAccessReplace(link, compared)}
               onScan={mobileQrScannerAvailable() ? scanPairingLink : cameraQrScannerAvailable() ? scanPairingLinkWithCamera : undefined}
               mobile={isMobilePlatform()}
               phone={isMobilePlatform()}

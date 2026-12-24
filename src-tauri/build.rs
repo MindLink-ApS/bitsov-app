@@ -95,6 +95,7 @@ fn main() {
             "secure_setup_retry",
             "remote_access_forget",
             "remote_access_keep_old",
+            "remote_access_confirm_box",
             "node_overview",
             "live_link",
             "peers_list",

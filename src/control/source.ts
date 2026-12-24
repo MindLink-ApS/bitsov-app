@@ -127,12 +127,15 @@ export interface Source {
   trustAcknowledge(nodeId: string, remote: boolean, legacy: boolean): Promise<boolean>;
   pairingRetry(): Promise<PairingView>;
   remoteAccessForget(): Promise<void>;
-  /** End a switch that is not confirmed: the old box, which was kept, is in use again. */
-  remoteAccessKeepOld(): Promise<void>;
+  /** End a switch that is not confirmed. `kept` false: the new box was confirmed first, and is in use. */
+  remoteAccessKeepOld(): Promise<{ kept: boolean }>;
   remoteAccessPreview(link: string): Promise<RemotePreviewView>;
-  remoteAccessImport(link: string): Promise<RemoteImportView>;
+  /** `compared`: the short code the person compared for this link before saying yes, if they did. */
+  remoteAccessImport(link: string, compared?: string | null): Promise<RemoteImportView>;
   /** Remote only: replace the saved link with a reviewed, confirmed ticket for another node and attach immediately. */
-  remoteAccessReplace(link: string): Promise<RemoteImportView>;
+  remoteAccessReplace(link: string, compared?: string | null): Promise<RemoteImportView>;
+  /** The person here compared the code or the four words `seen` with the new box and said yes. */
+  remoteAccessConfirmBox(seen: string): Promise<void>;
   identityRestore(mnemonic: string): Promise<RestoreOutcome>;
   fundState(): Promise<FundState | null>;
   fundStart(sats: number): Promise<FundState>;
@@ -396,10 +399,11 @@ export const hostSource: Source = {
   trustAcknowledge: (node_id, remote, legacy) => invoke<boolean>('trust_acknowledge', { node_id, remote, legacy }),
   pairingRetry: () => invoke<PairingView>('pairing_retry'),
   remoteAccessForget: () => invoke<void>('remote_access_forget'),
-  remoteAccessKeepOld: () => invoke<void>('remote_access_keep_old'),
+  remoteAccessKeepOld: () => invoke<{ kept: boolean }>('remote_access_keep_old'),
+  remoteAccessConfirmBox: (seen) => invoke<void>('remote_access_confirm_box', { seen }),
   remoteAccessPreview: (link) => invoke<RemotePreviewView>('remote_access_preview', { link }),
-  remoteAccessImport: async (link) => {
-    try { return await invoke<RemoteImportView>('remote_access_connect', { link }); }
+  remoteAccessImport: async (link, compared = null) => {
+    try { return await invoke<RemoteImportView>('remote_access_connect', { link, compared }); }
     catch (error) {
       // Preserve desktop first-owner setup and the next-start switch away
       // from a local sidecar. Live remote replacement always uses connect.
@@ -412,7 +416,7 @@ export const hostSource: Source = {
       throw error;
     }
   },
-  remoteAccessReplace: (link) => invoke<RemoteImportView>('remote_access_connect', { link }),
+  remoteAccessReplace: (link, compared = null) => invoke<RemoteImportView>('remote_access_connect', { link, compared }),
   nodeSetupLocal: (confirmed) => invoke<void>('node_setup_local', { confirmed }),
   appQuit: () => invoke<void>('app_quit'),
   boxStartAgain: () => invoke<void>('box_start_again'),

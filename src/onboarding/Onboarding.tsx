@@ -145,7 +145,10 @@ export function Onboarding(props: {
   onForgetRemote?: () => Promise<void>;
   onPreviewRemote?: (link: string) => Promise<RemotePreviewView>;
   onBusyChange?: (busy: boolean) => void;
-  onImportRemote?: (link: string) => Promise<RemoteImportView>;
+  /** `compared` is the short code shown with the link, which the person was asked to compare before the yes. */
+  onImportRemote?: (link: string, compared: string) => Promise<RemoteImportView>;
+  /** A phone that has a box pairs in its own flow: this page then has no form, only the way there. */
+  onPhoneFlow?: () => void;
   onScanRemote?: () => Promise<string>;
   /** Mobile wording (Android or iOS), independent of scanner capability. */
   mobile?: boolean;
@@ -271,7 +274,7 @@ export function Onboarding(props: {
     setImporting(true);
     try {
       if (!props.onImportRemote) throw new Error(t('obImportUnavailable'));
-      const result = await props.onImportRemote(reviewed.link);
+      const result = await props.onImportRemote(reviewed.link, reviewed.view.node_id_fingerprint);
       setRemoteLink('');
       setPreview(null);
       setRemoteRevision(n => n + 1);
@@ -304,6 +307,7 @@ export function Onboarding(props: {
   // link stays until the new one is reviewed and saved.
   const pairAgain = async () => {
     if (busy()) return;
+    if (props.onPhoneFlow) return props.onPhoneFlow();
     if (props.onScanRemote) return scanRemote();
     document.getElementById(props.pairingInputId ?? 'remote-pairing-link')?.focus();
   };
@@ -660,7 +664,10 @@ export function Onboarding(props: {
       </Show>
       </Show>
 
-      <Show when={target() !== 'local'}>
+      <Show when={target() !== 'local' && props.onPhoneFlow && !props.pairing().refused}>
+        <button type="button" class="quiet" data-pair-another-open onClick={() => props.onPhoneFlow!()}>{t('obPairAnother')}</button>
+      </Show>
+      <Show when={target() !== 'local' && !props.onPhoneFlow}>
       <form class="panel pairing remote-form" data-remote-access onSubmit={importRemote}>
         <h2>{props.onScanRemote ? t('obScanPasteLink') : t('obPasteLink')}</h2>
         <p class="hint">{t('obJoinFromOwner')}</p>

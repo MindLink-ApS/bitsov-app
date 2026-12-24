@@ -236,7 +236,7 @@ describe('pairing panel', () => {
     expect(save).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(mount!.querySelector('[data-pairing-preview]')).not.toBeNull());
     form.requestSubmit();
-    await vi.waitFor(() => expect(save).toHaveBeenCalledExactlyOnceWith('bitsov://pair/edited'));
+    await vi.waitFor(() => expect(save).toHaveBeenCalledExactlyOnceWith('bitsov://pair/edited', expect.any(String)));
   });
 
   it('fails closed on a refused preview without importing', async () => {
@@ -740,7 +740,7 @@ describe('pairing panel', () => {
     await vi.waitFor(() => {
       expect(mount!.textContent).toContain('Fingerprint: 01234567…89abcdef');
     });
-    expect(onImportRemote).toHaveBeenCalledWith(link);
+    expect(onImportRemote).toHaveBeenCalledWith(link, expect.any(String));
     expect(input.value).toBe('');
     expect(mount.textContent).not.toContain(link);
   });
@@ -779,7 +779,7 @@ describe('pairing panel', () => {
     await submitReview(mount.querySelector<HTMLFormElement>('[data-remote-access]')!);
     await vi.waitFor(() => expect(mount!.textContent).toContain('Your box home.example:4242 saved.'));
     expect(onScanRemote).toHaveBeenCalledTimes(1);
-    expect(onImportRemote).toHaveBeenCalledWith(link);
+    expect(onImportRemote).toHaveBeenCalledWith(link, expect.any(String));
     expect(mount.textContent).not.toContain(link);
   });
 
@@ -824,7 +824,7 @@ describe('pairing panel', () => {
     expect(onImportRemote).not.toHaveBeenCalled();
     await submitReview(mount.querySelector<HTMLFormElement>('[data-remote-access]')!);
     await vi.waitFor(() => expect(mount!.textContent).toContain('This pairing link expired.'));
-    expect(onImportRemote).toHaveBeenCalledExactlyOnceWith(link);
+    expect(onImportRemote).toHaveBeenCalledExactlyOnceWith(link, 'ab…cd');
     expect(mount.querySelector('[data-import-result]')).toBeNull();
     expect(input.value).toBe(link);
     expect(mount.querySelector('[data-pairing-preview]')).not.toBeNull();
