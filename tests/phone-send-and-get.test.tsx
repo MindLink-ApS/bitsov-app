@@ -104,6 +104,19 @@ it('another bill takes its own amount, never the one before', async () => {
   expect(vi.mocked(source.pay).mock.calls[0].slice(0, 2)).toEqual(['lnbc70n1other', 70_000]);
 });
 
+it('the same bill pasted or scanned again can be paid as the first time', async () => {
+  scanned.text = BILL;
+  const source = await open('send');
+  await type('[data-send-to]', BILL);
+  expect($<HTMLButtonElement>('[data-send-review]')!.disabled).toBe(false);
+  $('[data-send-scan]')!.click(); await settle();
+  expect($<HTMLButtonElement>('[data-send-review]')!.disabled).toBe(false);
+  await type('[data-send-to]', BILL);
+  await send();
+  expect($('[data-wallet-review]')!.dataset.reviewMsat).toBe('500000');
+  expect(source.pay).not.toHaveBeenCalled();
+});
+
 it('a scanned code goes in the field; it pays nothing, and one that cannot be read says so', async () => {
   const source = await open('send');
   scanned.text = BILL; await press('[data-send-scan]');

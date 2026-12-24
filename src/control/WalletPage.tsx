@@ -1091,7 +1091,12 @@ function SendView(props: {
   createEffect(on(() => review() !== null, () => props.onShown?.(), { defer: true }));
   const [scanError, setScanError] = createSignal<string | null>(null);
   /** Another bill is another amount: a phone's page has no amount field of its own beside a bill. */
-  const takeBill = (text: string) => { setScanError(null); setAmount(''); setTo(text); };
+  const takeBill = (text: string) => {
+    setScanError(null); setAmount('');
+    // The very same bill again is read again: the sum it asks for was just taken away with the field's.
+    if (to() === text) setTo('');
+    setTo(text);
+  };
   const scan = async () => {
     try { takeBill(await props.onScan!()); } catch (e) { setScanError(t('sendScanFailed')); void e; }
   };
