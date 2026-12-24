@@ -96,7 +96,7 @@ describe('the request the owner made', () => {
   });
 
   it.each([
-    ['da', 'Anmodningen kan ikke trækkes tilbage. Den udløber kl. 15:00.', /^Anmodningen kan ikke trækkes tilbage\. Den udløber .+ kl\. 00:30\.$/],
+    ['da', 'Anmodningen kan ikke trækkes tilbage. Den udløber kl. 15.00.', /^Anmodningen kan ikke trækkes tilbage\. Den udløber .+ kl\. 00\.30\.$/],
     ['en', 'The request cannot be withdrawn. It expires at 15:00.', /^The request cannot be withdrawn\. It expires .+ at 00:30\.$/],
   ] as const)('says that it cannot be withdrawn, and when it ends by the request itself (%s)', async (lang, today, other) => {
     setLanguagePref(lang);
@@ -605,7 +605,7 @@ describe('what a card may say', () => {
     ['en', 1000, 'Paid at 14:02. 400 sats. Network fee: 1 sat.'],
     ['en', 1003, 'Paid at 14:02. 400 sats. Network fee: about 2 sats.'],
     ['en', 0, 'Paid at 14:02. 400 sats. Network fee: 0 sats.'],
-    ['da', 1003, 'Betalt kl. 14:02. 400 sats. Netværksgebyr: ca. 2 sats.'],
+    ['da', 1003, 'Betalt kl. 14.02. 400 sats. Netværksgebyr: ca. 2 sats.'],
     ['en', undefined, 'Paid at 14:02.'],
   ] as const)('a paid card says the amount and the fee really paid, when the box gives it (%s, %s)', async (lang, fee, words) => {
     setLanguagePref(lang);

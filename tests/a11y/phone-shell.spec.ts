@@ -15,7 +15,7 @@ for (const lang of ['en', 'da']) {
     await expect(page.locator('[data-phone-list]')).toBeVisible();
     await page.locator('[data-phone-tab="wallet"]').click();
     await expect(page.locator('[data-wallet-page]')).toBeVisible();
-    await expect(page.locator('[data-phone-status]')).toBeVisible();
+    await expect(page.locator('[data-wallet-page] .phone-title h1')).toBeVisible();
     await page.locator('[data-phone-add-sats]').click();
     await expect(page.locator('[data-wallet-receive]')).toBeVisible();
     await page.locator('[data-phone-tab="you"]').click();
@@ -285,7 +285,7 @@ for (const lang of ['en', 'da']) {
       await page.goto(`${preview}?scene=list&lang=${lang}`);
       await page.locator('[data-phone-tabs]').waitFor();
       if (size === 'ax5') await page.evaluate(() => document.documentElement.style.fontSize = '53px');
-      await page.locator('[data-track="add"]').first().evaluate((el: HTMLElement) => el.click());
+      await page.locator('[data-track="new"]').first().evaluate((el: HTMLElement) => el.click());
       await page.locator('[data-open-cards]').evaluate((el: HTMLElement) => el.click());
       const panel = page.locator('[data-panel="discover"]');
       await panel.waitFor();
@@ -329,7 +329,7 @@ test('keyboard state hides tabs and restores the same route after dismissal', as
   await expect(page.locator('[data-composer]')).toBeVisible();
   await page.evaluate(() => document.documentElement.dataset.keyboardOpen = 'true');
   await expect(page.locator('[data-phone-tabs]')).toBeHidden();
-  await expect(page.locator('[data-phone-status]')).toBeVisible();
+  await expect(page.locator('.track-head')).toBeVisible();
   await page.evaluate(() => document.documentElement.dataset.keyboardOpen = 'false');
   await expect(page.locator('[data-phone-tabs]')).toBeVisible();
   await expect(page.locator('[data-composer]')).toBeVisible();
@@ -347,9 +347,12 @@ test('starter remains reachable when flagged and blocks swipe Back', async ({ pa
 
 for (const scene of ['offline', 'repair', 'contacts-error']) {
   test(`${scene}: recovery remains reachable on the landing list`, async ({ page }) => {
+    if (scene === 'offline') await page.clock.install();
     await page.goto(`${preview}?scene=${scene}`);
     await expect(page.locator('[data-phone-list]')).toBeVisible();
-    const selector = scene === 'offline' ? '[data-node-offline] button' : scene === 'repair' ? '[data-call-repairs] button' : '[data-phone-list] [data-soft-reconnect]';
+    // Half a minute without an answer, and the line by the title can be pressed: Retry is behind it.
+    if (scene === 'offline') { await page.clock.runFor(31_000); await page.locator('[data-phone-list] [data-phone-link]').click(); }
+    const selector = scene === 'offline' ? '[data-sheet] [data-offline-retry]' : scene === 'repair' ? '[data-call-repairs] button' : '[data-phone-list] [data-soft-reconnect]';
     const control = page.locator(selector).first();
     await expect(control).toBeVisible();
     await control.scrollIntoViewIfNeeded();
@@ -428,8 +431,9 @@ for (const lang of ['en', 'da']) {
     test(`${lang} ${width}: the assistant's Forget button keeps its word on one line`, async ({ page }) => {
       await page.setViewportSize({ width, height: 740 });
       await page.goto(`${preview}?scene=list&lang=${lang}`);
-      await page.locator('[data-phone-list] [data-rail-advanced] > summary').click();
-      await page.locator('[data-phone-list] [data-track="assistant:node"]').click();
+      await page.locator('[data-phone-tab="you"]').click();
+      await page.locator('[data-phone-you] [data-rail-advanced] > summary').click();
+      await page.locator('[data-phone-you] [data-track="assistant:node"]').click();
       const forget = page.locator('[data-assistant-forget]');
       await expect(forget).toBeVisible();
       const lines = await forget.evaluate((el) => {

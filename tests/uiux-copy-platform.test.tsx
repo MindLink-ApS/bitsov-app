@@ -115,6 +115,9 @@ it('Profile: the image pickers use the app’s own words, not the native "Choose
 it.each([['iPhone', IPHONE], ['Android', ANDROID]])('assistant, Browse and Wallet copy on %s uses phone wording', async (_label, userAgent) => {
   asPhone(userAgent);
   mountIt(() => <ControlCenter source={sampleSource({ firstLiveMs: 1e9 })} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />);
+  // Helpers live under You on a phone, not between the chats.
+  await vi.waitFor(() => expect($('[data-phone-tab="you"]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-phone-tab="you"]')!.click();
   await vi.waitFor(() => expect($('[data-track="assistant:node"]')).not.toBeNull());
   $<HTMLButtonElement>('[data-track="assistant:node"]')!.click();
   await vi.waitFor(() => expect($('[data-assistant-role]')).not.toBeNull());
@@ -122,7 +125,7 @@ it.each([['iPhone', IPHONE], ['Android', ANDROID]])('assistant, Browse and Walle
   await vi.waitFor(() => expect(mount.textContent).toMatch(/this phone/));
   const all = mount.textContent ?? '';
   expect(all.match(/.{0,80}(this computer|this Mac).{0,40}/g)).toBeNull();
-  $<HTMLButtonElement>('[data-track="add"]')!.click(); $<HTMLButtonElement>('[data-open-cards]')!.click();
+  $<HTMLButtonElement>('[data-track="new"]')!.click(); $<HTMLButtonElement>('[data-open-cards]')!.click();
   await vi.waitFor(() => expect($('[data-panel="discover"]')).not.toBeNull());
   expect($('[data-panel="discover"]')!.textContent).not.toMatch(/desktop app/);
   $<HTMLButtonElement>('[data-phone-tab="wallet"]')!.click();

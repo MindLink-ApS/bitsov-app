@@ -189,15 +189,17 @@ for (const phone of [true, false]) {
         const { before } = await confirm(phone, () => new Promise((_, no) => { fail = () => no({ code: 'price_changed', message: 'x' }); }));
         if (meanwhile === 'edited') fill('[data-pay-note]', 'mere');
         if (meanwhile === 'closed') $('[data-composer-panel="pay"] [data-composer-close]')!.click();
-        const tracks = document.querySelectorAll<HTMLElement>('[data-track^="peer:"]');
-        if (meanwhile === 'left') tracks[1].click();
+        // By name, not by place: a phone lists its chats newest first.
+        const tracks = [...document.querySelectorAll<HTMLElement>('[data-track^="peer:"]')];
+        const paidIn = tracks.find((t) => t.getAttribute('aria-current') === 'true')!.dataset.track;
+        if (meanwhile === 'left') tracks.find((t) => t.dataset.track !== paidIn)!.click();
         await tick();
         expect(!!$('[data-composer-paying]'), 'the line belongs to its own chat').toBe(meanwhile !== 'left');
         fail();
         await tick(50);
         if (meanwhile === 'left') {
           expect($(NOTE)).toBeNull();
-          document.querySelectorAll<HTMLElement>('[data-track^="peer:"]')[0].click();
+          document.querySelector<HTMLElement>(`[data-track="${paidIn}"]`)!.click();
           await tick(50);
           expect(cards()).toBe(before + 1);
           expect(text('[data-artifact="failed"]')).toContain('Betaling ikke sendt');

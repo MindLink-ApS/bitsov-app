@@ -280,8 +280,9 @@ function AppScreen() {
     && status().box_stopped !== true && !pairing().remote && lastRead()?.link_unreadable !== true;
   followHelpBox(boxNow, ownBoxConnected, () => status().node_id);
   onCleanup(() => followHelpBox(null));
+  const boxLastSeen = () => (!status().node_id || status().node_id === lastSeen()?.nodeId ? lastSeen()?.at ?? null : null);
   const offlineScreen = (level: () => 1 | 2 = () => 2) => <Show when={offline()}><OfflineNode remote={pairing().remote} level={level()}
-    lastSeen={!status().node_id || status().node_id === lastSeen()?.nodeId ? lastSeen()?.at : null}
+    lastSeen={boxLastSeen()}
     retryAfterSecs={status().retry_after_secs} onRetry={retryPairing} /></Show>;
   let timer: number | undefined;
   // The connection card's facts: when the status read last reached the node, and its round trip (display only).
@@ -702,6 +703,7 @@ function AppScreen() {
         phone={onPhone}
         hostedBy={pairing().hosted_by ?? null}
         offline={offlineScreen()}
+        lastSeen={boxLastSeen()}
         retryAfterSecs={status().retry_after_secs}
         onReconnect={retryPairing}
         source={source()}

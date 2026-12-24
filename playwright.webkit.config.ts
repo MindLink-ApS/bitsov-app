@@ -29,6 +29,7 @@ export default defineConfig({
     'money-notice-desktop.spec.ts',
     'pay-confirm-visible.spec.ts',
     'payment-cards.spec.ts',
+    'phone-chats.spec.ts',
     'phone-landscape.spec.ts',
     'photo-fit.spec.ts',
     'rail-labels.spec.ts',

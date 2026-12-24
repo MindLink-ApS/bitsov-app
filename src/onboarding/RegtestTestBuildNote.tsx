@@ -1,12 +1,14 @@
-import { onCleanup, onMount } from 'solid-js';
+import { createSignal, onCleanup, onMount, Show } from 'solid-js';
 import { t } from '../i18n';
+import { Sheet } from '../control/sheet';
 
-/** Marks a debug `regtest-test` build. While it is shown, the document root
+/** Marks a debug `regtest-test` build: one thin line on every screen, with the whole text behind a tap. While it is shown, the document root
  * reserves a row for it and the active screen takes only the remaining height
  * (styles.css, `data-regtest-note`). Fixed full-screen surfaces (Wallet, the
  * phone Starter layer) start below it, using the note's measured height. */
 export function RegtestTestBuildNote() {
-  let note: HTMLParagraphElement | undefined;
+  let note: HTMLButtonElement | undefined;
+  const [open, setOpen] = createSignal(false);
   onMount(() => {
     const root = document.documentElement;
     root.dataset.regtestNote = 'true';
@@ -22,5 +24,18 @@ export function RegtestTestBuildNote() {
     delete document.documentElement.dataset.regtestNote;
     document.documentElement.style.removeProperty('--regtest-note-h');
   });
-  return <p ref={note} class="regtest-test-build" role="status" data-regtest-test-build>{t('obRegtestTestBuild')}</p>;
+  return <>
+    <button type="button" ref={note} class="regtest-test-build" data-regtest-test-build aria-haspopup="dialog" onClick={() => setOpen(true)}><span>{t('testMoneyMark')}</span></button>
+    <Show when={open()}>
+      <Sheet title={t('testMoneyMark')} onClose={() => setOpen(false)}>
+        <p>{t('obTestBuild')}</p>
+        <div class="sheet-rows">
+          <details>
+            <summary>{t('phoneTechnical')}</summary>
+            <p class="hint" data-regtest-test-build-more>{t('obRegtestTestBuild')}</p>
+          </details>
+        </div>
+      </Sheet>
+    </Show>
+  </>;
 }

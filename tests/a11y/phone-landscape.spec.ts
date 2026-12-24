@@ -22,19 +22,15 @@ async function open(page: Page, width: number, height: number, lang: 'en' | 'da'
 }
 
 /**
- * Makes the status pill's own text long enough to wrap over at least three lines, as a long
- * status or larger fonts do (the header then reaches its height limit and scrolls).
+ * Fills the status header with a text of at least three lines, as calls that need repair do in long
+ * words or larger fonts (the header then reaches its height limit and scrolls).
  */
-async function wrapPill(page: Page) {
-  const what = page.locator('.phone-status .node-pill .what').first();
-  await expect(what).toBeVisible();
-  const lines = await what.evaluate((el) => {
-    const text = el.textContent ?? '';
-    // Repeat until it is long, whatever the pill says: a short status ("Box online") needs more copies.
-    el.textContent = Array(Math.max(20, Math.ceil(600 / Math.max(1, text.length)))).fill(text).join(' · ');
-    const style = getComputedStyle(el);
-    const line = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
-    return el.getBoundingClientRect().height / line;
+async function fillStatus(page: Page) {
+  const lines = await page.locator('.phone-status').evaluate((header) => {
+    const text = document.createElement('p');
+    text.textContent = Array(60).fill('This call needs repair').join(' · ');
+    header.append(text);
+    return text.getBoundingClientRect().height / parseFloat(getComputedStyle(text).lineHeight);
   });
   expect(lines, 'the status text wraps to at least three lines').toBeGreaterThanOrEqual(3);
 }
@@ -62,7 +58,7 @@ for (const size of SIZES) {
 
       await page.locator('[data-phone-list] [data-track^="peer:"]').first().click();
       await expect(page.locator(SEND)).toBeVisible();
-      await wrapPill(page);
+      await fillStatus(page);
       for (const sel of [SEND, PLUS, MIC, BACK]) {
         expect.soft(await reachable(page, sel), `${sel} is on screen and on top at its centre`).toBe(true);
       }

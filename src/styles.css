@@ -1075,9 +1075,7 @@ button.small:not(.primary) { font-size: var(--t-xs); padding: 4px 10px; backgrou
 /* The chain source in Settings → Node: a quiet fact, readable on the panel in both themes. */
 .chain-source { display: grid; gap: var(--s-1); margin: var(--s-3) 0; }
 .chain-source h3, .chain-source .hint, .chain-source summary { margin: 0; color: var(--ink); }
-/* Above the app: payments coming and going must not push the whole window down and back. */
-header > .money-notice { position: fixed; top: max(var(--s-2), env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); width: max-content; max-width: min(560px, calc(100vw - 32px)); z-index: 40; border: 1px solid var(--line-strong); border-radius: var(--r-control); box-shadow: 0 8px 24px rgba(0,0,0,.28); }
-/* Desktop: the same card, floating over the top of the message list only. StreamFrame puts the
+/* A card floating over the top of the message list only. StreamFrame puts the
    list and a note layer in one grid cell, so the layer is exactly the list's box: the card can
    never reach the bars above it or the composer below it, whatever their height, and the frame
    clips anything that still cannot fit. The layer lets the pointer through; only the card takes it.
@@ -1509,13 +1507,14 @@ input[type='checkbox'], input[type='radio'] { width: auto; flex: none; padding: 
 /* Debug `regtest-test` builds say so on every screen. The note owns its own
    row and the top safe area; the active screen gets the remaining height. */
 .regtest-test-build {
-  margin: 0;
-  padding: var(--s-2) max(var(--s-3), var(--safe-area-right, 0px)) var(--s-2) max(var(--s-3), var(--safe-area-left, 0px));
-  padding-top: max(var(--s-2), env(safe-area-inset-top, 0px));
-  background: var(--warn);
-  color: #1a1405;
-  font-size: var(--t-sm);
+  position: relative; z-index: 1; display: block; width: 100%; margin: 0; border: 0; border-radius: 0; cursor: pointer;
+  padding: env(safe-area-inset-top, 0px) 0 0;
+  background: var(--bg); color: var(--warn); text-align: center;
+  font-size: clamp(12px, .75rem, 16px); font-weight: 600; line-height: 24px;
 }
+/* The colour is a thin strip under the status bar; the finger's area reaches a little past it. */
+.regtest-test-build > span { display: block; background: color-mix(in srgb, var(--warn) 16%, var(--bg)); }
+.regtest-test-build::after { content: ''; position: absolute; inset: auto 0 -10px; height: 44px; }
 html[data-regtest-note] #root { display: flex; flex-direction: column; }
 html[data-regtest-note] #root > * { flex-shrink: 0; }
 html[data-regtest-note] :is(#root > .cc, #root > .phone-flow-host, [data-app-screen] > .cc, [data-app-screen] > .phone-flow-host) {
@@ -1967,7 +1966,7 @@ html[data-platform='ios'] :is(.info-modal, .qr-scan-box, .meeting-panel, .call-p
   max-height: calc(var(--visible-height, 100dvh) - max(var(--s-4), var(--safe-area-top)) - max(var(--s-4), var(--safe-area-bottom)));
   overflow-y: auto;
 }
-html[data-platform='ios'] :is(.call-panel, .toast) { bottom: calc(var(--keyboard-inset) + max(var(--s-6), var(--safe-area-bottom))); }
+html[data-platform='ios'] .call-panel { bottom: calc(var(--keyboard-inset) + max(var(--s-6), var(--safe-area-bottom))); }
 /* Cards are bottom-anchored at s-6, unlike centered info/QR modals. Reserve
    that same offset in their height budget, including at larger Dynamic Type. */
 html[data-platform='ios'] :is(.meeting-panel, .call-panel[data-call-panel]) {
@@ -2158,17 +2157,8 @@ html:is([data-platform='ios'], [data-platform='android']) .cc[data-phone-shell='
 }
 .cc[data-phone-shell='true'] [hidden] { display: none !important; }
 .phone-status { grid-area: status; max-height: 45vh; overflow-y: auto; min-width: 0; padding: var(--s-2) var(--s-4); border-bottom: 1px solid var(--line); background: var(--sunk); }
-.phone-status .node-pill { margin: 0; max-width: 100%; white-space: normal; }
-.phone-status .node-pill .what { white-space: normal; overflow-wrap: anywhere; }
-.phone-status .money-notice { margin: var(--s-1) 0 0; padding: 0; }
 .phone-chat-list, .phone-page { grid-area: content; min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--s-4); display: flex; flex-direction: column; gap: var(--s-4); }
 .phone-chat-list > *, .phone-page > * { flex-shrink: 0; }
-.phone-chat-list h1, .phone-page h1 { margin: 0; font-size: var(--t-xl); }
-.phone-chat-list .track-group { display: flex; flex-direction: column; gap: var(--s-1); }
-.phone-chat-list .track-group h2 { display: block; margin: 0 0 var(--s-1); font-size: var(--t-sm); color: var(--muted); }
-.phone-chat-list .track-link, .phone-page .track-link { width: 100%; min-height: 44px; white-space: normal; }
-.phone-chat-list .track-link .name, .phone-page .track-link .name { min-width: 0; white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
-.phone-chat-list .rail-foot { margin-top: 0; }
 .phone-tabs { grid-area: tabs; display: flex; align-items: stretch; min-width: 0; background: var(--sunk); border-top: 1px solid var(--line); padding: var(--s-1) max(var(--s-1), env(safe-area-inset-right)) max(var(--s-1), env(safe-area-inset-bottom)) max(var(--s-1), env(safe-area-inset-left)); }
 .phone-tabs button { flex: 1; min-width: 0; min-height: 44px; padding: var(--s-2) 2px; border: 0; border-radius: var(--r-control); background: transparent; color: var(--muted); font-size: clamp(15px, .941177rem, 20px); white-space: normal; overflow-wrap: anywhere; }
 .phone-tabs button[aria-current='page'] { color: var(--ink); background: var(--surface); box-shadow: inset 0 2px var(--accent); }
@@ -2316,7 +2306,7 @@ html:is([data-platform='ios'], [data-platform='android']) .call-confirm {
 html:is([data-platform='ios'], [data-platform='android']) .call-confirm > * { min-width: 0; max-width: 100%; }
 html:is([data-platform='ios'], [data-platform='android']) .call-confirm-actions { position: sticky; bottom: -12px; margin: 0 -12px -12px; padding: 8px 12px 12px; background: var(--surface); flex-wrap: wrap; max-width: none; }
 html:is([data-platform='ios'], [data-platform='android']) .call-confirm-actions button { flex: 1 1 auto; min-height: 44px; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
-/* iOS keeps the full layout height under the keyboard: sit on the keyboard and fit the visible area, like .call-panel and .toast. */
+/* iOS keeps the full layout height under the keyboard: sit on the keyboard and fit the visible area, like .call-panel. */
 html[data-platform='ios'] .call-confirm {
   bottom: calc(var(--keyboard-inset) + max(12px, var(--safe-area-bottom)));
   max-height: calc(var(--visible-height, 100dvh) - max(12px, var(--safe-area-top)) - max(12px, var(--safe-area-bottom)));
@@ -2395,19 +2385,68 @@ html[data-platform='ios'] .call-confirm {
    pushes the chat's message bar out of reach. */
 .cc[data-phone-shell='true'] .phone-status { padding: 0; border-bottom: 0; background: transparent; }
 .cc[data-phone-shell='true'] .phone-status > :not(:empty) { margin: var(--s-2) var(--s-4); }
-/* The box's state stays readable over a chat, Calls and Wallet as one quiet line, not a boxed bar.
-   On Chats and You it sits beside the title instead, so the header leaves it out there. */
-.cc[data-phone-shell='true'] .phone-status > .node-pill { width: auto; margin-block: 0; padding-inline: 0; border-color: transparent; background: none; color: var(--muted); }
-.cc[data-phone-shell='true']:is(:has(.phone-chat-list:not([hidden])), :has([data-phone-you])) .phone-status > .node-pill { display: none; }
 
-/* The box's state: beside the Chats title, and under Dig. */
-.phone-list-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); min-width: 0; }
-.cc[data-phone-shell='true'] .phone-chat-list h1, .cc[data-phone-shell='true'] .phone-page h1 { font-size: clamp(28px, 1.75rem, 36px); font-weight: 700; letter-spacing: -0.01em; }
-.phone-node-status { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 60%; min-height: 44px; padding: 0 2px; border: 0; background: none; color: var(--muted); font-size: clamp(13px, .8125rem, 17px); text-align: right; cursor: pointer; }
-.phone-node-status .what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.phone-node-status:not([data-pill='ok']) { color: var(--warn); }
-.phone-node-status:not([data-pill='ok']) .what { white-space: normal; }
-.phone-node-status.in-you { align-self: flex-start; max-width: 100%; margin-top: calc(-1 * var(--s-3)); text-align: left; }
+/* The phone's own pages speak in the phone's own typeface. */
+:is(.cc[data-phone-shell='true'], .sheet-scrim, .regtest-test-build) { --font-sans: -apple-system, system-ui, Roboto, sans-serif; --font-display: var(--font-sans); font-family: var(--font-sans); }
+.cc[data-phone-shell='true'] h1[tabindex='-1']:focus { outline: none; }
+/* A phone page's title: large, with the one line about the box beside it and the page's action at the far end. */
+.phone-title { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 10px; padding: 4px 60px 4px var(--s-4); background: var(--bg); }
+.phone-title h1 { margin: 0; font-family: var(--font-sans); font-size: clamp(28px, 1.75rem, 44px); font-weight: 700; line-height: max(44px, 1.2em); letter-spacing: -0.01em; }
+.phone-link { min-width: 0; color: var(--muted); font-size: clamp(15px, .882353rem, 30px); line-height: 1.3; }
+.phone-title .phone-link button { position: relative; display: inline; min-height: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; letter-spacing: inherit; text-align: left; cursor: pointer; }
+.phone-link button::after { content: ''; position: absolute; inset: -13px -10px; }
+.phone-new { position: absolute; top: 4px; right: 8px; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; background: none; color: var(--accent); cursor: pointer; }
+
+/* Chats: rows as in other messengers. Name and time on one line, the newest message and the count on the next. */
+.phone-chat-list { padding: 0 0 var(--s-4); gap: 0; }
+.phone-chat-list > :is(.soft-error, .mode-tag, .skeleton-rows) { margin-inline: var(--s-4); }
+.chat-group h2 { margin: 0; padding: var(--s-5) var(--s-4) var(--s-1); font-family: var(--font-sans); font-size: clamp(15px, .882353rem, 30px); font-weight: 600; color: var(--muted); }
+.chat-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 72px; padding: 8px var(--s-4); border: 0; border-radius: 0; background: none; color: var(--ink); text-align: left; cursor: pointer; }
+.chat-row:active { background: var(--raised); }
+.chat-avatar, .cc[data-phone-in-chat='true'] .track-head .head-avatar { background: hsl(var(--hue) 32% 27%); color: hsl(var(--hue) 62% 86%); }
+html[data-theme='light'] :is(.chat-avatar, .cc[data-phone-in-chat='true'] .track-head .head-avatar) { background: hsl(var(--hue) 48% 87%); color: hsl(var(--hue) 60% 24%); }
+.chat-avatar { flex: none; display: grid; place-items: center; width: 52px; height: 52px; border-radius: 50%; font-size: 18px; font-weight: 600; letter-spacing: .02em; }
+.chat-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.chat-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.chat-line .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: clamp(17px, 1rem, 34px); font-weight: 600; line-height: 1.3; }
+.chat-last { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: clamp(15px, .882353rem, 30px); line-height: 1.35; }
+.chat-warn { flex: 1; min-width: 0; color: var(--warn); font-size: clamp(15px, .882353rem, 30px); line-height: 1.35; }
+.chat-time { flex: none; margin-left: auto; color: var(--faint); font-size: clamp(14px, .823529rem, 26px); font-variant-numeric: tabular-nums; }
+.chat-time.unread { color: var(--accent); }
+.chat-muted { flex: none; color: var(--faint); }
+.chat-row .badge { flex: none; min-width: 22px; margin-left: auto; padding: 0 6px; border-radius: var(--r-chip); background: var(--accent); color: var(--accent-ink); font-size: clamp(13px, .764706rem, 24px); font-weight: 600; line-height: 22px; text-align: center; font-variant-numeric: tabular-nums; }
+.phone-more-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); width: 100%; min-height: 52px; padding: 8px var(--s-4); border: 0; border-radius: 0; background: none; color: var(--ink); font-size: clamp(17px, 1rem, 34px); text-align: left; cursor: pointer; }
+.phone-more-row .meta { color: var(--faint); font-size: clamp(14px, .823529rem, 26px); }
+.phone-empty { display: flex; flex-direction: column; align-items: center; gap: var(--s-4); padding: 22vh var(--s-6) 0; color: var(--muted); text-align: center; }
+.phone-empty p { margin: 0; }
+.phone-page { padding-top: 0; }
+.phone-page > :is(.phone-title, .rail-advanced, .phone-more-row) { margin-inline: calc(-1 * var(--s-4)); }
+.phone-page > .rail-advanced > summary { padding: var(--s-3) var(--s-4); min-height: 44px; }
+.wallet-spend-now.stored { display: flex; flex-direction: column; align-items: center; color: var(--muted); }
+
+/* A sheet: what a quiet line stands for. From the bottom edge on a phone. */
+.sheet-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); }
+.sheet-head h2 { margin: 0; font-family: var(--font-sans); font-size: clamp(20px, 1.176471rem, 36px); font-weight: 700; }
+.sheet-close { position: relative; display: grid; place-items: center; flex: none; width: 44px; height: 44px; margin-right: -7px; padding: 0; border: 0; background: none; color: var(--muted); cursor: pointer; }
+.sheet-close::before { content: ''; position: absolute; inset: 7px; border-radius: 50%; background: var(--line); }
+.sheet-close svg { position: relative; }
+.info-modal.sheet p { margin: 0; }
+.info-modal .sheet-rows > :is(details, button.link) { border: 0; border-top: 1px solid var(--line); }
+.info-modal .sheet-rows > button.link, .info-modal .sheet-rows summary { display: flex; width: 100%; max-width: none; align-items: center; justify-content: space-between; min-height: 48px; padding: 10px 0; color: var(--ink); font-size: inherit; text-align: left; text-decoration: none; list-style: none; cursor: pointer; }
+.sheet-rows summary::-webkit-details-marker { display: none; }
+.info-modal .sheet-rows > button.link::after, .sheet-rows summary::after { content: ''; position: static; flex: none; width: 8px; height: 8px; margin-right: 4px; border: solid var(--faint); border-width: 2px 2px 0 0; transform: rotate(45deg); }
+.sheet-rows details[open] summary::after { transform: rotate(135deg); }
+.sheet-rows details p { padding-bottom: 12px; }
+html:is([data-platform='ios'], [data-platform='android']) .sheet-scrim { place-items: end center; padding: 0; z-index: 65; }
+html:is([data-platform='ios'], [data-platform='android']) .info-modal.sheet {
+  width: 100%; max-width: 640px; border-width: 1px 0 0; border-radius: 20px 20px 0 0;
+  padding: var(--s-3) max(var(--s-5), var(--safe-area-right)) max(var(--s-5), var(--safe-area-bottom)) max(var(--s-5), var(--safe-area-left));
+}
+
+/* What the owner can do about a silent box. */
+.box-silent { display: flex; flex-direction: column; gap: var(--s-4); font-size: clamp(17px, 1rem, 34px); }
+.box-silent ul { display: grid; gap: var(--s-2); margin: 0; padding-left: 1.2em; }
+.box-silent > .primary { align-self: stretch; min-height: 50px; }
 
 /* The nav bar inside a chat. The back chevron sits in the bar's own left column. */
 .cc[data-phone-shell='true'] > .track { position: relative; }
@@ -2425,7 +2464,7 @@ html[data-platform='ios'] .call-confirm {
 }
 .cc[data-phone-in-chat='true'] .track-head .head-avatar {
   display: grid; place-items: center; grid-column: 1; grid-row: 1 / 3; width: 36px; height: 36px; border-radius: 50%;
-  background: var(--raised); color: var(--ink); font-size: 13px; font-weight: 600; letter-spacing: .02em;
+  font-size: 13px; font-weight: 600; letter-spacing: .02em;
 }
 .cc[data-phone-in-chat='true'] .track-head > .track-title-btn { grid-column: 2; grid-row: 1; justify-self: start; min-width: 0; max-width: 100%; min-height: 0; padding: 0; }
 .cc[data-phone-in-chat='true'] .track-head > h1, .cc[data-phone-in-chat='true'] .track-head > .track-title-btn h1 { font-size: clamp(16px, 1.0625rem, 21px); font-weight: 600; line-height: 1.2; }
