@@ -3289,19 +3289,46 @@ async fn require_signet_report_for(state: &NodeState, bootstrap: bool, epoch: u6
     Ok(epoch)
 }
 
-// Candidate checks use the supplied credential without refreshing or retrying.
-async fn require_signet_candidate_report(state: &NodeState, token: &str) -> Result<(), crate::network_policy::NetworkRefusal> {
-    if !state.network_restricted { return Ok(()); }
-    let report = async {
-        state.http.get(format!("{}/status", state.api_base))
-            .bearer_auth(token)
-            .timeout(Duration::from_secs(5))
-            .send().await.ok()?.error_for_status().ok()?
-            .json::<control::NodeStatusResponse>().await.ok()
-    }.await.ok_or(crate::network_policy::NetworkRefusal::Unknown)?;
-    let network = control::NodeOverview::from_status(report, now_ms()).network;
-    crate::network_policy::NetworkRefusal::reported_in(network.as_deref(), state.mainnet_only)
+/// What reading the network again for a new credential gave.
+enum CandidateReport {
+    /// The box named its network: accepted, or refused with that word.
+    Said(Result<(), crate::network_policy::NetworkRefusal>),
+    /// No word from the box: no reply in time, or a busy or failing one (429 or 5xx, the app's
+    /// own link included). It has not said another network.
+    NoAnswer,
 }
+
+// Candidate checks use the supplied credential without refreshing or retrying.
+async fn read_candidate_report(state: &NodeState, token: &str) -> CandidateReport {
+    use crate::network_policy::NetworkRefusal;
+    if !state.network_restricted { return CandidateReport::Said(Ok(())); }
+    let response = match state.http.get(format!("{}/status", state.api_base))
+        .bearer_auth(token)
+        .timeout(Duration::from_secs(5))
+        .send().await
+    {
+        Ok(response) => response,
+        Err(_) => return CandidateReport::NoAnswer,
+    };
+    let status = response.status();
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() { return CandidateReport::NoAnswer; }
+    if !status.is_success() { return CandidateReport::Said(Err(NetworkRefusal::Unknown)); }
+    let Ok(report) = response.json::<control::NodeStatusResponse>().await else { return CandidateReport::Said(Err(NetworkRefusal::Unknown)) };
+    let network = control::NodeOverview::from_status(report, now_ms()).network;
+    CandidateReport::Said(NetworkRefusal::reported_in(network.as_deref(), state.mainnet_only))
+}
+
+/// As every caller but the renewal of a session with a box elsewhere reads it: no answer is
+/// an unknown network.
+async fn require_signet_candidate_report(state: &NodeState, token: &str) -> Result<(), crate::network_policy::NetworkRefusal> {
+    match read_candidate_report(state, token).await {
+        CandidateReport::Said(report) => report,
+        CandidateReport::NoAnswer => Err(crate::network_policy::NetworkRefusal::Unknown),
+    }
+}
+
+/// The renewal of a session with a box elsewhere met no answer when the network was read again.
+const RENEWAL_NO_ANSWER: &str = "Your box did not answer in time. The connection is kept, and BitSov asks again.";
 
 // The caller holds the current connection and epoch through publication.
 fn accept_signet_candidate_report(state: &NodeState, epoch: &mut u64, report: Result<(), crate::network_policy::NetworkRefusal>) -> Result<(), String> {
@@ -3679,7 +3706,14 @@ async fn refresh_paired(state: &NodeState) -> Result<(), String> {
             if *authority != network_epoch { return Err("The connection changed during authentication.".into()); }
             check_first_run_session(state, &session)?;
         }
-        require_signet_candidate_report(state, &session.token).await
+        match read_candidate_report(state, &session.token).await {
+            CandidateReport::Said(report) => report,
+            // A box elsewhere that gives no answer has not said another network. The session it
+            // already confirmed for this pinned box stays as it is; the credential that could
+            // not be checked is not published, and the next renewal asks again.
+            CandidateReport::NoAnswer if remote => return Err(RENEWAL_NO_ANSWER.into()),
+            CandidateReport::NoAnswer => Err(crate::network_policy::NetworkRefusal::Unknown),
+        }
     } else { Ok(()) };
     // A buffered old-node reply cannot restore credentials after replacement
     // or Forget. Keep this guard through publication so invalidation is atomic.
