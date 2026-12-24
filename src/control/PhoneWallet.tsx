@@ -115,16 +115,16 @@ export function IfBoxBreaks() {
 
 /** Hands a code to someone: through the phone's own sharing where it has one, and as a copy. */
 export function ShareCode(props: { text: string }) {
-  const [said, setSaid] = createSignal<'copied' | 'failed' | null>(null);
+  const [said, setSaid] = createSignal<'copied' | 'failed' | 'unshared' | null>(null);
   let timer: number | undefined;
   onCleanup(() => window.clearTimeout(timer));
-  const tell = (what: 'copied' | 'failed') => { setSaid(what); window.clearTimeout(timer); timer = window.setTimeout(() => setSaid(null), what === 'failed' ? 4000 : 1500); };
+  const tell = (what: 'copied' | 'failed' | 'unshared') => { setSaid(what); window.clearTimeout(timer); timer = window.setTimeout(() => setSaid(null), what === 'copied' ? 1500 : 4000); };
   const copy = () => void copyPlainText(props.text).then(() => tell('copied'), () => tell('failed'));
   // Closing the phone's sheet without choosing is not a failure.
-  const share = () => void navigator.share({ text: props.text }).catch((e: unknown) => { if ((e as { name?: string })?.name !== 'AbortError') tell('failed'); });
+  const share = () => void navigator.share({ text: props.text }).catch((e: unknown) => { if ((e as { name?: string })?.name !== 'AbortError') tell('unshared'); });
   const canShare = typeof navigator.share === 'function';
   return <div class="phone-pay-foot">
-    <Show when={canShare}><button type="button" class="phone-wide" data-code-share onClick={share}>{t('getShareCode')}</button></Show>
+    <Show when={canShare}><button type="button" class="phone-wide" data-code-share onClick={share}>{t(said() === 'unshared' ? 'getShareFailed' : 'getShareCode')}</button></Show>
     <button type="button" class="phone-wide" classList={{ 'soft-fill': canShare }} data-wallet-copy onClick={copy}>{said() === 'copied' ? t('extraCopied') : said() === 'failed' ? t('getCopyFailed') : t('getCopyCode')}</button>
   </div>;
 }

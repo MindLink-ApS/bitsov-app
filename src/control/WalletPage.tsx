@@ -259,7 +259,8 @@ export function WalletPage(props: {
   const activity = createActivity(props);
   // Each page of a phone's wallet begins at its top, not where the last one was scrolled to.
   let body: HTMLDivElement | undefined;
-  createEffect(on([() => props.tab, behind], () => { if (phone() && body) body.scrollTop = 0; }, { defer: true }));
+  const toTop = () => { if (phone() && body) body.scrollTop = 0; };
+  createEffect(on([() => props.tab, behind], toTop, { defer: true }));
 
   const tabs: { id: WalletTab; label: string }[] = [
     { id: 'activity', get label() { return t('uiActivity'); } },
@@ -455,11 +456,11 @@ export function WalletPage(props: {
             <ChannelsView ownId={props.ownId} wallet={props.wallet} nameOf={props.nameOf} error={props.walletError} waiting={props.walletWaiting} onReconnect={props.onReconnect} />
           </Match>
           <Match when={props.tab === 'receive'}>
-            <ReceiveView phone={phone()} onStep={onStep} moneyBlocked={props.moneyBlocked} wallet={props.wallet} actions={props.actions} reads={props.reads} now={props.now} invoiceCheck={invoiceCheck}
+            <ReceiveView phone={phone()} onStep={onStep} onShown={toTop} moneyBlocked={props.moneyBlocked} wallet={props.wallet} actions={props.actions} reads={props.reads} now={props.now} invoiceCheck={invoiceCheck}
               gate={props.fundGate ?? fundingGate(props.ownId, props.wallet)} />
           </Match>
           <Match when={props.tab === 'send'}>
-            <SendView phone={phone()} onStep={onStep} onScan={props.onScanBill} moneyBlocked={props.moneyBlocked} hold={props.paymentHold ?? null} spend={props.spend} spendGate={props.spendGate} now={props.now} actions={props.actions}
+            <SendView phone={phone()} onStep={onStep} onShown={toTop} onScan={props.onScanBill} moneyBlocked={props.moneyBlocked} hold={props.paymentHold ?? null} spend={props.spend} spendGate={props.spendGate} now={props.now} actions={props.actions}
               budget={props.budget ?? null} spendableSats={spendNow(props.wallet, notReady(), props.ownId)}
               homeNetwork={props.homeNetwork ?? null} ownLightningKey={props.ownLightningKey ?? null} />
           </Match>
@@ -682,7 +683,7 @@ function invoiceWords(a: Activity, now: number, check: InvoiceCheck | undefined)
   return statusWords(a, now);
 }
 
-function ReceiveView(props: { phone?: boolean; onStep?: (back: (() => boolean) | null) => void; moneyBlocked: boolean; wallet: WalletOverview | null; actions: WalletActions; reads: WalletReads; now: number; invoiceCheck?: (bolt11: string | undefined) => InvoiceCheck | undefined; gate: FundingGate }) {
+function ReceiveView(props: { phone?: boolean; onStep?: (back: (() => boolean) | null) => void; /** Another step of this page stands there now. */ onShown?: () => void; moneyBlocked: boolean; wallet: WalletOverview | null; actions: WalletActions; reads: WalletReads; now: number; invoiceCheck?: (bolt11: string | undefined) => InvoiceCheck | undefined; gate: FundingGate }) {
   const [how, setHow] = createSignal<'lightning' | 'onchain'>('lightning');
   const [amount, setAmount, amountCleared] = createAmountDraft();
   const [note, setNote] = createSignal('');
@@ -754,6 +755,7 @@ function ReceiveView(props: { phone?: boolean; onStep?: (back: (() => boolean) |
     });
     onCleanup(() => props.onStep?.(null));
   });
+  createEffect(on(() => `${how()} ${!!invoice()}`, () => props.onShown?.(), { defer: true }));
   const paid = () => received()?.status === 'paid';
   /** On a phone: the amount, then the code to show. The other way in is one row at the foot. */
   const phonePage = () => (
@@ -917,7 +919,7 @@ type Review =
 const payeeWrites = (words: string) => t('payPayeeWrites', t('payThePayee'), words.trim());
 
 function SendView(props: {
-  phone?: boolean; onStep?: (back: (() => boolean) | null) => void; onScan?: () => Promise<string>;
+  phone?: boolean; onStep?: (back: (() => boolean) | null) => void; /** Another step of this page stands there now. */ onShown?: () => void; onScan?: () => Promise<string>;
   moneyBlocked: boolean; hold: string | null; spend: SpendView | null; spendGate: JSX.Element; now: number; actions: WalletActions;
   budget: BudgetView | null; spendableSats: SpendNow;
   homeNetwork?: string | null; ownLightningKey?: string | null;
@@ -1064,6 +1066,7 @@ function SendView(props: {
     props.onStep?.(() => { if (!review() || busy()) return false; setReview(null); return true; });
     onCleanup(() => props.onStep?.(null));
   });
+  createEffect(on(() => review() !== null, () => props.onShown?.(), { defer: true }));
   const [scanError, setScanError] = createSignal<string | null>(null);
   /** Another bill is another amount: a phone's page has no amount field of its own beside a bill. */
   const takeBill = (text: string) => { setScanError(null); setAmount(''); setTo(text); };
