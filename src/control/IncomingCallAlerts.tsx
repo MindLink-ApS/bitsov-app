@@ -17,6 +17,8 @@ export const RING_HEARD_MS = 2_000;
  * A ringtone the webview refuses, cannot load or loses to another app is said on
  * the screen, with a press that starts it: a call never rings silently unsaid.
  * A press that could not start it says only that, and the press stays.
+ * A ringtone heard after all (a late start, or one the webview took up again)
+ * takes the line back by itself.
  * Volume zero and a phone's own sound settings cannot be read here. On an iPhone
  * the first touch also starts the ringtone muted once, so WebKit lets that
  * element play later without a touch. Nothing rings while the app is suspended.
@@ -27,7 +29,7 @@ export const RING_HEARD_MS = 2_000;
  */
 export function IncomingCallAlerts(props: { view: CallView; waiting: CallView[]; nameOf: (peer: string) => string; quiet?: (id: string) => boolean }) {
   const sounds = new Map<string, HTMLAudioElement>();
-  /** Per ringing sound: takes away its pause listener and the timer that asks whether it was heard. */
+  /** Per ringing sound: takes away its listeners and the timer that asks whether it was heard. */
   const watches = new Map<string, () => void>();
   const heardWaiting = new Set<string>();
   /** The call ringing without sound; `failed` once a press could not start it either. The press stays: the next one may. */
@@ -50,11 +52,13 @@ export function IncomingCallAlerts(props: { view: CallView; waiting: CallView[];
   const incoming = () => [props.view, ...props.waiting].filter(v => v.phase === 'incoming' && !v.silenced && v.callId && v.peer);
   const ringing = () => incoming().filter(v => !props.quiet?.(`${v.peer}:${v.callId}`));
   const silence = (audio: HTMLAudioElement) => { audio.pause(); audio.currentTime = 0; };
+  /** Playing and past its start: as much as can be read here of a sound being heard. */
+  const heard = (audio: HTMLAudioElement) => !audio.paused && audio.currentTime > 0;
   const stop = (id: string) => {
     const audio = sounds.get(id);
     // Out of the map first: a pause from here is not a lost ringtone.
     // The Escape stack is told: for a moment, Escape in a sheet with the focus is still about this ringtone.
-    // Its listener and timer go with it: nothing late is left to speak about a call that is gone.
+    // Its listeners and timer go with it: nothing late is left to speak about a call that is gone.
     if (audio) { sounds.delete(id); watches.get(id)?.(); watches.delete(id); silence(audio); ringtoneStopped(); }
     if (soundless()?.id === id) setSoundless(null);
   };
@@ -86,12 +90,15 @@ export function IncomingCallAlerts(props: { view: CallView; waiting: CallView[];
       // A refused ringtone never interrupts signalling or hides the card; it is said on the screen.
       // What is already said about this call stays: the late timer of the first try does not take back a failed press.
       const silent = () => { if (!waiting && sounds.get(id) === audio) setSoundless(said => said?.id === id ? said : { id, failed: false }); };
+      // Heard after all: whatever was said about this call's sound is taken back.
+      const moved = () => { if (sounds.get(id) === audio && heard(audio) && soundless()?.id === id) setSoundless(null); };
       if (!waiting) {
         audio.addEventListener('pause', silent);
-        const heard = setTimeout(() => { if (audio.paused || audio.currentTime === 0) silent(); }, RING_HEARD_MS);
-        watches.set(id, () => { audio.removeEventListener('pause', silent); clearTimeout(heard); });
+        audio.addEventListener('timeupdate', moved);
+        const asked = setTimeout(() => { if (!heard(audio)) silent(); }, RING_HEARD_MS);
+        watches.set(id, () => { audio.removeEventListener('pause', silent); audio.removeEventListener('timeupdate', moved); clearTimeout(asked); });
       }
-      void start(id, audio).then(started => { if (started === false) silent(); });
+      void start(id, audio).then(started => { if (started === false) silent(); else if (started) moved(); });
     }
   });
   onCleanup(() => { for (const id of sounds.keys()) stop(id); });

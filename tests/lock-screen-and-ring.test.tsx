@@ -343,12 +343,16 @@ describe('the ringtone', () => {
       this.plays.push(this.muted);
       const start = () => {
         if (!allow) throw new DOMException('no gesture', 'NotAllowedError');
-        this.paused = false; if (!stuck) this.currentTime = 0.1;
+        this.paused = false; if (!stuck) this.move();
       };
       if (held) return new Promise<void>((done, refuse) => held!.push(() => { try { start(); done(); } catch (e) { refuse(e); } }));
       try { start(); return Promise.resolve(); } catch (e) { return Promise.reject(e); }
     }
     pause() { if (!this.paused) { this.paused = true; this.dispatchEvent(new Event('pause')); } }
+    /** The sound moves on, as the webview reports while it plays; `by` 0 is a report with the sound still at its start. */
+    move(by = 0.1) { this.currentTime += by; this.dispatchEvent(new Event('timeupdate')); }
+    /** The webview takes the sound up again by itself, with no press. */
+    resume() { this.paused = false; this.move(); }
   }
   beforeEach(() => { allow = true; stuck = false; held = null; made = []; vi.stubGlobal('Audio', FakeAudio); });
   /** One view object per state, as the call engine gives: a different one is a waiting call. */
@@ -417,6 +421,41 @@ describe('the ringtone', () => {
     setOver({ phase: 'ended' }); await settle();
     expect($('[data-ring-soundless]')).toBeNull();
   });
+  it('a ringtone that starts late takes "Det ringer uden lyd" back by itself', async () => {
+    vi.useFakeTimers();
+    held = [];
+    alerts(); await settle();
+    vi.advanceTimersByTime(RING_HEARD_MS); await settle();
+    expect($('[data-ring-soundless]')!.textContent).toContain('Det ringer uden lyd');
+    await letGo();
+    expect(made[0].paused).toBe(false);
+    expect($('[data-ring-soundless]')).toBeNull();
+  });
+  it('a ringtone another app took and gave back takes the line back by itself', async () => {
+    alerts(); await settle();
+    made[0].pause(); await settle();
+    expect($('[data-ring-soundless]')!.textContent).toContain('Det ringer uden lyd');
+    made[0].resume(); await settle();
+    expect($('[data-ring-soundless]')).toBeNull();
+  });
+  it('a ringtone that starts by itself after a failed press takes that line back too', async () => {
+    allow = false;
+    alerts(); await settle();
+    $<HTMLButtonElement>('[data-ring-sound-on]')!.click(); await settle();
+    expect($('[data-ring-soundless] span')!.textContent).toBe('Det ringer stadig, men lyden kunne ikke starte.');
+    made[0].resume(); await settle();
+    expect($('[data-ring-soundless]')).toBeNull();
+  });
+  it('a ringtone still at its start, or paused, keeps the line whatever the webview reports', async () => {
+    vi.useFakeTimers();
+    stuck = true;
+    alerts(); await settle();
+    vi.advanceTimersByTime(RING_HEARD_MS); await settle();
+    made[0].move(0); await settle();
+    expect($('[data-ring-soundless]')!.textContent).toContain('Det ringer uden lyd');
+    made[0].paused = true; made[0].move(); await settle();
+    expect($('[data-ring-soundless]')!.textContent).toContain('Det ringer uden lyd');
+  });
   /** One call whose state the test changes: `over` ends it, `quiet` is the press that quiets it. */
   const live = () => {
     const [quiet, setQuiet] = createSignal(false);
@@ -450,7 +489,7 @@ describe('the ringtone', () => {
   it.each(['hung up', 'quieted', 'off the screen'] as const)('a call %s takes the listener and the timer of its ringtone with it', async (how) => {
     vi.useFakeTimers();
     const call = live(); await settle();
-    expect(made[0].listening).toBe(1);
+    expect(made[0].listening).toBe(2);
     expect(vi.getTimerCount()).toBe(1);
     if (how === 'hung up') call.hangUp(); else if (how === 'quieted') call.setQuiet(true); else { dispose!(); dispose = undefined; }
     await settle();
