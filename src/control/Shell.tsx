@@ -117,7 +117,7 @@ import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymen
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
 import { bookRemaining, doorQuoteProblem, doorQuoteReader, firstContactWanted, gatedPay, liveGrantLeft, meetMessageCost, messageCostMsat, messageSendPath, sendsViaBudget } from './sendPath';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
-import { answerCost, CALLEE_SIGNALS, callCost, callErrorLine, callPerPaymentMax, CALL_ANSWER, CALL_OFFER, createCallEngine, RECOVERY_CLOSING, type RingSetup, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
+import { answerCost, CALLEE_SIGNALS, calleeMost, callCost, callErrorLine, callPerPaymentMax, CALL_ANSWER, CALL_OFFER, createCallEngine, RECOVERY_CLOSING, type RingSetup, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
 import { CallReportCopy } from './CallReportCopy';
 import { createMeetingEngine, declineCost, inviteCost, joinCost, MAX_PARTICIPANTS, MEETING_IDLE, type LegState, type MeetingView, type ShownQuotes } from './meeting';
 import { nodeRoutedAudio, nodeRoutedVideo, sealedAudio } from './callFlags';
@@ -604,6 +604,8 @@ export type Actions = {
   weeklyShort?: (peer: string, q: CallQuote) => { allowsMsat: number; mostMsat: number } | null;
   /** What this app's own daily limit for a contact still lets a call take; null without one. */
   appLeftFor?: (peer: string) => number | null;
+  /** What this app may still pay in all, today and this week; null before it is known. */
+  appAllLeft?: () => number | null;
   /** Budget, on this contact's limit, with what a call of `mostMsat` needs filled in; null when the limit cannot usefully go up. */
   appLimitFor?: (peer: string, mostMsat: number) => (() => void) | null;
   callView?: () => CallView;
@@ -2456,6 +2458,9 @@ export function ControlCenter(props: Props) {
    */
   const ringNever = (peer: string, q: CallQuote | null): string | null => {
     if (!nodeRoutedAudio()) return null;
+    const day = budget()?.max_daily_msat;
+    const takes = q ? callHoldParts(q, callLimitMinutes(), callDirect(peer, q))?.mostMsat : undefined;
+    if (day !== undefined && takes !== undefined && takes > day) return tr('callAboveDay', fmtAmount(takes, 'up'), fmtAmount(day, 'down'));
     const week = q && weeklyShort(peer, q);
     if (week && !canRenewFor(week.mostMsat)) return tr('callWeeklyTooSmall', fmtAmount(week.allowsMsat, 'down'), fmtAmount(week.mostMsat, 'up'));
     const [limit, most, b] = [callLimitMinutes(), callMostMinutes(), budget()];
@@ -2469,6 +2474,13 @@ export function ControlCenter(props: Props) {
   const appLeftFor = (peer: string): number | null => {
     const row = contactRow(peer);
     return row?.limit_msat == null ? null : Math.max(0, row.limit_msat - accountedOf(row));
+  };
+  /** What this app may still pay in all, today and this week, whoever it goes to; null before the budget is read. */
+  const appAllLeft = (): number | null => {
+    const b = budget();
+    if (!b) return null;
+    const day = b.ceiling_msat - (b.accounted_msat ?? b.spent_msat + b.unsettled_msat);
+    return Math.max(0, Math.min(day, b.week_msat === undefined ? Infinity : b.week_msat - (b.week_accounted_msat ?? 0)));
   };
   /** Budget opens on this contact with this figure in its field; nothing changes before Save. */
   const [budgetEdit, setBudgetEdit] = createSignal<{ target: string; msat: number } | null>(null);
@@ -2801,10 +2813,10 @@ export function ControlCenter(props: Props) {
       return none ? { ok: false, error: none } : act(() => source.callFreeReply(peer, kind, plaintext));
     },
     quote: (peer) => act(() => source.callQuote(peer), { kind: 'peer', id: peer }),
-    signal: async (peer, kind, plaintext, maxMsat, minutes, maxHangupMsat) => {
+    signal: async (peer, kind, plaintext, maxMsat, minutes, maxHangupMsat, told) => {
       const none = noBoxNow(kind);
       if (none) return { ok: false, error: none };
-      const r = await act(() => source.callSignal(peer, kind, plaintext, maxMsat, minutes, maxHangupMsat));
+      const r = await act(() => source.callSignal(peer, kind, plaintext, maxMsat, minutes, maxHangupMsat, told));
       // Their box has not opened for a call from this one: said with their name, in the call's own words.
       if (!r.ok && r.error.code === 'call_not_admitted') return { ok: false, error: { ...r.error, message: tr('callNotOpened', peerPlainName(peer)) } };
       if (!r.ok && (needsApproval(r.error) || r.error.code === 'grant_ended' || r.error.code === 'spend_refused' || /token lacks.*spend|403/i.test(r.error.message))) setCallApproval(true);
@@ -3158,6 +3170,7 @@ export function ControlCenter(props: Props) {
     ringNever,
     weeklyShort,
     appLeftFor,
+    appAllLeft,
     appLimitFor,
     callGrant: shownCallGrant,
     callAsks: () => callAsks(),
@@ -5994,6 +6007,11 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
     const [left, f] = [props.actions.appLeftFor?.(props.peer) ?? null, fit()];
     return left !== null && f !== null && left < f.mostMsat ? left : null;
   };
+  /** The app's own limit on everything it pays ends the call first: sooner than the contact's own. */
+  const allShort = () => {
+    const [left, f] = [props.actions.appAllLeft?.() ?? null, fit()];
+    return left !== null && f !== null && left < f.mostMsat && left < (appShort() ?? Infinity) ? left : null;
+  };
   // Offline: the phone icon still answers a press, with why and what to do, instead of doing nothing.
   const offlineOnly = () => props.offline === true && phoneGate() === null && !props.blocked && !props.actions.callActive();
   const [offlineSaid, setOfflineSaid] = createSignal(false);
@@ -6179,7 +6197,8 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
             <Show when={priceReady() && !cannotRing() && nodeRoutedAudio() && quote()?.block_msat != null ? quote() : null}>{(q) => <>
               <MinutesConsent quote={q()} ringMsat={cost()} limitMinutes={props.actions.callLimitMinutes?.() ?? null} renews={props.actions.callHoldRenew?.() === true} mostMinutes={props.actions.callMostMinutes?.() ?? null}
                 oneLine={betaSpendLimitsEnabled() || fit()?.minutes === props.actions.callMostMinutes?.() ? fit() : null} more={stunLine} />
-              <Show when={appShort() !== null}><p class="hint" role="note" data-call-app-limit={appShort()!}>{tr('callAppLimitShort', props.name, fmtAmount(appShort()!, 'down'))}
+              <Show when={allShort() !== null}><p class="hint" role="note" data-call-app-left={allShort()!}>{tr('callAppLeftShort', fmtAmount(allShort()!, 'down'))}</p></Show>
+              <Show when={appShort() !== null && allShort() === null}><p class="hint" role="note" data-call-app-limit={appShort()!}>{tr('callAppLimitShort', props.name, fmtAmount(appShort()!, 'down'))}
                 <Show when={props.actions.appLimitFor?.(props.peer, fit()!.mostMsat)}>{(go) => <>{' '}<button type="button" class="link" data-call-app-limit-change onClick={() => go()()}>{tr('callAppLimitChange')}</button></>}</Show>
               </p></Show>
               <Show when={weekShort()}>{(w) => <p class="hint" role="note" data-call-weekly-renew>{tr('callWeeklyRenew', fmtAmount(w().allowsMsat, 'down'), fmtAmount(w().mostMsat, 'up'))}</p>}</Show>
@@ -6739,8 +6758,8 @@ export function CallPanel(props: {
   const v = () => props.view;
   /** The most answering costs, as the ringing card says it; null when it says no figure. */
   const answerCeiling = () => v().phase === 'incoming' && !props.freeReply && shown() ? answerCost(shown()!) : null;
-  /** The most taking this call can cost in all: every signal its taker may send, less an answer that is free. */
-  const calleeMost = () => { const one = shown() && answerCost(shown()!); return one ? one * (CALLEE_SIGNALS - (props.freeReply ? 1 : 0)) : null; };
+  /** What taking this call can cost in all, as the engine hands it to the host with the answer. */
+  const takeMost = () => calleeMost(shown(), props.freeReply === true);
   /** As above for a banner: the figure, `null` once the card is known to show none, `undefined` while it reads. */
   const bannerCeiling = (): number | null | undefined => {
     if (v().phase !== 'incoming') return undefined;
@@ -6841,10 +6860,10 @@ export function CallPanel(props: {
         <Show when={props.waiting && props.answerBlocked && v().phase === 'incoming'}><p class="hint">{tr('incomingWaiting')}</p></Show>
         <Show when={noPrice() && !props.freeReply && v().phase === 'incoming'}><p class="hint" role="status" data-call-answer-price>{tr('caCallAnswerNoPrice')}</p></Show>
         {/* Who pays, and the most the whole call can cost the one who takes it, in one line outside Details. Never "free": a free
-            answer still leaves a hangup and a reconnect to pay, at the price read then. */}
+            answer still leaves a hangup and a reconnect to pay. The host holds every paid signal of the call to this figure. */}
         <Show when={v().phase === 'incoming' && !v().silenced}>
-          <Show when={calleeMost()} fallback={<Show when={props.freeReply && noPrice()}><p class="hint" data-call-answer-says>{tr('callWhoPaysUnread', who())}</p></Show>}>
-            {(m) => <div><p class="hint" data-call-answer-says>{tr(props.freeReply ? 'callWhoPaysNow' : 'callWhoPays', who(), fmtAmount(m(), 'up'))}</p><TestMoneyMark /></div>}
+          <Show when={takeMost()} fallback={<Show when={props.freeReply && noPrice()}><p class="hint" data-call-answer-says>{tr('callWhoPaysUnread', who())}</p></Show>}>
+            {(m) => <div><p class="hint" data-call-answer-says>{tr('callWhoPays', who(), fmtAmount(m(), 'up'))}</p><TestMoneyMark /></div>}
           </Show>
         </Show>
         {/* Decline is free: a free reply that tells them when both nodes take one, else the local ignore whose ring runs out by itself. */}

@@ -3675,8 +3675,8 @@ describe('calls in the shell', () => {
   const freeReceipt = (args?: Record<string, unknown>) => ({ message_id: 'r1', kind: args!.kind, amount_msat: 0, total_msat: 0, max_routing_fee_msat: 0, delivered: true, accepted: true, sent_at_ms: Date.now() });
 
   it.each([
-    ['en', 'Declining is free. They are told you declined.', 'Declined. They were told, and it cost nothing.', 'Robin pays for the call. At the price now it costs you at most 24 sats in all.'],
-    ['da', 'Det er gratis at afvise. Den anden får besked om, at du afviste.', 'Afvist. Den anden fik besked, og det kostede intet.', 'Robin betaler opkaldet. Til prisen nu koster det dig højst 24 sats i alt.'],
+    ['en', 'Declining is free. They are told you declined.', 'Declined. They were told, and it cost nothing.', 'Robin pays for the call. It costs you at most 24 sats in all.'],
+    ['da', 'Det er gratis at afvise. Den anden får besked om, at du afviste.', 'Afvist. Den anden fik besked, og det kostede intet.', 'Robin betaler opkaldet. Det koster dig højst 24 sats i alt.'],
   ] as const)('with free replies on both nodes, Decline posts the free declined hangup: zero cap, no grant, no spend request (%s)', async (lang, note, ended, says) => {
     const host = stubHost({
       messages_list: () => [], call_quote: () => QUOTE, node_overview: FREE_NODE,
@@ -3712,6 +3712,31 @@ describe('calls in the shell', () => {
     setLanguagePref(lang);
     incoming(host);
     await vi.waitFor(() => expect(text('[data-call-answer-says]')).toBe(says));
+  });
+
+  it.each([
+    ['en', 'Hung up here, but they were not told: that would cost more than this card said. The call ends by itself at their side. Nothing was paid for it.'],
+    ['da', 'Lagt på her, men den anden fik ikke besked: det ville koste mere, end kortet sagde. Opkaldet slutter af sig selv hos dem. Intet blev betalt for det.'],
+  ] as const)('the host hears the most the card said with every paid signal, and a hangup beyond it still hangs up here (%s)', async (lang, ended) => {
+    const host = payHost({
+      messages_list: () => [],
+      call_signal: (args) => {
+        if (args!.kind === 403) throw { code: 'call_told_most', message: 'This would pass the most this call was said to cost. Nothing was sent or paid.' };
+        return { message_id: 'm', kind: args!.kind, amount_msat: 1000, total_msat: 6000, max_routing_fee_msat: 5000, delivered: true, accepted: true, sent_at_ms: Date.now() };
+      },
+    });
+    await openShell();
+    setLanguagePref(lang);
+    incoming(host);
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-accept]')?.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-call-accept]')!.click();
+    await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
+    expect(host.used('call_signal')[0].args!.told).toEqual({ call_id: ID, max_msat: 30_000 });
+    await vi.waitFor(() => expect($('[data-call-hangup]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-call-hangup]')!.click();
+    await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(2));
+    expect(host.used('call_signal')[1].args!.told).toEqual({ call_id: ID, max_msat: 30_000 });
+    await vi.waitFor(() => expect(text('[data-call-ended]')).toBe(ended));
   });
 
   it.each([

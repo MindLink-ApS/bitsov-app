@@ -491,6 +491,8 @@ struct NodeState {
     /// The window that was open when this device renewed the weekly budget: the
     /// box closes it with the old one. Taken by the request for the next window.
     renewed_window: Mutex<Option<NodeGrant>>,
+    /// See [`count_told_signal`]. In memory: a call does not outlive the app.
+    told_calls: Mutex<Vec<ToldCall>>,
     /// The box's spend bounds as last read (`spend_bounds_v1`), for the box
     /// and pairing that read them (`KeptBounds`); None, or another box or
     /// pairing: this version's defaults (`grant::SpendBounds::DEFAULT`). Memory only.
@@ -1328,6 +1330,7 @@ impl NodeState {
             held_calls: Mutex::new(HeldCalls::default()),
             node_grant: Mutex::new(None),
             renewed_window: Mutex::new(None),
+            told_calls: Mutex::new(Vec::new()),
             spend_bounds: Mutex::new(None),
             all_in_caps_node: Mutex::new(None),
             readmission_ask: Mutex::new(None),
@@ -5372,10 +5375,13 @@ fn own_call_most(state: &NodeState) -> Option<u16> {
 fn own_call_most(_: &NodeState) -> Option<u16> { None }
 
 /// The most minutes one call may last in all, its renewals included: the
-/// owner's 60 in the mainnet beta, elsewhere the most any node allows (the
-/// box itself may stop sooner).
+/// owner's 60 in the mainnet beta, what this app's own box was started with,
+/// elsewhere the most any node allows (the box itself may stop sooner). The one
+/// source for what the host renews to and what the page offers.
 fn call_most_minutes(state: &NodeState) -> u16 {
-    if state.mainnet_only { crate::mainnet_limits::CALL_MINUTES } else { control::CALL_MAX_BLOCKS as u16 }
+    if state.mainnet_only { return crate::mainnet_limits::CALL_MINUTES; }
+    let own = if state.remote_mode.load(Ordering::SeqCst) { None } else { own_call_most(state) };
+    own.unwrap_or(control::CALL_MAX_BLOCKS as u16)
 }
 
 async fn read_node_overview(state: &NodeState) -> Result<control::NodeOverview, String> {
@@ -9076,6 +9082,13 @@ async fn do_spend_request(state: &NodeState, budget_msat: Option<u64>, call_peer
     let hold = call_request_hold(state, &quote);
     let minimum = hold.and(call_most_msat(state, &quote))
         .ok_or_else(|| ActionError::new("call_price_unknown", "The call price is unavailable. Read it again before requesting a call budget."))?;
+    // Never an approval above what this app may pay in a day: it could not use it.
+    let day = most_a_day(state);
+    if minimum > day {
+        return Err(ActionError::new("ceiling_exhausted", format!(
+            "This call can take {}, and this app pays at most {} a day. Nothing was asked for or paid.",
+            bitsov_app::format::grouped_amount(minimum), bitsov_app::format::grouped_amount(day))));
+    }
     // A contact whose budget on the live approval cannot hold the call: only a
     // new approval lifts it, so the request is sent even when the approval's
     // total still has room. The new window replaces that approval whole, so
@@ -9392,7 +9405,7 @@ async fn post_elevation_request(state: &NodeState, want: Want, budget_msat: Opti
         // window keeps that ceiling as its floor.
         let call = hold.and(minimum).filter(|_| matches!(want, Want::Window));
         let proposal = match call {
-            Some(most) => Some(grant::proposal(most.max(unspent.min(most_a_day(state))), grant::MAX_TTL_SECS, &Default::default())),
+            Some(most) => Some(grant::proposal(most.max(unspent).min(most_a_day(state)), grant::MAX_TTL_SECS, &Default::default())),
             None => budget_proposal(state, want, minimum),
         };
         if let Some(budget) = proposal {
@@ -13967,6 +13980,8 @@ struct CallStatusView {
     status: control::CallStatus,
     host_most_msat: Option<u64>,
     host_confirmed_msat: Option<u64>,
+    /// How long this call may last in all, as the host itself renews (`call_most_minutes`).
+    host_most_minutes: u16,
 }
 
 fn call_status_view(state: &NodeState, peer: &str, call_id: &str, status: control::CallStatus) -> CallStatusView {
@@ -13975,6 +13990,7 @@ fn call_status_view(state: &NodeState, peer: &str, call_id: &str, status: contro
         status,
         host_most_msat: kept.as_ref().map(CallConsent::hold_limit),
         host_confirmed_msat: kept.and_then(|c| c.confirmed_msat),
+        host_most_minutes: call_most_minutes(state),
     }
 }
 
@@ -14035,10 +14051,78 @@ async fn call_signal(
     max_msat: u64,
     minutes: Option<control::MinutesConsent>,
     max_hangup_msat: Option<u64>,
+    told: Option<ToldMost>,
 ) -> Result<act::CallReceipt, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_renderer_call_signal(state.inner(), &peer, kind, &plaintext, max_msat, minutes, max_hangup_msat).await
+    let counted = count_told_signal(state.inner(), &peer, kind, &plaintext, max_msat, told)?;
+    let result = do_renderer_call_signal(state.inner(), &peer, kind, &plaintext, max_msat, minutes, max_hangup_msat).await;
+    if let (Some(key), Err(error)) = (counted, &result) {
+        if refused_unpaid(error.code) { uncount_told_signal(state.inner(), &key, max_msat); }
+    }
+    result
+}
+
+/// What the ringing card said a call can cost the one who takes it, in all.
+#[derive(Deserialize, Clone, Debug)]
+struct ToldMost {
+    /// The call that rang: a restart has its own id and counts here too.
+    call_id: String,
+    max_msat: u64,
+}
+
+/// One taken call's paid signals so far, each at its ceiling, against that figure.
+#[derive(Debug)]
+struct ToldCall { key: (String, String, String), most_msat: u64, counted_msat: u64 }
+
+const TOLD_CALLS_KEPT: usize = 64;
+
+/// Count one paid signal of a taken call before it is sent. The first figure
+/// said for a call is the one that holds; a lower one later narrows it. A
+/// signal that is no hangup leaves room for one, so the other side can be told
+/// that the call ended. A hangup beyond the figure is refused too: the page
+/// hangs up here all the same, and the caller's box ends the call without sound.
+fn count_told_signal(state: &NodeState, peer: &str, kind: u16, plaintext: &str, max_msat: u64, told: Option<ToldMost>) -> Result<Option<(String, String, String)>, ActionError> {
+    let named = serde_json::from_str::<serde_json::Value>(plaintext).ok().and_then(|v| v["call_id"].as_str().map(str::to_owned));
+    let Some(call_id) = told.as_ref().map(|t| t.call_id.clone()).or(named) else { return Ok(None) };
+    if !act::is_call_id(&call_id) || (told.is_some() && kind == act::KIND_CALL_OFFER) {
+        return Err(ActionError::invalid("invalid call id"));
+    }
+    let node = state.node_id.lock().unwrap().clone().unwrap_or_default();
+    let key = (node, control::node_id(peer).map_err(ActionError::invalid)?, call_id);
+    let mut calls = state.told_calls.lock().unwrap();
+    let at = match (calls.iter().position(|c| c.key == key), &told) {
+        (Some(at), _) => at,
+        (None, None) => return Ok(None),
+        (None, Some(told)) => {
+            if calls.len() >= TOLD_CALLS_KEPT { calls.remove(0); }
+            calls.push(ToldCall { key: key.clone(), most_msat: told.max_msat, counted_msat: 0 });
+            calls.len() - 1
+        }
+    };
+    let call = &mut calls[at];
+    if let Some(told) = told { call.most_msat = call.most_msat.min(told.max_msat); }
+    let after = call.counted_msat.saturating_add(max_msat);
+    let hangup = if kind == act::KIND_CALL_HANGUP { 0 } else { max_msat };
+    if after.saturating_add(hangup) > call.most_msat {
+        return Err(ActionError::new("call_told_most", "This would pass the most this call was said to cost. Nothing was sent or paid."));
+    }
+    call.counted_msat = after;
+    Ok(Some(key))
+}
+
+fn uncount_told_signal(state: &NodeState, key: &(String, String, String), max_msat: u64) {
+    if let Some(call) = state.told_calls.lock().unwrap().iter_mut().find(|c| &c.key == key) {
+        call.counted_msat = call.counted_msat.saturating_sub(max_msat);
+    }
+}
+
+/// A call signal refused before anything was sent, by these codes alone; any
+/// other failure may have paid, and stays counted.
+fn refused_unpaid(code: &str) -> bool {
+    code.starts_with("grant_") || code.starts_with("budget_") || matches!(code, "invalid" | "app_not_ready" | "not_dispatched"
+        | "ceiling_exhausted" | "week_exhausted" | "spend_locked" | "spend_expired" | "price_cap_exceeded" | "price_changed" | "price_quote_unavailable"
+        | "call_price_unknown" | "call_unsupported" | "call_not_live" | "call_needs_contact" | "call_not_admitted" | "call_window_short")
 }
 
 /// A free reply to a ringing incoming call: its answer, or its declined
@@ -38466,6 +38550,76 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             (0, String::new())
         });
         g1_node_with(scopes, Some(first))
+    }
+
+    /// The ringing card said the most a call can cost the one who takes it, and the host holds it: it
+    /// counts every paid signal of that call, its restart's too, and keeps room for a hangup. A later
+    /// word from the page never raises the figure; what was refused unpaid is not counted.
+    #[test]
+    fn a_taken_call_never_costs_more_than_its_card_said() {
+        let (routes, _) = ledger_call_routes();
+        let node = fake(AuthMode::Local, routes);
+        tauri::async_runtime::block_on(approve_calls(&node));
+        with_book(&node.state, true, |b| b.set_limit(A, false, 400_000)).unwrap();
+        let seen = node.seen.clone();
+        let app = tauri::test::mock_builder().manage(node.state)
+            .invoke_handler(tauri::generate_handler![super::call_signal])
+            .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+        let origin = if cfg!(windows) { format!("{}://tauri.localhost", "http") } else { "tauri://localhost".into() };
+        let restart = "f".repeat(32);
+        let mut n = 0;
+        let mut signal = |kind: u16, call_id: &str, max: u64, told: u64| {
+            n += 1;
+            let plaintext = match kind {
+                401 => serde_json::json!({"v": 1, "call_id": call_id, "sdp": format!("v=0 {n}")}),
+                402 => serde_json::json!({"v": 1, "call_id": call_id, "candidate": "", "sdp_mid": "bitsov-restart-v1"}),
+                _ => serde_json::json!({"v": 1, "call_id": call_id, "reason": "hangup"}),
+            }.to_string();
+            tauri::test::get_ipc_response(&window, tauri::webview::InvokeRequest {
+                cmd: "call_signal".into(), callback: tauri::ipc::CallbackFn(0), error: tauri::ipc::CallbackFn(1), url: origin.parse().unwrap(),
+                body: tauri::ipc::InvokeBody::Json(serde_json::json!({"peer": A, "kind": kind, "plaintext": plaintext, "max_msat": max,
+                    "told": {"call_id": CALL_ID, "max_msat": told}})), headers: Default::default(), invoke_key: tauri::test::INVOKE_KEY.into(),
+            }).map(|_| ()).map_err(|e| e["code"].as_str().unwrap_or_default().to_string())
+        };
+        let paid = || seen.lock().unwrap().iter().filter(|(m, p, _, _)| m == "POST" && p.ends_with("/messages/compose")).count();
+        assert_eq!(signal(401, CALL_ID, 6_000, 30_000), Ok(()));
+        assert_eq!(signal(402, CALL_ID, 1_000, 30_000), Err("price_changed".into()), "refused unpaid: not counted");
+        assert_eq!(signal(402, CALL_ID, 6_000, 90_000), Ok(()), "a higher figure later raises nothing");
+        assert_eq!(signal(401, &restart, 6_000, 30_000), Ok(()));
+        assert_eq!(signal(402, &restart, 6_000, 30_000), Ok(()));
+        assert_eq!(signal(401, &restart, 6_000, 90_000), Err("call_told_most".into()), "room for a hangup is kept");
+        assert_eq!(paid(), 4);
+        assert_eq!(signal(403, &restart, 6_000, 30_000), Ok(()), "hanging up");
+        assert_eq!(signal(403, CALL_ID, 6_000, 90_000), Err("call_told_most".into()), "a sixth paid signal");
+        assert_eq!(paid(), 5, "thirty sats at most, as the card said");
+    }
+
+    /// A call that takes more than the app may pay in a day is never asked an approval for: the box
+    /// would be asked for more than this app can ever spend.
+    #[tokio::test]
+    async fn the_mainnet_app_asks_no_approval_above_its_own_day() {
+        let (mut node, _dir, g1) = call_budget_node_as(Some(42_000), &["read", "receive", "spend"]);
+        node.state.mainnet_only = true;
+        *node.state.call_limit_reported.lock().unwrap() = node.state.node_id.lock().unwrap().clone().map(|n| (n, 60));
+        let mut capped = g1_grant(3600, 2_000_000, 2_000_000);
+        capped["per_recipient_msat"] = serde_json::json!({A: 100_000});
+        *g1.grant.lock().unwrap() = capped;
+        let refused = do_spend_request(&node.state, None, Some(A)).await.unwrap_err();
+        assert_eq!(refused.code, "ceiling_exhausted", "{}", refused.message);
+        assert!(refused.message.contains("2\u{202f}500 sats"), "{}", refused.message);
+        assert!(node.posts().is_empty());
+    }
+
+    /// The page offers more minutes only up to the figure the host itself renews by, in every read of the call.
+    #[tokio::test]
+    async fn every_read_of_a_call_says_the_most_minutes_the_host_renews_to() {
+        let status = || serde_json::from_value::<control::CallStatus>(serde_json::json!({"id": CALL_ID, "state": "live", "direction": "outgoing"})).unwrap();
+        let mut node = fake(AuthMode::Local, happy());
+        let said = |state: &NodeState| serde_json::to_value(call_status_view(state, A, CALL_ID, status())).unwrap()["host_most_minutes"].clone();
+        assert_eq!(said(&node.state), 240);
+        node.state.mainnet_only = true;
+        assert_eq!(said(&node.state), 60);
     }
 
     /// The app for real bitcoin: called directly, without the word that the box's 24 words are on

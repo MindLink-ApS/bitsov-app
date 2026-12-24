@@ -399,7 +399,16 @@ impl Book {
         }
     }
 
+    /// The time a payment is written with: never before the latest one here, so a
+    /// clock set back while paying frees no room once it is right again. A time
+    /// more than a week ahead is a clock gone wrong and is not followed.
+    fn not_before(&self, now_ms: u64) -> u64 {
+        self.ledger.iter().map(|e| e.at_ms).chain(self.week_tally.iter().map(|(at, _)| *at))
+            .filter(|at| *at <= now_ms.saturating_add(WEEK_MS)).fold(now_ms, u64::max)
+    }
+
     pub fn reserve(&mut self, id: &str, target: &str, room: bool, msat: u64, now_ms: u64) {
+        let now_ms = self.not_before(now_ms);
         // The journal-aware writer prunes after the edit, retaining current
         // and rollback accounting. Pruning here would erase rows it still needs.
         self.ledger.push(Entry { id: id.to_string(), at_ms: now_ms, target: target.to_string(), room, msat, settled: false, paid: None });
@@ -1448,6 +1457,28 @@ mod tests {
         assert_eq!(b.spent(ROBIN, false, T), 3000);
         b.prune(T);
         assert_eq!(b.ledger.len(), 1);
+    }
+
+    /// The clock is set back 25 hours, a payment is made, and it is set right again: the payment
+    /// counts a whole day from the latest time the book has seen, never from the earlier clock.
+    #[test]
+    fn a_clock_set_back_frees_no_room() {
+        let mut b = book_with_robin(5000);
+        b.week_msat = Some(9_000);
+        b.reserve("first", ROBIN, false, 3000, T);
+        b.settle("first", 3000, T);
+        let back = T - DAY_MS - DAY_MS / 24;
+        assert_eq!(b.spent_total(back), 3000, "a later line still counts under the earlier clock");
+        b.reserve("second", ROBIN, false, 2000, back);
+        b.settle("second", 2000, back);
+        assert_eq!((b.spent_total(T + 1), b.spent_week(T + 1)), (5000, 5000));
+        assert_eq!(b.spent_week(T + WEEK_MS - DAY_MS), 5000);
+        assert_eq!(b.spent_total(T + DAY_MS), 0);
+        // A clock that once ran far ahead does not hold every later payment for as long.
+        let mut far = book_with_robin(5000);
+        far.reserve("ahead", ROBIN, false, 1000, T + 400 * DAY_MS);
+        far.reserve("now", ROBIN, false, 1000, T);
+        assert_eq!(far.ledger[1].at_ms, T);
     }
 
     #[test]

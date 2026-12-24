@@ -26,7 +26,7 @@ function BuildNote(props: { mainnet?: boolean; refused?: boolean }) {
     document.documentElement.style.removeProperty('--regtest-note-h');
   });
   return props.mainnet
-    ? <p ref={note} class="regtest-test-build mainnet-beta-build" role="status" data-mainnet-beta={mainnetSays(props.refused)}>{mainnetBanner(props.refused)}</p>
+    ? <p ref={note} class="real-money-banner" role="status" data-mainnet-beta={mainnetSays(props.refused)}>{mainnetBanner(props.refused)}</p>
     : <p ref={note} class="regtest-test-build" role="status" data-regtest-test-build>{t('obRegtestTestBuild')}</p>;
 }
 

@@ -456,7 +456,7 @@ export type ActionError = {
     | 'call_duration_cap' | 'call_closing_above_limit'
     // A press to go on that the box did not renew (nothing reserved or paid), or whose answer was lost.
     | 'call_renew_unsupported' | 'call_renew_not_due' | 'call_renew_past_agreed' | 'call_renew_spending_closed'
-    | 'call_renew_not_live' | 'call_renew_not_applied' | 'call_total_cap' | 'call_go_on_unknown' | 'call_go_on_pending'
+    | 'call_renew_not_live' | 'call_renew_not_applied' | 'call_total_cap' | 'call_go_on_unknown' | 'call_go_on_pending' | 'call_told_most'
     | 'call_id_used' | 'call_busy' | 'call_signal_in_flight' | 'call_signal_invalid' | 'call_not_live'
     | 'owner_only' | 'owner_contact_expired' | 'owner_contact_unavailable'
     | 'sponsor_owner_approval_required'
@@ -941,7 +941,11 @@ export type CallStatus = {
    */
   host_most_msat?: number | null;
   host_confirmed_msat?: number | null;
+  /** How long this call may last in all, as the host itself renews. */
+  host_most_minutes?: number | null;
 };
+/** What the ringing card said this call can cost in all; the host counts every paid signal of the call against it. */
+export type ToldMost = { call_id: string; max_msat: number };
 /** `call_signal`: one paid call signal. `total_msat` is a ceiling, not a settled amount. */
 export type CallReceipt = {
   operation_id?: string | null;

@@ -14,6 +14,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { NodeStatus, PairingView } from '../onboarding/pairing';
 import type {
+  ToldMost,
   OwnerContactApproval,
   OpList,
   OpView,
@@ -344,7 +345,7 @@ export interface Source {
   /** Validate the admission for local teardown without releasing it. */
   closeCallAdmission(operationId: string, peer: string, callId: string): Promise<void>;
   /** One paid call signal (kinds 400-403) under the message budget rules; a node-routed offer carries the agreed minutes. */
-  callSignal(peer: string, kind: number, plaintext: string, maxMsat: number, minutes?: MinutesConsent, maxHangupMsat?: number): Promise<CallReceipt>;
+  callSignal(peer: string, kind: number, plaintext: string, maxMsat: number, minutes?: MinutesConsent, maxHangupMsat?: number, told?: ToldMost): Promise<CallReceipt>;
   /** An answer or a declined hangup to a ringing call as a free reply: zero cap, no grant; refused unless both nodes take free replies. */
   callFreeReply(peer: string, kind: number, plaintext: string): Promise<CallReceipt>;
   /** M6: one call's paid interval and reservation at the node; null once the node no longer lists it. Read-only. */
@@ -553,7 +554,7 @@ export const hostSource: Source = {
   callQuote: (peer) => invoke<CallQuote>('call_quote', { peer }),
   closeCallAdmission: (operationId, peer, callId) => invoke<void>('op_close_call', { operation_id: operationId, peer, call_id: callId }),
   callFreeReply: (peer, kind, plaintext) => invoke<CallReceipt>('call_free_reply', { peer, kind, plaintext }),
-  callSignal: (peer, kind, plaintext, maxMsat, minutes, maxHangupMsat) => invoke<CallReceipt>('call_signal', { peer, kind, plaintext, max_msat: maxMsat, ...(minutes ? { minutes } : {}), ...(maxHangupMsat !== undefined ? { max_hangup_msat: maxHangupMsat } : {}) }),
+  callSignal: (peer, kind, plaintext, maxMsat, minutes, maxHangupMsat, told) => invoke<CallReceipt>('call_signal', { peer, kind, plaintext, max_msat: maxMsat, ...(told ? { told } : {}), ...(minutes ? { minutes } : {}), ...(maxHangupMsat !== undefined ? { max_hangup_msat: maxHangupMsat } : {}) }),
   callStatus: (peer, callId) => invoke<CallStatus | null>('call_status', { peer, call_id: callId }),
   callBlock: (peer, callId, seq) => invoke<CallReceipt>('call_block', { peer, call_id: callId, seq }),
   callHold: (peer, callId, confirmReservedMsat) => invoke<CallStatus>('call_hold', { peer, call_id: callId, ...(confirmReservedMsat === null ? {} : { confirm_reserved_msat: confirmReservedMsat }) }),

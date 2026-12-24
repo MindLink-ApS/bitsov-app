@@ -246,3 +246,9 @@ it('the host is told that the words are on paper with every ask for an address, 
   await vi.waitFor(() => expect($('[data-receive-address]')).not.toBeNull());
   expect(asked[0]).toEqual({ words_confirmed: true });
 });
+
+it('the line at the top has a class of its own: nothing done to the test-money note can touch it', () => {
+  setMainnetBuild(true);
+  dispose = render(() => <MainnetBetaNote />, host);
+  expect($('[data-mainnet-beta]')!.className).toBe('real-money-banner');
+});

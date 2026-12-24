@@ -369,7 +369,9 @@ export function createCallMinutes(opts: {
   const { peer, callId, deps, now } = opts;
   const whole = (n: number | null | undefined): number | null => (n != null && Number.isSafeInteger(n) && n > 0 ? n : null);
   const boxLimit = () => whole(opts.boxMinutes?.());
-  const boxMost = () => whole(opts.boxMostMinutes?.());
+  // The host's own word with each read of the call is what it renews to; the overview's figure may be missing or older.
+  let hostMost: number | null = null;
+  const boxMost = () => { const known = [hostMost, whole(opts.boxMostMinutes?.())].filter((n): n is number => n !== null); return known.length ? Math.min(...known) : null; };
   let view: MinutesView = {
     agreedBlockMsat: opts.agreedBlockMsat, reservationMaxMsat: opts.reservationMaxMsat, renews: (opts.renewMinutes ?? 0) > 0, renewMinutes: (opts.renewMinutes ?? 0) > 0 ? opts.renewMinutes! : null,
     boxMinutes: boxLimit(), boxMostMinutes: boxMost(),
@@ -403,6 +405,7 @@ export function createCallMinutes(opts: {
   const lapsed = () => view.paidUntilMs !== null && now() > view.paidUntilMs + BLOCK_GRACE_MS;
   // The node's latest view replaces the last one: a reservation it no longer reports is not shown as still held.
   const apply = (status: CallStatus) => {
+    hostMost = whole(status.host_most_minutes) ?? hostMost;
     emit({
       ...(view.firstMinutes == null && status.reservation ? { firstMinutes: status.reservation.max_call_minutes } : {}),
       reservation: status.reservation ?? null,

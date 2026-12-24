@@ -380,6 +380,21 @@ describe('paying the minutes of one outgoing call', () => {
     expect(asked).toEqual([3]);
   });
 
+  it('with nothing known of the box yet, a press is offered only as far as the host itself renews', async () => {
+    const node = fakeNode({ now: () => Date.now(), minutes: 6 });
+    const status = node.status;
+    node.status = () => ({ ...status(), host_most_minutes: 8 });
+    const s = session(node, undefined, true, undefined, 6 * (BLOCK + FEE), 10);
+    const asked: number[] = [];
+    s.deps.goOn = renewing(node, asked);
+    await s.confirmed();
+    s.minutes.start();
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    expect(s.last().boxMostMinutes).toBe(8);
+    await s.minutes.goOn();
+    expect(asked).toEqual([2]);
+  });
+
   it('a box whose call limit is 10 is asked for 10 by one press, whatever the first hold held', async () => {
     const node = fakeNode({ now: () => Date.now(), minutes: 6 });
     const status = node.status;
@@ -3455,6 +3470,26 @@ describe('the shell: consent, running cost, stop states and summary', () => {
       if (value === null) { expect($('[data-call-app-limit-change]')).toBeNull(); return; }
       $<HTMLButtonElement>('[data-call-app-limit-change]')!.click();
       await vi.waitFor(() => expect($<HTMLInputElement>('[data-budget-input]')?.value.replace(/\s/g, '')).toBe(value));
+    });
+
+    it.each([
+      ['en', 'This call can take 921 sats, and this app pays at most 500 sats a day. So no call can start. Nothing was paid.'],
+      ['da', 'Opkaldet kan koste 921 sats, og appen betaler højst 500 sats i døgnet. Derfor kan intet opkald begynde. Intet blev betalt.'],
+    ] as const)('a call above the most this app may pay in a day: said before Ring, and no Ring (%s)', async (lang, said) => {
+      const host = hourBox(60, book({ ceiling_msat: 500_000, max_daily_msat: 500_000 }));
+      setLanguagePref(lang);
+      expect(await card()).toContain(said);
+      expect($('[data-call-confirm="audio"]')).toBeNull();
+      expect(host.used('spend_request')).toHaveLength(0);
+    });
+
+    it.each([
+      ['the day', { ceiling_msat: 2_500_000, spent_msat: 2_000_000, accounted_msat: 2_000_000 }],
+      ['the week', { week_msat: 17_500_000, week_accounted_msat: 17_000_000 }],
+    ])('what the app has left in all of %s is less than the call: said before Ring', async (_name, over) => {
+      hourBox(60, book(over));
+      expect(await card()).toContain('The app’s own limit leaves 500 sats in all; the call stops there.');
+      expect($('[data-call-confirm="audio"]')).not.toBeNull();
     });
 
     const week = (per: number) => ({ box_budget: { daily_msat: 2_500_000, day_left_msat: 0, weekly_msat: 17_500_000, week_left_msat: 15_000_000, per_call_max_msat: per } });

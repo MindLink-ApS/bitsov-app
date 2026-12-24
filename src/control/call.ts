@@ -24,7 +24,7 @@ import { NO_MEDIA_DEVICES } from '../capture';
 import { missedOnHide } from './quitGuard';
 import { NO_SOUND, SEAL_ENDED, SEAL_NOT_AGREED, SEAL_REFUSED } from './nodeRoutedConnection';
 import type { AudioCodecName, CallAudioDiagnostics } from './callAudio';
-import type { ActionError, CallQuote, CallReceipt, CallStatus, Message, MinutesConsent, NodeGrantSummary, OpView } from './types';
+import type { ToldMost, ActionError, CallQuote, CallReceipt, CallStatus, Message, MinutesConsent, NodeGrantSummary, OpView } from './types';
 
 export const CALL_OFFER = 400;
 export const CALL_ANSWER = 401;
@@ -193,6 +193,13 @@ export const answerCost = (q: CallQuote): number | null =>
  * the call and for its restart (`hangup`, one per admission).
  */
 export const CALLEE_SIGNALS = 5;
+/** The most taking this call can cost in all, less the answer where that is free: what the card says and the host holds. */
+export const calleeMost = (q: CallQuote | null, free: boolean): number | null => {
+  const one = q && answerCost(q);
+  return one ? one * (CALLEE_SIGNALS - (free ? 1 : 0)) : null;
+};
+/** The host refused a signal that would cost more than the card said: nothing was sent or paid. */
+const TOLD_MOST = 'call_told_most';
 /** Why a press pays nothing: the live price is missing or above what the button showed, price or routing ceiling. */
 const answerRefusal = (shown: CallQuote, live: Outcome<CallQuote>): string | null => {
   if (!live.ok || answerCost(live.value) === null) return tr('caCallPriceUnreadNothingPaid');
@@ -380,6 +387,8 @@ export type CallView = {
    * the call ends by itself. Nothing was paid for it.
    */
   hangupUnsent: boolean;
+  /** ...because it would have cost more than the ringing card said, not for want of a price. */
+  hangupOverTold?: boolean;
 };
 
 /** `closed`: the host ended it (or nothing was owed); `unknown`: check pending result; `refused`: still open. */
@@ -520,7 +529,7 @@ export type CallDeps = {
   sendFree?: (peer: string, kind: number, plaintext: string) => Promise<Outcome<CallReceipt>>;
   /** `minutes`: only on a node-routed offer, the minutes agreed before Ring (kept by the host). */
   /** `maxHangupMsat`, on an offer: the most its hangup was shown to cost. The host saves no higher ceiling for End. */
-  signal: (peer: string, kind: number, plaintext: string, maxMsat: number, minutes?: MinutesConsent, maxHangupMsat?: number) => Promise<Outcome<CallReceipt>>;
+  signal: (peer: string, kind: number, plaintext: string, maxMsat: number, minutes?: MinutesConsent, maxHangupMsat?: number, told?: ToldMost) => Promise<Outcome<CallReceipt>>;
   getUserMedia: (c: MediaStreamConstraints) => Promise<MediaStream>;
   peerConnection: (config: RTCConfiguration) => RTCPeerConnection;
   now: () => number;
@@ -676,6 +685,8 @@ export function createCallEngine(deps: CallDeps) {
   let restartAttempted = false;
   /** The call (public id) this device answered free: it read no price first, so its later signals read one when needed. */
   let freeAnswered: string | null = null;
+  /** What the ringing card said this taken call can cost in all; goes with each of its paid signals. */
+  let told: ToldMost | null = null;
   let restartRequested = false;
   /** The connection whose reconnect is waiting for its approval (one ask at a time).
    *  Tied to that connection, so an ask left open when a call ends neither blocks
@@ -908,6 +919,7 @@ export function createCallEngine(deps: CallDeps) {
     pendingPeerEnds.clear();
     negotiated = false;
     answerInFlight = false;
+    told = null;
     restartAttempted = false;
     restartRequested = false;
     restartAnswerPending = false;
@@ -1259,7 +1271,7 @@ export function createCallEngine(deps: CallDeps) {
     view = { ...view, pendingCount: view.pendingCount + 1, pendingMsat: view.pendingMsat + maxMsat };
   };
 
-  const pay = async (kind: number, body: Omit<Signal, 'v' | 'call_id'>, maxMsat: number, targetId = wireId ?? view.callId, owner = { peer: view.peer, callId: view.callId }, owed = false, minutes?: MinutesConsent, maxHangupMsat?: number) => {
+  const pay = async (kind: number, body: Omit<Signal, 'v' | 'call_id'>, maxMsat: number, targetId = wireId ?? view.callId, owner: { peer: string | null; callId: string | null; told?: ToldMost | null } = { peer: view.peer, callId: view.callId, told }, owed = false, minutes?: MinutesConsent, maxHangupMsat?: number) => {
     const { peer, callId } = owner;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<Outcome<CallReceipt>>((resolve) => {
@@ -1311,7 +1323,7 @@ export function createCallEngine(deps: CallDeps) {
     let signal: Promise<Outcome<CallReceipt>> | undefined;
     try {
       signal = Promise.resolve().then(() => deps.signal(peer!, kind,
-        JSON.stringify({ v: 1, call_id: targetId!, ...body }), maxMsat, minutes, maxHangupMsat))
+        JSON.stringify({ v: 1, call_id: targetId!, ...body }), maxMsat, minutes, maxHangupMsat, ...(owner.told ? [owner.told] as const : [])))
         .catch((error): Outcome<CallReceipt> => ({ ok: false, error: asActionError(error) })).then(result => {
         const operationId = result.ok ? result.value.operation_id
           : result.error.operation_id;
@@ -1685,6 +1697,8 @@ export function createCallEngine(deps: CallDeps) {
     // Decided once, before anything is read: a free answer never becomes a paid one.
     const free = !!deps.sendFree && deps.freeReply?.(view.peer!) === true;
     if (!free && !shown) return;
+    const most = calleeMost(shown, free);
+    told = most === null || callId === null ? null : { call_id: callId, max_msat: most };
     // Never answer a node-routed call the box approval would cut off: nothing is sent or paid, and it keeps ringing.
     // A node that keeps an admitted call past its approval's end has no such window.
     if (deps.minutes) {
@@ -2154,7 +2168,8 @@ export function createCallEngine(deps: CallDeps) {
       const unpriced = !notify && view.phase !== 'calling' && view.phase !== 'incoming' && freeAnswered !== null && freeAnswered === callId;
       const ids = [...admissions].reverse();
       const mine = new Set(deps.endCall ? own : []);
-      const owner = { peer: view.peer, callId }; // Keep late cleanup bound to this peer.
+      const owner = { peer: view.peer, callId, told }; // Keep late cleanup bound to this peer.
+      const unsent = (error: ActionError) => ({ error: error.message, ...(error.code === TOLD_MOST ? { hangupUnsent: true, hangupOverTold: true } : {}) });
       cancelled = callId;
       ownerEnded = callKey(callId);
       // Every hangup owed is pending before the call ends, not one by one as each is sent.
@@ -2179,7 +2194,7 @@ export function createCallEngine(deps: CallDeps) {
         for (const id of unpricedIds) {
           try {
             const r = await pay(CALL_HANGUP, { reason: 'hangup' }, signalCost(q), id, owner, true);
-            if (!r.ok && view.callId === callId) set({ error: r.error.message });
+            if (!r.ok && view.callId === callId) set(unsent(r.error));
           } catch (error) {
             if (view.callId === callId) set({ error: asActionError(error).message });
           }
@@ -2190,7 +2205,7 @@ export function createCallEngine(deps: CallDeps) {
           if (mine.has(id)) continue;
           try {
             const r = await pay(CALL_HANGUP, { reason: 'hangup' }, signalCost(notify), id, owner, true);
-            if (!r.ok && view.callId === callId) set({ error: r.error.message });
+            if (!r.ok && view.callId === callId) set(unsent(r.error));
           } catch (error) {
             if (view.callId === callId) set({ error: asActionError(error).message });
           }

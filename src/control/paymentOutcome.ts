@@ -40,6 +40,8 @@ const PROVEN_UNPAID = new Set([
   // A press to go on with a call that the box did not renew: nothing was reserved or paid for it.
   'call_renew_unsupported', 'call_renew_not_due', 'call_renew_past_agreed', 'call_renew_spending_closed',
   'call_renew_not_live', 'call_renew_not_applied', 'call_total_cap',
+  // More than the ringing card said the call can cost: refused by the host before anything was sent.
+  'call_told_most',
 ]);
 export const UNPAID_CODES: readonly string[] = [...PROVEN_UNPAID];
 export const provenUnpaid = (code: string) => PROVEN_UNPAID.has(code);
