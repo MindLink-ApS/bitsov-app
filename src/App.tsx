@@ -448,6 +448,8 @@ function AppScreen() {
   const returningStart = () => returning() === true && !startCannotSucceed() && !trustAck() && !showIdentityGate() && !repairing()
     && !networkRefused() && !status().locked && !offline() && !changeNode();
   const setupHidden = () => (offline() && !changeNode() && !repairing());
+  // A phone that has a box chooses another one in its own flow, also from the page of a box that is away.
+  const chooseBox = () => { if (onPhone && phoneSetup() === false) setSwitchBox('asking'); else setChangeNode(true); };
   /** Back to the old box, which the host kept: before the new one is confirmed, always possible. */
   const keepOld = async () => {
     await source().remoteAccessKeepOld();
@@ -500,13 +502,13 @@ function AppScreen() {
       {/* While the setup steps are hidden, the offline card is the page: its title is the page's h1. */}
       {offlineScreen(() => (setupHidden() ? 1 : 2))}
       <Show when={setupHidden()}>
-        <button type="button" class="quiet offline-change" data-offline-change onClick={() => setChangeNode(true)}>{t('obUseDifferentNode')}</button>
+        <button type="button" class="quiet offline-change" data-offline-change onClick={chooseBox}>{t('obUseDifferentNode')}</button>
       </Show>
       <Show when={returningStart()}>
         <BoxStarting remote={pairing().remote || linkUnreadable()} linkUnreadable={linkUnreadable() && !pairing().remote}
           slow={!!lastRead()?.box_slow} stopped={!!lastRead()?.box_stopped} end={lastRead()?.box_end ?? null} onStartAgain={startBoxAgain}
           signInFailed={pairing().state === 'failed'} error={pairing().state === 'failed' ? pairing().reason : lastRead()?.error ?? null}
-          onRetrySignIn={retryPairing} onQuit={() => source().appQuit()} onChangeBox={() => setChangeNode(true)} />
+          onRetrySignIn={retryPairing} onQuit={() => source().appQuit()} onChangeBox={chooseBox} />
       </Show>
       <Show when={startUnknown() && unknownLong() && !offline()}>
         <section class="box-starting" data-start-unknown><p role="status">{t('startSlow')}</p><QuitButton onQuit={() => source().appQuit()} /></section>
