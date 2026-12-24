@@ -183,11 +183,12 @@ export function Onboarding(props: {
   );
   const localUnavailable = () => props.status().network_refusal === 'local_unavailable';
   // Nor is a new box here offered beside somebody's link that could not be read.
-  // The mainnet beta connects only to a box elsewhere: this Mac is never offered as one.
-  const noLocal = () => mainnetBuild() || localUnavailable() || props.status().link_unreadable === true;
+  // An app that runs no box here (the mainnet beta, or the host says so) connects only to a box elsewhere: this Mac is never offered as one.
+  const runsNoBox = () => mainnetBuild() || props.status().remote_only === true;
+  const noLocal = () => runsNoBox() || localUnavailable() || props.status().link_unreadable === true;
   // An app that runs no box on this computer: there is no "where", only the link to the box, and
   // no other BitSov that could show it. The first link is made at the box.
-  const noBoxHere = () => !phone() && (mainnetBuild() || props.status().error === CONNECT_BOX_FIRST);
+  const noBoxHere = () => !phone() && (runsNoBox() || props.status().error === CONNECT_BOX_FIRST);
   // This Mac is the default. A home box stays available under Advanced, so the first screen's choice is create or restore.
   // Folded only while This Mac is the choice: a home box already chosen (a pairing link, a saved box) stays in view and in one group.
   const foldHome = () => !phone() && !noLocal() && stage() === 'node' && target() === 'local';
@@ -606,7 +607,7 @@ export function Onboarding(props: {
           <div class="panel pairing error" data-pairing="refused">
             <h2>{t('obRefusedTitle')}</h2>
             <p class="err-note" role="alert" data-refused-summary>{t('obRefusedLine')}</p>
-            <p class="hint">{props.onScanRemote ? t('obRefusedHow') : t('obRefusedHowPaste')}</p>
+            <p class="hint">{runsNoBox() ? t('obRefusedHowBox') : props.onScanRemote ? t('obRefusedHow') : t('obRefusedHowPaste')}</p>
             <button type="button" class="primary" data-pair-again disabled={busy()} onClick={() => void pairAgain()}>
               {scanning() ? t('obScanning') : props.onScanRemote ? t('obScanNewQr') : t('obPasteNewLink')}
             </button>

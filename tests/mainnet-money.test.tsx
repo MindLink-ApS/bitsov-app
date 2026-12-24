@@ -334,6 +334,40 @@ it.each([
   expect(calls).not.toContain('pairing_retry');
 });
 
+// ---- no advice that this app cannot keep: a phone, or a second owner device ----
+
+it.each(['en', 'da'] as const)('the open app says nothing of a phone or of adding a second owner device (%s)', async (lang) => {
+  setLanguagePref(lang);
+  boxElsewhere({
+    pairing_status: () => ({ state: 'paired', scopes: ['read', 'receive', 'spend'], short_code: null, code_from_node: false, reason: null, remote: true, bootstrap: null, trust_acknowledged_node_id: NODE }),
+    device_key_status: () => ({ available: true, state: 'registered', fingerprint: 'AB', owner_device_count: 1 }),
+  });
+  dispose = render(() => <App />, host);
+  await vi.waitFor(() => expect($<HTMLButtonElement>('[data-profile]')?.disabled).toBe(false));
+  $<HTMLButtonElement>('[data-tab="devices"]')!.click();
+  await vi.waitFor(() => expect($('[data-device-approvals="registered"]')).not.toBeNull());
+  expect($('[data-add-device]')).toBeNull();
+  expect($('[data-device-approvals]')!.textContent).not.toMatch(/second one|only owner device|eneste ejerenhed|phone|telefon/i);
+  $<HTMLButtonElement>('[data-tab="help"]')!.click();
+  await vi.waitFor(() => expect($('[data-help-page]')).not.toBeNull());
+  expect($('[data-help-page]')!.textContent).not.toMatch(/phone|telefon/i);
+  expect($('[data-help-page]')!.textContent).toMatch(lang === 'da' ? /Hvis computeren med din boks/ : /If the computer with your box dies/);
+});
+
+it.each([
+  ['en', 'Make a new pairing link at your box.'],
+  ['da', 'Lav et nyt parringslink på din boks.'],
+] as const)('a box that refused this app: the way on is a new link made at the box, not another device’s Settings (%s)', async (lang, how) => {
+  setLanguagePref(lang);
+  boxElsewhere({
+    node_status: () => ({ ready: false, node_id: null, error: null, mainnet_beta: true, returning: true }),
+    pairing_status: () => ({ state: 'failed', scopes: [], short_code: null, code_from_node: false, reason: 'refused', remote: true, bootstrap: null, refused: true }),
+  });
+  dispose = render(() => <App />, host);
+  await vi.waitFor(() => expect($('[data-pairing="refused"]')).not.toBeNull());
+  expect($('[data-pairing="refused"] .hint')?.textContent).toBe(how);
+  expect($('[data-pairing="refused"]')!.textContent).not.toMatch(/Add a device|Tilføj en enhed|for example your Mac|fx din Mac/);
+});
 it('the line at the top has a class of its own: nothing done to the test-money note can touch it', () => {
   setMainnetBuild(true);
   dispose = render(() => <MainnetBetaNote />, host);
