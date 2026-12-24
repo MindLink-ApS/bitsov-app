@@ -148,7 +148,7 @@ it('shows offline Retry on the phone landing list', async () => {
 it('shows unresolved call repair rows on the phone landing list', async () => {
   await mount({ repair: true });
   expect(visible('[data-call-repairs]')).toHaveLength(1);
-  expect(visible('[data-call-repairs]')[0].textContent).toContain('Repair and end');
+  expect(visible('[data-call-repairs]')[0].textContent).toContain('End call');
 });
 it('shows contacts failure and Reconnect instead of an empty contacts list', async () => {
   const { reconnect } = await mount({ peersError: true });

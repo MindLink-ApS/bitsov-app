@@ -1,21 +1,50 @@
-import { createEffect, onCleanup } from 'solid-js';
+import { createEffect, createSignal, onCleanup, onMount, Show } from 'solid-js';
 import { t } from '../i18n';
 import { shownPhase, type CallView } from './call';
+import { appPlatform } from '../platform';
 import ringUrl from '../assets/incoming-ring.wav';
+import './ringSound.css';
+
+/** A ringtone that has not moved this long after it was started is taken as silent. */
+export const RING_HEARD_MS = 2_000;
 
 /**
  * The one owner of the incoming ringtone. Local media playback uses the system
  * output volume and mute setting. `quiet`: calls the owner quieted (Escape on
  * the ringing card) stop ringing here and stay on screen, still announced once.
+ *
+ * A ringtone the webview refuses, cannot load or loses to another app is said on
+ * the screen, with a press that starts it: a call never rings silently unsaid.
+ * Volume zero and a phone's own sound settings cannot be read here. On an iPhone
+ * the first touch also starts the ringtone muted once, so WebKit lets that
+ * element play later without a touch. Nothing rings while the app is suspended.
  */
 export function IncomingCallAlerts(props: { view: CallView; waiting: CallView[]; nameOf: (peer: string) => string; quiet?: (id: string) => boolean }) {
   const sounds = new Map<string, HTMLAudioElement>();
   const heardWaiting = new Set<string>();
+  /** The call ringing without sound; `failed` once a press could not start it either. */
+  const [soundless, setSoundless] = createSignal<{ id: string; failed: boolean } | null>(null);
+  let touched: HTMLAudioElement | null = null;
+  onMount(() => {
+    if (appPlatform() !== 'ios') return;
+    const unlock = () => {
+      const audio = new Audio(ringUrl);
+      audio.muted = true;
+      void Promise.resolve(audio.play()).then(() => {
+        audio.pause(); audio.currentTime = 0; audio.muted = false;
+        touched = audio;
+      }).catch(() => { /* The next touch tries again. */ document.addEventListener('touchend', unlock, { once: true }); });
+    };
+    document.addEventListener('touchend', unlock, { once: true });
+    onCleanup(() => document.removeEventListener('touchend', unlock));
+  });
   const incoming = () => [props.view, ...props.waiting].filter(v => v.phase === 'incoming' && !v.silenced && v.callId && v.peer);
   const ringing = () => incoming().filter(v => !props.quiet?.(`${v.peer}:${v.callId}`));
   const stop = (id: string) => {
     const audio = sounds.get(id);
-    if (audio) { audio.pause(); audio.currentTime = 0; sounds.delete(id); }
+    // Out of the map first: a pause from here is not a lost ringtone.
+    if (audio) { sounds.delete(id); audio.pause(); audio.currentTime = 0; }
+    if (soundless()?.id === id) setSoundless(null);
   };
   createEffect(() => {
     const calls = ringing();
@@ -24,19 +53,42 @@ export function IncomingCallAlerts(props: { view: CallView; waiting: CallView[];
       const id = `${call.peer}:${call.callId}`;
       const waiting = call !== props.view;
       if (sounds.has(id) || (waiting && heardWaiting.has(id))) continue;
-      const audio = new Audio(ringUrl);
+      const audio = (!waiting && touched) || new Audio(ringUrl);
+      if (audio === touched) touched = null;
       audio.loop = !waiting;
       audio.volume = waiting ? 0.25 : 0.7;
       sounds.set(id, audio);
       if (waiting) heardWaiting.add(id);
-      // A denied browser autoplay never interrupts signalling or hides the card.
-      void audio.play().catch(() => {});
+      // A refused ringtone never interrupts signalling or hides the card; it is said on the screen.
+      const silent = () => { if (!waiting && sounds.get(id) === audio) setSoundless({ id, failed: false }); };
+      if (!waiting) {
+        audio.addEventListener('pause', silent);
+        setTimeout(() => { if (audio.paused || audio.currentTime === 0) silent(); }, RING_HEARD_MS);
+      }
+      void Promise.resolve(audio.play()).catch(silent);
     }
   });
   onCleanup(() => { for (const id of sounds.keys()) stop(id); });
-  return <span class="sr-only" role="alert" aria-live="assertive" aria-atomic="true" data-incoming-announcement>
-    {incoming().map(v => t('notificationCall', props.nameOf(v.peer!))).join('. ')}
-  </span>;
+  const turnOn = async () => {
+    const id = soundless()?.id;
+    const audio = id && sounds.get(id);
+    if (!id || !audio) return;
+    try {
+      await audio.play();
+      if (soundless()?.id === id) setSoundless(null);
+    } catch { if (soundless()?.id === id) setSoundless({ id, failed: true }); }
+  };
+  return <>
+    <span class="sr-only" role="alert" aria-live="assertive" aria-atomic="true" data-incoming-announcement>
+      {incoming().map(v => t('notificationCall', props.nameOf(v.peer!))).join('. ')}
+    </span>
+    <Show when={soundless()}>{(s) => (
+      <div class="ring-soundless" role="status" data-ring-soundless>
+        <span>{t(s().failed ? 'ringSoundFailed' : 'ringNoSound')}</span>
+        <Show when={!s().failed}><button type="button" class="primary" data-ring-sound-on onClick={() => void turnOn()}>{t('ringSoundOn')}</button></Show>
+      </div>
+    )}</Show>
+  </>;
 }
 
 /** Ringback cadence: a soft 425 Hz tone, 1 s on and 4 s off, as on a European phone line. */

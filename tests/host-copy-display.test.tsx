@@ -18,7 +18,7 @@ it('remembering a password shows the host refusal in Danish', async () => {
   dispose = render(() => <RememberUnlock mobile={false} onChoose={async () => { throw 'This offer expired. Unlock with your password again before choosing Remember.'; }} onDone={() => {}} />, document.body);
   document.querySelector<HTMLButtonElement>('button.primary, button')!.click();
   await flush();
-  expect(alert()).toBe('Dette tilbud er udløbet. Lås op med din adgangskode igen, før du vælger Husk.');
+  expect(alert()).toBe('Tilbuddet er udløbet. Lås op med din adgangskode igen, så bliver du spurgt på ny.');
 });
 
 it('a failed trust acknowledgement shows the host refusal in Danish', async () => {

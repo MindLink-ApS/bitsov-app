@@ -1,0 +1,80 @@
+/* The lock screen, the offer after it, and the refusal of a box on another network.
+   Each owns its safe areas (the --safe-area-* names of styles.css) and scrolls by itself:
+   the iPhone root is fixed and clips. The keyboard shortens that root, so the scroll area ends above it. */
+.locked-node {
+  box-sizing: border-box; width: 100%; height: 100%; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  padding: calc(var(--safe-area-top, 0px) + var(--s-4)) max(var(--s-4), var(--safe-area-right, 0px)) calc(var(--safe-area-bottom, 0px) + var(--s-5)) max(var(--s-4), var(--safe-area-left, 0px));
+}
+.locked-column { display: flex; flex-direction: column; gap: var(--s-4); width: 100%; max-width: 440px; margin: 0 auto; }
+.locked-node > .locked-column > [data-node-locked] { display: flex; flex-direction: column; align-items: stretch; gap: var(--s-3); margin: 0; }
+.locked-node > .locked-column > [data-node-locked] > :is(h2, p), .locked-node form p { margin: 0; max-width: none; }
+.locked-node [data-locked-badge] { align-self: flex-start; width: fit-content; }
+.locked-node form { display: flex; flex-direction: column; gap: var(--s-2); margin: 0; }
+.locked-node form input { box-sizing: border-box; width: 100%; min-height: 48px; margin: 0; }
+.locked-node form .primary { margin-top: var(--s-1, 4px); }
+.locked-node > .locked-column > [data-node-locked] button:not(.link, .help-link), .remember-card > .primary { width: 100%; min-height: 48px; white-space: normal; }
+.locked-node > .locked-column > [data-node-locked] > .link, .locked-node form > .link { align-self: center; min-height: 44px; }
+.locked-node .locked-error, .remember-card .locked-error { margin: 0; color: var(--err); }
+@media (min-width: 700px) and (min-height: 700px) { .locked-node { padding-top: calc(var(--safe-area-top, 0px) + 9vh); } }
+
+/* On a phone these screens read like its own apps: the system face, 17 and 15 px, larger with Dynamic Type. */
+html:is([data-platform='ios'], [data-platform='android']) :is(.locked-node, .remember-scrim, .call-repairs, .ring-soundless, #root > [data-network-refusal], #root > [data-network-refusal-help]) {
+  --font-sans: -apple-system, system-ui, Roboto, sans-serif; font-family: var(--font-sans); font-size: clamp(17px, 1rem, 34px);
+}
+html:is([data-platform='ios'], [data-platform='android']) :is(.locked-node, .remember-scrim, .call-repairs, .ring-soundless) :is(button, input, summary) { font-family: var(--font-sans); font-size: clamp(17px, 1rem, 34px); }
+html:is([data-platform='ios'], [data-platform='android']) :is(.locked-node, .call-repairs, #root > [data-network-refusal-help]) :is(.hint, .hint button, label, .quiet-detail, .quiet-detail summary) { font-size: clamp(15px, .882353rem, 30px); }
+html:is([data-platform='ios'], [data-platform='android']) .locked-node :is(.hub-trust-card, .hub-trust-card p, .hub-trust-card-title) { font-size: clamp(15px, .882353rem, 30px); }
+
+/* A row that opens: the words left, a chevron right. */
+.sheet-row { margin: 0; border-top: 1px solid var(--line); }
+.sheet-row > summary { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); min-height: 48px; padding: 4px 0; color: var(--ink); cursor: pointer; list-style: none; }
+.sheet-row > summary::-webkit-details-marker { display: none; }
+.sheet-row > summary::after { content: ''; flex: none; width: 8px; height: 8px; margin-right: 4px; border: solid var(--faint); border-width: 2px 2px 0 0; transform: rotate(45deg); }
+.sheet-row[open] > summary::after { transform: rotate(135deg); }
+.sheet-row > p { margin: 0 0 var(--s-3); max-width: none; color: var(--muted); }
+.locked-hub { border-bottom: 1px solid var(--line); padding: 0 var(--s-4); }
+/* The row is its name and its switch. */
+.locked-hub .hub-trust-toggle { display: none; }
+.locked-hub[open] { padding-bottom: var(--s-3); }
+
+/* The offer: a sheet from the bottom edge on a phone; in the middle on a computer or tablet.
+   Under a ringing call's card, which must stay reachable. */
+.remember-scrim { position: fixed; inset: 0; z-index: 45; display: grid; place-items: end center; overflow-y: auto; background: rgba(0, 0, 0, .55); padding-top: calc(var(--safe-area-top, 0px) + var(--s-3)); }
+.remember-card {
+  box-sizing: border-box; width: 100%; display: flex; flex-direction: column; gap: var(--s-4);
+  padding: 20px max(20px, var(--safe-area-right, 0px)) calc(var(--safe-area-bottom, 0px) + var(--s-3)) max(20px, var(--safe-area-left, 0px));
+  border: 0; border-top: 1px solid var(--line-strong); border-radius: 24px 24px 0 0; background: var(--raised); color: var(--ink); overflow-wrap: anywhere;
+}
+.remember-card:focus, .remember-card:focus-visible { outline: none; }
+.remember-card header { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); }
+.remember-card h2 { margin: 0; font-size: clamp(20px, 1.176471rem, 36px); font-weight: 700; line-height: 1.25; }
+.remember-card p { margin: 0; max-width: none; }
+.remember-card .remember-line { color: var(--muted); }
+.remember-card .remember-close { position: relative; display: grid; place-items: center; flex: none; width: 44px; height: 44px; min-height: 44px; margin-right: -7px; padding: 0; border: 0; background: none; color: var(--muted); cursor: pointer; }
+.remember-card .remember-close::before { content: ''; position: absolute; inset: 7px; border-radius: 50%; background: var(--line); }
+.remember-card .remember-close svg { position: relative; }
+.remember-card .remember-no { min-height: 44px; margin-top: calc(-1 * var(--s-2)); border: 0; background: none; color: var(--ink); font-weight: 500; }
+@media (min-width: 700px) {
+  .remember-scrim { place-items: center; padding: var(--s-4); }
+  .remember-card { width: min(100%, 420px); padding: 20px 20px var(--s-3); border: 1px solid var(--line-strong); border-radius: 20px; }
+}
+
+/* The refusal keeps its own band under the status bar; the screen below it takes the rest,
+   and at large text sizes the whole page scrolls. */
+html[data-platform] #root:has(> [data-network-refusal]) { display: flex; flex-direction: column; overflow-y: auto; }
+#root > [data-network-refusal] {
+  flex: none; margin: 0; border: 0; border-radius: 0;
+  padding: calc(var(--safe-area-top, 0px) + var(--s-3)) max(var(--s-4), var(--safe-area-right, 0px)) var(--s-2) max(var(--s-4), var(--safe-area-left, 0px));
+}
+#root > [data-network-refusal] > p { margin: 0; max-width: 70ch; }
+#root > [data-network-refusal-help] {
+  flex: none; background: var(--surface); border-bottom: 1px solid var(--line);
+  padding: 0 max(var(--s-4), var(--safe-area-right, 0px)) var(--s-3) max(var(--s-4), var(--safe-area-left, 0px));
+}
+#root > [data-network-refusal-help] > p { margin: 0; }
+html[data-platform] #root:has(> [data-network-refusal]) :is([data-app-screen] > .cc, [data-app-screen] > .phone-flow-host, .locked-node) {
+  flex: 1 0 60%; min-height: 0; height: auto; --safe-area-top: 0px;
+}
+/* The test build's note already covers the top safe area. */
+html[data-regtest-note] #root > [data-network-refusal] { --safe-area-top: 0px; }
+html[data-regtest-note] .locked-node { flex: 1 1 0; min-height: 0; height: auto; --safe-area-top: 0px; }

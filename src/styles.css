@@ -1492,7 +1492,6 @@ input[type='checkbox'], input[type='radio'] { width: auto; flex: none; padding: 
 }
 
 /* What the hub can and can't do: headed cards that stack on narrow screens. */
-.locked-node { display: flex; flex-direction: column; gap: var(--s-3); }
 .hub-trust-info { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s-2); min-width: 0; }
 .hub-trust-toggle { display: inline-flex; align-items: baseline; gap: var(--s-2); text-align: left; white-space: normal; }
 .hub-trust-info > div { width: 100%; }
@@ -1798,9 +1797,6 @@ html[data-regtest-note]:is([data-platform='ios'], [data-platform='android']) .cc
 /* Opened from its toggle, the panel's own title is for screen readers; Hide sits at the right. */
 .hub-trust-head:has(.hub-trust-title.sr-only) { justify-content: flex-end; }
 
-/* Unlock after a restart: the same readable column as setup, the badge inline. */
-.locked-node { width: 100%; max-width: 640px; margin: clamp(var(--s-6), 7vh, 72px) auto var(--s-8); padding: 0 var(--s-4); box-sizing: border-box; }
-.locked-node [data-locked-badge] { align-self: flex-start; width: fit-content; }
 /* Offline: one quiet way to point the app at a different node. */
 .first-run > .offline-change { width: auto; align-self: center; min-height: 44px; }
 /* The setup steps keep the first-run column's own spacing; hidden while offline (still mounted). */
@@ -1821,6 +1817,7 @@ html[data-regtest-note]:is([data-platform='ios'], [data-platform='android']) .cc
 
 .call-repairs { flex: 0 0 auto; max-height: 35vh; overflow: auto; padding: var(--s-3) var(--s-4); border-bottom: 1px solid var(--line-strong); background: var(--raised); }
 .call-repairs .call-actions { align-items: center; margin-top: var(--s-2); }
+@media (min-width: 700px) { .call-repairs .call-actions > button { flex: 0 1 auto; padding-inline: var(--s-5); } }
 .in-call-pay { display: grid; gap: var(--s-2); }
 .in-call-pay:empty { display: none; }
 .in-call-pay .pay-flow { min-width: 0; }
@@ -1899,7 +1896,7 @@ html:is([data-platform='ios'], [data-platform='android']) :is(.context, .setting
 html:is([data-platform='ios'], [data-platform='android']) .call-panel {
   width: min(340px, calc(100vw - max(var(--s-4), var(--safe-area-left)) - max(var(--s-6), var(--safe-area-right))));
 }
-html:is([data-platform='ios'], [data-platform='android']) :is(.info-scrim, .qr-scan-overlay, [data-remember-unlock]) {
+html:is([data-platform='ios'], [data-platform='android']) :is(.info-scrim, .qr-scan-overlay) {
   padding: max(var(--s-4), var(--safe-area-top)) max(var(--s-4), var(--safe-area-right)) max(var(--s-4), var(--safe-area-bottom)) max(var(--s-4), var(--safe-area-left));
 }
 html:is([data-platform='ios'], [data-platform='android']) :is(.info-modal, .qr-scan-box) {

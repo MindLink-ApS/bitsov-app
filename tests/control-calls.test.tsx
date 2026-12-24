@@ -4319,7 +4319,7 @@ describe('calls in the shell', () => {
     });
     await openShell();
     await vi.waitFor(() => expect($('[data-call-repair]')).not.toBeNull());
-    expect(text('[data-call-repairs]')).toContain('Unresolved call record');
+    expect(text('[data-call-repairs]')).toContain('Your last call didn’t end properly.');
     expect(text('[data-call-repair]')).toContain('up to 5 sats');
     expect(host.used('op_end_call')).toHaveLength(0);
     $<HTMLButtonElement>('[data-call-repair]')!.click();
@@ -4330,7 +4330,7 @@ describe('calls in the shell', () => {
       expect(host.used('op_end_call')[0].args).toEqual({ call_id: ID, max_msat: 5000 });
       await vi.waitFor(() => expect(text('[data-call-repair-result]')).toContain('ended'));
     } else {
-      await vi.waitFor(() => expect(text('[data-call-repair-result]')).toContain('still blocked'));
+      await vi.waitFor(() => expect(text('[data-call-repair-result]')).toContain('stay blocked'));
       expect(host.used('op_end_call')).toHaveLength(0);
       expect($('[data-call-repair]')).not.toBeNull();
     }
@@ -4364,9 +4364,9 @@ describe('calls in the shell', () => {
     });
     await openShell();
     await vi.waitFor(() => expect($('[data-call-repair]')).not.toBeNull());
-    expect(text('[data-call-repair]')).toBe('Check repair / acknowledge');
+    expect(text('[data-call-repair]')).toBe('Check the call · free');
     $<HTMLButtonElement>('[data-call-repair]')!.click();
-    await vi.waitFor(() => expect(text('[data-call-repair-result]')).toContain('Review the saved limit'));
+    await vi.waitFor(() => expect(text('[data-call-repair-result]')).toContain('Check the price'));
     expect(host.used('op_end_call')).toHaveLength(0);
     await vi.waitFor(() => expect(text('[data-call-repair]')).toContain('up to 6 sats'));
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-repair]')!.disabled).toBe(false));

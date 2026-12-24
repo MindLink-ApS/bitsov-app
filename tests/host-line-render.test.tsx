@@ -14,7 +14,7 @@ afterEach(() => { dispose?.(); dispose = undefined; document.body.innerHTML = ''
 describe('a line with the host\'s words in a hole is only shown softened', () => {
   it('it cannot be rendered as it is (a type error), only through softenError', () => {
     setLanguagePref('da');
-    const line = t('caCouldnTRepairTheCall', hostPart(RAW));
+    const line = t('callEndCouldNot', hostPart(RAW));
     // @ts-expect-error A HostLine is no JSX child: it is shown through SoftLine / softenError.
     const bare = <p>{line}</p>;
     expect(bare).toBeTruthy();

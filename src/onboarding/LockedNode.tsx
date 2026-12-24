@@ -2,18 +2,24 @@ import { hostText } from '../control/hostCopy';
 import { HelpLink } from '../control/HelpPage';
 import { t } from '../i18n';
 import { usePairingActivity } from '../pairingActivity';
-import { createEffect, createSignal, Show } from 'solid-js';
+import { createEffect, createSignal, createUniqueId, onMount, Show } from 'solid-js';
 import { setUnlockRemembered, unlockRemembered } from './unlockMemory';
 import { hideLockedHubTrust, HubTrustInfo, lockedHubTrustHidden } from '../control/HubTrust';
-import { appPlatform, deviceWords, isMobilePlatform, type AppPlatform } from '../platform';
+import { appleBiometry, appPlatform, deviceWords, isMobilePlatform, type AppPlatform } from '../platform';
 import { onboardingDiagnostic } from './pairing';
+import './lockedNode.css';
 
 /** Prefer the runtime platform; retain the legacy mobile prop for Android callers. */
 const platformFor = (props: { platform?: AppPlatform; mobile?: boolean }) =>
   props.platform ?? (isMobilePlatform() ? appPlatform() : props.mobile ? 'android' : 'desktop');
 const wordsFor = (props: { platform?: AppPlatform; mobile?: boolean }) => deviceWords(platformFor(props));
 const deviceLabel = (props: { platform?: AppPlatform; mobile?: boolean }) => wordsFor(props).device === 'phone' ? t('obPhone') : wordsFor(props).device;
-const biometricLabel = (props: { platform?: AppPlatform; mobile?: boolean }) => isMobilePlatform(platformFor(props)) ? t('obBiometrics') : 'Touch ID';
+const biometricLabel = (props: { platform?: AppPlatform; mobile?: boolean }) => {
+  const platform = platformFor(props);
+  if (!isMobilePlatform(platform)) return 'Touch ID';
+  const apple = appleBiometry(platform);
+  return apple === null ? t('obFingerprintOrFace') : apple === 'either' ? t('obFaceOrFinger') : apple;
+};
 
 export function LockedNode(props: {
   onUnlock: () => Promise<void>;
@@ -29,6 +35,7 @@ export function LockedNode(props: {
   onCancel?: () => Promise<void>;
   attemptsLeft?: number | null;
 }) {
+  let hubRow!: HTMLDetailsElement;
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [typing, setTyping] = createSignal(false);
@@ -81,7 +88,16 @@ export function LockedNode(props: {
     catch (e) { setError(typeof e === 'string' ? e : t('obUnlockPasswordFailed')); }
     finally { setBusy(false); }
   };
-  return <div class="locked-node">
+  const unlockWith = () => busy() ? t('obUnlocking') : t('obUnlockWith', biometricLabel(props));
+  /** What went wrong sits right by the field or button it is about. */
+  const Problem = () => <>
+    <Show when={displayedError()}><p class="locked-error" role="alert">{displayedError()}</p></Show>
+    <Show when={error() && props.attemptsLeft != null}>
+      <p class="locked-error" data-unlock-attempts>{t('obAttemptsLeft', props.attemptsLeft!)}</p>
+    </Show>
+  </>;
+  const waiting = () => props.state === 'not-enrolled' || props.state === 'pending-approval';
+  return <div class="locked-node"><div class="locked-column">
     <section class="panel" data-node-locked data-unlock-state={props.state || 'ready'} aria-live="polite">
       <span class="target-badge honest" data-locked-badge>{t('obNodeLocked')}</span>
       <h2>{t('obLockedAfterRestart')}</h2>
@@ -91,74 +107,71 @@ export function LockedNode(props: {
       <Show when={props.state === 'not-enrolled'}>
         <p>{t('obNotOwnerYet', deviceLabel(props))}</p>
         <p>{t('obLockedOwnerHelp')}<HelpLink /></p>
-        <details>
+        <details class="sheet-row">
           <summary>{t('obWhatDoesThisMean')}</summary>
           <p>{t('obLockedOwnerExplanation')}</p>
         </details>
         <p>{t('obOnceUnlockedSettings')}{' '}{isMobilePlatform(platformFor(props)) ? t('obSetupBiometrics') : t('obSetupTouchId')}{t('obFinishAtBox')}<HelpLink /></p>
-        <button disabled>{isMobilePlatform(platformFor(props)) ? t('obSetupBiometrics') : t('obSetupTouchId')}</button>
+        <button type="button" class="soft" disabled>{isMobilePlatform(platformFor(props)) ? t('obSetupBiometrics') : t('obSetupTouchId')}</button>
         <p class="hint">{t('obSetupWhenUnlocked')}</p>
       </Show>
-      <Show when={props.state !== 'not-enrolled' && props.state !== 'pending-approval'}>
-      <p>{t('obNodeRestarted')}{' '}{typedFirst() ? t('obTypePasswordSeconds') : t('obTapUnlockSeconds')}</p>
-      <Show when={!typedFirst()}>
-        <button disabled={busy()} onClick={() => void unlock()}>{busy() ? t('obUnlocking') : isMobilePlatform(platformFor(props)) ? t('obUnlockBiometrics') : t('obUnlockTouchId')}</button>
-      </Show>
-      <Show when={canType()}>
-        <Show
-          when={typing()}
-          fallback={<button class="link" data-unlock-type-open disabled={busy()} onClick={() => { setError(null); setTyping(true); }}>{t('obTypePasswordInstead')}</button>}
-        >
-          <form class="panel" data-unlock-typed onSubmit={(event) => void unlockTyped(event)}>
-            <label for="node-unlock-password">{t('obNodePassword')}</label>
-            <input
-              id="node-unlock-password"
-              type="password"
-              autocomplete="off"
-              autocapitalize="none"
-              autocorrect="off"
-              spellcheck={false}
-              disabled={busy()}
-              value={password()}
-              onInput={(e) => setPassword(e.currentTarget.value)}
-            />
-            <p class="hint">{t('obPasswordMemory', deviceLabel(props), biometricLabel(props))}</p>
-            <div class="row">
+      <Show when={!waiting()}>
+        <Show when={!typedFirst()}>
+          <button type="button" classList={{ primary: !typing() }} disabled={busy()} onClick={() => void unlock()}>{unlockWith()}</button>
+        </Show>
+        <Show when={canType()}>
+          <Show
+            when={typing()}
+            fallback={<><Problem /><button type="button" class="link" data-unlock-type-open disabled={busy()} onClick={() => { setError(null); setTyping(true); }}>{t('obTypePasswordInstead')}</button></>}
+          >
+            <form data-unlock-typed onSubmit={(event) => void unlockTyped(event)}>
+              <label for="node-unlock-password">{t('obNodePassword')}</label>
+              <input
+                id="node-unlock-password"
+                type="password"
+                autocomplete="off"
+                autocapitalize="none"
+                autocorrect="off"
+                spellcheck={false}
+                enterkeyhint="go"
+                disabled={busy()}
+                value={password()}
+                onInput={(e) => setPassword(e.currentTarget.value)}
+              />
+              <Problem />
               <button type="submit" class="primary" disabled={busy()}>{busy() ? t('obUnlocking') : t('obUnlockPassword')}</button>
+              {/* Always here: an open form holds back the review of a pairing link that arrives meanwhile. */}
               <button type="button" class="link" disabled={busy()} onClick={() => { setPassword(''); setTyping(false); setError(null); }}>{t('obCancel')}</button>
-            </div>
-          </form>
+            </form>
+          </Show>
+        </Show>
+        <Show when={typedFirst()}>
+          <p class="hint unlock-saved" data-unlock-saved-path>
+            {t('obRememberedBefore', deviceLabel(props))}{' '}
+            <button type="button" class="link" disabled={busy()} onClick={() => void unlock()}>{unlockWith()}</button>
+          </p>
         </Show>
       </Show>
-      <Show when={typedFirst()}>
-        <p class="hint unlock-saved" data-unlock-saved-path>
-          {t('obRememberedBefore', deviceLabel(props))}{' '}
-          <button type="button" class="link" disabled={busy()} onClick={() => void unlock()}>{busy() ? t('obUnlocking') : isMobilePlatform(platformFor(props)) ? t('obUnlockBiometrics') : t('obUnlockTouchId')}</button>
-        </p>
-      </Show>
-      </Show>
-      <Show when={error() && props.attemptsLeft != null}>
-        <p data-unlock-attempts>{t('obAttemptsLeft', props.attemptsLeft!)}</p>
-      </Show>
+      <Show when={waiting() || !canType()}><Problem /></Show>
       <p class="hint">{t('obLockedPaymentsFail')}</p>
-      <Show when={displayedError()}><p role="alert">{displayedError()}</p></Show>
+      <Show when={!waiting()}>
+        <details class="sheet-row" data-locked-why>
+          <summary>{t('obWhatDoesThisMean')}</summary>
+          <p>{t('obNodeRestarted')}</p>
+          <Show when={canType()}><p>{t('obPasswordMemory', deviceLabel(props), biometricLabel(props))}</p></Show>
+        </details>
+      </Show>
     </section>
-    <HubTrustInfo level={2} initiallyOpen={!lockedHubTrustHidden()} onHide={hideLockedHubTrust} />
-  </div>;
+    {/* One closed row: whoever wants to know who carries the payments opens it. Hiding it closes the row. */}
+    <details ref={hubRow} class="sheet-row locked-hub" data-locked-hub onToggle={(event) => {
+      const row = event.currentTarget;
+      if (row.open && !row.querySelector('[data-hub-trust]')) row.querySelector<HTMLButtonElement>('[data-hub-trust-toggle]')?.click();
+    }}>
+      <summary>{t('hubTitle')}</summary>
+      <HubTrustInfo level={2} initiallyOpen={!lockedHubTrustHidden()} onHide={() => { hideLockedHubTrust(); hubRow.open = false; }} />
+    </details>
+  </div></div>;
 }
-
-const REMEMBER_TEXT = {
-  phone: 'BitSov encrypts it with a key in this phone’s secure hardware that only opens with biometrics. Next time, unlock with biometrics instead of typing it.',
-  iPhone: 'BitSov saves it on this iPhone, protected by biometrics. Next time, unlock with biometrics instead of typing it.',
-  iPad: 'BitSov saves it on this iPad, protected by biometrics. Next time, unlock with biometrics instead of typing it.',
-  Mac: 'BitSov saves it in this Mac’s Keychain, protected by Touch ID. Next time, unlock with Touch ID instead of typing it.',
-} as const;
-const REMEMBER_BUTTON = {
-  phone: 'Remember on this phone (biometrics)',
-  iPhone: 'Remember on this iPhone (biometrics)',
-  iPad: 'Remember on this iPad (biometrics)',
-  Mac: 'Remember on this Mac (Touch ID)',
-} as const;
 
 /**
  * After a typed-password unlock the node accepted. The host already
@@ -186,27 +199,44 @@ export function RememberUnlock(props: {
       setError(typeof e === 'string' ? hostText(e) : t('obPasswordNotSaved'));
     } finally { setBusy(false); }
   };
-  return <section class="panel" data-remember-unlock aria-live="polite">
-    <Show
-      when={!saved()}
-      fallback={<>
-        <p data-remember-saved>{t('obPasswordSaved', deviceLabel(props), biometricLabel(props))}</p>
-        <button class="link" onClick={() => props.onDone()}>{t('obClose')}</button>
-      </>}
-    >
-      <h2>Unlocked. Remember the password on this {wordsFor(props).device}?</h2>
-      <p>{REMEMBER_TEXT[wordsFor(props).device]}</p>
-      <p class="hint">If the {platformFor(props) === 'android' ? 'enrolled biometrics' : platformFor(props) === 'ios' ? 'faces or fingerprints' : 'fingerprints'} on this {wordsFor(props).device} change, the saved copy stops opening. Type the password once more and choose Remember to replace it.</p>
-      <p class="hint">If your device’s approval key also stops working, another approved owner device or the box must unlock the node first. Then set up {isMobilePlatform(platformFor(props)) ? 'biometric' : 'Touch ID'} approvals again before unlocking from this device.</p>
-      <div class="row">
-        <button class="primary" data-remember-yes disabled={busy()} onClick={() => void choose(true)}>{busy() ? t('obSaving') : REMEMBER_BUTTON[wordsFor(props).device]}</button>
-        <button class="link" data-remember-no disabled={busy()} onClick={() => void choose(false)}>Not now</button>
-      </div>
-      <Show when={error()}><p role="alert">{error()}</p></Show>
-    </Show>
-  </section>;
+  const heading = createUniqueId();
+  const title = () => appleBiometry(platformFor(props)) === 'either' ? t('obRememberTitleIpad') : t('obRememberTitle', biometricLabel(props));
+  let card!: HTMLElement;
+  // Read out and reachable by keyboard at once. No trap: a call that rings meanwhile shows above this and can be answered.
+  onMount(() => card.focus({ preventScroll: true }));
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    event.preventDefault();
+    if (saved()) props.onDone(); else void choose(false);
+  };
+  return <div class="remember-scrim" data-remember-unlock>
+    <section ref={card} class="remember-card" role="dialog" aria-labelledby={heading} aria-live="polite" tabindex="-1" onKeyDown={onKeyDown}>
+      <Show
+        when={!saved()}
+        fallback={<>
+          <p id={heading} data-remember-saved>{t('obPasswordSaved', deviceLabel(props), biometricLabel(props))}</p>
+          <button type="button" class="primary" onClick={() => props.onDone()}>{t('obClose')}</button>
+        </>}
+      >
+        <header>
+          <h2 id={heading}>{title()}</h2>
+          <button type="button" class="remember-close" data-remember-close aria-label={t('obClose')} disabled={busy()} onClick={() => void choose(false)}>
+            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 5l14 14M19 5L5 19" /></svg>
+          </button>
+        </header>
+        <p class="remember-line">{t('obRememberLine', deviceLabel(props), biometricLabel(props))}</p>
+        <Show when={error()}><p class="locked-error" role="alert">{error()}</p></Show>
+        <button type="button" class="primary" data-remember-yes disabled={busy()} onClick={() => void choose(true)}>{busy() ? t('obSaving') : t('obRememberUse', biometricLabel(props))}</button>
+        <button type="button" class="remember-no" data-remember-no disabled={busy()} onClick={() => void choose(false)}>{t('obNotNow')}</button>
+        <details class="sheet-row">
+          <summary>{t('obWhatDoesThisMean')}</summary>
+          <p>{t('obRememberStops', deviceLabel(props), biometricLabel(props))}</p>
+          <p>{t('obRememberKeyStops', deviceLabel(props))}</p>
+        </details>
+      </Show>
+    </section>
+  </div>;
 }
-
 
 /** Requesting device only. Approval remains at the box or an enrolled owner device. */
 export function PendingApproval(props: {

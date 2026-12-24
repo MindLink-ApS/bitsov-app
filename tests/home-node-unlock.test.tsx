@@ -59,7 +59,7 @@ it('shows the locked badge and biometric unlock action on mobile', () => {
   dispose = render(() => <LockedNode mobile typedUnlockSupported onUnlock={async () => {}} />, mount);
   expect(mount.querySelector('[data-locked-badge]')?.textContent).toBe('Box locked');
   expect([...mount.querySelectorAll('button')].some(
-    button => button.textContent === 'Unlock with biometrics',
+    button => button.textContent === 'Unlock with fingerprint or face',
   )).toBe(true);
   expect(mount.querySelector('input[type="password"]')).toBeNull();
 });
@@ -81,7 +81,7 @@ it('lets an Android owner type the node password, then clears the field', async 
   buttonNamed(mount, 'Type your box password instead')!.click();
   const input = typePassword(mount, 'correct horse');
   expect(input.type).toBe('password');
-  expect(mount.textContent).toContain('Your box checks it. This phone keeps it only in memory, unless you then choose to remember it here behind biometrics.');
+  expect(mount.textContent).toContain('Your box checks it. This phone keeps it only in memory, unless you then choose to remember it here behind fingerprint or face.');
   buttonNamed(mount, 'Unlock with password')!.click();
   await vi.waitFor(() => expect(typed).toEqual(['correct horse']));
   expect(input.value).toBe('');
@@ -101,7 +101,7 @@ it('refuses an empty typed password without calling the host', async () => {
 it('opens the typed password form after a failed biometric unlock on Android', async () => {
   const mount = document.createElement('div'); document.body.appendChild(mount);
   dispose = render(() => <LockedNode mobile typedUnlockSupported onUnlock={() => Promise.reject('Android encrypted storage refused the home-node item: device key is not valid on this device')} onUnlockWithPassword={async () => {}} />, mount);
-  buttonNamed(mount, 'Unlock with biometrics')!.click();
+  buttonNamed(mount, 'Unlock with fingerprint or face')!.click();
   await vi.waitFor(() => expect(mount.querySelector('#node-unlock-password')).not.toBeNull());
   expect(mount.querySelector('[role="alert"]')?.textContent).toContain('device key is not valid');
 });
@@ -111,12 +111,12 @@ it('offers to remember the accepted password behind biometrics, once', async () 
   const onDone = vi.fn();
   const mount = document.createElement('div'); document.body.appendChild(mount);
   dispose = render(() => <RememberUnlock mobile onChoose={async (remember) => { choices.push(remember); }} onDone={onDone} />, mount);
-  expect(mount.textContent).toContain('Unlocked. Remember the password on this phone?');
-  expect(mount.textContent).toContain('only opens with biometrics');
-  expect(mount.textContent).toContain('If the enrolled biometrics on this phone change, the saved copy stops opening. Type the password once more and choose Remember to replace it.');
+  expect(mount.textContent).toContain('Use fingerprint or face next time?');
+  expect(mount.textContent).toContain('Your password is saved on this phone, protected by fingerprint or face.');
+  expect(mount.textContent).toContain('If you change the fingerprints or faces on this phone, type the password again and choose fingerprint or face once more.');
   expect(mount.querySelector('input')).toBeNull();
-  buttonNamed(mount, 'Remember on this phone (biometrics)')!.click();
-  await vi.waitFor(() => expect(mount.querySelector('[data-remember-saved]')?.textContent).toBe('Saved on this phone. Next time, unlock with biometrics.'));
+  buttonNamed(mount, 'Use fingerprint or face')!.click();
+  await vi.waitFor(() => expect(mount.querySelector('[data-remember-saved]')?.textContent).toBe('Saved on this phone. Next time, unlock with fingerprint or face.'));
   expect(choices).toEqual([true]);
   expect(onDone).not.toHaveBeenCalled();
   buttonNamed(mount, 'Close')!.click();
@@ -131,9 +131,9 @@ it('keeps the offer after a cancelled biometric check and closes on Not now', as
     choices.push(remember);
     if (remember) throw 'Android encrypted storage refused the home-node item: device key approval was cancelled';
   }} onDone={onDone} />, mount);
-  buttonNamed(mount, 'Remember on this phone (biometrics)')!.click();
+  buttonNamed(mount, 'Use fingerprint or face')!.click();
   await vi.waitFor(() => expect(mount.querySelector('[role="alert"]')?.textContent).toContain('cancelled'));
-  expect(buttonNamed(mount, 'Remember on this phone (biometrics)')).toBeDefined();
+  expect(buttonNamed(mount, 'Use fingerprint or face')).toBeDefined();
   buttonNamed(mount, 'Not now')!.click();
   await vi.waitFor(() => expect(onDone).toHaveBeenCalledOnce());
   expect(choices).toEqual([true, false]);
@@ -155,7 +155,7 @@ it.each(['Android', 'Mac'])('on %s, unlocks with a typed password and asks to re
   }});
   const mount = document.createElement('div'); document.body.appendChild(mount);
   dispose = render(() => <App />, mount);
-  await vi.waitFor(() => expect(buttonNamed(mount, mobile ? 'Unlock with biometrics' : 'Unlock with Touch ID')).toBeDefined());
+  await vi.waitFor(() => expect(buttonNamed(mount, mobile ? 'Unlock with fingerprint or face' : 'Unlock with Touch ID')).toBeDefined());
   buttonNamed(mount, 'Type your box password instead')!.click();
   typePassword(mount, 'correct horse');
   buttonNamed(mount, 'Unlock with password')!.click();
@@ -163,7 +163,7 @@ it.each(['Android', 'Mac'])('on %s, unlocks with a typed password and asks to re
   expect(calls.filter(([cmd]) => cmd === 'node_unlock_password').map(([, args]) => args)).toEqual([{ password: 'correct horse' }]);
   expect(calls.map(([cmd]) => cmd)).not.toContain('node_unlock');
   expect(calls.map(([cmd]) => cmd)).not.toContain('node_unlock_remember');
-  buttonNamed(mount, mobile ? 'Remember on this phone (biometrics)' : 'Remember on this Mac (Touch ID)')!.click();
+  buttonNamed(mount, mobile ? 'Use fingerprint or face' : 'Use Touch ID')!.click();
   await vi.waitFor(() => expect(mount.querySelector('[data-remember-saved]')).not.toBeNull());
   const remembered = calls.filter(([cmd]) => cmd === 'node_unlock_remember').map(([, args]) => args);
   expect(remembered).toEqual([{ remember: true }]);
@@ -192,9 +192,9 @@ it.each(['saved', 'cancelled'])('keeps Remember mounted across a status poll whi
   }});
   const mount = document.createElement('div'); document.body.appendChild(mount);
   dispose = render(() => <App />, mount);
-  await vi.waitFor(() => expect(buttonNamed(mount, 'Remember on this Mac (Touch ID)')).toBeDefined());
+  await vi.waitFor(() => expect(buttonNamed(mount, 'Use Touch ID')).toBeDefined());
   const dialog = mount.querySelector('[data-remember-unlock]');
-  buttonNamed(mount, 'Remember on this Mac (Touch ID)')!.click();
+  buttonNamed(mount, 'Use Touch ID')!.click();
   tick!();
   await new Promise(resolve => setTimeout(resolve, 0));
   expect(mount.querySelector('[data-remember-unlock]')).toBe(dialog);
@@ -290,7 +290,7 @@ it('offers Remember on this Mac only as an explicit choice', async () => {
   dispose = render(() => <RememberUnlock onChoose={async choice => { choices.push(choice); }} onDone={() => {}} />, mount);
   expect(choices).toEqual([]);
   expect(mount.textContent).not.toContain('phone');
-  buttonNamed(mount, 'Remember on this Mac (Touch ID)')!.click();
+  buttonNamed(mount, 'Use Touch ID')!.click();
   await vi.waitFor(() => expect(choices).toEqual([true]));
   expect(mount.querySelector('[data-remember-saved]')?.textContent).toContain('Saved on this Mac');
 });
@@ -302,7 +302,7 @@ it('defaults to the typed password until a password is remembered on this device
   expect(mount.querySelector('#node-unlock-password')).not.toBeNull();
   expect(buttonNamed(mount, 'Unlock with password')?.className).toContain('primary');
   const saved = mount.querySelector('[data-unlock-saved-path]')!;
-  expect(saved.textContent).toContain('Chose Remember on this Mac before?');
+  expect(saved.textContent).toContain('Password saved on this Mac?');
   expect(saved.querySelector('button')?.className).toBe('link');
   expect([...mount.querySelectorAll('button')].filter((b) => b.textContent === 'Unlock with Touch ID')).toHaveLength(1);
 });
@@ -319,7 +319,7 @@ it('keeps Touch ID first only on a device with a remembered password', () => {
 it('learns: Remember or a working Touch ID unlock marks the device, no-password clears it', async () => {
   const mount = document.createElement('div'); document.body.appendChild(mount);
   dispose = render(() => <RememberUnlock onChoose={async () => {}} onDone={() => {}} />, mount);
-  buttonNamed(mount, 'Remember on this Mac (Touch ID)')!.click();
+  buttonNamed(mount, 'Use Touch ID')!.click();
   await vi.waitFor(() => expect(localStorage.getItem(REMEMBERED)).toBe('1'));
   dispose?.(); mount.remove();
 
@@ -341,19 +341,19 @@ it('an older host without typed unlock keeps the single Touch ID button', () => 
   expect(mount.querySelector('[data-unlock-saved-path]')).toBeNull();
 });
 
-it('on an iPhone, remembering says this iPhone and biometrics, never this Mac', async () => {
+it('on an iPhone, remembering says this iPhone and Face ID, never this Mac', async () => {
   const mount = document.createElement('div'); document.body.appendChild(mount);
   dispose = render(() => <RememberUnlock platform="ios" onChoose={async () => {}} onDone={() => {}} />, mount);
-  expect(mount.textContent).toContain('Unlocked. Remember the password on this iPhone?');
+  expect(mount.textContent).toContain('Use Face ID next time?');
   expect(mount.textContent).not.toMatch(/this Mac|Keychain/);
-  buttonNamed(mount, 'Remember on this iPhone (biometrics)')!.click();
-  await vi.waitFor(() => expect(mount.querySelector('[data-remember-saved]')?.textContent).toBe('Saved on this iPhone. Next time, unlock with biometrics.'));
+  buttonNamed(mount, 'Use Face ID')!.click();
+  await vi.waitFor(() => expect(mount.querySelector('[data-remember-saved]')?.textContent).toBe('Saved on this iPhone. Next time, unlock with Face ID.'));
 });
 
-it('a locked node on an iPhone unlocks with biometrics', () => {
+it('a locked node on an iPhone unlocks with Face ID', () => {
   rememberedDevice();
   const mount = document.createElement('div'); document.body.appendChild(mount);
   dispose = render(() => <LockedNode platform="ios" onUnlock={async () => {}} />, mount);
-  expect(buttonNamed(mount, 'Unlock with biometrics')).toBeDefined();
+  expect(buttonNamed(mount, 'Unlock with Face ID')).toBeDefined();
   expect(mount.textContent).not.toContain('Touch ID is available');
 });
