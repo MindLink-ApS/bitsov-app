@@ -356,6 +356,9 @@ function AppScreen() {
       markWordsSaved(current.node_id);
     }
   };
+  // Another link is taken: words retyped for the box before it say nothing of the box of this one.
+  // Dropped before the link is sent, so no status read in between can mark the new box.
+  const importRemote = (link: string) => { pendingRemoteWords = false; return source().remoteAccessImport(link); };
   let pendingLocalSetupMark = false;
   const markCompletedLocalNode = () => {
     if (!alive || !pendingLocalSetupMark) return;
@@ -517,7 +520,7 @@ function AppScreen() {
             joinDevice={input => source().joinDevice(input)}
             onForgetRemote={() => source().remoteAccessForget()}
             onPreviewRemote={(link) => source().remoteAccessPreview(link)}
-            onImportRemote={(link) => source().remoteAccessImport(link)}
+            onImportRemote={importRemote}
             onScanRemote={canScanPairingQr ? scanPairingLink : desktopScan ? scanPairingLinkWithCamera : undefined}
             mobile={onPhone}
             phone={onPhone}
@@ -674,12 +677,10 @@ function AppScreen() {
           selectedTarget="network" initialPairingLink={request().link} pairingInputId="incoming-pairing-link"
           onPreviewRemote={link => source().remoteAccessPreview(link)}
           onImportRemote={async link => {
-            const imported = await source().remoteAccessImport(link);
+            const imported = await importRemote(link);
             // Explicit paired-phone review owns replacement. Reopen its usual
             // enrollment/trust gates, including when replacing the same node.
             setPhoneDone(false); setPhoneSetup(false);
-            // Another link was taken: words retyped for the box before it say nothing of this one.
-            pendingRemoteWords = false;
             await poll();
             return imported;
           }}

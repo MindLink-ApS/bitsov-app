@@ -241,6 +241,59 @@ it('the words were retyped in this app when it set the box up: the record is mad
   expect(wordsRecorded('cd'.repeat(32))).toBe(false);
 });
 
+it('words retyped for one box say nothing of another: a link taken before that box was ready leaves the other box unmarked', async () => {
+  const OTHER = 'cd'.repeat(32);
+  let done = false;
+  let other = false;
+  const phrase = Array.from({ length: 24 }, (_, i) => `word${i}`).join(' ');
+  const pairing = { state: 'paired', scopes: ['read'], short_code: null, code_from_node: false, reason: null, remote: true };
+  const { calls } = boxElsewhere({
+    // The box that was set up restarts and is not ready; the box of the other link is.
+    node_status: () => (other ? { ready: true, node_id: OTHER, error: null, mainnet_beta: true }
+      : done ? { ready: false, node_id: null, error: null, mainnet_beta: true }
+      : { ready: true, node_id: NODE, error: null, mainnet_beta: true }),
+    pairing_status: () => ({ ...pairing, bootstrap: done ? null : 'bootstrap', trust_acknowledged_node_id: null }),
+    remote_owner_setup: (args) => {
+      const action = ((args?.input ?? args) as { action?: string }).action;
+      const expires_at = Date.now() / 1000 + 600;
+      if (action === 'create') return { state: 'compare', words: ['a', 'b', 'c', 'd'], expires_at };
+      if (action === 'match') return { state: 'backup', mnemonic: phrase, backup_check: [0, 4, 9], expires_at };
+      done = true;
+      return { state: 'done' };
+    },
+    remote_access_preview: () => ({ endpoint: 'other:4242', node_id_fingerprint: 'cdcdcdcd…cdcdcdcd' }),
+    remote_access_connect: () => { other = true; return { endpoint: 'other:4242', node_id_fingerprint: 'cdcdcdcd…cdcdcdcd', restart_required: false }; },
+  });
+  dispose = render(() => <App />, host);
+  const press = async (words: string) => {
+    await vi.waitFor(() => expect([...host.querySelectorAll('button')].some((b) => b.textContent?.includes(words) && !b.disabled)).toBe(true));
+    [...host.querySelectorAll('button')].find((b) => b.textContent?.includes(words))!.click();
+  };
+  await vi.waitFor(() => expect($('#box-password')).not.toBeNull());
+  $<HTMLInputElement>('#box-password')!.value = 'chosen password';
+  $<HTMLInputElement>('#box-claim')!.value = 'claim';
+  await press('Set up this box');
+  await press('Match');
+  await press('Nobody can see my screen. Show the words');
+  await press('I wrote it down');
+  await vi.waitFor(() => expect(host.querySelectorAll('[data-backup]')).toHaveLength(3));
+  await press('Confirm recovery phrase');
+  // The link form of the setup page takes a link for another box.
+  await vi.waitFor(() => expect($('#remote-pairing-link')).not.toBeNull(), { timeout: 5000 });
+  const input = $<HTMLInputElement>('#remote-pairing-link')!;
+  input.value = 'bitsov://pair/another-box';
+  input.dispatchEvent(new InputEvent('input', { bubbles: true }));
+  const form = $<HTMLFormElement>('[data-remote-access]')!;
+  form.requestSubmit();
+  await vi.waitFor(() => expect(form.querySelector('[data-pairing-preview]')).not.toBeNull());
+  form.requestSubmit();
+  await vi.waitFor(() => expect(calls).toContain('remote_access_connect'));
+  // The other box is ready and its trust page is shown: nobody was asked about its words.
+  await vi.waitFor(() => expect($('[data-trust-continue]')).not.toBeNull(), { timeout: 5000 });
+  expect(wordsRecorded(OTHER)).toBe(false);
+  expect(wordsRecorded(NODE)).toBe(false);
+});
+
 it.each([
   ['en', 'This app cannot close a channel or send all the money out. That is done in the box’s own terminal.'],
   ['da', 'Denne app kan ikke lukke en kanal eller sende alle pengene ud. Det gøres i boksens egen terminal.'],
