@@ -280,6 +280,24 @@ impl Book {
         None
     }
 
+    /// When the rolling 24 hours first have room for `max_msat` under `ceiling`: each settled
+    /// line leaves a day after it was counted; one whose outcome is unknown stays. None when no
+    /// amount of waiting makes room.
+    pub fn day_opens_at(&self, max_msat: u64, ceiling: u64, now_ms: u64) -> Option<u64> {
+        let mut leaving: Vec<(u64, u64)> = self.ledger.iter().filter(|e| e.settled && in_window(e, now_ms))
+            .map(|e| (e.at_ms.saturating_add(DAY_MS), e.msat))
+            .collect();
+        leaving.sort_unstable();
+        let mut spent = self.spent_total(now_ms);
+        for (at, msat) in leaving {
+            spent = spent.saturating_sub(msat);
+            if spent.saturating_add(max_msat) <= ceiling {
+                return Some(at);
+            }
+        }
+        None
+    }
+
     /// The most this app's day may be set to in this profile.
     pub fn max_daily_msat(&self) -> u64 {
         self.limits.map_or(MAX_DAILY_MSAT, |l| l.day_msat)
@@ -645,6 +663,20 @@ pub fn plan(book: &Book, ask: Ask<'_>) -> Result<Plan, ActionError> {
     let ceiling = ask.autopay.unwrap_or(book.ceiling_msat).min(book.ceiling_msat);
     let spent = book.spent_total(ask.now_ms);
     if spent.saturating_add(ask.max_msat) > ceiling {
+        // The profile's own fixed day: nothing in this app raises it. Say so, and when room
+        // comes back, instead of advice that cannot be followed.
+        if book.limits.is_some_and(|l| ceiling >= l.day_msat) {
+            return Err(ActionError {
+                opens_at_ms: book.day_opens_at(ask.max_msat, ceiling, ask.now_ms),
+                ..ActionError::new(
+                    "ceiling_exhausted",
+                    format!(
+                        "You have used {} of the {} this app pays in 24 hours, and this costs {}. That limit is fixed in this app. Nothing was sent.",
+                        crate::format::grouped_amount(spent), crate::format::grouped_amount(ceiling), crate::format::grouped_amount(ask.max_msat)
+                    ),
+                )
+            });
+        }
         return Err(ActionError::new(
             "ceiling_exhausted",
             format!(

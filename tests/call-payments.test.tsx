@@ -4943,6 +4943,24 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect(host.used('call_block')).toHaveLength(1);
   });
 
+  it.each([[true], [false]])('in the app for real bitcoin a call stopped at the fixed day never points to a control that does not exist (the host knows when it opens: %s)', async (knows) => {
+    const fixed = 'You have used 2 490 sats of the 2 500 sats this app pays in 24 hours, and this costs 15 sats. That limit is fixed in this app. Nothing was sent.';
+    const opens = Date.now() + 3_600_000;
+    const { setMainnetBuild } = await import('../src/control/testMoney');
+    setMainnetBuild(true);
+    try {
+      const host = stubHost({ block: () => { throw { code: 'ceiling_exhausted', message: fixed, ...(knows ? { opens_at_ms: opens } : {}) }; } });
+      await openShell();
+      await ringAndAnswer(host);
+      await vi.waitFor(() => expect($('[data-call-panel="ended"]')).not.toBeNull());
+      const detail = $('[data-call-budget-limit="ceiling_exhausted"]')!.textContent!;
+      expect(detail).toContain(fixed);
+      expect(detail).not.toMatch(/in Budget|Raise/);
+      expect(detail.includes('It opens again')).toBe(knows);
+      expect(detail.trim().endsWith(knows ? 'Call again then.' : 'Nothing was sent.')).toBe(true);
+    } finally { setMainnetBuild(false); }
+  });
+
   it.each([
     ['budget_exhausted', 'You have used 42 sats of 50 sats for this contact in the last 24 hours, and this costs 10 sats. Raise the budget to send.',
       'Change this contact’s rolling 24-hour limit in Budget, then call again.',

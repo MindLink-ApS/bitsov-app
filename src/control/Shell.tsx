@@ -62,7 +62,7 @@ import { sendPromptReason } from './sendPrompt';
 import { passFits, passFor, refusalBlocks, type DoorPass, type DoorRefusal } from './doorPass';
 import { knockInSendEnabled } from './knockInSend';
 import { isTestNetworkNode } from './testNetwork';
-import { mayBeRealMoney, setMoneyNetwork, TestMoneyMark } from './testMoney';
+import { mainnetBuild, mayBeRealMoney, setMoneyNetwork, TestMoneyMark } from './testMoney';
 import { macAwakeText, pauseHoursText, WeeklyBudgetCard, type WeeklyActions } from './WeeklyBudget';
 import { HubTrustInfo } from './HubTrust';
 import { CopyVersions, VersionRows } from './BuildVersions';
@@ -6991,7 +6991,8 @@ export function CallPanel(props: {
             {(limit) => <p class="hint" data-call-budget-limit={limit().code}>
               {hostText(limit().message)}{' '}
               {limit().code === 'budget_exhausted' ? tr('caCallContactBudgetSettings')
-                : limit().code === 'ceiling_exhausted' ? tr('caCallTotalBudgetSettings')
+                // The app for real bitcoin has a fixed day and no control for it: the host's line says so, and when it opens.
+                : limit().code === 'ceiling_exhausted' ? (limit().opens_at_ms ? tr('caCallWeekLimitAgain') : mainnetBuild() ? '' : tr('caCallTotalBudgetSettings'))
                 // "Call again" only when the host said when the week opens (its message then names the time).
                 : limit().code === 'week_exhausted' ? (limit().opens_at_ms ? `${tr('caCallWeekLimitWait')} ${tr('caCallWeekLimitAgain')}` : tr('caCallWeekLimitWait'))
                 : limit().code === 'grant_exhausted' ? grantUsedHint(props.boxBudget) : ''}
@@ -12574,7 +12575,7 @@ function BudgetBar(props: {
             <div class="approval budget-used" data-budget-used="total">
               <TestMoneyMark />
               <p>
-                <strong>{tr('uiYourAppAllInLimitIsUsedUp')}</strong> {fmtAmount(st().spent, 'up')} {tr('uiOf')} {fmtAmount(st().ceiling, 'down')} {tr('uiInTheLast24HoursRaisingItIs')} {budgetNote(props.budget)}
+                <strong>{tr('uiYourAppAllInLimitIsUsedUp')}</strong> {fmtAmount(st().spent, 'up')} {tr('uiOf')} {fmtAmount(st().ceiling, 'down')} {tr(st().raiseTo ? 'uiInTheLast24HoursRaisingItIs' : 'uiInTheLast24HoursFixed')} {budgetNote(props.budget)}
               </p>
               <Show when={st().raiseTo}>
                 {(to) => (

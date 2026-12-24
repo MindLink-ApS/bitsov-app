@@ -181,6 +181,48 @@ mod tests {
         assert!(check_alone(&book, 1_500_000, later).is_ok());
     }
 
+    /// At the app's own fixed day nothing here can raise the limit: the refusal says so and when
+    /// the oldest payment leaves the 24 hours, instead of telling the person to raise it. A
+    /// lower day the person chose can still be raised, and every other profile keeps its words.
+    #[test]
+    fn at_the_fixed_day_the_refusal_says_to_wait_and_when() {
+        let hour = DAY_MS / 24;
+        let day0 = 10 * DAY_MS;
+        let mut book = Book::new(ME);
+        narrow_book(&mut book);
+        book.set_ceiling(DAY_MSAT);
+        for (id, msat, at) in [("a", 1_000_000, day0), ("b", 1_200_000, day0 + hour)] {
+            book.reserve(id, "x", false, msat, at);
+            book.settle(id, msat, at);
+        }
+        let now = day0 + 2 * hour;
+        let refused = budget::plan(&book, ask(600_000, now)).unwrap_err();
+        assert_eq!(refused.code, "ceiling_exhausted");
+        assert!(!refused.message.contains("Raise"), "nothing can be raised here: {}", refused.message);
+        assert!(refused.message.contains("2\u{202f}200 sats of the 2\u{202f}500 sats this app pays in 24 hours"), "{}", refused.message);
+        assert!(refused.message.contains("fixed in this app") && refused.message.ends_with("Nothing was sent."), "{}", refused.message);
+        // 600 fits once the first payment is a day old; a larger one only after the second.
+        assert_eq!(refused.opens_at_ms, Some(day0 + DAY_MS));
+        assert_eq!(budget::plan(&book, ask(1_400_000, now)).unwrap_err().opens_at_ms, Some(day0 + hour + DAY_MS));
+        // A payment whose outcome is not known never leaves: no time is promised.
+        book.reserve("c", "x", false, 200_000, now);
+        assert_eq!(budget::plan(&book, ask(2_400_000, now)).unwrap_err().opens_at_ms, None);
+
+        let mut lower = Book::new(ME);
+        narrow_book(&mut lower);
+        lower.set_ceiling(1_000_000);
+        lower.reserve("a", "x", false, 900_000, day0);
+        lower.settle("a", 900_000, day0);
+        let refused = budget::plan(&lower, ask(200_000, now)).unwrap_err();
+        assert!(refused.message.ends_with("Raise the limit to send.") && refused.opens_at_ms.is_none(), "a day the person chose can be raised");
+
+        let mut other = Book::new(ME);
+        other.reserve("a", "x", false, other.ceiling_msat, day0);
+        other.settle("a", other.ceiling_msat, day0);
+        let refused = budget::plan(&other, ask(1_000, now)).unwrap_err();
+        assert!(refused.message.ends_with("Raise the limit to send.") && refused.opens_at_ms.is_none(), "other profiles keep their words");
+    }
+
     #[test]
     fn a_box_with_raised_settings_is_still_asked_for_no_more() {
         for raised in [SpendBounds::BETA, SpendBounds::HARD_MAX, SpendBounds::DEFAULT] {
