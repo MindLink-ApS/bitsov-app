@@ -1,21 +1,27 @@
-import { Show, type JSX } from 'solid-js';
+import { createEffect, createSignal, For, Show, type JSX } from 'solid-js';
 import { language, languagePref, setLanguagePref, t, type CopyKey, type LanguagePref } from '../i18n';
 import { PhoneAdvanced } from './PhoneChats';
-import { avatarHue, Choices, Group, PhoneTitle, Row, RowGlyph } from './phoneParts';
+import { isIpad } from '../platform';
+import { createDeviceRows } from './DeviceList';
+import { avatarHue, Choices, Fact, Group, PhoneTitle, Row, RowGlyph } from './phoneParts';
 import { denom, setDenom, setThemePref, themePref, type Denom, type ThemePref } from './prefs';
 import { initials } from './trackPreview';
-import type { PhoneLink } from './phoneLink';
+import { BoxSilent, type PhoneLink } from './phoneLink';
+import { Sheet } from './sheet';
+import { SoftError } from './SoftError';
+import { usePairingActivity } from '../pairingActivity';
 import type { TrackRef } from './types';
 
 /** The pages behind You on a phone, each opened from a row and closed by its own way back. */
-export type YouPage = 'frontdoor' | 'node' | 'budget' | 'sound' | 'privacy' | 'language' | 'look' | 'help' | 'devices' | 'body' | 'wallet' | 'general';
+export type YouPage = 'frontdoor' | 'node' | 'budget' | 'sound' | 'privacy' | 'language' | 'look' | 'help' | 'devices' | 'change' | 'technical' | 'body' | 'wallet' | 'general';
 const TITLES: Record<YouPage, CopyKey> = {
   frontdoor: 'youCode', node: 'youBox', budget: 'youLimits', sound: 'youSound', privacy: 'youPrivacy', language: 'language', look: 'youLook', help: 'helpTitle',
-  devices: 'uiDevices', body: 'uiBody', wallet: 'uiWallet', general: 'uiGeneral',
+  devices: 'youAddDevice', change: 'youChangeBox', technical: 'phoneTechnical', body: 'uiBody', wallet: 'uiWallet', general: 'uiGeneral',
 };
 export const youTitle = (page: YouPage): string => t(TITLES[page]);
-/** Pages opened from the box's page lead back to it; every other page leads back to You. */
-export const underBox = (page: YouPage): boolean => page === 'devices' || page === 'body' || page === 'wallet';
+/** The page a page was opened from; null for one opened from You itself. */
+export const youParent = (page: YouPage): YouPage | null =>
+  page === 'devices' || page === 'change' || page === 'technical' ? 'node' : page === 'body' || page === 'wallet' ? 'technical' : null;
 
 const THEMES: { id: ThemePref; key: CopyKey }[] = [{ id: 'system', key: 'uiSystem' }, { id: 'light', key: 'uiLight' }, { id: 'dark', key: 'uiDark' }];
 
@@ -75,11 +81,78 @@ export function LookPage() {
   </>;
 }
 
-/** What else belongs to the box, on its page. */
-export function BoxRows(props: { open: (page: YouPage) => void }) {
+/** The box: its name and state, the devices that use it, and the two things to do about it. */
+export function BoxPage(props: {
+  /** The name on the box's own link, if it has one. */
+  hostedBy: string | null;
+  state: PhoneLink;
+  /** The box's state in its own words, where it answers but holds something back. */
+  stateText: string;
+  devices: Parameters<typeof createDeviceRows>[0];
+  silent: { lastSeen?: number | null; retryAfterSecs?: number | null; onRetry: () => void | Promise<void> };
+  open: (page: YouPage) => void;
+}) {
+  const [why, setWhy] = createSignal(false);
+  createEffect(() => { if (props.state !== 'silent') setWhy(false); });
+  const list = createDeviceRows(props.devices);
+  const name = () => props.hostedBy?.trim() || t('youBox');
+  const state = () => props.state === null ? t('youBoxAnswers') : props.state === 'silent' ? t('youBoxAway') : props.state === 'connecting' ? t('phoneLinkConnecting') : props.stateText;
+  const rows = () => (list.error ? [] : list.latest?.rows ?? []);
+  return <>
+    <Group icons>
+      <Show when={props.state === 'silent'} fallback={<Fact name="box" icon="box" label={name()} value={state()} />}>
+        <Row name="silent" icon="box" label={name()} value={state()} onOpen={() => setWhy(true)} />
+      </Show>
+    </Group>
+    <Show when={why()}>
+      <Sheet title={t('uiNodeNotAnswering')} onClose={() => setWhy(false)}><BoxSilent {...props.silent} /></Sheet>
+    </Show>
+    <h2 class="phone-heading">{t('uiDevices')}</h2>
+    <Group icons>
+      <For each={rows()}>{(d) => <Fact name={d.this_device ? 'this-device' : 'device'} icon={d.this_device ? 'phone' : 'device'}
+        label={d.this_device ? t(isIpad() ? 'youThisIpad' : 'youThisPhone') : d.name.trim() || t('devNoName')} />}</For>
+      <Row name="devices" icon="add" label={t('youAddDevice')} onOpen={() => props.open('devices')} />
+    </Group>
+    <Show when={list.error || list.latest?.all === false}><p class="phone-note" role="status" data-device-read-error>{t('devReadError')}</p></Show>
+    <Group>
+      <Row name="change" label={t('youChangeBox')} onOpen={() => props.open('change')} />
+      <Row name="technical" label={t('phoneTechnical')} onOpen={() => props.open('technical')} />
+    </Group>
+  </>;
+}
+
+/** What else the box can tell, behind its technical page. */
+export function TechnicalRows(props: { open: (page: YouPage) => void }) {
   return <Group>
-    <Row name="devices" label={t('uiDevices')} onOpen={() => props.open('devices')} />
     <Row name="body" label={t('uiBody')} onOpen={() => props.open('body')} />
     <Row name="wallet" label={t('uiWallet')} onOpen={() => props.open('wallet')} />
   </Group>;
+}
+
+/** The phone forgets the way to its box. It asks first, and says that the money stays on the box. */
+export function RemoveBox(props: { onRemove: () => Promise<void> }) {
+  const [asking, setAsking] = createSignal(false);
+  const [busy, setBusy] = createSignal(false);
+  const [done, setDone] = createSignal(false);
+  const [error, setError] = createSignal<string | null>(null);
+  usePairingActivity(busy);
+  const close = () => { if (!busy()) setAsking(false); };
+  const remove = async () => {
+    if (busy() || done()) return;
+    setBusy(true); setError(null);
+    try { await props.onRemove(); setDone(true); setAsking(false); } catch (e) { setError(String(e)); } finally { setBusy(false); }
+  };
+  return <>
+    <Show when={!done()} fallback={<p class="phone-note" role="status" data-remove-box-done>{t('removeBoxDone')}</p>}>
+      <Group><Row name="remove" label={t('removeBox')} onOpen={() => { setError(null); setAsking(true); }} /></Group>
+    </Show>
+    <Show when={asking()}>
+      <Sheet title={t('removeBoxAsks')} onClose={close}>
+        <p>{t('removeBoxMoneyStays')}</p>
+        <Show when={error()}>{(e) => <SoftError message={e()} />}</Show>
+        <button type="button" class="phone-wide" data-remove-box-keep disabled={busy()} onClick={close}>{t('removeBoxKeep')}</button>
+        <button type="button" class="phone-wide quiet" data-remove-box-yes disabled={busy()} onClick={() => void remove()}>{t(busy() ? 'obForgettingLink' : 'removeBoxYes')}</button>
+      </Sheet>
+    </Show>
+  </>;
 }

@@ -42,6 +42,9 @@ const ICONS = {
   lock: 'M7.7 10.500h8.600a2.2 2.2 0 0 1 2.2 2.200v5.100a2.2 2.2 0 0 1-2.2 2.200H7.700a2.2 2.2 0 0 1-2.2-2.200v-5.100a2.2 2.2 0 0 1 2.2-2.200zM8.5 10.500V8a3.5 3.5 0 0 1 7 0v2.5',
   globe: 'M20.5 12a8.5 8.5 0 1 1-17 0 8.5 8.5 0 0 1 17 0zM3.5 12h17M12 3.500c5 5 5 12 0 17M12 3.500c-5 5-5 12 0 17',
   look: 'M20.5 12a8.5 8.5 0 1 1-17 0 8.5 8.5 0 0 1 17 0z',
+  phone: 'M9.5 3h5a2.5 2.5 0 0 1 2.5 2.5v13a2.5 2.5 0 0 1-2.5 2.5h-5A2.5 2.5 0 0 1 7 18.5v-13A2.5 2.5 0 0 1 9.5 3zM11 18h2',
+  device: 'M5.3 5h13.4a1.8 1.8 0 0 1 1.8 1.8v7.9a1.8 1.8 0 0 1-1.8 1.8H5.3a1.8 1.8 0 0 1-1.8-1.8V6.8A1.8 1.8 0 0 1 5.3 5zM9 20h6',
+  add: 'M12 5v14M5 12h14',
   help: 'M20.5 12a8.5 8.5 0 1 1-17 0 8.5 8.5 0 0 1 17 0zM9.7 9.500a2.4 2.4 0 1 1 3.4 2.200c-.8.4-1.1.9-1.1 1.700M12 16.400v.1',
 } as const;
 export type RowIcon = keyof typeof ICONS;
@@ -60,6 +63,17 @@ export function Row(props: { name: string; icon?: RowIcon; label: string; value?
     </span>
     <i class="phone-chevron" aria-hidden="true" />
   </button>;
+}
+
+/** A row that only says something: nothing opens, so no chevron and nothing to press. */
+export function Fact(props: { name: string; icon?: RowIcon; label: string; value?: string | null }) {
+  return <div class="phone-row says" data-box-row={props.name}>
+    <Show when={props.icon}>{(i) => <RowGlyph icon={i()} />}</Show>
+    <span class="phone-row-words">
+      <span class="phone-row-label">{props.label}</span>
+      <Show when={props.value}><span class="phone-row-value">{props.value}</span></Show>
+    </span>
+  </div>;
 }
 
 /** One choice out of a few, as rows with a tick. */

@@ -79,7 +79,7 @@ import { StreamFrame, StreamNoteContext } from './StreamFrame';
 import { isChainUnavailable, MONEY_NOT_READY, readinessLine, readinessSource } from './readiness';
 import { PhoneChats, PhoneIntro } from './PhoneChats';
 import { avatarHue, FactsSheet, InPhone, PhoneBar, PhoneTitle } from './phoneParts';
-import { BoxRows, LanguagePage, LookPage, PhoneYou, underBox, youTitle, type YouPage } from './PhoneYou';
+import { BoxPage, LanguagePage, LookPage, PhoneYou, RemoveBox, TechnicalRows, youParent, youTitle, type YouPage } from './PhoneYou';
 import { keptCost, rememberCost, wholeCost } from './messageCosts';
 import { createPhoneLink, PhoneLinkLine } from './phoneLink';
 import { boxCause, boxCauseLine, causeNeedsReopen } from './boxCause';
@@ -3804,6 +3804,46 @@ export function ControlCenter(props: Props) {
   const linkState = createPhoneLink({ shown: phoneShell, pill, answering: () => live() && !pill().stuck, paused: () => overview()?.money_ready === false, paired: () => !props.phone || props.remote === true });
   const phoneLine = (inChat = false) => <PhoneLinkLine inChat={inChat} state={linkState()} pill={pill()} cause={boxCauseLine(cause(), props.remote, props.boxEnd, macSaysOffline())}
     lastSeen={props.lastSeen} retryAfterSecs={props.retryAfterSecs} onRetry={() => props.onReconnect?.()} />;
+  /** What this device may approve for the box, and what waits for it. */
+  const ownerDevicePart = () => <>
+    {/* Node #696: after an owner device was added or removed, approvals pause; said once, plainly. */}
+    <Show when={approvalsCapable() && approvalsPausedUntil()}>
+      {(until) => <p class="spend-line" data-approvals-paused><span class="dot warn" /> <span class="line-text">{tr('weeklyPaused', pauseHoursText(until(), boxNowMs(ownId(), now())))}{macAwakeText(props.localOwner === true && props.remote !== true)}</span></p>}
+    </Show>
+    {/* A discovery error shows on its own, even when the very first read failed. */}
+    <Show when={canApprove() || (approvalsCapable() && approvalsError() !== null)}>
+      <OwnerApprovals
+        onReview={!isMobilePlatform() ? id => { approvalsMemory.reviewOpener = settingsReturnFocus; approvalsMemory.setReview(id); setContextOpen(false); } : undefined}
+        approvals={approvals()}
+        error={approvalsError()}
+        recheck={recheckApproval}
+        memory={approvalsMemory}
+        now={now()}
+        mobile={isMobilePlatform()}
+        nameOf={(id) => { const p = peerById().get(id.toLowerCase()); return p ? peerName(p, p.node_id) : null; }}
+        approve={approveOwner}
+      />
+    </Show>
+    <DeviceApprovals
+      device={actions.device()}
+      joinDevice={input => source.joinDevice(input)}
+      remote={props.remote === true}
+      mobile={isMobilePlatform()}
+      showRegistered={!phoneShell()}
+      onRegister={async () => { const r = await act(() => source.deviceKeyRegister()); if (r.ok) setDevice(r.value); else throw r.error.message; }}
+      onCancel={async () => { const r = await act(() => source.deviceKeyCancel()); if (r.ok) setDevice(r.value); else throw r.error.message; }}
+    />
+  </>;
+  /** Another box in place of this one, behind the person's own confirmation. */
+  const pairAnother = () => props.remote ? <PairAnotherNode
+    currentNodeId={() => overview()?.node_id ?? props.ownId}
+    currentHostedBy={() => props.hostedBy}
+    onPreview={link => source.remoteAccessPreview(link)}
+    onReplace={link => source.remoteAccessReplace(link)}
+    onScan={mobileQrScannerAvailable() ? scanPairingLink : cameraQrScannerAvailable() ? scanPairingLinkWithCamera : undefined}
+    mobile={isMobilePlatform()}
+    phone={isMobilePlatform()}
+  /> : undefined;
   const [streamFrames, setStreamFrames] = createSignal(0);
   const streamNote = { show: () => moneyBlocked() && !phoneShell(), note: moneyNotice, frame: (d: 1 | -1) => setStreamFrames((n) => n + d) };
 
@@ -4248,7 +4288,7 @@ export function ControlCenter(props: Props) {
         data-swipe-approval={contextOpen() && ['budget', 'devices'].includes(tab())}
       >
         <Show when={!phoneShell()} fallback={
-          <PhoneBar title={youTitle(tab())} route={underBox(tab()) ? 'settings-page' : 'settings'} onBack={() => underBox(tab()) ? setTab('node') : setContextOpen(false)} />}>
+          <PhoneBar title={youTitle(tab())} route={youParent(tab()) ? 'settings-page' : 'settings'} onBack={() => { const up = youParent(tab()); if (up) setTab(up); else setContextOpen(false); }} />}>
         <div class="row settings-head">
           <Show when={tab() !== 'body'}><button type="button" class="link ios-back" data-ios-back="settings-page" onClick={() => setTab('body')}>{tr('uiBack')}</button></Show>
           <div class="tabs" role="tablist" style={{ flex: 1 }}>
@@ -4311,46 +4351,18 @@ export function ControlCenter(props: Props) {
               ownMacOff={actions.ownMacOff?.() ?? null}
             />
           </Match>
-          <Match when={tab() === 'node'}>
-            <Show when={phoneShell()}><BoxRows open={openPhoneSettings} /></Show>
+          <Match when={tab() === 'node' && phoneShell()}>
+            <BoxPage hostedBy={props.hostedBy ?? null} state={linkState()} stateText={pill().text} open={openPhoneSettings}
+              devices={{ loadPaired: () => source.pairedDevices(), load: () => source.deviceKeys(), ownFingerprint: () => device()?.fingerprint ?? null, reread: deviceListSeq }}
+              silent={{ lastSeen: props.lastSeen, retryAfterSecs: props.retryAfterSecs, onRetry: () => props.onReconnect?.() }} />
+            {ownerDevicePart()}
+          </Match>
+          <Match when={tab() === 'change'}><div class="panel">{pairAnother()}</div></Match>
+          <Match when={tab() === 'node' || tab() === 'technical'}>
+            <Show when={phoneShell()}><TechnicalRows open={openPhoneSettings} /></Show>
             <NodePanel connection={<ConnectionCard remote={props.remote === true} link={link()} live={live()} locked={props.nodeLocked} answer={props.nodeAnswer ?? null}
-              stun={stunSource()} lastCall={lastCall() && { connected: lastCall()!.connected, route: lastCall()!.route }} onCheck={props.onCheckNode} checking={props.checkingNode} />} deviceApprovals={<>
-              {/* Node #696: after an owner device was added or removed, approvals pause; said once, plainly. */}
-              <Show when={approvalsCapable() && approvalsPausedUntil()}>
-                {(until) => <p class="spend-line" data-approvals-paused><span class="dot warn" /> <span class="line-text">{tr('weeklyPaused', pauseHoursText(until(), boxNowMs(ownId(), now())))}{macAwakeText(props.localOwner === true && props.remote !== true)}</span></p>}
-              </Show>
-              {/* A discovery error shows on its own, even when the very first read failed. */}
-              <Show when={canApprove() || (approvalsCapable() && approvalsError() !== null)}>
-                <OwnerApprovals
-                  onReview={!isMobilePlatform() ? id => { approvalsMemory.reviewOpener = settingsReturnFocus; approvalsMemory.setReview(id); setContextOpen(false); } : undefined}
-                  approvals={approvals()}
-                  error={approvalsError()}
-                  recheck={recheckApproval}
-                  memory={approvalsMemory}
-                  now={now()}
-                  mobile={isMobilePlatform()}
-                  nameOf={(id) => { const p = peerById().get(id.toLowerCase()); return p ? peerName(p, p.node_id) : null; }}
-                  approve={approveOwner}
-                />
-              </Show>
-              <DeviceApprovals
-                device={actions.device()}
-                joinDevice={input => source.joinDevice(input)}
-                remote={props.remote === true}
-                mobile={isMobilePlatform()}
-                showRegistered
-                onRegister={async () => { const r = await act(() => source.deviceKeyRegister()); if (r.ok) setDevice(r.value); else throw r.error.message; }}
-                onCancel={async () => { const r = await act(() => source.deviceKeyCancel()); if (r.ok) setDevice(r.value); else throw r.error.message; }}
-              />
-            </>} ownMac={ownMac()} onForgetRemote={props.remote ? () => source.remoteAccessForget() : undefined} pairAnother={props.remote ? <PairAnotherNode
-              currentNodeId={() => overview()?.node_id ?? props.ownId}
-              currentHostedBy={() => props.hostedBy}
-              onPreview={link => source.remoteAccessPreview(link)}
-              onReplace={link => source.remoteAccessReplace(link)}
-              onScan={mobileQrScannerAvailable() ? scanPairingLink : cameraQrScannerAvailable() ? scanPairingLinkWithCamera : undefined}
-              mobile={isMobilePlatform()}
-              phone={isMobilePlatform()}
-            /> : undefined} stuck={pill().stuck ? (props.boxStopped ? 'stopped' : props.remote ? 'remote' : 'local') : null} onQuit={() => source.appQuit()} boxEnd={props.boxEnd} onStartBox={startBox} overview={overview()} link={link()} peers={peers()} peersKnown={peersLoaded() && !errors.peers} now={now()} error={props.error ?? errors.overview ?? errors.peers} waiting={waiting.overview} onReconnect={async () => { await reconnect(); await loadOverview(); await loadPeers(); }} />
+              stun={stunSource()} lastCall={lastCall() && { connected: lastCall()!.connected, route: lastCall()!.route }} onCheck={props.onCheckNode} checking={props.checkingNode} />} deviceApprovals={phoneShell() ? undefined : ownerDevicePart()} ownMac={ownMac()} onForgetRemote={props.remote && !phoneShell() ? () => source.remoteAccessForget() : undefined} pairAnother={phoneShell() ? undefined : pairAnother()} stuck={pill().stuck ? (props.boxStopped ? 'stopped' : props.remote ? 'remote' : 'local') : null} onQuit={() => source.appQuit()} boxEnd={props.boxEnd} onStartBox={startBox} overview={overview()} link={link()} peers={peers()} peersKnown={peersLoaded() && !errors.peers} now={now()} error={props.error ?? errors.overview ?? errors.peers} waiting={waiting.overview} onReconnect={async () => { await reconnect(); await loadOverview(); await loadPeers(); }} />
+            <Show when={phoneShell() && props.remote}><RemoveBox onRemove={() => source.remoteAccessForget()} /></Show>
           </Match>
           <Match when={tab() === 'devices'}>
             {/* The host offers Add a device only to a remote node (add_device::supported checks remote mode). */}
