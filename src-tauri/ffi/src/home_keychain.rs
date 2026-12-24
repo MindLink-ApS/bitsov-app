@@ -24,6 +24,19 @@ unsafe extern "C" {
         capacity: usize,
         length: *mut usize,
     ) -> i32;
+    #[cfg(target_os = "ios")]
+    fn bitsov_home_delete(service: *const std::ffi::c_char) -> i32;
+}
+
+/// Remove one exact node-scoped item from every place this app may have kept it.
+#[cfg(target_os = "macos")]
+pub fn forget(service: &str) -> Result<i32, NulError> { delete_items(service, "BitSov") }
+
+#[cfg(target_os = "ios")]
+pub fn forget(service: &str) -> Result<i32, NulError> {
+    let service = CString::new(service)?;
+    // SAFETY: the exact-item name remains live for the synchronous call.
+    Ok(unsafe { bitsov_home_delete(service.as_ptr()) })
 }
 
 pub fn store(service: &str, bytes: &[u8], secret: bool) -> Result<i32, NulError> {

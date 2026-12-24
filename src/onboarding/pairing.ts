@@ -55,6 +55,8 @@ export type LiveStoreBackup = 'excluded' | 'not_yet' | 'failed';
 export type NodeStatus = {
   /** Host has inspected the saved descriptor; null means startup is unresolved. */
   phone_setup?: boolean | null;
+  /** `pending`: a new box is in use and not confirmed, the old one is kept. `undone`: the old one is in use again. */
+  box_switch?: 'pending' | 'undone' | null;
   connection_error?: ConnectionError | null;
   locked?: boolean;
   typed_unlock_supported?: boolean;

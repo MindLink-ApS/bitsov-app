@@ -33,6 +33,10 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ...HOST_COPY_MONEY_DA,
   // What a friend can meet in the first week (unlocking, an invite, the phone's network, a call, a budget).
   ['Your node accepted unlock and is still starting. Wait for it to reconnect.', 'Boksen er låst op og starter stadig. Vent lidt, så forbinder den igen.'],
+  ['This app is already paired with a box. Forget that box first, then use the new link. Nothing was changed.', 'Denne app er allerede parret med en boks. Glem den boks først, og brug så det nye link. Intet er ændret.'],
+  ['Keychain could not remove the home-node item ({}).', 'Nøgleringen kunne ikke fjerne oplysningen om boksen ({0}).'],
+  ["Android keeps this box's saved record.", 'Android beholder det gemte om denne boks.'],
+  ['Could not remove the home-node item from private storage.', 'Oplysningen om boksen kunne ikke fjernes fra det private lager.'],
   ['that does not look like a BitSov invite', 'Det ligner ikke en BitSov-invitation. Indsæt hele linket igen.'],
   ["Local network access is denied or unavailable. Check BitSov's Local Network permission in Settings and your network connection.", 'BitSov har ikke adgang til det lokale netværk, eller netværket er væk. Tjek BitSov under Lokalt netværk i Indstillinger, og tjek din netværksforbindelse.'],
   ['Could not reach your node to cancel the request; it may still be approved there. {}', 'Boksen kunne ikke nås, så anmodningen er ikke annulleret og kan stadig blive godkendt dér. {0}'],

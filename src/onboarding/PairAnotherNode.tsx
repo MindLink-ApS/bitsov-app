@@ -1,6 +1,6 @@
 import { t } from '../i18n';
 import { usePairingActivity } from '../pairingActivity';
-import { createSignal, onCleanup, Show } from 'solid-js';
+import { createEffect, createSignal, onCleanup, Show } from 'solid-js';
 import { Onboarding } from './Onboarding';
 import { INITIAL_PAIRING } from './pairing';
 import type { RemoteImportView, RemotePreviewView } from '../control/source';
@@ -18,11 +18,15 @@ export function PairAnotherNode(props: {
   phone?: boolean;
   /** A phone goes on in its own pairing flow, which asks before it switches. */
   onPhoneFlow?: () => void;
+  /** A switch ended before the new box was confirmed: the old one is in use again. */
+  undone?: () => boolean;
 }) {
   const [open, setOpen] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   usePairingActivity(busy);
   const [saved, setSaved] = createSignal<RemoteImportView | null>(null);
+  const [stillOld, setStillOld] = createSignal(false);
+  createEffect(() => { if (props.undone?.()) setSaved(null); });
   const [pending, setPending] = createSignal<{ view: RemotePreviewView; answer: (ok: boolean) => void } | null>(null);
   const answer = (ok: boolean) => {
     const asked = pending();
@@ -67,15 +71,19 @@ export function PairAnotherNode(props: {
         onPreviewRemote={link => props.onPreview(link)}
         confirmImport={confirm}
         onImportRemote={async link => {
-          const result = await props.onReplace(link);
-          setSaved(result);
-          return result;
+          setStillOld(false);
+          try {
+            const result = await props.onReplace(link);
+            setSaved(result);
+            return result;
+          } catch (error) { setStillOld(true); throw error; }
         }}
         onBusyChange={setBusy}
         onScanRemote={props.onScan}
         mobile={props.mobile}
         phone={props.phone}
       />
+      <Show when={stillOld() && !pending()}><p class="hint" role="status" data-pair-another-still-old>{t('obSwitchStill')}</p></Show>
       <Show when={pending()}>{asked => (
         <div class="panel pairing" role="alertdialog" aria-labelledby="pair-another-title" data-pair-another-confirm>
           <h2 id="pair-another-title">{t('switchTitle')}</h2>

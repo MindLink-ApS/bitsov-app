@@ -122,7 +122,7 @@ mod remote_owner;
 mod home_unlock;
 // This Mac as a paired device: registration, signed envelopes, persisted approvals.
 #[path = "device.rs"]
-mod device;
+pub(crate) mod device;
 #[path = "add_device.rs"]
 mod add_device;
 #[path = "owner_approval.rs"]
@@ -205,7 +205,7 @@ const NODE_SHUTDOWN_BUDGET: Duration = Duration::from_secs(30);
 
 /// App-owned pairing store under the app data dir: the client key and the
 /// pairing record. Separate from the node's own `<data_dir>/pairing`.
-const PAIRING_STORE_DIR: &str = "app-client";
+const PAIRING_STORE_DIR: &str = remote_access::PAIRING_STORE_DIR;
 
 /// Name the node shows the owner for this client.
 const PAIRING_CLIENT_NAME: &str = "BitSov app";
@@ -408,6 +408,14 @@ struct NodeState {
     remote_pins: Arc<dyn bitsov_app::home_node::BoxPinStore>,
     remote_retry: Arc<bitsov_app::connection_retry::RemoteRetry>,
     remote_recovery: tokio::sync::Mutex<()>,
+    /// The box in use is a new one that is not confirmed yet; the old link is what a start opens.
+    box_switching: AtomicBool,
+    /// A switch ended before it was confirmed, and the old box is in use again.
+    box_switch_undone: AtomicBool,
+    /// Held while a new box is reached, before anything changes for the one in use.
+    box_switch_lock: tokio::sync::Mutex<()>,
+    /// Counts each time the person chose the old box: a new one still being reached is let go.
+    box_switch_ended: tokio::sync::watch::Sender<u64>,
     /// Serialize link edits and registering a new connect generation. Never held
     /// by network work, so Forget/import can always invalidate that work.
     remote_change: tokio::sync::Mutex<()>,
@@ -1154,6 +1162,8 @@ impl NodeState {
         let keychain_protected = false;
         Status {
             phone_setup: *self.phone_setup.lock().unwrap(),
+            box_switch: if self.box_switching.load(Ordering::SeqCst) { Some("pending") }
+                else { self.box_switch_undone.load(Ordering::SeqCst).then_some("undone") },
             typed_unlock_supported: cfg!(any(target_os = "android", all(target_os = "macos", desktop, not(feature = "mobile")))),
             unlock_state,
             pending_device,
@@ -1248,6 +1258,10 @@ impl NodeState {
             remote_pins: Arc::new(home_keychain::MacBoxPins),
             remote_retry: Arc::new(bitsov_app::connection_retry::RemoteRetry::default()),
             remote_recovery: tokio::sync::Mutex::new(()),
+            box_switching: AtomicBool::new(false),
+            box_switch_undone: AtomicBool::new(false),
+            box_switch_lock: tokio::sync::Mutex::new(()),
+            box_switch_ended: tokio::sync::watch::channel(0).0,
             remote_change: tokio::sync::Mutex::new(()),
             remote_connect_generation: tokio::sync::watch::channel(0).0,
             #[cfg(all(desktop, not(feature = "mobile")))]
@@ -1358,6 +1372,8 @@ impl NodeState {
 #[derive(Serialize, Clone)]
 struct Status {
     phone_setup: Option<bool>,
+    /// `pending`: a new box is in use and not confirmed. `undone`: the switch ended, the old box is in use.
+    box_switch: Option<&'static str>,
     typed_unlock_supported: bool,
     unlock_state: &'static str,
     pending_device: Option<device::DeviceView>,
@@ -2820,6 +2836,8 @@ async fn attach_remote_with(
     state.remote_retry.set_endpoint(descriptor.endpoint());
     let descriptor = descriptor.with_pin_store(state.remote_pins.clone());
     let store = app_data_dir.join(PAIRING_STORE_DIR);
+    let link_dir = link_dir(state, app_data_dir);
+    let records = link_dir.join(PAIRING_STORE_DIR);
     let key = match client_key(state, &store, interaction) {
         Ok(key) => key,
         Err(error) => return client_key_refused(state, error, interaction),
@@ -2827,7 +2845,7 @@ async fn attach_remote_with(
     let ctx = Arc::new(PairingCtx {
         client: PairingClient::new(state.http.clone(), state.api_base.clone()),
         key: key.clone(),
-        store: store.clone(),
+        store,
         data_dir: app_data_dir.to_path_buf(),
     });
     *state.pairing.lock().unwrap() = Some(ctx);
@@ -2854,11 +2872,11 @@ async fn attach_remote_with(
             return;
         }
         match remote_access::authenticate_pinned_transport_and_save_record(
-            app_data_dir,
+            &link_dir,
             descriptor.clone(),
             &key,
             PAIRING_CLIENT_NAME,
-            &store,
+            &records,
             &state.remote_retry,
         )
         .await
@@ -2877,11 +2895,11 @@ async fn attach_remote_with(
     *state.remote_descriptor.lock().unwrap() = Some(descriptor.clone());
     let proxy = match remote_access::start_proxy(
         &state.api_base,
-        app_data_dir,
+        &link_dir,
         descriptor,
         key,
         PAIRING_CLIENT_NAME,
-        store,
+        records,
         state.remote_proxy_auth.clone(),
         state.remote_retry.clone(),
     )
@@ -3199,6 +3217,16 @@ async fn finish_auth(state: &NodeState, data_dir: &Path) {
             *state.home_unlock_state.lock().unwrap() = "ready";
             *state.home_attempts_left.lock().unwrap() = None;
             state.home_locked.store(false, Ordering::SeqCst);
+            // The pinned box answered with the new credential: only now does it replace the old one.
+            // A four-word pairing waits for its approval (see `complete_second_join`).
+            if !add_device::has_second_ticket(state) {
+                if let Err(error) = settle_switch(state, data_dir) {
+                    *state.token.lock().unwrap() = None;
+                    *state.auth.lock().unwrap() = AuthMode::Unauthenticated;
+                    *state.pairing_view.lock().unwrap() = PairingView::from_outcome(&Err(PairError::Local(error)));
+                    return;
+                }
+            }
             let signed_in = state.signed_in_to(&node_id, start, || {
                 *state.node_id.lock().unwrap() = Some(node_id.clone());
                 *state.error.lock().unwrap() = None;
@@ -3369,7 +3397,11 @@ async fn connect_remote_with(state: &NodeState, app_data_dir: &Path, wait: bool,
                 guard
             };
             if state.remote_proxy.lock().unwrap().is_none() {
-                let saved = match remote_access::load_persisted(app_data_dir) {
+                // A switch the app was stopped in is over: the old box is the one to open.
+                if !state.box_switching.load(Ordering::SeqCst) {
+                    if let Ok(_idle) = state.box_switch_lock.try_lock() { undo_switch(state, app_data_dir); }
+                }
+                let saved = match remote_access::load_persisted(&link_dir(state, app_data_dir)) {
                     Ok(saved) => saved,
                     Err(error) => {
                         // A broken existing descriptor must expose recovery, never
@@ -3382,7 +3414,7 @@ async fn connect_remote_with(state: &NodeState, app_data_dir: &Path, wait: bool,
                     d.pending_phone_enrollment()));
                 if let Some(descriptor) = saved {
                     // Every startup with a saved link (desktop, phone, any OS) picks up an ask left due.
-                    restore_budget_ask(state, app_data_dir);
+                    if !state.box_switching.load(Ordering::SeqCst) { restore_budget_ask(state, app_data_dir); }
                     attach_remote_with(state, app_data_dir, descriptor, interaction).await
                 } else {
                     #[cfg(any(mobile, feature = "mobile"))]
@@ -3515,7 +3547,10 @@ async fn authenticate(state: &NodeState, data_dir: &Path) -> Result<(), String> 
     }
     let outcome = match pairing_ctx(state, data_dir) {
         Ok(ctx) if state.remote_mode.load(Ordering::SeqCst) => {
-            pairing::establish_remote(&ctx.client, &ctx.key, &ctx.store).await
+            let records = if state.box_switching.load(Ordering::SeqCst) {
+                link_dir(state, &ctx.data_dir).join(PAIRING_STORE_DIR)
+            } else { ctx.store.clone() };
+            pairing::establish_remote(&ctx.client, &ctx.key, &records).await
         }
         Ok(ctx) => {
             pairing::establish(
@@ -4722,6 +4757,144 @@ async fn remote_access_connect(
     remote_access_connect_at(&app, &state, &dir, &link).await
 }
 
+/// End a switch that is not confirmed: the old box, whose pairing was kept, is in use again.
+#[tauri::command(rename_all = "snake_case")]
+async fn remote_access_keep_old(
+    window: WebviewWindow<impl tauri::Runtime>,
+    app: AppHandle<impl tauri::Runtime>,
+) -> Result<(), String> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    let dir = app.path().app_data_dir().map_err(|error| format!("no app data dir: {error}"))?;
+    end_box_switch(&app, &app.state::<NodeState>(), &dir).await;
+    Ok(())
+}
+
+/// The person wants the old box: a switch still under way does not go on, one that did goes back.
+async fn end_box_switch<R: tauri::Runtime>(app: &AppHandle<R>, state: &NodeState, dir: &Path) {
+    state.box_switch_ended.send_modify(|times| *times = times.wrapping_add(1));
+    keep_old_box(app, state, dir).await;
+}
+
+async fn keep_old_box<R: tauri::Runtime>(app: &AppHandle<R>, state: &NodeState, dir: &Path) {
+    let _change = state.remote_change.lock().await;
+    if !state.box_switching.load(Ordering::SeqCst) { return; }
+    state.remote_connect_generation.send_modify(|generation| *generation = generation.wrapping_add(1));
+    let _recovery = state.remote_recovery.lock().await;
+    let mut devices = state.add_device.lock().await;
+    leave_box(state, &mut devices, true).await;
+    undo_switch(state, dir);
+    spawn_remote_connect(app, dir, true);
+}
+
+/// Where the link in use and its pairing record are kept: apart from the old box's until a switch is confirmed.
+fn link_dir(state: &NodeState, app_data_dir: &Path) -> PathBuf {
+    if state.box_switching.load(Ordering::SeqCst) { remote_access::switch_dir(app_data_dir) } else { app_data_dir.to_path_buf() }
+}
+
+/// The new box is confirmed: its link and record replace the old ones, and what was kept for the
+/// old box alone goes. An error means nothing was replaced.
+fn settle_switch(state: &NodeState, app_data_dir: &Path) -> Result<(), String> {
+    if !state.box_switching.load(Ordering::SeqCst) { return Ok(()); }
+    match state.remote_proxy.lock().unwrap().as_ref() {
+        Some(proxy) => proxy.confirm_switch(app_data_dir),
+        None => remote_access::confirm_switch(app_data_dir),
+    }.map_err(|error| error.to_string())?;
+    state.box_switching.store(false, Ordering::SeqCst);
+    first_contact_self::set_mark(state, None);
+    pairing_imported_at(state, app_data_dir);
+    forget_left_boxes(state, app_data_dir);
+    Ok(())
+}
+
+/// End an unconfirmed switch on disk. The old link and record were never changed; this device's
+/// registration was, so it goes back first. What fails is done at the next connection.
+fn undo_switch(state: &NodeState, app_data_dir: &Path) {
+    state.box_switching.store(false, Ordering::SeqCst);
+    let undo = || -> Result<(), String> {
+        let Some(note) = remote_access::pending_switch(app_data_dir).map_err(|e| e.to_string())? else { return Ok(()); };
+        if let Some(note) = note {
+            state.box_switch_undone.store(true, Ordering::SeqCst);
+            let store = app_data_dir.join(PAIRING_STORE_DIR);
+            let before = note.device.and_then(|record| serde_json::from_value::<device::Record>(record).ok());
+            let _guard = state.device_lifecycle.lock().unwrap();
+            if let Some(now) = device::load_record(&store) {
+                let record = before.filter(|record| record.public_key == now.public_key)
+                    .unwrap_or(device::Record { public_key: now.public_key, ..Default::default() });
+                device::save_record(&store, &record).map_err(|e| e.message)?;
+            }
+            // Nothing stays behind for the box that was not confirmed either.
+            let mut left = remote_access::left_boxes(app_data_dir).map_err(|e| e.to_string())?;
+            left.push(note.new_node);
+            remote_access::save_left_boxes(app_data_dir, &left).map_err(|e| e.to_string())?;
+        }
+        remote_access::drop_switch(app_data_dir).map_err(|e| e.to_string())
+    };
+    if let Err(error) = undo() { eprintln!("[pairing] {error}"); }
+    forget_left_boxes(state, app_data_dir);
+}
+
+/// Remove the protected items of boxes this app has left. One that cannot be removed now stays listed.
+fn forget_left_boxes(state: &NodeState, app_data_dir: &Path) {
+    // The link first: reading it finishes a decided switch, and that lists the box it left.
+    let Ok(in_use) = remote_access::load_persisted(app_data_dir) else { return };
+    let Ok(mut left) = remote_access::left_boxes(app_data_dir) else { return };
+    if left.is_empty() { return; }
+    left.retain(|node| in_use.as_ref().is_none_or(|link| link.node_id() != node) && state.remote_pins.forget(node).is_err());
+    if let Err(error) = remote_access::save_left_boxes(app_data_dir, &left) { eprintln!("[pairing] {error}"); }
+}
+
+/// How long a new box may take to answer before the switch is given up.
+const NEXT_BOX_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// A new link kept beside the old one. Dropped again unless the switch goes on.
+struct NextBox { dir: PathBuf, view: Option<RemoteImportView> }
+
+impl Drop for NextBox {
+    fn drop(&mut self) {
+        if self.view.is_some() { let _ = remote_access::drop_switch(&self.dir); }
+    }
+}
+
+/// Keep the new link beside the old one and pair with its box while the old one stays in use. A box
+/// that is off or refuses ends here, and nothing has changed.
+async fn reach_next_box(state: &NodeState, dir: &Path, link: &str, old: &remote_access::RemoteDescriptor) -> Result<NextBox, remote_access::ConnectionError> {
+    use remote_access::{ConnectionError, RemoteError};
+    let next = remote_access::parse_pairing_link(link).map_err(|e| ConnectionError::from(&e))?;
+    let store = dir.join(PAIRING_STORE_DIR);
+    let view = remote_access::stage_switch(dir, link, &remote_access::SwitchNote {
+        old_node: old.node_id().into(),
+        new_node: next.node_id().into(),
+        device: device::load_record(&store).and_then(|record| serde_json::to_value(record).ok()),
+    }).map_err(|e| ConnectionError::from(&e))?;
+    let staged = NextBox { dir: dir.to_path_buf(), view: Some(view) };
+    let key = client_key(state, &store, Interaction::User).map_err(|error| ConnectionError::from(&match error {
+        PairError::SecureStorageUnavailable { identity_kept } => RemoteError::SecureStorageUnavailable { identity_kept },
+        error => RemoteError::Local(error.to_string()),
+    }))?;
+    let endpoint = next.endpoint().to_owned();
+    let (link_dir, retry) = (remote_access::switch_dir(dir), bitsov_app::connection_retry::RemoteRetry::default());
+    let records = link_dir.join(PAIRING_STORE_DIR);
+    let dial = remote_access::authenticate_pinned_transport_and_save_record(
+        &link_dir, next.with_pin_store(state.remote_pins.clone()), &key, PAIRING_CLIENT_NAME, &records, &retry);
+    match tokio::time::timeout(NEXT_BOX_TIMEOUT, dial).await.unwrap_or(Err(RemoteError::HandshakeUnavailable)) {
+        Ok(_) => Ok(staged),
+        Err(error) => Err(ConnectionError::for_endpoint(&error, Some(&endpoint))),
+    }
+}
+
+/// Never switch a node underneath a money action or an enrollment ceremony.
+fn switch_blocked(state: &NodeState, dir: &Path) -> bool {
+    #[cfg(all(desktop, not(feature = "mobile")))]
+    if (!state.remote_mode.load(Ordering::SeqCst)
+        && (state.local_startup.load(Ordering::SeqCst)
+            || state.config.lock().unwrap().is_some() || state.external_node.lock().unwrap().is_some()))
+        || state.remote_owner.try_lock().map_or(true, |owner| owner.is_active())
+        || remote_owner::has_pending_recovery(&dir.join(PAIRING_STORE_DIR)).unwrap_or(true) { return true; }
+    let _ = dir;
+    state.money.try_lock().is_err() || state.add_device.try_lock().map_or(true, |devices| devices.is_active())
+}
+
 async fn remote_access_connect_at<R: tauri::Runtime>(
     app: &AppHandle<R>, state: &NodeState, dir: &Path, link: &str,
 ) -> Result<RemoteImportView, remote_access::ConnectionError> {
@@ -4730,6 +4903,20 @@ async fn remote_access_connect_at<R: tauri::Runtime>(
     // This command is the join path. Desktop first-owner setup retains its
     // separate import/ceremony path; an unclaimed box must never be dialed here.
     if preview.first_run { return Err((&RemoteError::Unclaimed).into()); }
+    let _switch = state.box_switch_lock.try_lock().map_err(|_| ConnectionError::busy())?;
+    // On a new box that was never confirmed: back to the old one first.
+    keep_old_box(app, state, dir).await;
+    let mut ended = state.box_switch_ended.subscribe();
+    if switch_blocked(state, dir) { return Err(ConnectionError::busy()); }
+    let old = remote_access::load_persisted(dir).map_err(|e| ConnectionError::from(&e))?;
+    let mut staged = match old.filter(|old| old.is_established()) {
+        Some(old) => Some(tokio::select! {
+            biased;
+            _ = ended.changed() => return Err(ConnectionError::other()),
+            reached = reach_next_box(state, dir, link.trim(), &old) => reached?,
+        }),
+        None => None,
+    };
     let _change = state.remote_change.lock().await;
     #[cfg(all(desktop, not(feature = "mobile")))]
     if !state.remote_mode.load(Ordering::SeqCst)
@@ -4753,9 +4940,19 @@ async fn remote_access_connect_at<R: tauri::Runtime>(
         .or(remote_access::load_persisted(dir).map_err(|e| ConnectionError::from(&e))?);
     let changed_node = previous_descriptor.as_ref()
         .is_none_or(|old| remote_access::replaces_another_node(old, &next));
+    let not_wanted = || ended.has_changed().unwrap_or(false);
+    if staged.is_some() && not_wanted() { return Err(ConnectionError::other()); }
     state.remote_connect_generation.send_modify(|generation| *generation = generation.wrapping_add(1));
     let _recovery = state.remote_recovery.lock().await;
-    let result = match remote_access::import_pairing_link(dir, link.trim()) {
+    let import = match staged.as_mut() {
+        // Forget or Cancel may have come while the new box was reached. A Cancel after this look waits
+        // for `remote_change`, and then goes back.
+        Some(staged) if !not_wanted() && matches!(remote_access::pending_switch(dir), Ok(Some(Some(_)))) =>
+            Ok(staged.view.take().expect("a switch goes on once")),
+        Some(_) => Err(RemoteError::Local("the new pairing link was let go".into())),
+        None => remote_access::import_pairing_link(dir, link.trim()),
+    };
+    let result = match import {
         Ok(result) => result,
         Err(error) => {
             // Join teardown under remote_change/recovery, outside the spawned
@@ -4768,6 +4965,40 @@ async fn remote_access_connect_at<R: tauri::Runtime>(
             return Err((&error).into());
         }
     };
+    leave_box(state, &mut devices, changed_node).await;
+    if staged.is_some() {
+        state.box_switch_undone.store(false, Ordering::SeqCst);
+        state.box_switching.store(true, Ordering::SeqCst);
+        // What is on disk for the old box waits there until the switch is settled or undone.
+        *state.first_contact_armed.lock().unwrap() = None;
+        state.budget_after_pairing.store(false, Ordering::SeqCst);
+        *state.budget_ask_marker.lock().unwrap() = None;
+        if changed_node { fresh_registration(state, &dir.join(PAIRING_STORE_DIR)); }
+    } else {
+        first_contact_self::set_mark(state, None);
+        // The owner's one budget step comes right after this link, not at a call.
+        pairing_imported_at(state, dir);
+    }
+    state.remote_mode.store(true, Ordering::SeqCst);
+    #[cfg(all(desktop, not(feature = "mobile")))]
+    state.local_setup_needed.store(false, Ordering::SeqCst);
+    // Subscribe while holding remote_change: Forget must invalidate even a
+    // spawned task that has not been polled yet.
+    spawn_remote_connect(app, dir, true);
+    Ok(RemoteImportView { restart_required: false, ..result })
+}
+
+/// The same key, not yet known to the new box: the old box's registration is not the new one's.
+fn fresh_registration(state: &NodeState, store: &Path) {
+    let _guard = state.device_lifecycle.lock().unwrap();
+    if let Some(record) = device::load_record(store) {
+        let fresh = device::Record { public_key: record.public_key, ..Default::default() };
+        if let Err(error) = device::save_record(store, &fresh) { eprintln!("[device-key] {}", error.message); }
+    }
+}
+
+/// Close the connection to the box in use and forget all that is held of it in memory.
+async fn leave_box(state: &NodeState, devices: &mut add_device::Setup, changed_node: bool) {
     // Hide the old trust boundary before closing its sockets. No old approval,
     // bearer, readiness or identity may authorize work on the replacement.
     state.remote_connect_generation.send_modify(|generation| {
@@ -4787,7 +5018,6 @@ async fn remote_access_connect_at<R: tauri::Runtime>(
     *state.all_in_caps_node.lock().unwrap() = None;
     *state.readmission_ask.lock().unwrap() = None;
     *state.owner_contact.lock().unwrap() = None;
-    first_contact_self::set_mark(state, None);
     own_invite::forget_box(state);
     *state.front_door_ask.lock().unwrap() = None;
     // Config fallbacks describe the old node; the remint cooldown also gates
@@ -4814,17 +5044,8 @@ async fn remote_access_connect_at<R: tauri::Runtime>(
     state.stale_pairing.store(false, Ordering::SeqCst);
     // A new link is the owner's action: it may dial even after a refusal.
     state.remote_retry.clear_refusal();
-    state.remote_mode.store(true, Ordering::SeqCst);
-    #[cfg(all(desktop, not(feature = "mobile")))]
-    state.local_setup_needed.store(false, Ordering::SeqCst);
     *state.error.lock().unwrap() = None;
     state.remote_retry.clear_connection_error();
-    // The owner's one budget step comes right after this link, not at a call.
-    pairing_imported_at(state, dir);
-    // Subscribe while holding remote_change: Forget must invalidate even a
-    // spawned task that has not been polled yet.
-    spawn_remote_connect(app, dir, true);
-    Ok(RemoteImportView { restart_required: false, ..result })
 }
 
 /// An import failure as the renderer receives it. A missing Secure Enclave is
@@ -4907,6 +5128,12 @@ async fn remote_access_import_at<R: tauri::Runtime>(
         spawn_remote_connect(_app, app_data_dir, false);
         return Err("remote access is already active; quit BitSov before replacing its pairing link".to_string().into());
     }
+    // A completed pairing is only replaced by a switch, which keeps it until the new box is confirmed.
+    if remote_access::load_persisted(app_data_dir).map_err(import_failure)?.is_some_and(|link| link.is_established()) {
+        #[cfg(any(mobile, feature = "mobile"))]
+        spawn_remote_connect(_app, app_data_dir, true);
+        return Err("This app is already paired with a box. Forget that box first, then use the new link. Nothing was changed.".to_string().into());
+    }
     let result = match remote_access::import_pairing_link(app_data_dir, link.trim()) {
         Ok(result) => result,
         Err(error) => {
@@ -4970,7 +5197,9 @@ async fn remote_access_forget_at(state: &NodeState, app_data_dir: &Path) -> Resu
     let _change = state.remote_change.lock().await;
     state.remote_connect_generation.send_modify(|generation| *generation = generation.wrapping_add(1));
     let _recovery = state.remote_recovery.lock().await;
+    undo_switch(state, app_data_dir);
     remote_access::forget_persisted(app_data_dir).map_err(|error| error.to_string())?;
+    state.box_switch_undone.store(false, Ordering::SeqCst);
     state.budget_after_pairing.store(false, Ordering::SeqCst);
     *state.budget_ask_marker.lock().unwrap() = None;
     if let Err(error) = remove_budget_ask(&budget_ask_path(app_data_dir)) {
@@ -16002,6 +16231,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             open_privacy_settings,
             secure_setup_retry,
             remote_access_forget,
+            remote_access_keep_old,
             node_overview,
             live_link,
             peers_list,
@@ -40329,6 +40559,7 @@ mod assistant_acl_tests {
                 "open_privacy_settings",
                 "secure_setup_retry",
                 "remote_access_forget",
+                "remote_access_keep_old",
                 // Control center reads (main window only, ACL + reject_sealed_window).
                 "node_overview",
                 "live_link",

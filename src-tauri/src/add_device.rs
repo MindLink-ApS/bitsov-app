@@ -665,6 +665,8 @@ pub async fn complete_second_join(state: &NodeState) -> Result<(), ActionError> 
     if state.error.lock().unwrap().is_some() || !*state.ready.lock().unwrap() {
         return Err(invalid("Device approved. Reconnect to finish setup."));
     }
+    // Approved, and the box answers with the new access: now it replaces the old one.
+    settle_switch(state, &dir).map_err(|_| invalid("Device approved. Reconnect to finish setup."))?;
     {
         let mut descriptor = state.remote_descriptor.lock().unwrap();
         let descriptor = descriptor.as_mut().ok_or_else(|| refusal(403))?;

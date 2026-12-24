@@ -67,6 +67,8 @@ impl BoxPin {
 pub trait BoxPinStore: Send + Sync {
     fn read(&self, node_id: &str) -> Result<Option<BoxPin>, RemoteError>;
     fn save(&self, pin: &BoxPin) -> Result<(), RemoteError>;
+    /// Remove every protected item kept for a box this app has left. Done again without harm.
+    fn forget(&self, _node_id: &str) -> Result<(), RemoteError> { Ok(()) }
 }
 
 pub fn identity_fingerprint(node: &str) -> String {

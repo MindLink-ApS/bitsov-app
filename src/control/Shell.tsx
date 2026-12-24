@@ -289,6 +289,8 @@ type Props = {
   hostedBy?: string | null;
   /** A phone pairs another box in its own full-page flow, kept by the app above this shell. */
   onPairAnother?: () => void;
+  /** The host's word on a switch to another box (`box_switch`). */
+  boxSwitch?: 'pending' | 'undone' | null;
   retryAfterSecs?: number | null;
   offline?: JSX.Element;
   onReconnect?: () => Promise<void>;
@@ -4330,6 +4332,7 @@ export function ControlCenter(props: Props) {
               mobile={isMobilePlatform()}
               phone={isMobilePlatform()}
               onPhoneFlow={props.onPairAnother}
+              undone={() => props.boxSwitch === 'undone'}
             /> : undefined} stuck={pill().stuck ? (props.boxStopped ? 'stopped' : props.remote ? 'remote' : 'local') : null} onQuit={() => source.appQuit()} boxEnd={props.boxEnd} onStartBox={startBox} overview={overview()} link={link()} peers={peers()} peersKnown={peersLoaded() && !errors.peers} now={now()} error={props.error ?? errors.overview ?? errors.peers} waiting={waiting.overview} onReconnect={async () => { await reconnect(); await loadOverview(); await loadPeers(); }} />
           </Match>
           <Match when={tab() === 'devices'}>

@@ -145,6 +145,51 @@ impl BoxPinStore for MacBoxPins {
             .map_err(|_| RemoteError::Local("Cannot encode box pin.".into()))?;
         store(&pin.node_id, "box-transport", &bytes, false, None).map_err(RemoteError::Local)
     }
+    fn forget(&self, node: &str) -> Result<(), RemoteError> {
+        // Every item of that box, the wrapped password among them; the first refusal is reported.
+        ["seed-password.wrapped-v1", "seed-password", "unlock-binding", "box-transport"]
+            .into_iter().map(|suffix| erase(node, suffix))
+            .fold(Ok(()), |all, one| all.and(one)).map_err(RemoteError::Local)
+    }
+}
+
+/// One exact item; a missing one is gone already. Tests never reach the user's keychain.
+fn erase(node: &str, suffix: &str) -> Result<(), String> {
+    let name = service(node, suffix)?;
+    if cfg!(test) { return Ok(()); }
+    #[cfg(any(target_os = "ios", all(target_os = "macos", desktop, not(feature = "mobile"))))]
+    {
+        // A phone keeps only the two public records.
+        #[cfg(target_os = "ios")]
+        if suffix.starts_with("seed-password") { return Ok(()); }
+        let name = crate::profile::current()?.keychain_service(&name);
+        let status = bitsov_ffi::home_keychain::forget(&name).map_err(|_| "Invalid Keychain item.")?;
+        if status == 0 || status == -25300 { Ok(()) }
+        else { Err(format!("Keychain could not remove the home-node item ({status}).")) }
+    }
+    #[cfg(target_os = "android")]
+    {
+        // The Android plugin never erases a home-node record (tests/android_device_key_contract.rs).
+        // The box stays listed, so a version that may erase it finds it.
+        let _ = name;
+        Err("Android keeps this box's saved record.".into())
+    }
+    #[cfg(windows)]
+    {
+        let _ = name;
+        super::home_keychain_windows::remove(node, suffix)
+    }
+    #[cfg(not(any(
+        windows,
+        target_os = "android",
+        target_os = "ios",
+        all(target_os = "macos", desktop, not(feature = "mobile"))
+    )))]
+    {
+        // Nothing is kept on this system.
+        let _ = name;
+        Ok(())
+    }
 }
 
 pub fn save_binding(node: &str, binding: &UnlockBinding) -> Result<(), String> {

@@ -40,6 +40,7 @@
     "allow-remote-access-connect",
     "allow-pairing-link-take",
     "allow-remote-access-forget",
+    "allow-remote-access-keep-old",
     "allow-node-overview",
     "allow-live-link",
     "allow-peers-list",

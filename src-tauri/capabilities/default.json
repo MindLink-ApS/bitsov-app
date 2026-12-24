@@ -32,6 +32,7 @@
     "allow-remote-access-import",
     "allow-remote-access-connect",
     "allow-remote-access-forget",
+    "allow-remote-access-keep-old",
     "allow-open-privacy-settings",
     "allow-node-overview",
     "allow-live-link",

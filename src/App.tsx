@@ -88,6 +88,8 @@ function AppScreen() {
     if (pairingBlocked()) return;
     const queued = queuedPairing();
     if (!queued) return;
+    // A phone with a box asks its one question in the pairing flow, which takes the link from the queue.
+    if (onPhone && (status().phone_setup === false || phoneDone())) { setSwitchBox('asking'); return; }
     setPairingRequest(queued);
     setQueuedPairing(null);
   };
@@ -234,7 +236,7 @@ function AppScreen() {
   const [phoneSetup, setPhoneSetup] = createSignal<boolean | null>(null);
   const [phoneDone, setPhoneDone] = createSignal(false);
   // "Pair another box" on a phone that has one: the first-run flow over the shell. `asking` until the
-  // host has taken the new link (the old box is untouched), `moved` from there until it is finished.
+  // host has reached the new box (the old one is untouched), `moved` from there until it is confirmed.
   const [switchBox, setSwitchBox] = createSignal<'asking' | 'moved' | null>(null);
   // Only the new box's own lock comes in front of its pairing.
   const switchShown = () => switchBox() !== null && !(switchBox() === 'moved' && status().locked);
@@ -446,18 +448,36 @@ function AppScreen() {
   const returningStart = () => returning() === true && !startCannotSucceed() && !trustAck() && !showIdentityGate() && !repairing()
     && !networkRefused() && !status().locked && !offline() && !changeNode();
   const setupHidden = () => (offline() && !changeNode() && !repairing());
+  /** Back to the old box, which the host kept: before the new one is confirmed, always possible. */
+  const keepOld = async () => {
+    await source().remoteAccessKeepOld();
+    setDevice(null);
+    await poll();
+    setSwitchBox(at => at === 'moved' ? 'asking' : at);
+  };
+  const [goingBack, setGoingBack] = createSignal(false);
+  // Said once, until it is closed or another switch begins.
+  const [undoneRead, setUndoneRead] = createSignal(false);
+  const boxSwitch = createMemo(() => status().box_switch ?? null);
+  createEffect(() => { if (boxSwitch() !== 'undone') setUndoneRead(false); });
   const phoneOnboarding = () => <PhoneOnboarding
     status={status} pairing={pairing} device={device} platform={platform}
     scan={canScanPairingQr ? scanPairingLink : undefined} cancelScan={cancelPairingScan}
     preview={link => source().remoteAccessPreview(link)}
     replacing={() => switchBox() === 'asking'} onKeepBox={() => {
       setSwitchBox(null);
+      // Also when nothing is under way: the host then has nothing to do.
+      void source().remoteAccessKeepOld().catch(() => {});
       // Back where it was opened.
       queueMicrotask(() => document.querySelector<HTMLElement>('[data-pair-another-open]')?.focus());
     }}
-    connect={async link => {
+    switched={() => switchBox() === 'moved'} keepOld={keepOld}
+    currentBox={() => ({ name: pairing().hosted_by, code: status().node_id ? short(status().node_id!) : null })}
+    connect={async (link, wanted) => {
       if (switchBox() === 'asking') {
         const saved = await source().remoteAccessReplace(link);
+        // The answer came after Cancel or the time limit: the old box is given back, not the new one shown.
+        if (switchBox() !== 'asking' || wanted?.() === false) { await keepOld(); return saved; }
         // What was known of this phone's key belongs to the old box. Read the new state first,
         // so the flow never takes the old box's "ready" or its last error for the new one.
         setDevice(null);
@@ -646,6 +666,17 @@ function AppScreen() {
     </Show>
     <div class="pairing-link-layer" classList={{ reviewing: pairingRequest() !== null || switchShown(), switching: switchShown() }}>
     <Show when={switchBox() !== null}><div class="phone-flow-host" data-switch-box hidden={!switchShown()}>{phoneOnboarding()}</div></Show>
+    <Show when={!switchShown() && pairingRequest() === null && (boxSwitch() === 'pending' || (boxSwitch() === 'undone' && !undoneRead()))}>
+      <aside class="panel pairing-link-banner" data-box-switch={boxSwitch()} role="status">
+        <p>{t(boxSwitch() === 'pending' ? 'obSwitchPending' : 'obSwitchUndone')}</p>
+        <Show when={boxSwitch() === 'pending'} fallback={<button type="button" class="quiet" data-box-switch-read onClick={() => setUndoneRead(true)}>{t('obClose')}</button>}>
+          <button type="button" class="quiet" data-box-switch-back disabled={goingBack()} onClick={async () => {
+            setGoingBack(true);
+            try { await keepOld(); } catch { /* The line and its button stay. */ } finally { setGoingBack(false); }
+          }}>{t('obSwitchBack')}</button>
+        </Show>
+      </aside>
+    </Show>
     <Show when={queuedPairing() && switchBox() === null && !phoneFlow() && !phoneTrustFlow() && (!onPhone || phoneSetup() !== null)}>
       <aside class="panel pairing-link-banner" data-pairing-link-banner role="status">
         <p>{pairingBlocked() ? t('obLinkQueued') : t('obLinkWaiting')}</p>
@@ -722,6 +753,7 @@ function AppScreen() {
         remote={pairing().remote} localOwner={status().local_owner === true && !pairing().remote}
         phone={onPhone}
         hostedBy={pairing().hosted_by ?? null}
+        boxSwitch={boxSwitch()}
         onPairAnother={onPhone ? () => setSwitchBox('asking') : undefined}
         offline={offlineScreen()}
         retryAfterSecs={status().retry_after_secs}

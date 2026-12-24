@@ -94,6 +94,7 @@ fn main() {
             "open_privacy_settings",
             "secure_setup_retry",
             "remote_access_forget",
+            "remote_access_keep_old",
             "node_overview",
             "live_link",
             "peers_list",

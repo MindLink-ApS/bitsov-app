@@ -827,6 +827,7 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
     pairingStatus: () => ok(pairing),
     trustAcknowledge: () => ok(true),
     pairingRetry: () => ok(pairing),
+    remoteAccessKeepOld: () => ok(undefined),
     remoteAccessForget: () => Promise.reject(tr('caRemoteAccessIsNotAvailableWithSampleData')),
     remoteAccessPreview: () => Promise.reject(tr('caRemoteAccessIsNotAvailableWithSampleData')),
     remoteAccessImport: () => Promise.reject(tr('caRemoteAccessIsNotAvailableWithSampleData')),

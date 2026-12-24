@@ -548,6 +548,10 @@ struct BoxControl {
     lock_status: std::sync::atomic::AtomicU16,
     /// Hold each authentication reply this long, so other tunnels queue.
     auth_delay_ms: std::sync::atomic::AtomicU64,
+    /// The id this box gives the app; the fixture's usual one when unset.
+    client_id: std::sync::Mutex<Option<String>>,
+    /// Paired without rights until its owner approves (a four-word pairing).
+    provisional: std::sync::atomic::AtomicBool,
 }
 
 /// The box static a locked box presents, and the node's signature over it.
@@ -631,7 +635,10 @@ async fn controlled_box_session(mut stream: tokio::net::TcpStream, node_id: Stri
     } else {
         br#"{"v":1,"status":"ok","client_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","scopes":["read"]}"#.to_vec()
     };
-    let reply = reply.as_slice();
+    let mut reply = String::from_utf8(reply).unwrap();
+    if let Some(id) = control.client_id.lock().unwrap().as_ref() { reply = reply.replace(&"a".repeat(32), id); }
+    if control.provisional.load(Ordering::SeqCst) { reply = reply.replace(r#"["read"]"#, "[]"); }
+    let reply = reply.as_bytes();
     encrypted_write(&mut stream, &mut noise, reply).await?;
     if !reply.starts_with(br#"{"v":1,"status":"ok""#) { return Ok(()); }
     let mut request = Vec::new();
@@ -656,7 +663,8 @@ async fn controlled_box_session(mut stream: tokio::net::TcpStream, node_id: Stri
             } else if path == "/api/v1/pair/token" {
                 control.token_requests.fetch_add(1, Ordering::SeqCst);
                 refusal(&control.token_status).unwrap_or((200,
-                    serde_json::json!({"token":"fixture.token", "expires_at":now_unix()+600, "scopes":["read"]})))
+                    serde_json::json!({"token":"fixture.token", "expires_at":now_unix()+600,
+                        "scopes": if control.provisional.load(Ordering::SeqCst) { vec![] } else { vec!["read"] }})))
             } else if path == "/api/v1/node/lock" {
                 (control.lock_status.load(Ordering::SeqCst), serde_json::json!({"error":"unavailable"}))
             } else if path == "/api/v1/identity" {
@@ -670,9 +678,13 @@ async fn controlled_box_session(mut stream: tokio::net::TcpStream, node_id: Stri
 }
 
 async fn controlled_box(link: impl FnOnce(String) -> String) -> (String, Arc<BoxControl>, tokio::task::JoinHandle<()>) {
+    controlled_box_of(42, link).await
+}
+
+async fn controlled_box_of(seed: u8, link: impl FnOnce(String) -> String) -> (String, Arc<BoxControl>, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let link = link(listener.local_addr().unwrap().to_string());
-    let id = hex::encode(SigningKey::from_bytes(&[42; 32]).verifying_key().as_bytes());
+    let id = hex::encode(SigningKey::from_bytes(&[seed; 32]).verifying_key().as_bytes());
     let control = Arc::new(BoxControl::default());
     let task = {
         let control = control.clone();
@@ -1043,3 +1055,6 @@ async fn a_queued_bootstrap_resumes_auth_left_unfinished_behind_a_proxy() {
     state.remote_proxy.lock().unwrap().take().unwrap().stop_and_wait().await;
     task.abort();
 }
+
+#[path = "box_switch_tests.rs"]
+mod box_switch_tests;
