@@ -5905,9 +5905,10 @@ function MessageView(props: {
 }
 
 function CallNetworkNote(props: { onOpenSettings?: () => void }) {
+  const phone = isMobilePlatform;
   return <Show when={!effectiveStun()}>
     <p class="hint call-network-note" data-call-network-note>
-      {tr('uiCallsMayNotConnectAcrossNetworksYet')} {stunOff() ? tr('uiSTUNIsTurnedOff') : tr('uiNoSTUNServerIsSet')} {tr('uiChooseOneInSettingsGeneralCalls')}
+      {tr('uiCallsMayNotConnectAcrossNetworksYet')} {stunOff() ? tr('uiSTUNIsTurnedOff') : tr('uiNoSTUNServerIsSet')} {tr(phone() ? 'uiChooseOneInYouPrivacy' : 'uiChooseOneInSettingsGeneralCalls')}
       <Show when={props.onOpenSettings}>
         {' '}<button type="button" class="link" data-call-settings-link onClick={() => props.onOpenSettings!()}>{tr('uiOpenCallSettings')}</button>
       </Show>
@@ -6671,7 +6672,7 @@ export function CallPanel(props: {
   /** M6 A2: confirm the node's hold for this outgoing call before its first minute is paid. */
   confirmMinutes?: () => void;
   goOnMinutes?: () => void;
-  /** Opens Settings → General, where the STUN server is chosen. */
+  /** Opens the page where the call helper is chosen: Settings → General, on a phone You → Privacy. */
   openCallSettings?: () => void;
   /** The main card only: Escape quiets the ringtone of a ringing call, or closes a fully settled ended card. It never answers, pays or hangs up. */
   quietRing?: () => void;
@@ -7657,7 +7658,8 @@ function BubbleMark(props: { status: Delivery['status'] | 'sending' }) {
  */
 function BubbleTime(props: { at: number; delivery?: Delivery; sending?: boolean; cost?: number | null; onOpen: () => void }) {
   return <button type="button" class="bubble-time" data-message-facts aria-haspopup="dialog" onClick={() => props.onOpen()}>
-    <Show when={props.cost}>{(msat) => <span data-message-paid={msat()}>{fmtAmount(msat(), 'up', true)}{' · '}</span>}</Show>
+    {/* A proven 0 is known: it cost nothing. Only an unknown sum says nothing. */}
+    <Show when={props.cost != null}><span data-message-paid={props.cost!}>{props.cost === 0 ? tr('factsFree') : fmtAmount(props.cost!, 'up', true)}{' · '}</span></Show>
     <span>{clock(props.at)}</span>
     <Show when={props.sending ? 'sending' as const : props.delivery?.status}>{(s) => <BubbleMark status={s()} />}</Show>
     <span class="sr-only">{tr('factsOpen')}</span>
@@ -8692,6 +8694,8 @@ function Composer(props: {
   const words = () => draft().trim() !== '';
   const micShown = () => !room() && (!phone() || !words() || recording() !== null);
   const sendShown = () => !phone() || room() || words();
+  /** A phone's + holds the emoji too. A room can only be written to, so there is no +: the emoji button stands in its place. */
+  const emojiInMenu = () => phone() && !room();
   // The phone's field grows with the words, up to six lines; then it scrolls (the stylesheet's max-height).
   createEffect(on([draft, phone], ([, on]) => {
     const el = draftInput;
@@ -11616,8 +11620,8 @@ function Composer(props: {
           ref={emojiBtn}
           type="button"
           class="attach soft icon-btn"
-          hidden={phone()}
-          data-emoji={phone() ? undefined : ''}
+          hidden={emojiInMenu()}
+          data-emoji={emojiInMenu() ? undefined : ''}
           aria-label={tr('uiEmoji')}
           aria-expanded={emojiOpen()}
           title={tr('uiEmoji')}
@@ -11658,7 +11662,7 @@ function Composer(props: {
           }}
           aria-label={tr('uiMessage', props.name)}
         />
-        <Show when={!room() || phone()}>
+        <Show when={!room()}>
           <button
             type="button"
             hidden={!micShown()}

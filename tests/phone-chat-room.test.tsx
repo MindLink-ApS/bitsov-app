@@ -7,13 +7,14 @@ import { resetContactsForTests } from '../src/control/petnames';
 import type { Message } from '../src/control/types';
 import type { Source } from '../src/control/source';
 import { setLanguagePref } from '../src/i18n';
+import { setShowLegacyRoomsUi } from '../src/control/Shell';
 
 let dispose: (() => void) | undefined;
 const PEER = SAMPLE_PEERS[0].node_id;
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => document.querySelector<T>(s);
 const settle = async () => { for (let i = 0; i < 120; i++) await Promise.resolve(); };
 beforeEach(() => { localStorage.clear(); reloadCostsForTests(); resetContactsForTests(); setLanguagePref('en'); });
-afterEach(() => { dispose?.(); document.body.innerHTML = ''; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { setShowLegacyRoomsUi(false); dispose?.(); document.body.innerHTML = ''; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 const at = (minutes: number) => new Date().setHours(8, minutes, 0, 0);
 const message = (id: string, own: boolean, minutes: number, more: Partial<Message> = {}): Message => ({ id, kind: 0, sender: own ? SAMPLE_OWN_ID : PEER, recipient: own ? PEER : SAMPLE_OWN_ID,
@@ -153,4 +154,36 @@ it('keeps the box’s own table of facts apart from a message’s', async () => 
   // The Mac's Settings → Box draws `dl.facts` as a two-column table; the sheet's list has a name of its own.
   expect(css).toMatch(/^\.facts \{[^}]*display: grid/m);
   expect(css.match(/^\.facts\b[^{]*\{[^}]*display: block/m)).toBeNull();
+});
+
+it('a message proven to have cost nothing says Free, and an unknown sum still says nothing', async () => {
+  paid('free', 0, 0);
+  await chat([message('free', true, 1, { payment_amount_msat: 0 }), message('unknown', true, 2, { payment_amount_msat: 0 })]);
+  expect(time('free').textContent!.replace(/\s/g, ' ')).toMatch(/^Free · 08:01/);
+  expect(time('unknown').textContent).toMatch(/^08:02/);
+  time('free').click(); await settle();
+  expect(facts().paid).toBe('Free');
+});
+
+it('a room can only be written to: no + that offers to attach or pay, and the emoji in its place', async () => {
+  setShowLegacyRoomsUi(true);
+  const ROOM = '9'.repeat(64);
+  // A tablet's window made narrow while a room is open is how a phone's bar meets one.
+  let narrow = false; const changed: (() => void)[] = [];
+  vi.stubGlobal('matchMedia', (q: string) => ({ get matches() { return q.includes('max-width: 767px') && narrow; }, media: q, addEventListener: (_: string, f: () => void) => { changed.push(f); }, removeEventListener() {} }));
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Android'); vi.stubGlobal('__TAURI_INTERNALS__', {});
+  vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
+  const source = sampleSource({ firstLiveMs: 1e9 });
+  source.rooms = async () => [{ id: ROOM, name: 'Test room', created_by: SAMPLE_OWN_ID, created_at: null }];
+  dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={null} />, document.body);
+  await settle();
+  $(`[data-track="room:${ROOM}"]`)!.click(); await settle();
+  narrow = true; changed.forEach((f) => f()); await settle();
+  expect($('[data-phone-in-chat="true"]')).not.toBeNull();
+  expect($('[data-composer-plus], [data-composer-menu], [data-voice-record]')).toBeNull();
+  const emoji = $<HTMLButtonElement>('[data-composer-bar] [data-emoji]')!;
+  expect(emoji.hidden).toBe(false);
+  expect(emoji.getAttribute('aria-label')).toBe('Emoji');
+  emoji.click(); await settle();
+  expect($('[data-emoji-picker]')).not.toBeNull();
 });
