@@ -6,7 +6,7 @@ import { activityLabel, onchainMore, spendNow, type SpendNow } from './wallet';
 import { t } from '../i18n';
 import { TestMoneyFirst, TestMoneyMark } from './testMoney';
 import { shortPayee } from './bolt11';
-import { PhoneTitle } from './PhoneChats';
+import { PhoneTitle } from './phoneParts';
 import { SettledPayment } from './SettledPayment';
 import { NodeText, plainLine, SoftError } from './SoftError';
 import { DelayedSpinner } from './DelayedSpinner';

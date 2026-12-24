@@ -1,7 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import { createSignal } from 'solid-js';
-import { avatarHue, chatTime, PhoneChats } from '../src/control/PhoneChats';
+import { chatTime, PhoneChats } from '../src/control/PhoneChats';
+import { avatarHue } from '../src/control/phoneParts';
 import { seenAt } from '../src/control/format';
 import { setPetname } from '../src/control/petnames';
 import { resetSelfNamesForTests } from '../src/control/selfName';

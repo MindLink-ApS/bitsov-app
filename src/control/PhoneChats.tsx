@@ -5,6 +5,7 @@ import { DelayedSkeletonRows } from './DelayedSpinner';
 import { clock, dayWord } from './format';
 import { isPersonMuted } from './mutedPeople';
 import { petnameOf } from './petnames';
+import { avatarHue, PhoneTitle } from './phoneParts';
 import { shownSelfName, selfNameClash } from './selfName';
 import { SoftError } from './SoftError';
 import { isStarterHub } from './starterHub';
@@ -13,24 +14,11 @@ import { initials } from './trackPreview';
 import type { LocalRoom } from './room';
 import type { Peer, TrackRef } from './types';
 
-/** A phone page's title, with the one line about the box beside it and the page's action at the far end. */
-export function PhoneTitle(props: { title: string; link: JSX.Element; children?: JSX.Element }) {
-  return <header class="phone-title"><h1>{props.title}</h1>{props.link}{props.children}</header>;
-}
-
 /** Today: the time; earlier: the day. */
 export function chatTime(at: number, now = Date.now()): string {
   if (new Date(at).toDateString() === new Date(now).toDateString()) return clock(at);
   const day = dayWord(at, now);
   return day.charAt(0).toLocaleUpperCase() + day.slice(1);
-}
-
-/** One calm colour per person, from their key: the eye finds them again, and a borrowed name does not bring the colour with it. */
-const HUES = [212, 158, 28, 276, 338, 188, 48, 110];
-export function avatarHue(id: string): string {
-  let h = 0x811c9dc5;
-  for (const c of id.toLowerCase()) h = Math.imul(h ^ c.charCodeAt(0), 0x01000193);
-  return String(HUES[((h ^ (h >>> 15)) >>> 0) % HUES.length]);
 }
 
 type Line = { text: string; at: number };
