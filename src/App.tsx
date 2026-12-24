@@ -559,7 +559,9 @@ function AppScreen() {
                   source={source()}
                   nodeId={() => status().node_id}
                   remote={pairing().remote}
-                  canRestore={!pairing().bootstrap || (!pairing().remote && pairing().bootstrap === 'bootstrap')}
+                  // Only for a box on this computer: the host sends a phrase to no other box, and an app
+                  // that runs no box has nowhere to send one. The box's words are never typed here for nothing.
+                  canRestore={!pairing().remote && !remoteOnly() && (!pairing().bootstrap || pairing().bootstrap === 'bootstrap')}
                   bootstrap={!!pairing().bootstrap}
                   startIntent={setupIntent}
                   intentSettled={() => !pairing().remote && !pairing().bootstrap && !status().local_owner && !!status().node_id}
@@ -935,7 +937,7 @@ function IdentityGate(props: {
         <section class="panel disclosure" data-gate="g6-remote-trust">
           <h2>{t('obRemoteTrustTitle')}</h2>
           <p>{t('obRemoteTrustBody')}</p>
-          <p>{t('obTrustKeysStay')}</p>
+          <p>{t('obTrustKeysStayElsewhere')}</p>
           <Show when={mainnetBuild()}><p data-words-not-channels>{t('wordsNotChannels')}</p></Show>
         </section>
       </Show>
