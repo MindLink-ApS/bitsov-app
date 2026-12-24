@@ -22,6 +22,7 @@ import { listen } from '@tauri-apps/api/event';
 import { OwnerApprovalSheets } from './OwnerApprovalSheet';
 import { FirstSpendSheet, type FirstSpendChoice } from './FirstSpendSheet';
 import { createAmountDraft } from './amountDraft';
+import { createChatDrafts, type ChatDrafts } from './chatDrafts';
 import { t as tr, possessive, language, type CopyKey, languagePref, setLanguagePref, type LanguagePref } from '../i18n';
 import { dataUrlOf, fitPicture, isPicture, megabytes, placeLine, type PlaceLine } from './photoFit';
 
@@ -314,6 +315,8 @@ type Props = {
   /** The pill's own ready/error, debounced in App so one missed status read does not flip it. */
   pillStatus?: PillStatus;
   ownId: string | null;
+  /** Typed and unsent text, held by the app so it outlives this shell; a shell alone holds its own. */
+  drafts?: ChatDrafts;
   /** First-run content shown in the centre until `active`. */
   firstRun: JSX.Element;
   /** Receive / fund UI for the Wallet panel. */
@@ -458,6 +461,8 @@ export type Actions = {
   queue: SendQueue;
   /** A message that did not go and paid nothing, kept whole on its track. */
   keepUnsent: (t: TrackRef, text: string, reason: string) => void;
+  /** The words typed in each chat and not sent, kept above the composer (`chatDrafts.ts`). */
+  drafts?: ChatDrafts;
   /**
    * Retry a paid, undelivered message through its own journal record. With
    * `approvedMsat`, the owner approved that price because admission may be due again.
@@ -1072,6 +1077,9 @@ export function ControlCenter(props: Props) {
   };
 
   const ownId = () => props.ownId ?? overview()?.node_id ?? '';
+  const drafts = props.drafts ?? createChatDrafts();
+  // Before anything is drawn for it: another box never shows words typed on the one before.
+  createComputed(() => drafts.onBox(ownId()));
   // The hold belongs to one box and one device status: another box (one key can be
   // registered with several) or a new status asks again.
   const deviceStatusKey = createMemo(() => `${ownId().toLowerCase()}|${device()?.state ?? ''}|${device()?.fingerprint ?? ''}`);
@@ -1296,6 +1304,8 @@ export function ControlCenter(props: Props) {
     // An older read that answers late does not replace a newer list.
     if (asked < listAsked) return;
     listAsked = asked;
+    // A contact that was on this box's list and no longer is: their unsent words go too.
+    if (from && sameBox(from, ownId())) drafts.onContacts(value.map((p) => trackKey({ kind: 'peer', id: p.node_id })));
     setPeers(value);
     setProvenKeys(value);
     setPeersFrom(from.toLowerCase());
@@ -3379,6 +3389,7 @@ export function ControlCenter(props: Props) {
       setPrefill({ seq: ++prefillSeq, key: trackKey(t), mode: 'message', text, sats: null, unsentId: id });
     },
     discardUnsent: (t, id) => dropArtifact(t, id),
+    drafts,
     queue,
     send: async (t, text, maxMsat, firstContactMsat, pendingBubble) => {
       if (t.kind !== 'peer' && t.kind !== 'room') return { ok: false, error: { code: 'invalid', message: tr('caNothingToSendTo') } };
@@ -4068,6 +4079,7 @@ export function ControlCenter(props: Props) {
                     <RoomThread
                       room={room()}
                       ownId={ownId()}
+                      drafts={drafts}
                       name={boundName(room().id)}
                       nameOf={nameOf}
                       messages={threads.t[trackKey(t())] ?? []}
@@ -4094,8 +4106,10 @@ export function ControlCenter(props: Props) {
                       now={now()}
                       send={(legs, plaintext, text) => roomSend(room(), legs, plaintext, text)}
                       onLeave={() => {
+                        const left = trackKey({ kind: 'bound', id: room().id });
                         leaveRoom(room().id);
                         setTrack(null);
+                        drafts.forget(left);
                       }}
                       onContext={() => setContextOpen(true)}
                     />
@@ -8428,8 +8442,15 @@ function Composer(props: {
   const sendReasonId = createUniqueId();
   // B2: the owner's pick of starting preset, and of a first contact's budget.
   const [presetPick, setPresetPick] = createSignal<PresetId | null>(readSpendPreset(props.ownId));
-  const [drafted, setDrafted] = createSignal(false);
-  const [draft, setDraft] = createSignal('');
+  // The message text lives above this composer, by chat: another chat shows its own words, and the ones left wait there.
+  const drafts = props.actions.drafts ?? createChatDrafts();
+  const chat = () => trackKey(props.track);
+  const draft = () => drafts.text(chat());
+  const setDraft = (text: string) => drafts.setText(untrack(chat), text);
+  // The assistant's mark: on a message it stays with its text; on an amount it ends with the composer's fields.
+  const [fieldsByAi, setFieldsByAi] = createSignal(false);
+  const drafted = () => (mode() === 'message' ? drafts.byAi(chat()) : fieldsByAi());
+  const setDrafted = (byAi: boolean) => (untrack(mode) === 'message' ? drafts.setByAi(untrack(chat), byAi) : setFieldsByAi(byAi));
   const [paidLine, setPaidLine] = createSignal<string | null>(null);
   const [raisedFrom, setRaisedFrom] = createSignal<number | null>(null);
   createEffect(on(draft, (text) => { if (text.trim()) setPaidLine(null); }));
@@ -8750,6 +8771,8 @@ function Composer(props: {
     setDeviceWait(null);
     if (pending && !pending.recipient) void props.actions.ownerCancel(pending.approval.id);
     const message = pending?.message ?? device?.message ?? asking;
+    // Its card keeps the words from here: never on a card and in the field too.
+    if (leaving && message && untrack(() => drafts.text(trackKey(message.track))) === message.text) drafts.forget(trackKey(message.track));
     if (leaving && message) props.actions.keepUnsent(message.track, message.text, tr('uiYouLeftBeforeTheOwnerApprovedThisFirst'));
   };
   /** Approved on the other device: wait for the node's grant for this recipient, then send at once. */
@@ -8795,7 +8818,16 @@ function Composer(props: {
     }, 2000);
     onCleanup(() => { stopped = true; window.clearInterval(timer); });
   });
-  onCleanup(() => cancelOwner(true));
+  /**
+   * What the chat just left does not keep: an invoice made here and put in the field by "Send in
+   * chat" is no typed text, and an empty field the assistant opened has nothing to mark.
+   */
+  const leaveField = (left: string) => {
+    const inv = untrack(created);
+    const text = untrack(() => drafts.text(left));
+    if (text === '' || text === inv?.bolt11) drafts.forget(left);
+  };
+  onCleanup(() => { cancelOwner(true); leaveField(shownChat); });
   createEffect(() => { if (props.moneyBlocked) { approvalRevision++; withdrawSelf(); cancelOwner(); } });
   const [ownerCountdown, setOwnerCountdown] = createSignal(0);
   const [ownerExpired, setOwnerExpired] = createSignal(false);
@@ -8853,12 +8885,16 @@ function Composer(props: {
 
   const room = () => props.track.kind === 'room';
   const modes = (): Mode[] => (room() ? ['message'] : ['message', 'pay', 'request', 'file']);
-  // A new track starts in message mode with a clean composer.
+  /** The chat this composer last stood in, once its own effects have run. */
+  let shownChat = untrack(chat);
+  // A new track starts in message mode with a clean composer; only the words typed there are kept.
   createEffect(
     on(
       () => trackKey(props.track),
-      () => {
+      (now) => {
         cancelOwner(true);
+        leaveField(shownChat);
+        shownChat = now;
         setOwnerExpired(false);
         setBreakerFromSend(null);
         composerRevision++; withdrawSelf();
@@ -8866,7 +8902,6 @@ function Composer(props: {
         setNote(null);
         // The paid-waiting words answered a Send in the chat that was left.
         setWaitShown(false);
-        setDraft('');
         setPaidLine(null);
         setRaisedFrom(null);
         // A quote already read for the chat just opened is its own: keep it, or its
@@ -8882,7 +8917,7 @@ function Composer(props: {
         setPubkey('');
         setAmount('');
         setMemo('');
-        setDrafted(false);
+        setFieldsByAi(false);
       },
       { defer: true },
     ),
@@ -8903,6 +8938,12 @@ function Composer(props: {
           props.onPrefillUsed?.();
           return;
         }
+        if (!p.unsentId && p.mode === 'message' && draft().trim() && draft() !== p.text) {
+          // Nor does the assistant's text replace words that waited in this chat.
+          setNote(tr('uiSendOrClearFirst'));
+          props.onPrefillUsed?.();
+          return;
+        }
         cancelOwner();
         setOwnerExpired(false);
         composerRevision++; withdrawSelf();
@@ -8920,7 +8961,8 @@ function Composer(props: {
           setAmount(draftAmount);
           setMemo(p.text);
         }
-        setDrafted(true);
+        // Put back from an Unsent card: the owner's own words, not the assistant's.
+        setDrafted(!p.unsentId);
         if (p.unsentId) props.actions.discardUnsent(props.track, p.unsentId);
         props.onPrefillUsed?.();
       },
