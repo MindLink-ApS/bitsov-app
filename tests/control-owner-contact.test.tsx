@@ -420,8 +420,15 @@ describe('owner approval v1: first contact approved on the owner’s other devic
       const peers = s.peers.bind(s);
       s.peers = async () => (await peers()).map((p) => p.node_id.toLowerCase() === A ? { ...p, session: true } : p);
     });
-    await press('hello, we already know each other');
+    // Priced as any message to them, not by their door: 2 sats and at most 5 of routing.
+    source.firstContactQuote = vi.fn(async () => { throw new Error('no door is priced for them'); });
+    await vi.waitFor(() => expect(element('[data-cost-msat]')?.getAttribute('data-cost-msat')).toBe('7000'));
+    type('hello, we already know each other');
+    await vi.waitFor(() => expect(element<HTMLButtonElement>('[data-send]').disabled).toBe(false));
+    element<HTMLButtonElement>('[data-send]').click();
     await vi.waitFor(() => expect(source.send).toHaveBeenCalledTimes(1), { timeout: 4000 });
+    expect(vi.mocked(source.send).mock.calls[0][3]).toBe(7000);
+    expect(source.firstContactQuote).not.toHaveBeenCalled();
     expect(source.approvalRequest).not.toHaveBeenCalled();
     expect(source.firstContactRequest).not.toHaveBeenCalled();
     // The app's own contact budget still opens with this first send.

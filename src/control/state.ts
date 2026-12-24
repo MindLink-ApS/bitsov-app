@@ -478,14 +478,16 @@ export function velocityShort(b: NonNullable<BudgetView['node_grant']>['breakers
  * Does this send go out under the owner's one-time first-contact OK? Only a message to one
  * contact does: someone new, or a known contact the node asks to admit again. A room never
  * pays one, and a file (or any other send) keeps the message cap at the host and the node.
+ * `session`: the box holds a session with them. Then it is no first contact at the box, whatever this
+ * app's own book says: the box raises its message cap only where there is no session.
  */
-export const firstContactSend = (view: BudgetView | null | undefined, target: string, room: boolean, readmit: boolean, message: boolean): boolean => {
-  if (room || !message) return false;
+export const firstContactSend = (view: BudgetView | null | undefined, target: string, room: boolean, readmit: boolean, message: boolean, session = false): boolean => {
+  if (room || !message || session) return false;
   const row = view?.rows.find((r) => r.target.toLowerCase() === target.toLowerCase() && !r.room);
   return readmit || !row || row.limit_msat === null;
 };
 
-export function budgetStand(view: BudgetView | null, target: string, room: boolean, costMsat: number | null, readmit = false, message = true): BudgetStand {
+export function budgetStand(view: BudgetView | null, target: string, room: boolean, costMsat: number | null, readmit = false, message = true, session = false): BudgetStand {
   if (!view) return { kind: 'unknown' };
   if (view.paused) return { kind: 'paused' };
   if (view.waiting_for_owner) return { kind: 'waiting' };
@@ -495,7 +497,7 @@ export function budgetStand(view: BudgetView | null, target: string, room: boole
   const row = view.rows.find((r) => r.target === target.toLowerCase() && r.room === room);
   // A first message, or a known contact the node asks to admit again, goes out under the
   // owner's one-time OK for this total; a room or a file never does.
-  const perPayment = grant ? grantPaymentMax(grant, firstContactSend(view, target, room, readmit, message)) : 0;
+  const perPayment = grant ? grantPaymentMax(grant, firstContactSend(view, target, room, readmit, message, session)) : 0;
   if (grant && (grant.remaining_msat === 0 || perPayment === 0 || cost > grant.remaining_msat || cost > perPayment)) {
     return { kind: 'grant_limited', perPaymentMsat: perPayment };
   }

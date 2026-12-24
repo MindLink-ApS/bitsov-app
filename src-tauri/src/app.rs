@@ -9795,7 +9795,10 @@ async fn do_message_send_inner(
             first_contact_total = Some(max_msat);
         }
     }
-    let quoted_readmission = !is_room && !room_leg && node_ok.is_none() && caps.quoted_readmission;
+    // The OK opened only this app's own line for a contact the box holds a session with: no approval of
+    // the box's stands behind it, so an entry fee asked again is said with its cost here too.
+    let line_only = node_ok.is_some() && first_contact_total.is_none() && caps.quoted_readmission && node_session_with(state, &recipient).await;
+    let quoted_readmission = !is_room && !room_leg && (node_ok.is_none() || line_only) && caps.quoted_readmission;
     // The owner approved the contact's re-admission quote (`readmission_quoted`):
     // that send carries its routing ceilings for both payments, under its total.
     if quoted_readmission {
@@ -9901,7 +9904,11 @@ async fn readmit_under_quote(
     let (auth, _) = plan_message(state, target, false, quote.total_msat, None)?;
     refuse_if_paused(state)?;
     check_auth(state, auth)?;
-    check_node_grant(state, "/messages/compose", &body, quote.total_msat).await?;
+    check_node_grant(state, "/messages/compose", &body, quote.total_msat).await.map_err(|e| {
+        // More than the box pays in one message to someone it holds a session with: no press and no
+        // approval lifts that, so the cost is said and nothing is offered (`answer_not_admitted`).
+        if e.code == "grant_per_call" { ActionError { admission: Some(view), ..reply_not_admitted() } } else { e }
+    })?;
     remember_readmission_ask(state, &recipient, &quote);
     Err(ActionError::readmission_quoted(view))
     }.await;
@@ -35360,8 +35367,49 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert!(compose_bodies(&node).is_empty());
         // The node holds a session: the send goes to the node, which still meters it.
         *sessions.lock().unwrap() = serde_json::json!({"sessions": [{"peer_id": C.to_uppercase(), "active": true}]});
-        do_message_send_with(&node.state, C, false, "hello", 10000, None, Some(50_000)).await.unwrap();
-        assert_eq!(compose_bodies(&node).len(), 1);
+        // At the box's real limit for one message to them: 1 sat and its routing ceiling, 6 sats.
+        // A session raises no limit, here or at the node: the door total a stranger pays is refused before it leaves.
+        g1.grant.lock().unwrap()["message_per_payment_max_msat"] = grant::MESSAGING_PER_CALL_MAX_MSAT.into();
+        let over = do_message_send_with(&node.state, C, false, "hello", 12_000, None, Some(50_000)).await.unwrap_err();
+        assert_eq!(over.code, "grant_per_call", "{}", over.message);
+        assert!(compose_bodies(&node).is_empty());
+        do_message_send_with(&node.state, C, false, "hello", 6000, None, Some(50_000)).await.unwrap();
+        assert_eq!(compose_bodies(&node).iter().map(|b| b["max_total_msat"].as_u64().unwrap()).collect::<Vec<_>>(), [6000]);
+        assert_eq!(with_book(&node.state, false, |b| Ok(b.limit(C, false))).unwrap(), Some(50_000), "they have their line in the book");
+    }
+
+    /// A contact the box holds a session with, and no line for them in this app yet (a new phone, an
+    /// accepted invite): their box wants its entry fee again. The very first send says what it costs and
+    /// pays nothing; what the box may pay in one message waits for a new press, and more than that is
+    /// said with its cost and never offered.
+    #[tokio::test]
+    async fn a_known_contacts_first_send_from_this_app_says_a_new_entry_fee_and_pays_nothing() {
+        let (admission_msat, message_msat, max_routing_fee_msat) = READMIT_QUOTE;
+        let total_msat = admission_msat + message_msat + max_routing_fee_msat;
+        for limit in [total_msat, 6000] {
+            let readmit = Arc::new(Mutex::new(ReadmitNode::default()));
+            let answers = readmit_routes(readmit.clone());
+            let route: Routes = Arc::new(move |m, p, b| {
+                if p == "/sessions" { return (200, serde_json::json!([{"peer_id": A, "active": true}]).to_string()); }
+                answers(m, p, b)
+            });
+            let (node, _dir, g1) = g1_node_with(&["read", "receive"], Some(route));
+            g1.grant.lock().unwrap()["message_per_payment_max_msat"] = limit.into();
+            g1_approved(&node, 500_000).await;
+            let e = do_message_send_with(&node.state, A, false, "gm", 6000, None, Some(50_000)).await.unwrap_err();
+            let fits = total_msat <= limit;
+            assert_eq!(e.code, if fits { "readmission_quoted" } else { "reply_not_admitted" }, "{limit}: {}", e.message);
+            assert_eq!(e.admission, Some(act::AdmissionView { admission_msat, message_msat, max_routing_fee_msat, total_msat, quoted: true, total_only: false }), "{limit}: the cost is said");
+            assert_eq!(compose_bodies(&node).len(), 1, "{limit}: never sent again by itself");
+            assert_eq!(readmit.lock().unwrap().pays, 0, "{limit}: nothing was paid");
+            assert_eq!(with_book(&node.state, false, |b| Ok(b.spent(A, false, now_ms()))).unwrap(), 0);
+            assert!(!node.posts().iter().any(|(p, _)| p == "/pair/first-contact-grant" || p == "/pair/approval-request"), "{limit}: nothing asked");
+            if fits {
+                do_message_send(&node.state, A, false, "gm", total_msat, None).await.unwrap();
+                assert_eq!(compose_bodies(&node)[1]["max_routing_fee_msat"], max_routing_fee_msat, "the quote's ceilings for both payments");
+                assert_eq!(readmit.lock().unwrap().pays, 2, "the entry fee once, the message once");
+            }
+        }
     }
 
     #[tokio::test]

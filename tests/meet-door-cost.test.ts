@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { meetState, type MeetFacts } from '../src/control/meetState';
-import { doorQuoteProblem, firstContactWanted, gatedPay, meetMessageCost, messageSendPath } from '../src/control/sendPath';
-import { costToSend } from '../src/control/state';
+import { doorQuoteProblem, firstContactWanted, gatedPay, meetMessageCost, messageSendPath, plainPriced } from '../src/control/sendPath';
+import { budgetStand, costToSend } from '../src/control/state';
 import { setLanguagePref } from '../src/i18n';
 import type { BudgetView, FirstContactQuote, PriceQuote } from '../src/control/types';
 
@@ -121,5 +121,25 @@ describe('as Send does it, at the same moment', () => {
     expect(doorQuoteProblem({ quote: { ...door(0), total_msat: 0 } }, 'Anna')).toBe('price unavailable · invalid price');
     // Still being read: the wait it was.
     expect(meetState(facts(null), 'Anna').next).toBe(WAIT);
+  });
+});
+
+describe('a contact the box holds a session with', () => {
+  const b = view(50_000); // autopay open, no line for them in this app's book
+  it('is priced plainly once their price is read; a re-admission, or no plain price, still goes by the door', () => {
+    expect(firstContactWanted(b, PEER, false, false, false, true, true)).toBe(false);
+    expect(firstContactWanted(b, PEER, false, true, false, true, true)).toBe(true);
+    expect(plainPriced(null)).toBe(true); // still being read: waited for
+    expect(plainPriced(PRICE)).toBe(true);
+    expect(plainPriced({ peer_msat: null, peer_stale: false })).toBe(false);
+    expect(plainPriced({ ...PRICE, peer_stale: true })).toBe(false);
+  });
+  it('is held to the limit for one message (6 sats), as the box holds it, never to a first contact\'s', () => {
+    const roomy = view(50_000);
+    (roomy.node_grant as { per_call_max_msat: number }).per_call_max_msat = 700_000;
+    expect(budgetStand(roomy, PEER, false, 6_000, false, true, true).kind).toBe('first');
+    expect(budgetStand(roomy, PEER, false, 6_001, false, true, true).kind).toBe('grant_limited');
+    // Someone new: the owner's one-time OK covers the door total.
+    expect(budgetStand(roomy, PEER, false, 12_000).kind).toBe('first');
   });
 });

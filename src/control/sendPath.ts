@@ -40,6 +40,8 @@ export type GrantInput = {
   readmit: boolean;
   /** A message (not a file). */
   message: boolean;
+  /** The box holds a session with this contact (`firstContactSend`). */
+  session?: boolean;
 };
 
 /**
@@ -68,7 +70,7 @@ export function liveGrantLeft(i: GrantInput): number | null {
   const remaining = liveGrantRoom(i);
   if (!g || remaining === null || cost === null) return null;
   // A first message (or a re-admission) is capped as the node caps the owner's one-time OK; a file keeps the message cap.
-  const firstContact = firstContactSend(i.budget, i.target.toLowerCase(), i.room, i.readmit, i.message);
+  const firstContact = firstContactSend(i.budget, i.target.toLowerCase(), i.room, i.readmit, i.message, i.session);
   if (grantPaymentMax(g, firstContact) < cost) return null;
   return remaining >= cost ? remaining : null;
 }
@@ -125,7 +127,7 @@ export function messageSendPath(i: GrantInput & { windowOpen: boolean; touchable
     return { via: 'grant', left: i.costMsat === null ? null : 0 };
   }
   if (sendsViaBudget(i.budget, i.windowOpen, fits !== null)) {
-    return { via: 'budget', stand: budgetStand(i.budget, i.target, i.room, i.costMsat, i.readmit, i.message) };
+    return { via: 'budget', stand: budgetStand(i.budget, i.target, i.room, i.costMsat, i.readmit, i.message, i.session) };
   }
   return fits !== null && !i.windowOpen ? { via: 'grant', left: fits } : { via: 'window', open: i.windowOpen };
 }
@@ -153,15 +155,22 @@ export function gatedPay(deviceMaySpend: boolean, path: SendPath): { approved: b
  * Whether a message to this contact is a first contact, priced by their door quote (admission, message
  * and fee ceiling): while the budget decides, exactly when it has no line for them; else when they were
  * never written to. A re-admission is one; a resumed admission is not (its cap is already set).
+ * `known`: the box holds a session with them and their plain price is read (`plainPriced`). Then it is
+ * none, also where this app has no line for them yet (a new phone, an accepted invite never written to):
+ * the box takes the plain price, and says so before paying if their box wants an entry fee after all.
  */
-export function firstContactWanted(b: BudgetView | null, target: string, room: boolean, readmit: boolean, resume: boolean, neverWritten: boolean): boolean {
+export function firstContactWanted(b: BudgetView | null, target: string, room: boolean, readmit: boolean, resume: boolean, neverWritten: boolean, known = false): boolean {
   if (room || resume) return false;
   if (readmit) return true;
+  if (known) return false;
   const kind = budgetStand(b, target, false, null).kind;
   if (kind === 'first') return true;
   if (kind === 'ok' || kind === 'contact_used' || kind === 'total_used') return false;
   return neverWritten;
 }
+
+/** A read plain price can be gone by; one still being read is waited for, never replaced by a door quote. */
+export const plainPriced = (q: { peer_msat: number | null; peer_stale: boolean } | null | undefined): boolean => !q || (q.peer_msat !== null && !q.peer_stale);
 
 /**
  * What one message costs, msat, as Send stands it against the budget and the grant: a resumed
