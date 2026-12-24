@@ -1516,11 +1516,12 @@ input[type='checkbox'], input[type='radio'] { width: auto; flex: none; padding: 
   font-size: var(--t-sm);
 }
 /* Test money: one thin line, never a banner. */
-.test-line {
+.test-line.test-line {
   position: relative; z-index: 1; display: block; width: 100%; margin: 0; border: 0; border-radius: 0; cursor: pointer;
   padding: env(safe-area-inset-top, 0px) 0 0;
-  background: var(--bg); color: var(--warn); text-align: center;
-  font-size: clamp(12px, .75rem, 16px); font-weight: 600; line-height: 24px;
+  /* Between the warning colour and the ink, so that it can be read in both themes; it grows with the text. */
+  background: var(--bg); color: color-mix(in srgb, var(--warn) 72%, var(--ink)); text-align: center;
+  font-size: clamp(17px, 1rem, 34px); font-weight: 600; line-height: 1.4;
 }
 /* The colour is a thin strip under the status bar; the finger's area reaches a little past it. */
 .test-line > span { display: block; background: color-mix(in srgb, var(--warn) 16%, var(--bg)); }
