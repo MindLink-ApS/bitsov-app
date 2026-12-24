@@ -57,5 +57,12 @@ export function forgetCosts(box?: string | null): void {
   try { for (const key of Object.keys(localStorage)) if (key.startsWith(KEY)) localStorage.removeItem(key); } catch { /* nothing to delete */ }
 }
 
+/** The boxes this device keeps sums for. */
+export const costBoxes = (): string[] => {
+  const ids = new Set(kept.keys());
+  try { for (const key of Object.keys(localStorage)) if (key.startsWith(KEY)) ids.add(key.slice(KEY.length)); } catch { /* none can be read */ }
+  return [...ids];
+};
+
 /** Test seam: what a new start reads. */
 export function reloadCostsForTests(): void { kept.clear(); }

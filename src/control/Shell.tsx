@@ -845,6 +845,12 @@ export function ControlCenter(props: Props) {
   });
   onCleanup(() => props.onWatchSamples?.(null));
   const [track, setTrack] = createSignal<TrackRef | null>(null);
+  /**
+   * The chat that is open, or was last: what the chat's page reads instead of `Show`'s own accessor, which raises once
+   * the chat is closed. A press (Send) reads the page's properties outside any page, and some of those reads stay alive
+   * after it; they wake when the chat goes, and one that raised there stopped the page half way taken down.
+   */
+  const openTrack = createMemo<TrackRef>((was) => track() ?? was, { kind: 'new' });
   // The app opens where it was left: the last person or room, not an empty chat.
   createEffect(() => {
     const t = track();
@@ -1388,6 +1394,8 @@ export function ControlCenter(props: Props) {
     walletBox = id;
     if (!changed) return;
     dropWallet();
+    // What was paid for a message is that box's word too: an old sum never stands at a message of the new one.
+    batch(() => { setPaid(reconcile({})); setAllowances(reconcile({})); });
     if (untrack(live)) void loadWallet();
   }));
   // The connection was removed: the box still answers until the app is closed. Once it does not, nothing of it stays.
@@ -4022,7 +4030,7 @@ export function ControlCenter(props: Props) {
               </div>
             }>{welcomeHome()}</Show>
           }>
-            {(t) => (
+            {(_open) => { const t = openTrack; return (
               <Switch>
                 <Match when={t().kind === 'ai'}>
                   <AiTrack
@@ -4257,7 +4265,7 @@ export function ControlCenter(props: Props) {
                   />
                 </Match>
               </Switch>
-            )}
+            ); }}
           </Show>
         </section>
         </StreamNoteContext.Provider>
@@ -5807,8 +5815,13 @@ function MessageView(props: {
     ];
   };
   /** Pressing the bubble opens its facts; a link, a player or marked text inside it keeps the press. */
+  // Listened for on the bubble itself (`on:click`): a phone turns a tap into a click only where the thing pressed, or something
+  // around it, listens; a listener on the document counts for nothing, and the finger would press in vain.
   const pressed = (e: MouseEvent) => {
-    if (!phone() || carded() || (e.target as Element).closest('button, a, input, summary, audio, video') || window.getSelection()?.toString()) return;
+    if (!phone() || carded() || (e.target as Element).closest('button, a, input, summary, audio, video')) return;
+    // Words marked in this bubble keep the press; words marked anywhere else (the message field) do not.
+    const marked = window.getSelection();
+    if (marked?.toString() && (e.currentTarget as Element).contains(marked.anchorNode)) return;
     setFactsOpen(true);
   };
   return (
@@ -5819,7 +5832,7 @@ function MessageView(props: {
       <Show
         when={payable()}
         fallback={<Show when={ownRequest()} fallback={
-          <div class="bubble" classList={{ file: props.m.kind === 200, 'big-emoji': bigEmoji() > 0 }} data-kind={props.m.kind} data-big-emoji={bigEmoji() || undefined} onClick={pressed}>
+          <div class="bubble" classList={{ file: props.m.kind === 200, 'big-emoji': bigEmoji() > 0 }} data-kind={props.m.kind} data-big-emoji={bigEmoji() || undefined} on:click={pressed}>
             <Show when={props.m.kind === 200} fallback={
               <Show when={attachmentOf(props.m.plaintext)} fallback={request()?.ok && hostVerdict() === null ? tr('chatRequestPreview') : props.m.plaintext ?? tr('extraEncryptedContentNotAvailableOnThisDevice')}>
                 {(a) => <AttachmentCard attachment={a()} />}

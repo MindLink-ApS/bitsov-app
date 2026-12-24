@@ -36,7 +36,7 @@ export function Sheet(props: { title: string; onClose: () => void; children: JSX
   onCleanup(() => queueMicrotask(() => { if (opener?.isConnected) opener.focus(); }));
   return <Portal>
     <div ref={root} class="info-scrim sheet-scrim" role="dialog" aria-modal="true" aria-labelledby={heading} data-sheet
-      onClick={(e) => { if (e.target === e.currentTarget) props.onClose(); }}>
+      on:click={(e) => { if (e.target === e.currentTarget) props.onClose(); }}>
       <div class="info-modal sheet">
         <header class="sheet-head">
           <h2 id={heading} ref={title} tabindex={-1}>{props.title}</h2>
