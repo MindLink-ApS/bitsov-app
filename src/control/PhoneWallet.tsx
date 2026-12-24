@@ -1,4 +1,5 @@
-import { For, Show, type JSX } from 'solid-js';
+import { createSignal, For, onCleanup, Show, type JSX } from 'solid-js';
+import { copyPlainText } from '../assistant/copy';
 import { t } from '../i18n';
 import { amount, clock, dayWord, day, satUnit, sats, satsWhole, seenAt } from './format';
 import { avatarHue, Group, Row } from './phoneParts';
@@ -109,5 +110,21 @@ export function IfBoxBreaks() {
     <ul>
       <For each={['brokenChannels', 'brokenChannelsLate', 'brokenOwnClose', 'brokenOnTheWay'] as const}>{(k) => <li>{t(k)}</li>}</For>
     </ul>
+  </div>;
+}
+
+/** Hands a code to someone: through the phone's own sharing where it has one, and as a copy. */
+export function ShareCode(props: { text: string }) {
+  const [said, setSaid] = createSignal<'copied' | 'failed' | 'unshared' | null>(null);
+  let timer: number | undefined;
+  onCleanup(() => window.clearTimeout(timer));
+  const tell = (what: 'copied' | 'failed' | 'unshared') => { setSaid(what); window.clearTimeout(timer); timer = window.setTimeout(() => setSaid(null), what === 'copied' ? 1500 : 4000); };
+  const copy = () => void copyPlainText(props.text).then(() => tell('copied'), () => tell('failed'));
+  // Closing the phone's sheet without choosing is not a failure.
+  const share = () => void navigator.share({ text: props.text }).catch((e: unknown) => { if ((e as { name?: string })?.name !== 'AbortError') tell('unshared'); });
+  const canShare = typeof navigator.share === 'function';
+  return <div class="phone-pay-foot">
+    <Show when={canShare}><button type="button" class="phone-wide" data-code-share onClick={share}>{t(said() === 'unshared' ? 'getShareFailed' : 'getShareCode')}</button></Show>
+    <button type="button" class="phone-wide" classList={{ 'soft-fill': canShare }} data-wallet-copy onClick={copy}>{said() === 'copied' ? t('extraCopied') : said() === 'failed' ? t('getCopyFailed') : t('getCopyCode')}</button>
   </div>;
 }

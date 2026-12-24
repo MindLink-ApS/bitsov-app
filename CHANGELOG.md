@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Sending money on the phone is one field and one button: paste or scan a bill, see what it asks for and what it can cost at most, and pay with one press that says the same number the payment is capped at. The recipient's key stands behind Technical details, and the page says that nobody can see who gets the money. Getting money is an amount and then the code to show, share or copy; an address on the chain is one row away. Nothing changes in how a payment is made, limited or checked.
 - The wallet on the phone is one page: one figure that can be used now, Send money, Get money, the latest movements, and two rows. A figure that is not known is words, never 0; with the box away it is the last one read, with its time. "If your box stops working" says what to do first, what the 24 words bring back and what they do not; the channels are behind Technical details. That the saved words do not bring everything back stays in sight whenever there is a channel. After a failed read the computer's wallet no longer shows the old figures under "What's inside" without saying how old they are.
 - Thousands are written as the language does, from one place: 12.345 in Danish, 12,345 in English. A typed or pasted 1.250 is refused in sats in both languages, since the two would read it a thousand apart.
 - Going back from a chat after Send was pressed no longer stops the page. A bubble answers a finger on every phone, and what was kept of an old box goes when the phone is moved to a new one.

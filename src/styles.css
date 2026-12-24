@@ -2185,6 +2185,9 @@ html:is([data-platform='ios'], [data-platform='android']) .cc[data-phone-shell='
 .cc[data-phone-shell='true'] .composer { padding-bottom: var(--s-3); }
 html[data-keyboard-open='true'] .cc[data-phone-shell='true'] { grid-template-rows: auto minmax(0, 1fr); grid-template-areas: 'status' 'content'; }
 html[data-keyboard-open='true'] .phone-tabs { display: none; }
+/* Sending and getting money have the whole foot for their one button; Back leads to the wallet and its tabs. */
+html:is([data-platform='ios'], [data-platform='android']) .cc[data-phone-shell='true']:has(.phone-pay) { grid-template-rows: auto minmax(0, 1fr); grid-template-areas: 'status' 'content'; }
+.cc[data-phone-shell='true']:has(.phone-pay) .phone-tabs { display: none; }
 /* A phone on its side has about 320–430 px of height. When the status header wraps, it could push
    the open chat under the bottom tabs, out of reach of Send, + and the microphone. There the status
    header (which scrolls) takes at most 15% of the height, but always one 56 px line, so the chat
@@ -2540,6 +2543,43 @@ html:is([data-platform='ios'], [data-platform='android']) .info-modal.sheet {
 .phone-recent-money { flex: 0 1 auto; max-width: 50%; display: grid; justify-items: end; text-align: right; font-variant-numeric: tabular-nums; }
 .phone-recent-money > strong { font-weight: 600; }
 
+/* As tall as the page or as its content, never less: at a large text size it scrolls, and nothing in it is squeezed. */
+.phone-pay, .phone-pay-form { display: flex; flex-direction: column; flex: 1 0 auto; }
+.phone-pay-form > * { flex-shrink: 0; }
+.cc[data-phone-shell='true'] .phone-wallet:has(> .phone-pay) { padding-bottom: max(var(--s-4), calc(var(--safe-area-bottom, 0px) + 6px)); }
+.phone-pay-form > textarea { width: 100%; box-sizing: border-box; margin-top: 18px; padding: 14px 16px; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--surface); color: var(--ink); font: inherit; line-height: 1.35; resize: none; overflow-wrap: anywhere; }
+.phone-pay-form > input { width: 100%; box-sizing: border-box; min-height: 48px; margin-top: 12px; padding: 10px 16px; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--surface); color: var(--ink); font: inherit; }
+.phone-pay-form > :is(textarea, input):focus { outline: none; border-color: var(--faint); }
+.phone-pay-bill { display: grid; gap: 2px; margin: 14px 0 0; text-align: center; overflow-wrap: anywhere; }
+.phone-pay-bill > strong { font-weight: 600; }
+.phone-pay-bill > span { color: var(--muted); font-size: clamp(15px, .882353rem, 30px); }
+.phone-pay .err-note { margin: 10px 0 0; text-align: center; }
+.phone-pay .amount-field.wallet-amount { align-self: center; justify-content: center; align-items: baseline; gap: 8px; width: auto; max-width: 100%; margin-top: 34px; padding: 0; border: 0; border-bottom: 1px solid var(--line-strong); border-radius: 0; background: none; box-shadow: none; }
+.phone-pay .amount-field.wallet-amount:has(.amount-input:focus-visible) { outline: none; border-color: var(--ink); }
+.phone-pay .amount-field.wallet-amount.invalid { border-color: var(--err); }
+.phone-pay .wallet-amount .amount-input { width: calc(var(--digits, 1) * 1ch + .12em); min-width: 0; padding: 0; text-align: right; font-family: var(--font-sans); font-size: clamp(44px, 3.0588rem, 72px); font-weight: 600; letter-spacing: -.02em; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.phone-pay .wallet-amount .amount-unit { font-size: clamp(18px, 1.28rem, 32px); color: var(--muted); }
+.phone-pay .phone-figure.small small { font-size: .6em; }
+.phone-pay-scan { align-self: center; min-height: 44px; margin-top: 8px; padding: 0 14px; border: 0; background: none; color: var(--accent); font-size: clamp(17px, 1rem, 34px); cursor: pointer; }
+.phone-pay-say { margin: 8px 0 0; color: var(--muted); font-size: clamp(15px, .882353rem, 30px); line-height: 1.35; text-align: center; }
+.phone-pay-say.ok { color: var(--ok); }
+.phone-pay .phone-figure { margin: 26px 0 0; }
+.phone-pay .phone-figure.small { margin-top: 18px; font-size: clamp(28px, 1.76rem, 52px); }
+.phone-pay .wallet-qr { align-self: center; width: min(290px, 100%); height: auto; aspect-ratio: 1; margin-top: 14px; border-radius: 14px; }
+.phone-pay .address { margin-top: 14px; overflow-wrap: anywhere; text-align: center; font-size: clamp(13px, .8rem, 26px); }
+.phone-pay-foot { margin-top: auto; padding-top: 22px; }
+.phone-pay-foot > .phone-wide.phone-wide { margin-top: 10px; }
+.phone-wide.phone-wide.money:not(:disabled) { background: var(--accent); color: var(--accent-ink); }
+.phone-pay-facts { margin-top: 28px; }
+.phone-group > .phone-row.tall { display: grid; gap: 2px; align-content: center; padding-block: 12px; }
+.phone-pay-pair { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 14px; }
+.phone-row.tall > span:not(.phone-pay-pair) { font-size: clamp(15px, .882353rem, 30px); overflow-wrap: anywhere; }
+.phone-row.tall > .muted { color: var(--muted); }
+.phone-row.tall > .end { text-align: right; }
+.phone-pay-more { position: relative; border-top: 1px solid var(--line); }
+.phone-pay-more > summary { list-style: none; display: flex; justify-content: space-between; min-height: 52px; padding: 8px var(--s-4); cursor: pointer; align-items: center; }
+.phone-pay-more > summary::-webkit-details-marker { display: none; }
+.phone-pay-more > p { margin: 0; padding: 0 var(--s-4) 12px; color: var(--muted); font-size: clamp(15px, .882353rem, 30px); overflow-wrap: anywhere; }
 .phone-guide { line-height: 1.4; }
 .phone-guide h2 { margin: 26px 0 6px; font-family: var(--font-sans); font-size: 1em; font-weight: 600; }
 .phone-guide p { margin: 0; }
