@@ -19,11 +19,13 @@ for (const lang of ['en', 'da']) {
     await page.locator('[data-phone-add-sats]').click();
     await expect(page.locator('[data-wallet-receive]')).toBeVisible();
     await page.locator('[data-phone-tab="you"]').click();
-    await page.locator('[data-phone-share]').click();
-    await expect(page.locator('[data-tab="frontdoor"]')).toHaveAttribute('aria-selected', 'true');
+    await page.locator('[data-you-row="code"]').click();
+    await expect(page.locator('.phone-bar h1')).toHaveText(lang === 'da' ? 'Din kode' : 'Your code');
     await page.locator('[data-settings-close]').click();
-    await page.locator('[data-phone-devices]').click();
-    await expect(page.locator('[data-tab="devices"]')).toHaveAttribute('aria-selected', 'true');
+    await page.locator('[data-you-row="box"]').click();
+    await page.locator('[data-you-row="devices"]').click();
+    await expect(page.locator('.phone-bar h1')).toHaveText(lang === 'da' ? 'Enheder' : 'Devices');
+    await page.locator('[data-ios-back="settings-page"]').click();
     await page.locator('[data-settings-close]').click();
     const bounds = await tabs.boundingBox();
     expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(852);
@@ -164,7 +166,7 @@ for (const lang of ['en', 'da']) {
       expect(closed).toMatchObject({ overflows: true, scrolled: true, fitsControl: true });
       expect(closed.streamH).toBeGreaterThan(0);
       // R2/R3: the bar's controls, at their real size, inside the visual viewport and on top.
-      for (const sel of ['[data-composer-plus]', '[data-emoji]', '[data-composer-bar] textarea']) {
+      for (const sel of ['[data-composer-plus]', '[data-voice-record]', '[data-composer-bar] textarea']) {
         await scrollTo(sel);
         expect(whole(await probe(sel)), sel).toBe(true);
       }
@@ -192,14 +194,16 @@ for (const lang of ['en', 'da']) {
       }
 
       // R5: emoji picker over the bar, the last emoji in reach, Escape returns to the draft.
-      await tap('[data-emoji]');
+      // On a phone it opens from the + menu, and stands over the bar.
+      await tap('[data-composer-plus]');
+      await page.locator('[data-composer-menu] [data-emoji]').evaluate((el: HTMLElement) => el.click());
       await expect(page.locator('[data-emoji-picker]')).toBeVisible();
       const withPicker = await composer();
       expect({ overflowY: withPicker.overflowY === 'visible' ? 'visible' : 'scrolls', overflows: withPicker.overflows, scrolled: withPicker.scrolled })
         .toEqual({ overflowY: 'scrolls', overflows: true, scrolled: true });
       const over = await page.evaluate(() => {
         const p = document.querySelector('[data-emoji-picker]')!.getBoundingClientRect();
-        const b = document.querySelector('[data-emoji]')!.getBoundingClientRect();
+        const b = document.querySelector('[data-composer-plus]')!.getBoundingClientRect();
         return p.bottom <= b.top + 1 && p.height > 0;
       });
       expect(over, 'the picker opens over the bar').toBe(true);
@@ -211,8 +215,8 @@ for (const lang of ['en', 'da']) {
         await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
       }
       expect(whole(await probe('[data-emoji-section]:last-child [data-emoji-pick]:last-child')), 'the last emoji is reachable').toBe(true);
-      await scrollTo('[data-emoji]');
-      expect(whole(await probe('[data-emoji]')), 'the emoji button is still reachable').toBe(true);
+      await scrollTo('[data-composer-plus]');
+      expect(whole(await probe('[data-composer-plus]')), 'the + is still reachable').toBe(true);
       await page.keyboard.press('Escape');
       await expect(page.locator('[data-emoji-picker]')).toHaveCount(0);
       await expect(page.locator('[data-composer] textarea')).toBeFocused();
@@ -251,10 +255,10 @@ for (const lang of ['en', 'da']) {
     });
     expect(top).toBe(true);
   });
-  test(`${lang}: AX5 Allow stays visible while the keyboard hides phone tabs`, async ({ page }) => {
+  test(`${lang}: AX5 Allow stays visible over the keyboard, in a chat with no tabs`, async ({ page }) => {
     await page.goto(`${preview}?scene=first-spend&lang=${lang}`);
     const tabs = page.locator('[data-phone-tabs]');
-    await expect(tabs).toBeVisible();
+    await expect(tabs).toBeHidden();
     await expect(page.locator('[data-first-spend-sheet]')).toBeVisible();
     await page.addStyleTag({ content: 'html[data-platform="ios"] { font-size: 53px; }' });
     await page.locator('.first-spend-options summary').click();
@@ -275,7 +279,7 @@ for (const lang of ['en', 'da']) {
       delete (window.visualViewport as any).height;
       window.visualViewport!.dispatchEvent(new Event('resize'));
     });
-    await expect(tabs).toBeVisible();
+    await expect(tabs).toBeHidden();
   });
 }
 for (const lang of ['en', 'da']) {
@@ -325,14 +329,15 @@ test('AX5-equivalent text keeps phone labels inside the viewport', async ({ page
   }
 });
 test('keyboard state hides tabs and restores the same route after dismissal', async ({ page }) => {
-  await page.goto(`${preview}?scene=chat`);
-  await expect(page.locator('[data-composer]')).toBeVisible();
+  // A chat has no tabs of its own (Back leads to them), so this looks at the wallet.
+  await page.goto(`${preview}?scene=wallet`);
+  await expect(page.locator('[data-wallet-page]')).toBeVisible();
+  await expect(page.locator('[data-phone-tabs]')).toBeVisible();
   await page.evaluate(() => document.documentElement.dataset.keyboardOpen = 'true');
   await expect(page.locator('[data-phone-tabs]')).toBeHidden();
-  await expect(page.locator('.track-head')).toBeVisible();
   await page.evaluate(() => document.documentElement.dataset.keyboardOpen = 'false');
   await expect(page.locator('[data-phone-tabs]')).toBeVisible();
-  await expect(page.locator('[data-composer]')).toBeVisible();
+  await expect(page.locator('[data-wallet-page]')).toBeVisible();
 });
 test('starter remains reachable when flagged and blocks swipe Back', async ({ page }) => {
   await page.goto(`${preview}?scene=starter`);
@@ -363,14 +368,15 @@ for (const scene of ['offline', 'repair', 'contacts-error']) {
     }
   });
 }
-test('landscape iPhone retains tabs and tapping Chats returns to its list', async ({ page }) => {
+test('landscape iPhone gives a chat the whole foot, and Back returns to the list with its tabs', async ({ page }) => {
   await page.setViewportSize({ width: 852, height: 393 });
   await page.goto(`${preview}?scene=chat`);
   await expect(page.locator('[data-composer]')).toBeVisible();
-  await expect(page.locator('[data-phone-tabs]')).toBeVisible();
+  await expect(page.locator('[data-phone-tabs]')).toBeHidden();
   await expect(page.locator('.rail')).toHaveCount(0);
-  await page.locator('[data-phone-tab="chats"]').click();
+  await page.locator('[data-ios-back="thread"]').click();
   await expect(page.locator('[data-phone-list]')).toBeVisible();
+  await expect(page.locator('[data-phone-tabs]')).toBeVisible();
   await page.screenshot({ path: 'docs/ui/u5-phone-shell/webkit-landscape-list.png' });
 });
 test('pending node approval blocks both navigation paths, including attribute transitions', async ({ page }) => {
@@ -583,7 +589,8 @@ test('emoji picker in a chat: picker, message field and Send are all visible and
   const field = page.locator('[data-composer-bar] textarea');
   await field.tap();
   await field.fill('hi');
-  await page.locator('[data-emoji]').tap();
+  await page.locator('[data-composer-plus]').tap();
+  await page.locator('[data-composer-menu] [data-emoji]').tap();
   await expect(page.locator('[data-emoji-picker]')).toBeVisible();
   const hits = await page.evaluate(() => {
     const at = (sel: string) => {

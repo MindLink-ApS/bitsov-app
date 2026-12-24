@@ -60,14 +60,22 @@ it('routes Wallet and You, retaining funding, sharing, settings, devices and eve
   // Helpers and public pages are for later: under You, not between the chats.
   for (const selector of ['[data-track="porch"]', '[data-assistants]']) expect(visible(`[data-phone-you] ${selector}`).length, selector).toBeGreaterThan(0);
   expect(visible('[data-wallet-page]')).toHaveLength(0);
-  await click('[data-phone-share]');
-  expect(document.querySelector('[data-tab="frontdoor"]')?.getAttribute('aria-selected')).toBe('true');
-  await click('[data-settings-close]');
-  await click('[data-phone-settings]');
-  expect(visible('[data-settings]')).toHaveLength(1);
-  await click('[data-settings-close]');
-  await click('[data-phone-devices]');
-  expect(document.querySelector('[data-tab="devices"]')?.getAttribute('aria-selected')).toBe('true');
+  // Every page the settings had is one or two rows away, with its own name and its own way back.
+  const title = () => visible('.phone-bar h1')[0]?.textContent;
+  for (const [row, name] of [['code', 'Your code'], ['limits', 'Spending limits'], ['sound', 'Messages and sound'], ['privacy', 'Privacy'], ['language', 'Language'], ['look', 'Appearance'], ['help', 'Help']]) {
+    await click(`[data-you-row="${row}"]`);
+    expect(title(), row).toBe(name);
+    await click('[data-settings-close]');
+    expect(visible('[data-settings]')).toHaveLength(0);
+  }
+  for (const [row, name] of [['devices', 'Devices'], ['body', 'Status'], ['wallet', 'Wallet']]) {
+    await click('[data-you-row="box"]');
+    await click(`[data-you-row="${row}"]`);
+    expect(title(), row).toBe(name);
+    await click('[data-ios-back="settings-page"]');
+    expect(title()).toBe('Your box');
+    await click('[data-settings-close]');
+  }
 });
 it('only adds Calls when read history contains a call and opens its conversation without calling', async () => {
   await mount({ history: true });

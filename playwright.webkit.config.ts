@@ -31,6 +31,7 @@ export default defineConfig({
     'payment-cards.spec.ts',
     'phone-chats.spec.ts',
     'phone-landscape.spec.ts',
+    'phone-room.spec.ts',
     'photo-fit.spec.ts',
     'rail-labels.spec.ts',
     'safe-areas*.spec.ts',

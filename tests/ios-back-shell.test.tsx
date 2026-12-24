@@ -28,10 +28,13 @@ it('uses the real thread Back button and returns to the phone list with funding 
   expect(visibleBackDestination()).toBeNull();
 });
 it('takes a settings sub-page to settings before closing settings', async () => {
-  await mount(); click('[data-tab="general"]'); await tick();
+  await mount(); click('[data-phone-tab="you"]'); await tick();
+  click('[data-you-row="box"]'); await tick(); click('[data-you-row="body"]'); await tick();
+  const title = () => document.querySelector('.phone-bar h1')?.textContent;
+  expect(title()).toBe('Status');
   expect(visibleBackDestination()?.route).toBe('settings-page');
   visibleBackDestination()!.back(); await tick();
-  expect(document.querySelector('[data-tab="body"]')?.getAttribute('aria-selected')).toBe('true');
+  expect(title()).toBe('Your box');
   expect(visibleBackDestination()?.route).toBe('settings');
   visibleBackDestination()!.back(); await tick();
   expect(document.querySelector('[data-settings]')?.getAttribute('aria-hidden')).toBe('true');
