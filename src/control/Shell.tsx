@@ -1376,9 +1376,24 @@ export function ControlCenter(props: Props) {
     return attempt('wallet', () => source.wallet().catch((e: unknown) => {
       if (current() && asActionError(e).code === 'not_ready') setWallet(null);
       throw e;
-    }), value => { watchWalletAt = Date.now(); if (sameBox(box, ownId())) rememberUsable(value, box); setWallet(value); setWalletRead({ box, at: Date.now() }); setWalletKnown(true); },
+    }), value => { watchWalletAt = Date.now(); if (sameBox(box, ownId())) rememberUsable(value, box); setWallet(value); setWalletRead({ box: box || ownId(), at: Date.now() }); setWalletKnown(true); },
       () => setWalletKnown(false), current);
   };
+  /** The figures belong to one box: when it is another box, or none, they go, and so does a read still under way. */
+  const dropWallet = () => { walletRevision++; batch(() => { setWallet(null); setWalletRead(null); setWalletKnown(false); setErrors('wallet', undefined); setWaiting('wallet', undefined); }); };
+  let walletBox = '';
+  createComputed(on(ownId, (id) => {
+    if (!id || sameBox(id, walletBox)) return;
+    const changed = walletBox !== '';
+    walletBox = id;
+    if (!changed) return;
+    dropWallet();
+    if (untrack(live)) void loadWallet();
+  }));
+  // The connection was removed: the box still answers until the app is closed. Once it does not, nothing of it stays.
+  const [boxRemoved, setBoxRemoved] = createSignal(false);
+  createComputed(() => { if (boxRemoved() && !live()) dropWallet(); });
+  const removeBox = async () => { await source.remoteAccessForget(); setBoxRemoved(true); };
   // A weekly budget open replaces the waiting request: a spending read that overlaps it can show the
   // replacement before the handoff names it, and a waiting message would take that for another request.
   let weeklyOpening = 0;
@@ -4361,8 +4376,8 @@ export function ControlCenter(props: Props) {
           <Match when={tab() === 'node' || tab() === 'technical'}>
             <Show when={phoneShell()}><TechnicalRows open={openPhoneSettings} /></Show>
             <NodePanel connection={<ConnectionCard remote={props.remote === true} link={link()} live={live()} locked={props.nodeLocked} answer={props.nodeAnswer ?? null}
-              stun={stunSource()} lastCall={lastCall() && { connected: lastCall()!.connected, route: lastCall()!.route }} onCheck={props.onCheckNode} checking={props.checkingNode} />} deviceApprovals={phoneShell() ? undefined : ownerDevicePart()} ownMac={ownMac()} onForgetRemote={props.remote && !phoneShell() ? () => source.remoteAccessForget() : undefined} pairAnother={phoneShell() ? undefined : pairAnother()} stuck={pill().stuck ? (props.boxStopped ? 'stopped' : props.remote ? 'remote' : 'local') : null} onQuit={() => source.appQuit()} boxEnd={props.boxEnd} onStartBox={startBox} overview={overview()} link={link()} peers={peers()} peersKnown={peersLoaded() && !errors.peers} now={now()} error={props.error ?? errors.overview ?? errors.peers} waiting={waiting.overview} onReconnect={async () => { await reconnect(); await loadOverview(); await loadPeers(); }} />
-            <Show when={phoneShell() && props.remote}><RemoveBox onRemove={() => source.remoteAccessForget()} /></Show>
+              stun={stunSource()} lastCall={lastCall() && { connected: lastCall()!.connected, route: lastCall()!.route }} onCheck={props.onCheckNode} checking={props.checkingNode} />} deviceApprovals={phoneShell() ? undefined : ownerDevicePart()} ownMac={ownMac()} onForgetRemote={props.remote && !phoneShell() ? removeBox : undefined} pairAnother={phoneShell() ? undefined : pairAnother()} stuck={pill().stuck ? (props.boxStopped ? 'stopped' : props.remote ? 'remote' : 'local') : null} onQuit={() => source.appQuit()} boxEnd={props.boxEnd} onStartBox={startBox} overview={overview()} link={link()} peers={peers()} peersKnown={peersLoaded() && !errors.peers} now={now()} error={props.error ?? errors.overview ?? errors.peers} waiting={waiting.overview} onReconnect={async () => { await reconnect(); await loadOverview(); await loadPeers(); }} />
+            <Show when={phoneShell() && props.remote}><RemoveBox onRemove={removeBox} /></Show>
           </Match>
           <Match when={tab() === 'devices'}>
             {/* The host offers Add a device only to a remote node (add_device::supported checks remote mode). */}
