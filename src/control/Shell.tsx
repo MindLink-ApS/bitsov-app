@@ -8584,10 +8584,24 @@ function Composer(props: {
   let plusBtn: HTMLButtonElement | undefined;
   let plusMenu: HTMLDivElement | undefined;
   let emojiBtn: HTMLButtonElement | undefined;
+  // On a phone the bar is one row: +, the field, then the microphone until there are words, and Send after that.
+  // The emoji picker opens from +, whose button it then stands above.
+  const phone = useContext(InPhone);
+  const words = () => draft().trim() !== '';
+  const micShown = () => !room() && (!phone() || !words() || recording() !== null);
+  const sendShown = () => !phone() || room() || words();
+  // The phone's field grows with the words, up to six lines; then it scrolls (the stylesheet's max-height).
+  createEffect(on([draft, phone], ([, on]) => {
+    const el = draftInput;
+    if (!el || !on) return;
+    el.style.height = 'auto';
+    if (el.scrollHeight > 0) el.style.height = `${el.scrollHeight + 2}px`;
+  }));
   let emojiPicker: HTMLDivElement | undefined;
   createEffect(() => {
     if (!emojiOpen()) return;
-    if (emojiPicker && emojiBtn) onCleanup(followAnchor(emojiPicker, emojiBtn, 'start', emojiBtn.closest<HTMLElement>('[data-composer-bar]') ?? undefined));
+    const anchor = phone() ? plusBtn : emojiBtn;
+    if (emojiPicker && anchor) onCleanup(followAnchor(emojiPicker, anchor, 'start', anchor.closest<HTMLElement>('[data-composer-bar]') ?? undefined));
     // Opening moves focus into the picker without scrolling, since it is already placed where it
     // can be seen: on a computer to the search, so typing finds an emoji at once; on a touch
     // screen to the grid's one tab stop, so no on-screen keyboard comes up by itself.
@@ -8600,7 +8614,7 @@ function Composer(props: {
     onCleanup(onEscape(() => {
       setEmojiOpen(false);
       const el = draftInput;
-      if (!el || el.disabled) { emojiBtn?.focus(); return; }
+      if (!el || el.disabled) { (phone() ? plusBtn : emojiBtn)?.focus(); return; }
       const picked = pendingCaret !== null;
       el.focus({ preventScroll: true });
       if (!picked && before) el.setSelectionRange(Math.min(before.start, el.value.length), Math.min(before.end, el.value.length));
@@ -9650,6 +9664,8 @@ function Composer(props: {
     }
     return tr('uiSend');
   };
+  /** On a phone a press that only sends is an arrow; one that approves, resumes or is refused keeps its words. */
+  const sendArrow = () => phone() && sendTitle() === tr('uiSend');
   /** Pay / Request / File panels close back to the single message bar. */
   /** The file went: back to the message box, ready to type. A failed send never comes here, so it keeps its file. */
   const fileGone = () => {
@@ -11473,7 +11489,8 @@ function Composer(props: {
           ref={emojiBtn}
           type="button"
           class="attach soft icon-btn"
-          data-emoji
+          hidden={phone()}
+          data-emoji={phone() ? undefined : ''}
           aria-label={tr('uiEmoji')}
           aria-expanded={emojiOpen()}
           title={tr('uiEmoji')}
@@ -11493,7 +11510,7 @@ function Composer(props: {
           onPointerDown={() => { pendingCaret = null; }}
           onFocus={(e) => placePendingCaret(e.currentTarget)}
           rows={1}
-          placeholder={tr('uiMessage', props.name)}
+          placeholder={phone() ? tr('messagePlaceholder') : tr('uiMessage', props.name)}
           data-message-draft
           value={draft()}
           disabled={mode() !== 'message'}
@@ -11514,9 +11531,10 @@ function Composer(props: {
           }}
           aria-label={tr('uiMessage', props.name)}
         />
-        <Show when={!room()}>
+        <Show when={!room() || phone()}>
           <button
             type="button"
+            hidden={!micShown()}
             class="attach soft icon-btn voice-record"
             classList={{ recording: recording() !== null }}
             data-voice-record={recording() ? 'stop' : 'start'}
@@ -11539,7 +11557,7 @@ function Composer(props: {
               title={tr('uiAttachPayOrRequest')}
               onClick={() => setMenuOpen((v) => !v)}
             >
-              +
+              <Show when={phone()} fallback="+"><svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg></Show>
             </button>
             <div ref={(el) => { plusMenu = el; }} class="composer-menu" data-composer-menu role="menu" hidden={!menuOpen()}>
               <For each={modes().filter((m) => m !== 'message')}>
@@ -11571,6 +11589,10 @@ function Composer(props: {
                   </button>
                 )}
               </For>
+              <Show when={phone()}>
+                <button type="button" role="menuitem" class="composer-menu-item" data-emoji disabled={mode() !== 'message'}
+                  onClick={() => { setMenuOpen(false); setEmojiOpen(true); }}>{tr('uiEmoji')}</button>
+              </Show>
             </div>
           </div>
         </Show>
@@ -11578,6 +11600,8 @@ function Composer(props: {
           <button
             type="submit"
             class="primary soft send-btn money"
+            classList={{ arrow: sendArrow() }}
+            hidden={!sendShown()}
             disabled={disabled()}
             data-send
             aria-describedby={disabledReason() ? sendReasonId : undefined}
@@ -11585,7 +11609,7 @@ function Composer(props: {
             title={sendTitle()}
             aria-label={sendTitle()}
           >
-            {sendTitle()}
+            <Show when={sendArrow()} fallback={sendTitle()}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" /></svg></Show>
           </button>
         </Show>
       </div>

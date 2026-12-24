@@ -2529,6 +2529,10 @@ html:is([data-platform='ios'], [data-platform='android']) .info-modal.sheet {
   .cc[data-phone-shell='true'][data-phone-in-chat='true'] .track > .phone-back { height: 88px; }
 }
 
+/* In a chat the phone gives the whole foot to the message bar; Back leads to the tabs. */
+html:is([data-platform='ios'], [data-platform='android']) .cc[data-phone-in-chat='true']:has(> .track .composer) { grid-template-rows: auto minmax(0, 1fr); grid-template-areas: 'status' 'content'; }
+.cc[data-phone-in-chat='true']:has(> .track .composer) .phone-tabs { display: none; }
+
 /* The chat: bubbles that join when one person goes on, with the time in their corner. */
 .cc[data-phone-shell='true'] { --bubble-out-bg: #46301d; --bubble-time-in: #a0988e; --bubble-time-out: #cbb8a3; }
 html[data-theme='light'] .cc[data-phone-shell='true'] { --bubble-out-bg: #f6dcc0; --bubble-out-ink: #2b1a0b; --bubble-time-in: #635f57; --bubble-time-out: #6d5337; }
@@ -2549,6 +2553,24 @@ html[data-theme='light'] .cc[data-phone-shell='true'] { --bubble-out-bg: #f6dcc0
 .bubble-mark { display: inline-flex; }
 .bubble-mark svg { width: 1.3em; height: .92em; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .bubble-mark.refused { color: var(--err); }
+
+/* The message bar: one row, and everything there is to read before the press above it. */
+.cc[data-phone-in-chat='true'] .composer { padding: 6px var(--s-4) max(8px, var(--safe-area-bottom, 0px)); gap: 6px; border-top: .5px solid var(--line-strong); }
+.cc[data-phone-in-chat='true'] .signal-bar { order: 10; flex: none; flex-wrap: nowrap; align-items: flex-end; gap: 0; width: calc(100% + 16px); margin-inline: -8px; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
+.cc[data-phone-in-chat='true'] .signal-bar > textarea { order: 0; flex: 1 1 0; min-width: 0; min-height: 44px; margin: 0 8px 0 4px; padding: 10px 16px; border: 1px solid var(--line-strong); border-radius: 22px; background: var(--surface); font-size: clamp(17px, 1rem, 34px); line-height: 1.3; max-height: 9.4em; }
+.cc[data-phone-in-chat='true'] .composer > .hint { align-self: flex-end; margin: 0; text-align: right; }
+.cc[data-phone-in-chat='true'] .signal-bar > textarea:focus { border-color: var(--faint); }
+.cc[data-phone-in-chat='true'] .signal-bar > .composer-plus-wrap { order: -1; }
+.cc[data-phone-in-chat='true'] .signal-bar > .composer-emoji-wrap { display: contents; }
+.cc[data-phone-in-chat='true'] .signal-bar .attach.soft { width: 44px; height: 44px; background: none; color: var(--ink); }
+.cc[data-phone-in-chat='true'] .signal-bar .attach.soft.recording { width: auto; background: var(--accent); color: var(--accent-ink); }
+.cc[data-phone-in-chat='true'] .signal-bar .attach svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; }
+.cc[data-phone-in-chat='true'] .signal-bar > .send-btn { margin: 0 8px 0 0; }
+.cc[data-phone-in-chat='true'] .send-btn.arrow { width: 44px; min-width: 44px; height: 44px; padding: 0 !important; border-radius: 50%; }
+.cc[data-phone-in-chat='true'] .send-btn.arrow svg { width: 24px; height: 24px; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.cc[data-phone-in-chat='true'] .send-btn.arrow:disabled { opacity: 1; background: #38322b; color: #857d72; }
+html[data-theme='light'] .cc[data-phone-in-chat='true'] .send-btn.arrow:disabled { background: var(--line); color: #77736a; }
+.cc[data-phone-in-chat='true'] .signal-bar:has(> .send-btn:not(.arrow):not([hidden])) { flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; }
 
 /* The tab bar: icon over label, translucent, one hairline. */
 .cc[data-phone-shell='true'] .phone-tabs {
