@@ -456,6 +456,48 @@ describe('the ringtone', () => {
     made[0].paused = true; made[0].move(); await settle();
     expect($('[data-ring-soundless]')!.textContent).toContain('Det ringer uden lyd');
   });
+  it('a press is not believed on play() alone: a sound that still does not move keeps its line, and after the wait the line says it could not start', async () => {
+    vi.useFakeTimers();
+    stuck = true;
+    alerts(); await settle();
+    vi.advanceTimersByTime(RING_HEARD_MS); await settle();
+    $<HTMLButtonElement>('[data-ring-sound-on]')!.click(); await settle();
+    expect($('[data-ring-soundless] span')!.textContent).toBe('Det ringer uden lyd');
+    vi.advanceTimersByTime(RING_HEARD_MS - 1); await settle();
+    expect($('[data-ring-soundless] span')!.textContent).toBe('Det ringer uden lyd');
+    vi.advanceTimersByTime(1); await settle();
+    expect($('[data-ring-soundless] span')!.textContent).toBe('Det ringer stadig, men lyden kunne ikke starte.');
+    expect($('[data-ring-sound-on]')).not.toBeNull();
+    made[0].move(); await settle();
+    expect($('[data-ring-soundless]')).toBeNull();
+  });
+  it('a press whose sound is still starting when the wait runs out says so, and the line goes when it starts', async () => {
+    vi.useFakeTimers();
+    allow = false;
+    alerts(); await settle();
+    allow = true; held = [];
+    $<HTMLButtonElement>('[data-ring-sound-on]')!.click(); await settle();
+    expect($('[data-ring-soundless] span')!.textContent).toBe('Det ringer uden lyd');
+    vi.advanceTimersByTime(RING_HEARD_MS); await settle();
+    expect($('[data-ring-soundless] span')!.textContent).toBe('Det ringer stadig, men lyden kunne ikke starte.');
+    expect($('[data-ring-sound-on]')).not.toBeNull();
+    await letGo();
+    expect(made[0].paused).toBe(false);
+    expect($('[data-ring-soundless]')).toBeNull();
+  });
+  it('a ringtone a press started and another app then took rings without sound: the wait of the press does not call it a failed start', async () => {
+    vi.useFakeTimers();
+    allow = false;
+    alerts(); await settle();
+    allow = true;
+    $<HTMLButtonElement>('[data-ring-sound-on]')!.click(); await settle();
+    expect($('[data-ring-soundless]')).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+    made[0].pause(); await settle();
+    expect($('[data-ring-soundless] span')!.textContent).toBe('Det ringer uden lyd');
+    vi.advanceTimersByTime(RING_HEARD_MS); await settle();
+    expect($('[data-ring-soundless] span')!.textContent).toBe('Det ringer uden lyd');
+  });
   /** One call whose state the test changes: `over` ends it, `quiet` is the press that quiets it. */
   const live = () => {
     const [quiet, setQuiet] = createSignal(false);
@@ -488,6 +530,8 @@ describe('the ringtone', () => {
   });
   it.each(['hung up', 'quieted', 'off the screen'] as const)('a call %s takes the listener and the timer of its ringtone with it', async (how) => {
     vi.useFakeTimers();
+    // Not heard yet: the wait of the first try is still running when the call goes.
+    stuck = true;
     const call = live(); await settle();
     expect(made[0].listening).toBe(2);
     expect(vi.getTimerCount()).toBe(1);
@@ -496,6 +540,33 @@ describe('the ringtone', () => {
     expect(made[0].paused).toBe(true);
     expect(made[0].listening).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
+  });
+  it.each(['hung up', 'quieted', 'off the screen'] as const)('a call %s after a press takes the wait of that press with it', async (how) => {
+    vi.useFakeTimers();
+    stuck = true;
+    const call = live(); await settle();
+    vi.advanceTimersByTime(RING_HEARD_MS); await settle();
+    expect(vi.getTimerCount()).toBe(0);
+    $<HTMLButtonElement>('[data-ring-sound-on]')!.click(); await settle();
+    expect(vi.getTimerCount()).toBe(1);
+    if (how === 'hung up') call.hangUp(); else if (how === 'quieted') call.setQuiet(true); else { dispose!(); dispose = undefined; }
+    await settle();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(made[0].listening).toBe(0);
+  });
+  it('a second press starts the wait again: one timer, not two', async () => {
+    vi.useFakeTimers();
+    stuck = true;
+    alerts(); await settle();
+    vi.advanceTimersByTime(RING_HEARD_MS); await settle();
+    $<HTMLButtonElement>('[data-ring-sound-on]')!.click(); await settle();
+    vi.advanceTimersByTime(RING_HEARD_MS - 1); await settle();
+    $<HTMLButtonElement>('[data-ring-sound-on]')!.click(); await settle();
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(1); await settle();
+    expect($('[data-ring-soundless] span')!.textContent).toBe('Det ringer uden lyd');
+    vi.advanceTimersByTime(RING_HEARD_MS - 1); await settle();
+    expect($('[data-ring-soundless] span')!.textContent).toBe('Det ringer stadig, men lyden kunne ikke starte.');
   });
   it.each([['starts', true], ['is refused', false]] as const)('a press whose sound %s after the call got a new one says nothing about the new one', async (_, starts) => {
     allow = false;

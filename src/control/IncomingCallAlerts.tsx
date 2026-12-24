@@ -17,6 +17,8 @@ export const RING_HEARD_MS = 2_000;
  * A ringtone the webview refuses, cannot load or loses to another app is said on
  * the screen, with a press that starts it: a call never rings silently unsaid.
  * A press that could not start it says only that, and the press stays.
+ * A press is asked about like the first try: play() alone is not believed, and a
+ * sound not heard a moment after the press could not start.
  * A ringtone heard after all (a late start, or one the webview took up again)
  * takes the line back by itself.
  * Volume zero and a phone's own sound settings cannot be read here. On an iPhone
@@ -29,8 +31,11 @@ export const RING_HEARD_MS = 2_000;
  */
 export function IncomingCallAlerts(props: { view: CallView; waiting: CallView[]; nameOf: (peer: string) => string; quiet?: (id: string) => boolean }) {
   const sounds = new Map<string, HTMLAudioElement>();
-  /** Per ringing sound: takes away its listeners and the timer that asks whether it was heard. */
-  const watches = new Map<string, () => void>();
+  /**
+   * Per ringing sound. `ask`: a moment from now, say whether it is heard (`pressed`: this try was a press).
+   * `tell`: what its start came to. `off`: takes away its listeners and the timer of `ask`.
+   */
+  const watches = new Map<string, { ask: (pressed: boolean) => void; tell: (started: boolean, pressed: boolean) => void; off: () => void }>();
   const heardWaiting = new Set<string>();
   /** The call ringing without sound; `failed` once a press could not start it either. The press stays: the next one may. */
   const [soundless, setSoundless] = createSignal<{ id: string; failed: boolean } | null>(null);
@@ -59,7 +64,7 @@ export function IncomingCallAlerts(props: { view: CallView; waiting: CallView[];
     // Out of the map first: a pause from here is not a lost ringtone.
     // The Escape stack is told: for a moment, Escape in a sheet with the focus is still about this ringtone.
     // Its listeners and timer go with it: nothing late is left to speak about a call that is gone.
-    if (audio) { sounds.delete(id); watches.get(id)?.(); watches.delete(id); silence(audio); ringtoneStopped(); }
+    if (audio) { sounds.delete(id); watches.get(id)?.off(); watches.delete(id); silence(audio); ringtoneStopped(); }
     if (soundless()?.id === id) setSoundless(null);
   };
   /**
@@ -88,26 +93,44 @@ export function IncomingCallAlerts(props: { view: CallView; waiting: CallView[];
       sounds.set(id, audio);
       if (waiting) heardWaiting.add(id);
       // A refused ringtone never interrupts signalling or hides the card; it is said on the screen.
-      // What is already said about this call stays: the late timer of the first try does not take back a failed press.
-      const silent = () => { if (!waiting && sounds.get(id) === audio) setSoundless(said => said?.id === id ? said : { id, failed: false }); };
-      // Heard after all: whatever was said about this call's sound is taken back.
-      const moved = () => { if (sounds.get(id) === audio && heard(audio) && soundless()?.id === id) setSoundless(null); };
       if (!waiting) {
+        const own = () => sounds.get(id) === audio;
+        // What is already said about this call stays: a late pause does not take back what a failed press said.
+        const silent = () => { if (own()) setSoundless(said => said?.id === id ? said : { id, failed: false }); };
+        const failed = () => { if (own()) setSoundless({ id, failed: true }); };
+        // One wait at a time: a press starts it again, so the first try's wait never speaks about a press.
+        let asked: ReturnType<typeof setTimeout> | undefined;
+        // Heard: whatever was said about this call's sound is taken back, and the wait is over.
+        // A sound lost after that is the pause listener's to say, never a start that failed.
+        const moved = () => {
+          if (!own() || !heard(audio)) return;
+          clearTimeout(asked);
+          if (soundless()?.id === id) setSoundless(null);
+        };
+        const ask = (pressed: boolean) => {
+          clearTimeout(asked);
+          asked = setTimeout(() => { if (heard(audio)) moved(); else if (pressed) failed(); else silent(); }, RING_HEARD_MS);
+        };
+        const tell = (started: boolean, pressed: boolean) => { if (started) moved(); else if (pressed) failed(); else silent(); };
         audio.addEventListener('pause', silent);
         audio.addEventListener('timeupdate', moved);
-        const asked = setTimeout(() => { if (!heard(audio)) silent(); }, RING_HEARD_MS);
-        watches.set(id, () => { audio.removeEventListener('pause', silent); audio.removeEventListener('timeupdate', moved); clearTimeout(asked); });
+        watches.set(id, { ask, tell, off: () => { audio.removeEventListener('pause', silent); audio.removeEventListener('timeupdate', moved); clearTimeout(asked); } });
+        ask(false);
       }
-      void start(id, audio).then(started => { if (started === false) silent(); else if (started) moved(); });
+      // Not null: the sound is still this call's, so the watch is this sound's.
+      void start(id, audio).then(started => { if (started !== null) watches.get(id)?.tell(started, false); });
     }
   });
   onCleanup(() => { for (const id of sounds.keys()) stop(id); });
   const turnOn = async () => {
     const id = soundless()?.id;
     const audio = id && sounds.get(id);
-    if (!id || !audio) return;
+    const watch = id && watches.get(id);
+    if (!id || !audio || !watch) return;
+    // The wait runs from the press: a play() that never settles still gets its word.
+    watch.ask(true);
     const started = await start(id, audio);
-    if (started !== null && soundless()?.id === id) setSoundless(started ? null : { id, failed: true });
+    if (started !== null) watch.tell(started, true);
   };
   return <>
     <span class="sr-only" role="alert" aria-live="assertive" aria-atomic="true" data-incoming-announcement>
