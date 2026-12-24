@@ -189,7 +189,15 @@ export type WalletOverview = {
   closing_sats?: number | null;
   contested_sats?: number | null;
   channels: Channel[];
+  /**
+   * Who the box says it may have a channel with: how many it names, and whether one of them
+   * is a hub it is switched on for. Missing means the box did not say (an older box, or no
+   * answer): not known, never "nobody".
+   */
+  channel_partners?: ChannelPartners | null;
 };
+
+export type ChannelPartners = { named: number; hub: boolean };
 
 /** `node_overview` — `GET /status`, projected. */
 export type NodeReadiness = {

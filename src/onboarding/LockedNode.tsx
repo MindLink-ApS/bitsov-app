@@ -28,6 +28,8 @@ export function LockedNode(props: {
   pending?: { fingerprint: string | null; owner_action: string | null } | null;
   onCancel?: () => Promise<void>;
   attemptsLeft?: number | null;
+  /** False: this box has no hub, so nothing is said about one. */
+  hub?: boolean;
 }) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
@@ -143,7 +145,7 @@ export function LockedNode(props: {
       <p class="hint">{t('obLockedPaymentsFail')}</p>
       <Show when={displayedError()}><p role="alert">{displayedError()}</p></Show>
     </section>
-    <HubTrustInfo level={2} initiallyOpen={!lockedHubTrustHidden()} onHide={hideLockedHubTrust} />
+    <Show when={props.hub !== false}><HubTrustInfo level={2} initiallyOpen={!lockedHubTrustHidden()} onHide={hideLockedHubTrust} /></Show>
   </div>;
 }
 

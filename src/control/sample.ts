@@ -306,6 +306,8 @@ const PRICE_TABLES: Record<string, Pick<PriceQuote, 'peer_msat' | 'peer_age_secs
 const WALLET: WalletOverview = {
   balance_msat: 482_500_000,
   lightning_outbound_msat: 400_000_000,
+  // The sample box has channels, so it names who they are with.
+  channel_partners: { named: 3, hub: true },
   channels: [
     { channel_id: 'sample-1', peer_pubkey: '02' + 'a1'.repeat(32), capacity_msat: 350_000_000, local_balance_msat: 250_000_000, remote_balance_msat: 100_000_000, active: true },
     { channel_id: 'sample-2', peer_pubkey: '03' + 'b2'.repeat(32), capacity_msat: 500_000_000, local_balance_msat: 150_000_000, remote_balance_msat: 350_000_000, active: true },

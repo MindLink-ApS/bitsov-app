@@ -33,8 +33,8 @@ import { FIRST_RUN_PHONE_MESSAGE, INITIAL_PAIRING, type NodeStatus, type Pairing
 import { amount as fmtAmount } from './control/format';
 import { ControlCenter } from './control/Shell';
 import { markLocalSetupCompleted } from './control/setupSession';
-import { fundingRefusal, markWordsSaved, type FundingGate } from './control/fundingGate';
-import { CapLines, WordsFirst } from './control/FundingGateNote';
+import { fundingRefusal, hubRemembered, markWordsSaved, type FundingGate } from './control/fundingGate';
+import { CapLines, NoPartner, WordsFirst } from './control/FundingGateNote';
 import { asActionError, INITIAL_PILL_STATUS, pillStatusAfter, type PillStatus } from './control/state';
 import { hostSource, inHost, sampleRequest, type SampleStart, type Source } from './control/source';
 import { sampleSource } from './control/sample';
@@ -702,6 +702,7 @@ function AppScreen() {
       state={status().unlock_state}
       pending={status().pending_device}
       attemptsLeft={status().attempts_left}
+      hub={hubRemembered(status().node_id)}
       onCancel={async () => { await source().deviceKeyCancel(); await poll(); }}
       hostError={status().error}
       onUnlock={async () => { try { await source().nodeUnlock(); } finally { await poll(); } }}
@@ -1021,6 +1022,8 @@ function IdentityGate(props: {
 export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked?: () => boolean; gate?: () => FundingGate }) {
   const wordsHeld = () => props.gate?.().words === false;
   const capHeld = () => props.gate?.().full === true;
+  // The box names nobody it may have a channel with (or has not said): no new deposit and no address, only its line.
+  const partnerHeld = () => props.gate?.().partnerHeld === true;
   const [fund, setFund] = createSignal<FundState | null | undefined>(undefined);
   const [address, setAddress] = createSignal<FundingAddress | null>(null);
   // Why the payments endpoint gave no address, so the owner is not left waiting.
@@ -1071,7 +1074,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
       setError(null);
       // The onboarding record carries the address once started; fall back to the
       // payments endpoint if the node did not include one.
-      if (state && !state.funding_address && !address() && !props.moneyBlocked?.() && !wordsHeld() && !capHeld()) {
+      if (state && !state.funding_address && !address() && !props.moneyBlocked?.() && !wordsHeld() && !capHeld() && !partnerHeld()) {
         try {
           const fallback = await props.source.fundingAddress();
           if (stale(id)) return;
@@ -1119,7 +1122,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
 
   const start = async (event: Event) => {
     event.preventDefault();
-    if (props.moneyBlocked?.() || wordsHeld() || capHeld()) return;
+    if (props.moneyBlocked?.() || wordsHeld() || capHeld() || partnerHeld()) return;
     // Trying again retires the previous start failure, including a bad amount.
     setStartError(null);
     setRefused(null);
@@ -1161,7 +1164,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
     return t(summary === 'obFundStateFailed' && fund()?.funded && !confirmHeld ? 'obFundStateStopped' : summary);
   };
 
-  const depositAddress = () => fund()?.funding_address ?? address()?.address ?? null;
+  const depositAddress = () => (partnerHeld() ? null : fund()?.funding_address ?? address()?.address ?? null);
   const qr = createMemo(() => {
     const value = depositAddress();
     if (!value) return null;
@@ -1185,6 +1188,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
           when={fund()}
           fallback={
             <Show when={!capHeld()}>
+            <Show when={!partnerHeld()} fallback={<div class="panel"><NoPartner gate={props.gate!()} /></div>}>
             <form class="panel" onSubmit={start}>
               <h2>{t('obFundNode')}</h2>
               <p class="hint">
@@ -1208,6 +1212,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
               </button>
             </form>
             </Show>
+            </Show>
           }
         >
           <Show
@@ -1229,6 +1234,9 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
               {/* One line for the address: shown, failed, refused, or still coming. At the ceiling the ceiling line
                   above says it; while the status cannot be read, that failure below says it. */}
               <Switch>
+                <Match when={partnerHeld()}>
+                  <NoPartner gate={props.gate!()} />
+                </Match>
                 <Match when={depositAddress()}>
                   <Show when={qr()}>
                     <svg

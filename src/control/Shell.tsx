@@ -81,7 +81,7 @@ import { boxCause, boxCauseLine, causeNeedsReopen } from './boxCause';
 import { BoxEndButton, boxEndLine, restarting, startHelps, type BoxEnd } from './boxEnd';
 import { macSaysOffline } from './macOnline';
 import { QuitButton } from './QuitButton';
-import { capNumber, fundingGate, fundingSource, setWordsElsewhere, wordsSaved, WORDS_NOT_SAVED, type FundingGate } from './fundingGate';
+import { capNumber, fundingGate, fundingSource, hubHere, partnerLine, rememberHub, setWordsElsewhere, wordsSaved, WORDS_NOT_SAVED, type FundingGate } from './fundingGate';
 import { WordsFirst } from './FundingGateNote';
 import { batch, createComputed, createEffect, createMemo, createResource, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack } from 'solid-js';
 import { Portal } from 'solid-js/web';
@@ -705,8 +705,8 @@ export function ControlCenter(props: Props) {
   const wordsExempt = () => props.source.mode === 'sample' || (props.remote === true && !mayBeRealMoney());
   createEffect(() => setWordsElsewhere(props.remote === true));
   onCleanup(() => setWordsElsewhere(false));
-  // Every funding call (address, deposit, starter ask, invoice) passes the words and beta-cap guards.
-  const source = fundingSource(() => readySource, () => ({ nodeId: ownId(), exempt: wordsExempt() }));
+  // Every funding call (address, deposit, starter ask, invoice) passes the channel-partner, words and beta-cap guards.
+  const source = fundingSource(() => readySource, () => ({ nodeId: ownId(), exempt: wordsExempt(), wallet: walletKnown() && !errors.wallet ? wallet() : null }));
   // The owner's own public box name: a contact's self-chosen name may never pass for it (selfName.ts).
   // Read once each time the box comes up; a box without a front door simply has none.
   // A memo, so this runs when the link comes up, not on every live tick.
@@ -1391,7 +1391,7 @@ export function ControlCenter(props: Props) {
     return attempt('wallet', () => source.wallet().catch((e: unknown) => {
       if (current() && asActionError(e).code === 'not_ready') setWallet(null);
       throw e;
-    }), value => { watchWalletAt = Date.now(); if (sameBox(box, ownId())) rememberUsable(value, box); setWallet(value); setWalletKnown(true); },
+    }), value => { watchWalletAt = Date.now(); if (sameBox(box, ownId())) { rememberUsable(value, box); rememberHub(box, value); } setWallet(value); setWalletKnown(true); },
       () => setWalletKnown(false), current);
   };
   // A weekly budget open replaces the waiting request: a spending read that overlaps it can show the
@@ -3893,7 +3893,8 @@ export function ControlCenter(props: Props) {
       onMeet={(way) => { setStartJob(way); setTrack({ kind: 'new' }); }}
       onAddContact={() => setTrack({ kind: 'discover' })}
       onReadCard={pasteOnWelcomeEnabled() && onTestNetworkNode() ? (link) => { setWelcomeLink(link); setTrack({ kind: 'discover' }); } : undefined}
-      onAddSats={() => openWallet('receive')} invitesOnTheBoxOnly={invitesOnTheBoxOnly()} />;
+      onAddSats={() => openWallet('receive')} invitesOnTheBoxOnly={invitesOnTheBoxOnly()}
+      fundHeld={walletKnown() && !errors.wallet && fundGate().partnerHeld ? partnerLine(fundGate().partner) : null} />;
 
   // Desktop: the money notice floats over the message list (StreamFrame) when there is one, and
   // sits in the column otherwise (start view, welcome, loading).
@@ -4410,7 +4411,7 @@ export function ControlCenter(props: Props) {
             />
           </Match>
           <Match when={tab() === 'node'}>
-            <NodePanel connection={<ConnectionCard remote={props.remote === true} link={link()} live={live()} locked={props.nodeLocked} answer={props.nodeAnswer ?? null}
+            <NodePanel hub={hubHere(walletKnown() && !errors.wallet ? wallet() : null)} connection={<ConnectionCard remote={props.remote === true} link={link()} live={live()} locked={props.nodeLocked} answer={props.nodeAnswer ?? null}
               stun={stunSource()} lastCall={lastCall() && { connected: lastCall()!.connected, route: lastCall()!.route }} onCheck={props.onCheckNode} checking={props.checkingNode} />} deviceApprovals={<>
               {/* Node #696: after an owner device was added or removed, approvals pause; said once, plainly. */}
               <Show when={approvalsCapable() && approvalsPausedUntil()}>
@@ -14582,7 +14583,7 @@ function DoorAddContact(props: { id: string }) {
 
 // ---- context panels ---------------------------------------------------------
 
-function NodePanel(props: { remoteOnly?: boolean; ownMac?: boolean; stuck?: 'remote' | 'local' | 'stopped' | null; boxEnd?: BoxEnd | null; onStartBox?: () => Promise<void>; onQuit?: () => Promise<void>; peersKnown?: boolean; connection?: JSX.Element; deviceApprovals?: JSX.Element; onForgetRemote?: () => Promise<void>; pairAnother?: JSX.Element; overview: NodeOverview | null; link: LinkState | null; peers: Peer[]; now: number; error?: string; waiting?: boolean; onReconnect: () => Promise<void> }) {
+function NodePanel(props: { remoteOnly?: boolean; ownMac?: boolean; /** False: this box has no hub, so nothing is said about one. */ hub?: boolean; stuck?: 'remote' | 'local' | 'stopped' | null; boxEnd?: BoxEnd | null; onStartBox?: () => Promise<void>; onQuit?: () => Promise<void>; peersKnown?: boolean; connection?: JSX.Element; deviceApprovals?: JSX.Element; onForgetRemote?: () => Promise<void>; pairAnother?: JSX.Element; overview: NodeOverview | null; link: LinkState | null; peers: Peer[]; now: number; error?: string; waiting?: boolean; onReconnect: () => Promise<void> }) {
   const fresh = () => freshness(props.overview?.read_at ?? null, props.now);
   const linkText = () =>
     props.link === 'open' ? tr('callLive') : props.link === 'connecting' ? tr('callConnecting') : props.link === 'closed' ? tr('caReconnecting') : tr('caWaiting');
@@ -14610,7 +14611,7 @@ function NodePanel(props: { remoteOnly?: boolean; ownMac?: boolean; stuck?: 'rem
       {props.deviceApprovals}
       <Show when={props.onForgetRemote}><LocalNodeSwitch remoteOnly={props.remoteOnly} onForget={() => props.onForgetRemote!()} /></Show>
       {props.pairAnother}
-      <HubTrustInfo level={3} ownMac={props.ownMac} />
+      <Show when={props.hub !== false}><HubTrustInfo level={3} ownMac={props.ownMac} /></Show>
       {props.connection}
       <ChainNotice overview={props.overview} />
       {/* Still getting ready: plain words instead of a spinner, and no figures from an older read. */}

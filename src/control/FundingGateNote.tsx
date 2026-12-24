@@ -1,11 +1,27 @@
 import { Show } from 'solid-js';
 import { t } from '../i18n';
-import { capNumber, markWordsSaved, wordsElsewhere, type FundingGate } from './fundingGate';
+import { capNumber, markWordsSaved, partnerLine, wordsElsewhere, type FundingGate } from './fundingGate';
 import { mayBeRealMoney } from './testMoney';
 
 /** Before money goes in, and beside every address: from an app at another computer than the box, the way out is at the box. */
 export function WayOut() {
   return <Show when={wordsElsewhere() && mayBeRealMoney()}><p data-way-out>{t('wayOutElsewhere')}</p></Show>;
+}
+
+/**
+ * In place of any address or invoice while the box names nobody it may have a channel with:
+ * one line, and nothing to press. Where the box has not said, the same place says that, with
+ * one button that asks it again (`onAgain`, where the page can).
+ */
+export function NoPartner(props: { gate: FundingGate; onAgain?: () => void }) {
+  return (
+    <div class="wallet-request" role="status" data-fund-no-partner={props.gate.partner}>
+      <p>{partnerLine(props.gate.partner)}</p>
+      <Show when={props.gate.partner === 'unread' && props.onAgain}>
+        <button type="button" class="soft" data-fund-partner-again onClick={() => props.onAgain!()}>{t('obTryAgain')}</button>
+      </Show>
+    </div>
+  );
 }
 
 /**
