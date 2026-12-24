@@ -5059,12 +5059,24 @@ async fn pairing_retry_as(state: &NodeState, app_data_dir: &Path, interaction: I
     Ok(state.pairing_snapshot())
 }
 
+/// The mainnet beta hands out no way for money to come in before the person
+/// said that the box's 24 words are on paper. The page asks and keeps that
+/// answer (`fundingGate.ts`) and passes it here; without it nothing is asked
+/// of the box. Every other profile keeps the page's own rule.
+fn words_on_paper(state: &NodeState, confirmed: Option<bool>) -> Result<(), String> {
+    if state.mainnet_only && confirmed != Some(true) {
+        return Err("First say that your box's 24 words are on paper. Nothing was made.".into());
+    }
+    Ok(())
+}
+
 /// `GET /onboarding/state`. `None` means the first-run funding flow has not been
 /// started yet — the node answers 404 until `/onboarding/start` has run once.
 #[tauri::command(rename_all = "snake_case")]
 async fn fund_state(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    words_confirmed: Option<bool>,
 ) -> Result<Option<FundState>, String> {
     reject_sealed_window(&window)?;
     drop(window);
@@ -5079,6 +5091,8 @@ async fn fund_state(
         return Ok(None);
     }
     let mut fund: FundState = decode("/onboarding/state", status, &body)?;
+    // The address only with the same word; how far a deposit is may be read without it.
+    if words_on_paper(state.inner(), words_confirmed).is_err() { fund.funding_address = None; }
     fund.funded = fund.current_step == FUNDING_SEEN;
     Ok(Some(fund))
 }
@@ -5090,9 +5104,11 @@ async fn fund_start(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
     funding_amount_sats: u32,
+    words_confirmed: Option<bool>,
 ) -> Result<FundState, String> {
     reject_sealed_window(&window)?;
     drop(window);
+    words_on_paper(state.inner(), words_confirmed)?;
     if funding_amount_sats == 0 {
         return Err("the funding amount must be at least 1 sat".into());
     }
@@ -5117,9 +5133,11 @@ async fn fund_start(
 async fn funding_address(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    words_confirmed: Option<bool>,
 ) -> Result<FundingAddress, String> {
     reject_sealed_window(&window)?;
     drop(window);
+    words_on_paper(state.inner(), words_confirmed)?;
     let (status, body) = call_api(
         state.inner(),
         reqwest::Method::GET,
@@ -13663,9 +13681,11 @@ async fn invoice_create(
     amount_msat: u64,
     note: String,
     expiry_secs: Option<u32>,
+    words_confirmed: Option<bool>,
 ) -> Result<act::InvoiceView, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
+    words_on_paper(state.inner(), words_confirmed).map_err(ActionError::invalid)?;
     do_invoice_create(state.inner(), amount_msat, &note, expiry_secs.unwrap_or(3600)).await
 }
 
@@ -38446,6 +38466,48 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             (0, String::new())
         });
         g1_node_with(scopes, Some(first))
+    }
+
+    /// The app for real bitcoin: called directly, without the word that the box's 24 words are on
+    /// paper, no command makes or hands out a way for money to come in, and the box is not asked.
+    #[test]
+    fn the_mainnet_app_gives_no_address_or_invoice_before_the_words_are_on_paper() {
+        for mainnet in [true, false] {
+            let routes: Routes = Arc::new(|m, p, b| match p {
+                "/payments/funding-address" => (200, serde_json::json!({"address": "bc1qmadeup", "network": "bitcoin", "note": null}).to_string()),
+                "/onboarding/state" | "/onboarding/start" => (200, serde_json::json!({"current_step": "awaiting-funding", "tier": "full", "funding_address": "bc1qmadeup",
+                    "funding_amount_sats_required": 1, "funding_amount_sats_received": 0, "funding_evidence": null}).to_string()),
+                "/payments/invoice" => (200, serde_json::json!({"bolt11": "lnbc1madeup", "payment_hash": "ab", "amount_msat": 1000, "expiry_secs": 3600}).to_string()),
+                _ => happy()(m, p, b),
+            });
+            let mut node = fake(AuthMode::Local, routes);
+            node.state.mainnet_only = mainnet;
+            let seen = node.seen.clone();
+            let app = tauri::test::mock_builder()
+                .manage(node.state)
+                .invoke_handler(tauri::generate_handler![super::funding_address, super::fund_start, super::fund_state, super::invoice_create])
+                .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+            let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+            let origin = if cfg!(windows) { format!("{}://tauri.localhost", "http") } else { "tauri://localhost".into() };
+            let ask = |cmd: &str, body: serde_json::Value| tauri::test::get_ipc_response(&window, tauri::webview::InvokeRequest {
+                cmd: cmd.into(), callback: tauri::ipc::CallbackFn(0), error: tauri::ipc::CallbackFn(1), url: origin.parse().unwrap(),
+                body: tauri::ipc::InvokeBody::Json(body), headers: Default::default(), invoke_key: tauri::test::INVOKE_KEY.into(),
+            }).map(|r| r.deserialize::<serde_json::Value>().unwrap());
+            for (cmd, body) in [("funding_address", serde_json::json!({})), ("fund_start", serde_json::json!({"funding_amount_sats": 1})),
+                ("invoice_create", serde_json::json!({"amount_msat": 1000, "note": ""}))] {
+                let before = seen.lock().unwrap().len();
+                let bare = ask(cmd, body.clone());
+                assert_eq!(bare.as_ref().is_err_and(|e| e.to_string().contains("24 words")), mainnet, "{cmd}: {bare:?}");
+                assert_eq!(seen.lock().unwrap().len() == before, mainnet, "{cmd}: the box is not asked");
+                let mut said = body;
+                said["words_confirmed"] = true.into();
+                let given = ask(cmd, said);
+                assert!(given.as_ref().map_or_else(|e| !e.to_string().contains("24 words"), |_| true), "{cmd}: {given:?}");
+            }
+            // The state is read either way, its address only with the word.
+            assert_eq!(ask("fund_state", serde_json::json!({})).unwrap()["funding_address"].is_null(), mainnet);
+            assert_eq!(ask("fund_state", serde_json::json!({"words_confirmed": true})).unwrap()["funding_address"], "bc1qmadeup");
+        }
     }
 
     #[test]

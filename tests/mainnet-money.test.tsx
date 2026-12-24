@@ -210,3 +210,39 @@ it('the words were retyped in this app when it set the box up: the record is mad
   await vi.waitFor(() => expect(wordsRecorded(NODE)).toBe(true));
   expect(wordsRecorded('cd'.repeat(32))).toBe(false);
 });
+
+it.each([
+  ['en', 'This app cannot close a channel or send all the money out. That is done in the box’s own terminal.'],
+  ['da', 'Denne app kan ikke lukke en kanal eller sende alle pengene ud. Det gøres i boksens egen terminal.'],
+] as const)('before any address, and beside it, it is said that the way out is at the box (%s)', async (lang, said) => {
+  setLanguagePref(lang);
+  const { calls } = boxElsewhere();
+  dispose = render(() => <App />, host);
+  await openReceive();
+  await vi.waitFor(() => expect($('[data-wallet-receive] [data-fund-words-elsewhere]')).not.toBeNull());
+  expect($('[data-wallet-receive] [data-way-out]')?.textContent).toBe(said);
+  expect(calls).not.toContain('funding_address');
+  $<HTMLButtonElement>('[data-wallet-receive] [data-fund-words-saved]')!.click();
+  await vi.waitFor(() => expect($('[data-wallet-receive] [data-receive-how="onchain"]')).not.toBeNull());
+  expect($('[data-wallet-receive] [data-way-out]')?.textContent).toBe(said);
+});
+
+it('test money at a box elsewhere says nothing of a way out', async () => {
+  boxElsewhere({}, 'signet', false);
+  dispose = render(() => <App />, host);
+  await openReceive();
+  expect($('[data-way-out]')).toBeNull();
+});
+
+it('the host is told that the words are on paper with every ask for an address, only in this app', async () => {
+  const asked: unknown[] = [];
+  boxElsewhere({ funding_address: (args) => { asked.push(args); return { address: 'bc1qexampleaddressxxxxxxxxxxxxxxxxxxxxxx', network: 'bitcoin', note: null }; } });
+  dispose = render(() => <App />, host);
+  await openReceive();
+  await vi.waitFor(() => expect($('[data-wallet-receive] [data-fund-words-saved]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-wallet-receive] [data-fund-words-saved]')!.click();
+  await vi.waitFor(() => expect($('[data-wallet-receive] [data-receive-how="onchain"]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-wallet-receive] [data-receive-how="onchain"]')!.click();
+  await vi.waitFor(() => expect($('[data-receive-address]')).not.toBeNull());
+  expect(asked[0]).toEqual({ words_confirmed: true });
+});

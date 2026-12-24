@@ -48,14 +48,26 @@ for (const [width, height] of [[1280, 800], [900, 650]] as const) for (const the
       await page.locator('[data-wallet-tab="receive"]').first().click();
       await expect(page.locator('[data-wallet-receive] [data-fund-words-elsewhere]')).toBeVisible();
       await expect(page.locator('[data-wallet-receive] [data-words-not-channels]')).toBeVisible();
+      // In a low window one scrolls to the button, and passes this sentence on the way.
+      await page.locator('[data-fund-words-saved]').first().scrollIntoViewIfNeeded();
+      await expect(page.locator('[data-wallet-receive] [data-way-out]')).toBeInViewport();
       await seen(page, `${id}-4-receive-held`);
       await page.locator('[data-fund-words-saved]').first().click();
       await expect(page.locator('[data-wallet-receive] [data-fund-words]')).toHaveCount(0);
+      await expect(page.locator('[data-wallet-receive] [data-way-out]')).toBeVisible();
       await seen(page, `${id}-5-receive`);
       await page.locator('[data-wallet-close]').click();
       await page.locator('.context-toggle').first().click();
       await expect(page.locator('[data-settings-open="true"]')).toBeVisible();
       await seen(page, `${id}-6-settings`);
+      // This Mac is never offered in the box's place; removing the connection asks first.
+      await page.locator('[data-tab="node"]').click();
+      await expect(page.locator('[data-use-local]')).toHaveCount(0);
+      await page.locator('[data-remove-connection]').click();
+      await page.locator('[data-remove-connection-asks]').scrollIntoViewIfNeeded();
+      await expect(page.locator('[data-remove-connection-keep]')).toBeInViewport();
+      await expect(page.locator('[data-remove-connection-yes]')).toBeInViewport();
+      await seen(page, `${id}-18-remove`);
     });
 
     test('a call: sixty minutes, whose budget it is, and what stops it', async ({ page }) => {

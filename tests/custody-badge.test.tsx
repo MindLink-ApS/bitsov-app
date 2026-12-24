@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { render } from 'solid-js/web';
+import { setLanguagePref } from '../src/i18n';
 import * as platformModule from '../src/platform';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { custodyBadge, CustodyBadgeView } from '../src/control/custody';
@@ -207,6 +208,31 @@ describe('custody badge (node REMOTE-SIGNER.md §2)', () => {
     } else {
       expect(control).toBeNull();
     }
+  });
+
+  it.each([
+    ['en', 'Remove the connection to your box', 'BitSov on this Mac forgets the way to your box. Your money and contacts stay on the box. To connect again you need a new pairing link from it.', 'Yes, remove it', 'The connection is removed. Your money is still on your box. Quit BitSov (Cmd-Q) and open it again to connect with a new link.'],
+    ['da', 'Fjern forbindelsen til din boks', 'BitSov på denne Mac glemmer vejen til din boks. Dine penge og kontakter bliver på boksen. For at forbinde igen skal du bruge et nyt parringslink fra den.', 'Ja, fjern den', 'Forbindelsen er fjernet. Dine penge er stadig på din boks. Afslut BitSov (Cmd-Q), og åbn den igen for at forbinde med et nyt link.'],
+  ] as const)('an app that only connects to a box elsewhere never offers this Mac; removing the connection asks first (%s)', async (lang, open, asks, yes, done) => {
+    setLanguagePref(lang);
+    const source = sampleSource({ firstLiveMs: 1e9 });
+    source.remoteAccessForget = vi.fn(async () => {});
+    dispose = render(() => <ControlCenter source={source} active ready remote remoteOnly error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mountIn());
+    await vi.waitFor(() => expect(mount.querySelector('[data-tab="node"]')).not.toBeNull());
+    (mount.querySelector('[data-tab="node"]') as HTMLButtonElement).click();
+    const el = (sel: string) => mount.querySelector<HTMLButtonElement>(`[data-panel="node"] ${sel}`);
+    await vi.waitFor(() => expect(el('[data-remove-connection]')?.textContent).toBe(open));
+    expect(el('[data-use-local]')).toBeNull();
+    el('[data-remove-connection]')!.click();
+    expect(el('[data-remove-connection-asks]')!.textContent).toContain(asks);
+    expect(source.remoteAccessForget).not.toHaveBeenCalled();
+    el('[data-remove-connection-keep]')!.click();
+    expect(el('[data-remove-connection-asks]')).toBeNull();
+    el('[data-remove-connection]')!.click();
+    expect(el('[data-remove-connection-yes]')!.textContent).toBe(yes);
+    el('[data-remove-connection-yes]')!.click();
+    await vi.waitFor(() => expect(mount.textContent).toContain(done));
+    expect(source.remoteAccessForget).toHaveBeenCalledTimes(1);
   });
 
   it('the Node panel has no Keys row when the node does not say', async () => {

@@ -51,7 +51,7 @@ const EXEMPT: Record<string, [number, string]> = {
   // The buttons' own words and tooltips, Call back's spoken price among them, and what the app's daily limit leaves or the weekly budget allows; the question they open has the mark.
   'control/Shell.tsx CallButtons': [21, PRICE],
   'control/Shell.tsx CallMinutesLine': [20, INSIDE],
-  'control/Shell.tsx CallPanel': [13, INSIDE],
+  'control/Shell.tsx CallPanel': [14, INSIDE],
   'control/Shell.tsx Composer': [39, PRICE],
   // Also why a call needs a new weekly budget: the budget's own card stands right below it, with the mark.
   'control/Shell.tsx ControlCenter': [6, WORDS],

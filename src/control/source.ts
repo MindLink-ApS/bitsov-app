@@ -132,9 +132,10 @@ export interface Source {
   /** Remote only: replace the saved link with a reviewed, confirmed ticket for another node and attach immediately. */
   remoteAccessReplace(link: string): Promise<RemoteImportView>;
   identityRestore(mnemonic: string): Promise<RestoreOutcome>;
-  fundState(): Promise<FundState | null>;
-  fundStart(sats: number): Promise<FundState>;
-  fundingAddress(): Promise<FundingAddress>;
+  fundState(words?: boolean): Promise<FundState | null>;
+  /** `words`: set by `fundingSource` alone, in the mainnet beta: the box's 24 words are on paper. Its host refuses without it. */
+  fundStart(sats: number, words?: boolean): Promise<FundState>;
+  fundingAddress(words?: boolean): Promise<FundingAddress>;
   // control center (read / receive only)
   nodeOverview(): Promise<NodeOverview>;
   peers(): Promise<Peer[]>;
@@ -310,7 +311,7 @@ export interface Source {
   budgetPause(): Promise<BudgetView>;
   budgetResume(): Promise<BudgetView>;
   roomQuote(roomId: string): Promise<RoomQuote>;
-  invoiceCreate(amountMsat: number, note: string): Promise<InvoiceView>;
+  invoiceCreate(amountMsat: number, note: string, words?: boolean): Promise<InvoiceView>;
   invoiceAmount(bolt11: string): Promise<InvoiceAmount>;
   /** Read only: whether an invoice we issued was paid to this node. */
   invoiceStatus(bolt11: string): Promise<InvoiceStatus>;
@@ -384,6 +385,8 @@ export type PaySettled = ({ ok: true; value: string } | { ok: false; error: Acti
   node_id?: string | null;
 };
 
+const wordsSaid = (words?: boolean) => (words ? { words_confirmed: true } : {});
+
 export const hostSource: Source = {
   mode: 'node',
   nodeStatus: () => invoke<NodeStatus>('node_status'),
@@ -416,9 +419,9 @@ export const hostSource: Source = {
   nodeRepairInitialized: (confirmed) => invoke<void>('node_repair_initialized', { confirmed }),
   nodeRepairPriceFloor: (confirmed) => invoke<void>('node_repair_price_floor', { confirmed }),
   identityRestore: (mnemonic) => invoke<RestoreOutcome>('identity_restore', { mnemonic }),
-  fundState: () => invoke<FundState | null>('fund_state'),
-  fundStart: (sats) => invoke<FundState>('fund_start', { funding_amount_sats: sats }),
-  fundingAddress: () => invoke<FundingAddress>('funding_address'),
+  fundState: (words) => invoke<FundState | null>('fund_state', words ? wordsSaid(words) : undefined),
+  fundStart: (sats, words) => invoke<FundState>('fund_start', { funding_amount_sats: sats, ...wordsSaid(words) }),
+  fundingAddress: (words) => invoke<FundingAddress>('funding_address', words ? wordsSaid(words) : undefined),
   nodeOverview: () => invoke<NodeOverview>('node_overview'),
   peers: () => invoke<Peer[]>('peers_list'),
   rooms: () => invoke<Room[]>('rooms_list'),
@@ -524,7 +527,7 @@ export const hostSource: Source = {
   budgetPause: () => invoke<BudgetView>('budget_pause'),
   budgetResume: () => invoke<BudgetView>('budget_resume'),
   roomQuote: (roomId) => invoke<RoomQuote>('room_quote', { room_id: roomId }),
-  invoiceCreate: (amountMsat, note) => invoke<InvoiceView>('invoice_create', { amount_msat: amountMsat, note, expiry_secs: null }),
+  invoiceCreate: (amountMsat, note, words) => invoke<InvoiceView>('invoice_create', { amount_msat: amountMsat, note, expiry_secs: null, ...wordsSaid(words) }),
   invoiceAmount: (bolt11) => invoke<InvoiceAmount>('invoice_amount', { bolt11 }),
   invoiceStatus: (bolt11) => invoke<InvoiceStatus>('invoice_status', { bolt11 }),
   paymentRecords: (bolt11) => invoke<PaymentRecord[]>('payment_records', { bolt11 }),

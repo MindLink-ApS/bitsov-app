@@ -89,7 +89,7 @@ for (const lang of ['en', 'da'] as const) for (const [form, width, height] of SI
     // Green Answer, red Decline: different fills, each with its own word.
     const fills = await page.evaluate(() => ['[data-call-accept]', '[data-call-decline]'].map((s) => getComputedStyle(document.querySelector(s)!).backgroundColor));
     expect(fills[0]).not.toBe(fills[1]);
-    // One line of money on the face of the card: who pays the call, and the most answering costs.
+    // One line of money on the face of the card: who pays the call, and the most it costs in all.
     expect(((await sheet.evaluate((el) => {
       const copy = el.cloneNode(true) as Element;
       copy.querySelectorAll('details:not([open]) > :not(summary), .sr-only').forEach((n) => n.remove());

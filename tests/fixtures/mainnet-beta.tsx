@@ -69,7 +69,7 @@ if (scene === 'shell') {
   source.fundingAddress = async () => ({ address: 'made-up-address-for-this-picture', network: 'bitcoin', note: null });
   render(() => <>
     <MainnetBetaNote />
-    <ControlCenter source={source} remote active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />}
+    <ControlCenter source={source} remote remoteOnly active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />}
       fund={(s, blocked, gate) => <Fund source={s} ready={() => true} moneyBlocked={blocked} gate={gate} />} />
   </>, root);
 } else {

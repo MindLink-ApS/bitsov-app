@@ -3,6 +3,11 @@ import { t } from '../i18n';
 import { capNumber, markWordsSaved, wordsElsewhere, type FundingGate } from './fundingGate';
 import { mayBeRealMoney } from './testMoney';
 
+/** Before money goes in, and beside every address: from an app at another computer than the box, the way out is at the box. */
+export function WayOut() {
+  return <Show when={wordsElsewhere() && mayBeRealMoney()}><p data-way-out>{t('wayOutElsewhere')}</p></Show>;
+}
+
 /**
  * Only a box with no record sees this (set up before the record existed): one
  * line, one note and one button, in place of any address or invoice. The
@@ -16,15 +21,17 @@ export function WordsFirst(props: { nodeId: string }) {
       <p>{t('fundWordsFirst')}</p>
       <Show when={wordsElsewhere()}><p data-fund-words-elsewhere>{t('fundWordsElsewhere')}</p></Show>
       <p class="hint" data-fund-words-note>{t('fundWordsNote')}</p>
+      <WayOut />
       <Show when={mayBeRealMoney()}><p class="hint" data-words-not-channels>{t('wordsNotChannels')}</p></Show>
       <button type="button" class="primary soft" data-fund-words-saved disabled={!props.nodeId} onClick={() => markWordsSaved(props.nodeId)}>{t(wordsElsewhere() ? 'fundWordsElsewhereButton' : 'fundWordsButton')}</button>
     </div>
   );
 }
 
-/** The beta cap line; at or over the cap, the refusal (and a calm note when over). */
+/** Above every address and invoice form: the way out, then the beta cap line; at or over the cap, the refusal (and a calm note when over). */
 export function CapLines(props: { gate: FundingGate }) {
-  return (
+  return (<>
+    <WayOut />
     <Show when={props.gate.capSats}>
       {(cap) => (
         <>
@@ -42,5 +49,5 @@ export function CapLines(props: { gate: FundingGate }) {
         </>
       )}
     </Show>
-  );
+  </>);
 }

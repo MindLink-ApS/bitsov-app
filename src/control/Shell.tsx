@@ -117,7 +117,7 @@ import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymen
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
 import { bookRemaining, doorQuoteProblem, doorQuoteReader, firstContactWanted, gatedPay, liveGrantLeft, meetMessageCost, messageCostMsat, messageSendPath, sendsViaBudget } from './sendPath';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
-import { answerCost, callCost, callErrorLine, callPerPaymentMax, CALL_ANSWER, CALL_OFFER, createCallEngine, RECOVERY_CLOSING, type RingSetup, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
+import { answerCost, CALLEE_SIGNALS, callCost, callErrorLine, callPerPaymentMax, CALL_ANSWER, CALL_OFFER, createCallEngine, RECOVERY_CLOSING, type RingSetup, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
 import { CallReportCopy } from './CallReportCopy';
 import { createMeetingEngine, declineCost, inviteCost, joinCost, MAX_PARTICIPANTS, MEETING_IDLE, type LegState, type MeetingView, type ShownQuotes } from './meeting';
 import { nodeRoutedAudio, nodeRoutedVideo, sealedAudio } from './callFlags';
@@ -280,6 +280,8 @@ type Props = {
   /** This app runs its box on this Mac as the owner device (host `local_owner`). */
   localOwner?: boolean;
   remote?: boolean;
+  /** This app runs no box on this computer, only connects to one elsewhere: this Mac is never offered in its place. */
+  remoteOnly?: boolean;
   /** AuthMode::Local (rc7 fallback), independent of transport location. */
   localApproval?: boolean;
   spendScoped?: boolean;
@@ -4404,7 +4406,7 @@ export function ControlCenter(props: Props) {
                 onRegister={async () => { const r = await act(() => source.deviceKeyRegister()); if (r.ok) setDevice(r.value); else throw r.error.message; }}
                 onCancel={async () => { const r = await act(() => source.deviceKeyCancel()); if (r.ok) setDevice(r.value); else throw r.error.message; }}
               />
-            </>} ownMac={ownMac()} onForgetRemote={props.remote ? () => source.remoteAccessForget() : undefined} pairAnother={props.remote ? <PairAnotherNode
+            </>} ownMac={ownMac()} remoteOnly={props.remoteOnly} onForgetRemote={props.remote ? () => source.remoteAccessForget() : undefined} pairAnother={props.remote ? <PairAnotherNode
               currentNodeId={() => overview()?.node_id ?? props.ownId}
               currentHostedBy={() => props.hostedBy}
               onPreview={link => source.remoteAccessPreview(link)}
@@ -6737,6 +6739,8 @@ export function CallPanel(props: {
   const v = () => props.view;
   /** The most answering costs, as the ringing card says it; null when it says no figure. */
   const answerCeiling = () => v().phase === 'incoming' && !props.freeReply && shown() ? answerCost(shown()!) : null;
+  /** The most taking this call can cost in all: every signal its taker may send, less an answer that is free. */
+  const calleeMost = () => { const one = shown() && answerCost(shown()!); return one ? one * (CALLEE_SIGNALS - (props.freeReply ? 1 : 0)) : null; };
   /** As above for a banner: the figure, `null` once the card is known to show none, `undefined` while it reads. */
   const bannerCeiling = (): number | null | undefined => {
     if (v().phase !== 'incoming') return undefined;
@@ -6836,11 +6840,11 @@ export function CallPanel(props: {
         </Show>
         <Show when={props.waiting && props.answerBlocked && v().phase === 'incoming'}><p class="hint">{tr('incomingWaiting')}</p></Show>
         <Show when={noPrice() && !props.freeReply && v().phase === 'incoming'}><p class="hint" role="status" data-call-answer-price>{tr('caCallAnswerNoPrice')}</p></Show>
-        {/* Who pays, and what answering costs, in one line outside Details. A free answer needs no price; without a price it waits for it. */}
+        {/* Who pays, and the most the whole call can cost the one who takes it, in one line outside Details. Never "free": a free
+            answer still leaves a hangup and a reconnect to pay, at the price read then. */}
         <Show when={v().phase === 'incoming' && !v().silenced}>
-          <Show when={props.freeReply}><p class="hint" data-call-answer-says>{tr('callWhoPaysFree', who())}</p></Show>
-          <Show when={answerCeiling()}>
-            {(m) => <div><p class="hint" data-call-answer-says>{tr('callWhoPays', who(), fmtAmount(m(), 'up'))}</p><TestMoneyMark /></div>}
+          <Show when={calleeMost()} fallback={<Show when={props.freeReply && noPrice()}><p class="hint" data-call-answer-says>{tr('callWhoPaysUnread', who())}</p></Show>}>
+            {(m) => <div><p class="hint" data-call-answer-says>{tr(props.freeReply ? 'callWhoPaysNow' : 'callWhoPays', who(), fmtAmount(m(), 'up'))}</p><TestMoneyMark /></div>}
           </Show>
         </Show>
         {/* Decline is free: a free reply that tells them when both nodes take one, else the local ignore whose ring runs out by itself. */}
@@ -7128,7 +7132,7 @@ export function CallPanel(props: {
                 The whole of it is kept one tap away here; the card itself says only the answer's own figure. */}
             {/* Who this is when they are not a contact: the start of their key, for a deliberate check. */}
             <Show when={!person().known ? v().peer : null}>{(peer) => <p class="hint" data-call-unknown-key>{tr('callUnknownContactKey', shortFingerprint(peer()))}</p>}</Show>
-            <Show when={answerCeiling()}>{(m) => <p class="hint" data-call-answer-cost>{tr('caCallAnswerCostNote', fmtAmount(m(), 'up'))}</p>}</Show>
+            <Show when={answerCeiling()}>{(m) => <p class="hint" data-call-answer-cost>{tr('caCallAnswerCostNote', fmtAmount(m(), 'up'), fmtAmount(m() * CALLEE_SIGNALS, 'up'))}</p>}</Show>
             {/* The minutes stay one tap away until the call is answered. */}
             <Show when={props.routed && v().outgoing && v().minutes && preLive() && !holdNeedsConfirm() ? v().minutes : null}>
               {(m) => <CallMinutesLine minutes={m()} ended={false} confirm={props.confirmMinutes} goOn={props.goOnMinutes} name={v().peer ? props.nameOf(v().peer!) : ''} boxBudget={props.boxBudget} />}
@@ -14508,7 +14512,7 @@ function DoorAddContact(props: { id: string }) {
 
 // ---- context panels ---------------------------------------------------------
 
-function NodePanel(props: { ownMac?: boolean; stuck?: 'remote' | 'local' | 'stopped' | null; boxEnd?: BoxEnd | null; onStartBox?: () => Promise<void>; onQuit?: () => Promise<void>; peersKnown?: boolean; connection?: JSX.Element; deviceApprovals?: JSX.Element; onForgetRemote?: () => Promise<void>; pairAnother?: JSX.Element; overview: NodeOverview | null; link: LinkState | null; peers: Peer[]; now: number; error?: string; waiting?: boolean; onReconnect: () => Promise<void> }) {
+function NodePanel(props: { remoteOnly?: boolean; ownMac?: boolean; stuck?: 'remote' | 'local' | 'stopped' | null; boxEnd?: BoxEnd | null; onStartBox?: () => Promise<void>; onQuit?: () => Promise<void>; peersKnown?: boolean; connection?: JSX.Element; deviceApprovals?: JSX.Element; onForgetRemote?: () => Promise<void>; pairAnother?: JSX.Element; overview: NodeOverview | null; link: LinkState | null; peers: Peer[]; now: number; error?: string; waiting?: boolean; onReconnect: () => Promise<void> }) {
   const fresh = () => freshness(props.overview?.read_at ?? null, props.now);
   const linkText = () =>
     props.link === 'open' ? tr('callLive') : props.link === 'connecting' ? tr('callConnecting') : props.link === 'closed' ? tr('caReconnecting') : tr('caWaiting');
@@ -14534,7 +14538,7 @@ function NodePanel(props: { ownMac?: boolean; stuck?: 'remote' | 'local' | 'stop
         }}
       </Show>
       {props.deviceApprovals}
-      <Show when={props.onForgetRemote}><LocalNodeSwitch onForget={() => props.onForgetRemote!()} /></Show>
+      <Show when={props.onForgetRemote}><LocalNodeSwitch remoteOnly={props.remoteOnly} onForget={() => props.onForgetRemote!()} /></Show>
       {props.pairAnother}
       <HubTrustInfo level={3} ownMac={props.ownMac} />
       {props.connection}

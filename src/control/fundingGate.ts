@@ -2,6 +2,7 @@ import { createSignal } from 'solid-js';
 import { language, t } from '../i18n';
 import type { Source } from './source';
 import type { WalletOverview } from './types';
+import { mainnetBuild } from './testMoney';
 import { loggedActivity } from './wallet';
 
 /**
@@ -169,6 +170,9 @@ export function fundingRefusal(e: unknown): string | null {
   return [WORDS_NOT_SAVED, BETA_CAP_REACHED, BETA_CAP_UNREAD].includes(code as string) && typeof message === 'string' ? message : null;
 }
 
+/** Where each of them takes the person's word that the words are on paper: the mainnet beta's host refuses without it. */
+const wordsArg: Partial<Record<keyof Source, number>> = { fundState: 0, fundingAddress: 0, fundStart: 1, invoiceCreate: 2 };
+
 /** Every call that makes a way for money to come in. The hub's starter channel is not one. */
 const fundingMethods = new Set<keyof Source>(['fundingAddress', 'fundStart', 'sponsorRequest', 'invoiceCreate']);
 
@@ -186,9 +190,12 @@ export function fundingSource(
     get(_target, key: keyof Source) {
       const value = get()[key];
       if (typeof value !== 'function') return value;
-      if (!fundingMethods.has(key)) return value.bind(get());
+      const at = wordsArg[key];
+      if (!fundingMethods.has(key) && at === undefined) return value.bind(get());
       return async (...args: unknown[]) => {
         const { nodeId, exempt } = scope();
+        if (at !== undefined && mainnetBuild() && wordsSaved(nodeId)) args[at] = true;
+        if (!fundingMethods.has(key)) return Reflect.apply(get()[key] as (...a: unknown[]) => unknown, get(), args);
         if (!exempt && !wordsSaved(nodeId)) throw { code: WORDS_NOT_SAVED, message: t('fundWordsFirst') };
         const limit = cap();
         if (limit !== null) {

@@ -187,6 +187,12 @@ export const signalCost = (q: CallQuote) => q.signal_msat + q.signal_max_routing
  */
 export const answerCost = (q: CallQuote): number | null =>
   q.offer_msat === null || !Number.isSafeInteger(signalCost(q)) ? null : signalCost(q);
+/**
+ * The most signals the one who takes a call can send in it: the answer; one request to reconnect
+ * (`restartRequested`) and one answer to the caller's restart (`restartAttempted`); and a hangup for
+ * the call and for its restart (`hangup`, one per admission).
+ */
+export const CALLEE_SIGNALS = 5;
 /** Why a press pays nothing: the live price is missing or above what the button showed, price or routing ceiling. */
 const answerRefusal = (shown: CallQuote, live: Outcome<CallQuote>): string | null => {
   if (!live.ok || answerCost(live.value) === null) return tr('caCallPriceUnreadNothingPaid');
