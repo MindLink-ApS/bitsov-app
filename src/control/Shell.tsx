@@ -436,6 +436,15 @@ export type Actions = {
    * sheet all wait on it: the phone cannot approve spending itself.
    */
   callGate?: () => string | null;
+  /**
+   * The box was read and has no channel at all, so nothing it sends can be paid (the rule Ring
+   * uses). A message stops at the press, before any approval is asked.
+   */
+  sendNoChannel?: () => boolean;
+  /** Reads the wallet again, so `sendNoChannel` is the box's answer now and not a poll ago. */
+  walletAgain?: () => Promise<unknown>;
+  /** Opens the page that says what the box still lacks. The wallet is read again on the way. */
+  seeMissing?: () => void;
   reconcile: () => Promise<Outcome<string>>;
   pendingRevision: () => number;
   /** The owner's one approval for a daily total (B2). */
@@ -2258,17 +2267,23 @@ export function ControlCenter(props: Props) {
     return outcomes;
   };
   /**
-   * The box was read and has no channel at all, so a call's hold has nothing to sit on (the node
-   * holds a call on one active channel's outbound). Channels that exist but are not active yet
-   * (reconnecting after a restart) do not count, and an unknown read never blocks: Ring stays as it was.
+   * The box was read and has no channel at all, so nothing it sends can be paid. Channels that
+   * exist but are not active yet (reconnecting after a restart) do not count, and an unknown read
+   * never blocks.
    */
-  const callNoChannel = (): boolean => {
+  const boxNoChannel = (): boolean => {
     const w = wallet();
     // Both must say so: no channel listed, and no outbound reported. A backend that lists none
     // but reports outbound is not known to be empty.
-    return nodeRoutedAudio() && w !== null && walletKnown() && !errors.wallet && Array.isArray(w.channels) && w.channels.length === 0
+    return w !== null && walletKnown() && !errors.wallet && Array.isArray(w.channels) && w.channels.length === 0
       && w.lightning_outbound_msat === 0;
   };
+  /** A call's hold has nothing to sit on then (the node holds a call on one active channel's outbound): Ring waits. */
+  const callNoChannel = (): boolean => nodeRoutedAudio() && boxNoChannel();
+  // "No channel" is the wallet's last read, up to a poll old. A chat opened then asks the box again,
+  // so a first channel that came meanwhile is known before anything is typed.
+  createEffect(on(() => { const t = track(); return t && (t.kind === 'peer' || t.kind === 'room') ? trackKey(t) : null; },
+    (open) => { if (open && untrack(boxNoChannel)) void loadWallet(); }, { defer: true }));
   const callGate = (): string | null => {
     if (phonePairing()) {
       // `no_grant` is callReadiness's first check, so continuity and the minute limit cannot change it.
@@ -2311,6 +2326,8 @@ export function ControlCenter(props: Props) {
     if (!localSelfOffered()) return true;
     return deviceRead() && (device()?.state !== 'registered' || deviceKeys() !== null || approvalsError() !== null);
   };
+  /** The box takes invites only from the app on its own computer, and this app reaches the box over the link. */
+  const invitesOnTheBoxOnly = () => props.remote === true && overview()?.capabilities?.includes(OWNER_DEVICE_LOCAL_INVITES) === true;
   const weeklyBox = () => localSelf() && weeklyOffer(overview()?.capabilities, deviceKeys(), device()?.state === 'registered', now())?.self === true;
   const weeklyNeeded = () => {
     if (!localSelf() || roomCanSpend()) return false;
@@ -3283,6 +3300,9 @@ export function ControlCenter(props: Props) {
     deviceApprovalRefused,
     sendGate,
     callGate,
+    sendNoChannel: boxNoChannel,
+    walletAgain: () => loadWallet(),
+    seeMissing: () => openWallet('receive'),
     approveContact: async (peer, perActMsat) => {
       clearContactApprovalError();
       const revision = contactApprovalRevision;
@@ -3873,7 +3893,7 @@ export function ControlCenter(props: Props) {
       onMeet={(way) => { setStartJob(way); setTrack({ kind: 'new' }); }}
       onAddContact={() => setTrack({ kind: 'discover' })}
       onReadCard={pasteOnWelcomeEnabled() && onTestNetworkNode() ? (link) => { setWelcomeLink(link); setTrack({ kind: 'discover' }); } : undefined}
-      onAddSats={() => openWallet('receive')} />;
+      onAddSats={() => openWallet('receive')} invitesOnTheBoxOnly={invitesOnTheBoxOnly()} />;
 
   // Desktop: the money notice floats over the message list (StreamFrame) when there is one, and
   // sits in the column otherwise (start view, welcome, loading).
@@ -4097,7 +4117,7 @@ export function ControlCenter(props: Props) {
                     ownId={ownId()}
                     remote={props.remote === true}
                     ownInvites={ownInvites()}
-                    invitesOnTheBoxOnly={props.remote === true && overview()?.capabilities?.includes(OWNER_DEVICE_LOCAL_INVITES) === true}
+                    invitesOnTheBoxOnly={invitesOnTheBoxOnly()}
                     connectedNow={connectedNow}
                     peersKnown={peersKnown()}
                     contacts={() => (peersLoaded() ? peerById() : null)}
@@ -8607,6 +8627,17 @@ function Composer(props: {
   const pasteNote = () => pasteNoteIn() !== null && pasteNoteIn() === trackKey(props.track)
     && mode() === 'message' && modes().includes('file');
   createEffect(on(() => trackKey(props.track), () => setPasteNoteIn(null), { defer: true }));
+  /**
+   * The box has no channel, and every message is a payment (`costToSend`: at least the smallest
+   * one): the press on Send stops, and no approval is asked for a message that must fail. Where
+   * the app itself is fetching the first channel (its line stands below), the press is left as it was.
+   */
+  const noChannelStop = () => mode() === 'message' && props.actions.sendNoChannel?.() === true
+    && starterWaitLine(props.ownId) === null;
+  // Said in the chat where Send was pressed, for as long as it is true there.
+  const [noChannelIn, setNoChannelIn] = createSignal<string | null>(null);
+  const noChannelSaid = () => noChannelIn() !== null && noChannelIn() === trackKey(props.track) && noChannelStop();
+  createEffect(on(() => trackKey(props.track), () => setNoChannelIn(null), { defer: true }));
   // A refusal is kept as it came, so its words follow what is known when they are shown.
   const [noteSaid, setNote] = createSignal<string | ActionError | null>(null);
   const note = (): string | null => {
@@ -9692,6 +9723,8 @@ function Composer(props: {
     if (refused) return refused;
     if (deviceWait()) return tr('uiWaitingForYourOtherDevice');
     if (ownerWait()) return tr('uiWaitingForContactApproval');
+    // The press stops at the box's missing channel: never the name of an approval it will not ask.
+    if (noChannelStop()) return tr('uiSend');
     if (needsTouch()) {
       return touchLabel();
     }
@@ -9724,6 +9757,7 @@ function Composer(props: {
     // A press that is refused says so first, never the Touch ID it will not ask.
     const refused = pressRefused();
     if (refused) return refused;
+    if (noChannelStop()) return tr('uiSend');
     if (props.budgetStale) return tr('uiSend');
     if (liveGrantRemaining() !== null) return tr('uiSend');
     if (!needsTouch() && !viaBudget() && spends() && windowClosed() && props.spend?.state !== 'pending' && props.spend?.state !== 'unavailable' && canContinue('grant')) {
@@ -10322,6 +10356,16 @@ function Composer(props: {
     // This box cannot pay a request yet: said before the press, and nothing is asked.
     if (payWay() === 'cannot') { setNote(cannotLine()); return; }
     if (props.moneyBlocked || (spends() && props.budgetStale) || busy() || contactWaiting()) return;
+    // No channel: the press ends here, before anything is approved or sent. The box is asked once
+    // more first, since the last read may be older than its first channel; whatever it answers,
+    // this press goes no further, and the button then says what the next press does.
+    if (!pressed && noChannelStop()) {
+      const at = trackKey(props.track);
+      setBusy(true);
+      try { await props.actions.walletAgain?.(); } catch { /* the last read stands */ } finally { setBusy(false); }
+      if (alive && trackKey(props.track) === at && noChannelStop()) { setNote(null); setNoChannelIn(at); }
+      return;
+    }
     if (mode() === 'message' && !readmitPrice() && doorLapsed(Math.max(Date.now(), props.now))) {
       // Their quote expired: read it again, quietly, before anything is approved
       // or paid. This press goes on only as the very operation it was pressed
@@ -11001,7 +11045,8 @@ function Composer(props: {
     ((mode() === 'file' || mode() === 'pay') && queue.blocked() !== null) ||
     // A first message its budget cannot hold stays off with Touch ID ahead too (`pressRefused`).
     pressRefused() !== null ||
-    (needsTouch() ? false : viaBudget()
+    // With no channel the press itself says why, so Send stays on for it.
+    (noChannelStop() || needsTouch() ? false : viaBudget()
       ? sendStopsAt(stand(), false) || ((stand().kind === 'first' || stand().kind === 'ok' || stand().kind === 'off') && !ready())
       : spends() && windowClosed()
       ? props.spend?.state === 'pending' || props.spend?.state === 'unavailable' || props.spend === null
@@ -11551,8 +11596,8 @@ function Composer(props: {
         </Match>
       </Switch>
 
-      {/* Above the capsule: the terms read before Send, which is the Touch ID tap. */}
-      <Show when={needsTouch() && !props.budgetStale}>
+      {/* Above the capsule: the terms read before Send, which is the Touch ID tap. Not where that press stops at the missing channel. */}
+      <Show when={needsTouch() && !props.budgetStale && !noChannelStop()}>
         <TouchApproval peer={target()} name={moneyWho()} priceMsat={shown().msat} actions={props.actions} door={doorWanted() ? doorQuote() : null} />
       </Show>
       <div class="composer-main signal-bar" data-composer-bar>
@@ -11739,6 +11784,12 @@ function Composer(props: {
       </Show>
       <Show when={payingHere()}>
         {(p) => <p class="hint" data-composer-paying role="status">{stillPaying() ? tr('payStillPaying') : <>{tr('payPayingUpTo', fmtAmount(p().msat, 'up'))}{' '}<TestMoneyMark /></>}</p>}
+      </Show>
+      <Show when={noChannelSaid()}>
+        <div class="err-note" role="status" data-message-no-channel>
+          <p>{tr('messageNoChannel')}</p>
+          <button type="button" class="link" data-message-no-channel-see onClick={() => props.actions.seeMissing?.()}>{tr('messageNoChannelSee')}</button>
+        </div>
       </Show>
       <Show when={note() && note() !== MONEY_NOT_READY}>
         {/* Red only for what went wrong; the weekly budget just approved is good news, said in the calm text colour. */}
