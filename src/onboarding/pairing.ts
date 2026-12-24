@@ -49,6 +49,10 @@ export type NodeStatus = {
   unlock_state?: 'ready' | 'no-password' | 'not-enrolled' | 'pending-approval';
   pending_device?: { fingerprint: string | null; owner_action: string | null } | null;
   attempts_left?: number | null;
+  /** Since when the box has been locked, as its lock status says (unix seconds, its own clock); absent when it is not locked or did not say. */
+  locked_since?: number | null;
+  /** The box a saved link connects this app to (its id), also while that box does not answer. */
+  paired_box?: string | null;
   remember_offer?: boolean;
   local_owner?: boolean;
   owner_warning?: string | null;

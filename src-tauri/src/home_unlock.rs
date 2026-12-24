@@ -40,6 +40,7 @@ pub async fn probe(state: &NodeState) -> Result<bool, String> {
         state.home_locked.store(true, Ordering::SeqCst);
         *state.ready.lock().unwrap() = false;
         *state.home_attempts_left.lock().unwrap() = status.attempts_left;
+        *state.home_locked_since.lock().unwrap() = status.locked_since;
         *state.node_id.lock().unwrap() = Some(status.node_id);
         *state.token.lock().unwrap() = None;
         *state.auth.lock().unwrap() = AuthMode::Unauthenticated;

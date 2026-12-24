@@ -9,6 +9,7 @@ import { appPlatform, deviceWord, isMobilePlatform } from './platform';
 import { pollWatchBatch, statusWatchSamples, watchPoller, type WatchSamples, type WatchUpdates } from './control/watches';
 import type { AssistantId } from './control/assistants';
 import { createChatDrafts } from './control/chatDrafts';
+import { aDayOrMore, boxLastAnswered, boxLockedSince, noteBoxAnswered, noteBoxLocked, noteBoxUnlocked } from './control/boxWatch';
 import { LockedNode, RememberUnlock } from './onboarding/LockedNode';
 import { RemoteOwnerCeremony } from './onboarding/RemoteOwnerCeremony';
 import { SetupWaiting } from './onboarding/SetupWait';
@@ -269,6 +270,14 @@ function AppScreen() {
   });
   onCleanup(watches.close);
   const [lastSeen, setLastSeen] = createSignal<{ nodeId: string; at: number } | null>(null);
+  // The box this app is paired with, also while it does not answer or is locked.
+  const pairedBox = () => status().node_id ?? status().paired_box ?? null;
+  // When it last answered: this run's own sight, else what this device wrote down in an earlier run.
+  const lastAnswered = () => {
+    const seen = lastSeen();
+    if (seen && (!status().node_id || status().node_id === seen.nodeId)) return seen.at;
+    return boxLastAnswered(pairedBox());
+  };
   const offline = () => boxOffline(status());
   // Help says what these pages say: it reads this one answer, never a copy of the status.
   const boxNow = createMemo(() => boxPage({ status: status(), lastRead: lastRead(), held: setupHeld(), remote: pairing().remote }));
@@ -281,7 +290,7 @@ function AppScreen() {
   followHelpBox(boxNow, ownBoxConnected, () => status().node_id);
   onCleanup(() => followHelpBox(null));
   const offlineScreen = (level: () => 1 | 2 = () => 2) => <Show when={offline()}><OfflineNode remote={pairing().remote} level={level()}
-    lastSeen={!status().node_id || status().node_id === lastSeen()?.nodeId ? lastSeen()?.at : null}
+    lastSeen={lastAnswered()}
     retryAfterSecs={status().retry_after_secs} onRetry={retryPairing} /></Show>;
   let timer: number | undefined;
   // The connection card's facts: when the status read last reached the node, and its round trip (display only).
@@ -319,7 +328,11 @@ function AppScreen() {
         setStatus(next);
       });
       notePillStatus(next);
-      if (next.ready && !next.retry_after_secs && next.node_id) {
+      // A locked box watches nothing and an off box answers nothing: the app keeps count itself (boxWatch.ts).
+      if (next.locked) noteBoxLocked(next.node_id ?? next.paired_box);
+      if (next.ready && !next.locked && !next.retry_after_secs && next.node_id) {
+        noteBoxAnswered(next.node_id);
+        noteBoxUnlocked(next.node_id);
         setLastSeen({ nodeId: next.node_id, at: Date.now() });
         setNodeAnswer({ at: Date.now(), ms: Math.round(performance.now() - started) });
       }
@@ -703,6 +716,7 @@ function AppScreen() {
       pending={status().pending_device}
       attemptsLeft={status().attempts_left}
       hub={hubRemembered(status().node_id)}
+      lockedADay={aDayOrMore(boxLockedSince(pairedBox(), status().locked_since))}
       onCancel={async () => { await source().deviceKeyCancel(); await poll(); }}
       hostError={status().error}
       onUnlock={async () => { try { await source().nodeUnlock(); } finally { await poll(); } }}

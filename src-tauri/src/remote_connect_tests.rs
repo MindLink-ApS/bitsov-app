@@ -543,7 +543,7 @@ struct BoxControl {
     challenge_status: std::sync::atomic::AtomicU16,
     token_status: std::sync::atomic::AtomicU16,
     /// Serve as a box that rebooted locked: its pinned box static and proof,
-    /// and this (non-200) reply to the lock status request.
+    /// and this reply to the lock status request (200: the lock status itself).
     locked: std::sync::atomic::AtomicBool,
     lock_status: std::sync::atomic::AtomicU16,
     /// Hold each authentication reply this long, so other tunnels queue.
@@ -552,6 +552,8 @@ struct BoxControl {
 
 /// The box static a locked box presents, and the node's signature over it.
 const BOX_STATIC_SECRET: [u8; 32] = [45; 32];
+/// When the locked box says it started locked (unix seconds).
+const LOCKED_SINCE: i64 = 1_790_000_000;
 
 fn box_proof() -> (String, String) {
     let node = SigningKey::from_bytes(&[42; 32]);
@@ -657,6 +659,10 @@ async fn controlled_box_session(mut stream: tokio::net::TcpStream, node_id: Stri
                 control.token_requests.fetch_add(1, Ordering::SeqCst);
                 refusal(&control.token_status).unwrap_or((200,
                     serde_json::json!({"token":"fixture.token", "expires_at":now_unix()+600, "scopes":["read"]})))
+            } else if path == "/api/v1/node/lock" && control.lock_status.load(Ordering::SeqCst) == 200 {
+                // The lock status as a locked box sends it.
+                (200, serde_json::json!({"state":"locked", "node_id":node_id, "fingerprint":bitsov_app::home_node::identity_fingerprint(&node_id),
+                    "locked_since":LOCKED_SINCE, "attempts_left":20, "hosted_by":null}))
             } else if path == "/api/v1/node/lock" {
                 (control.lock_status.load(Ordering::SeqCst), serde_json::json!({"error":"unavailable"}))
             } else if path == "/api/v1/identity" {
@@ -972,6 +978,33 @@ async fn a_lock_status_error_is_not_a_refusal_of_the_pairing() {
         assert!(!state.remote_retry.is_refused(), "{status}: not a refusal");
         assert!(!state.pairing_snapshot().refused, "{status}");
     }
+    state.remote_proxy.lock().unwrap().take().unwrap().stop_and_wait().await;
+    task.abort();
+}
+
+// A locked box watches nothing and can warn nobody. Its lock status says since when it is
+// locked, and the app's status carries that, so the page can count the time itself. Before
+// the box is locked there is nothing to say; the box this app is paired with is named throughout.
+#[tokio::test]
+// Teardown keeps the proxy guard held across stop_and_wait, as before.
+#[allow(clippy::await_holding_lock)]
+async fn the_status_says_since_when_the_box_has_been_locked() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, control, task) = connected_pinned_box(dir.path()).await;
+    let state = app.state::<NodeState>();
+    let said = |state: &NodeState| serde_json::to_value(state.status_snapshot()).unwrap();
+    let box_id = state.remote_descriptor.lock().unwrap().clone().unwrap().node_id().to_string();
+    assert_eq!(said(&state)["locked"], false);
+    assert!(said(&state).get("locked_since").is_none(), "{}", said(&state));
+    assert_eq!(said(&state)["paired_box"], box_id);
+    control.locked.store(true, Ordering::SeqCst);
+    control.lock_status.store(200, Ordering::SeqCst);
+    status_poll(&state).await;
+    let locked = said(&state);
+    assert_eq!(locked["locked"], true, "{locked}");
+    assert_eq!(locked["locked_since"], LOCKED_SINCE, "{locked}");
+    assert_eq!(locked["attempts_left"], 20);
+    assert_eq!(locked["paired_box"], box_id);
     state.remote_proxy.lock().unwrap().take().unwrap().stop_and_wait().await;
     task.abort();
 }

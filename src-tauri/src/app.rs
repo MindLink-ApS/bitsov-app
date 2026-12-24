@@ -397,6 +397,8 @@ struct NodeState {
     home_last_probe: Mutex<Option<Instant>>,
     home_unlock_state: Mutex<&'static str>,
     home_attempts_left: Mutex<Option<u32>>,
+    /// Since when the box has been locked, as its own lock status says (unix seconds).
+    home_locked_since: Mutex<Option<i64>>,
     /// A typed password the node just accepted, held for the owner's
     /// "Remember on this device" choice. Memory only, single use.
     #[cfg(any(target_os = "android", all(target_os = "macos", desktop, not(feature = "mobile"))))]
@@ -1171,6 +1173,8 @@ impl NodeState {
             attempts_left: *self.home_attempts_left.lock().unwrap(),
             remember_offer: home_unlock::remember_available(self),
             locked: self.home_locked.load(Ordering::SeqCst),
+            locked_since: self.home_locked_since.lock().unwrap().filter(|_| self.home_locked.load(Ordering::SeqCst)),
+            paired_box: self.expected_remote_node_id.lock().unwrap().clone(),
             local_owner,
             owner_warning,
             owner_no_touch_id,
@@ -1253,6 +1257,7 @@ impl NodeState {
             home_last_probe: Mutex::new(None),
             home_unlock_state: Mutex::new("ready"),
             home_attempts_left: Mutex::new(None),
+            home_locked_since: Mutex::new(None),
             #[cfg(any(target_os = "android", all(target_os = "macos", desktop, not(feature = "mobile"))))]
             home_remember: Arc::new(Mutex::new(None)),
             remote_descriptor: Mutex::new(None),
@@ -1379,6 +1384,15 @@ struct Status {
     attempts_left: Option<u32>,
     remember_offer: bool,
     locked: bool,
+    /// Since when the box has been locked: unix seconds on the box's own clock, from its lock
+    /// status. Absent while it is not locked, and when a locked box did not say. A locked box
+    /// watches nothing and can warn nobody, so the app counts from this itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    locked_since: Option<i64>,
+    /// The box a saved link connects this app to (its id), also while that box does not
+    /// answer, so the page can find what it wrote down about that box.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    paired_box: Option<String>,
     local_owner: bool,
     owner_warning: Option<String>,
     /// The owner setup runs without Touch ID: this Mac cannot approve spending.
@@ -3215,6 +3229,7 @@ async fn finish_auth(state: &NodeState, data_dir: &Path) {
             }
             *state.home_unlock_state.lock().unwrap() = "ready";
             *state.home_attempts_left.lock().unwrap() = None;
+            *state.home_locked_since.lock().unwrap() = None;
             state.home_locked.store(false, Ordering::SeqCst);
             let signed_in = state.signed_in_to(&node_id, start, || {
                 *state.node_id.lock().unwrap() = Some(node_id.clone());
@@ -4824,6 +4839,7 @@ async fn remote_access_connect_at<R: tauri::Runtime>(
     *state.pairing_view.lock().unwrap() = PairingView::pending();
     *state.home_last_probe.lock().unwrap() = None;
     *state.home_attempts_left.lock().unwrap() = None;
+    *state.home_locked_since.lock().unwrap() = None;
     *state.home_unlock_state.lock().unwrap() = "ready";
     state.home_locked.store(false, Ordering::SeqCst);
     #[cfg(any(target_os = "android", all(target_os = "macos", desktop, not(feature = "mobile"))))]

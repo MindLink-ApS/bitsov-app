@@ -30,7 +30,7 @@ it('shows a locked node without onboarding or money controls, and unlocks only o
   const mount = document.createElement('div'); document.body.appendChild(mount);
   dispose = render(() => <App />, mount);
   await vi.waitFor(() => expect(mount.textContent).toContain('Locked after a restart. Unlock to receive.'));
-  expect(mount.textContent).toContain('While locked, payments to you fail and open channels are not watched. Unlock within a day.');
+  expect(mount.textContent).toContain('While locked, payments to you fail and open channels are not watched. Unlock today.');
   expect(mount.querySelector('input[type="password"]')).toBeNull();
   expect(calls).not.toContain('node_unlock');
   expect(calls).not.toContain('device_key_status');
