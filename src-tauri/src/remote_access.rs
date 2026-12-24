@@ -47,6 +47,8 @@ pub const PAIRING_STORE_DIR: &str = "app-client";
 const SWITCH_NEXT: &str = "switch-next";
 const SWITCH_CONFIRMED: &str = "switch-confirmed";
 const SWITCH_NOTE: &str = "switch.json";
+/// The new box's pin, beside its link until the protected store has it. Public data, signed by its node.
+const BOX_PIN: &str = "box-pin.json";
 /// Boxes left for good whose protected items are still to be removed.
 const LEFT_BOXES: &str = "left-boxes.json";
 pub const MAX_NOISE_PLAINTEXT: usize = 16 * 1024;
@@ -1194,6 +1196,28 @@ pub fn drop_switch(app_data_dir: &Path) -> Result<(), RemoteError> {
     remove_tree(&switch_dir(app_data_dir))
 }
 
+/// Put the new box's pin beside its link, before the switch is confirmed: from there on no stop loses it.
+pub fn keep_new_pin(app_data_dir: &Path, pin: &BoxPin) -> Result<(), RemoteError> {
+    private_file::write_private(&switch_dir(app_data_dir).join(BOX_PIN), &serde_json::to_vec(pin).map_err(switch_io)?).map_err(switch_io)
+}
+
+/// The pin of the box in use that the protected store has not taken yet, held to its node's signature
+/// again. One of another box is of no use any more.
+pub fn unsaved_pin(app_data_dir: &Path) -> Option<BoxPin> {
+    // The link first: reading it finishes a decided switch, and that brings the pin.
+    let link = load_persisted(app_data_dir).ok()?;
+    let bytes = private_file::read_private(&app_data_dir.join(REMOTE_CONFIG_DIR).join(BOX_PIN)).ok()??;
+    let pin = serde_json::from_slice::<BoxPin>(&bytes).ok()
+        .filter(|pin| link.as_ref().is_some_and(|link| link.node_id == pin.node_id && link.endpoint == pin.endpoint))
+        .and_then(|pin| BoxPin::verify(&pin.node_id, &pin.endpoint, &pin.public_key, &pin.signature).ok());
+    if pin.is_none() { pin_is_saved(app_data_dir); }
+    pin
+}
+
+pub fn pin_is_saved(app_data_dir: &Path) {
+    let _ = std::fs::remove_file(app_data_dir.join(REMOTE_CONFIG_DIR).join(BOX_PIN));
+}
+
 /// The new box is confirmed: its link and record replace the old ones.
 pub fn confirm_switch(app_data_dir: &Path) -> Result<(), RemoteError> {
     finish_confirmed_switch(app_data_dir)?;
@@ -1227,6 +1251,7 @@ fn finish_confirmed_switch(app_data_dir: &Path) -> Result<(), RemoteError> {
     }
     let store = app_data_dir.join(PAIRING_STORE_DIR);
     for (next, saved) in [
+        (from.join(BOX_PIN), dir.join(BOX_PIN)),
         (from.join(PAIRING_STORE_DIR).join(pairing::RECORD_FILE), store.join(pairing::RECORD_FILE)),
         (config_path(&from), config_path(app_data_dir)),
     ] {
@@ -1271,6 +1296,7 @@ pub fn replaces_another_node(current: &RemoteDescriptor, next: &RemoteDescriptor
 pub fn forget_persisted(app_data_dir: &Path) -> Result<(), RemoteError> {
     finish_confirmed_switch(app_data_dir)?;
     drop_switch(app_data_dir)?;
+    pin_is_saved(app_data_dir);
     let _config = REMOTE_CONFIG_LOCK.lock().unwrap();
     let descriptor = config_path(app_data_dir);
     if descriptor.exists() {

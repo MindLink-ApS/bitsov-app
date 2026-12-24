@@ -2,13 +2,22 @@
 //! before that, the old box is the one in use and the one a start opens.
 use super::*;
 
-/// Which boxes were left for good, in order.
+/// Which boxes were left for good, in order, and whether that is refused; the pins that are saved, and
+/// whether saving is refused.
 #[derive(Default)]
-struct Left(std::sync::Mutex<Vec<String>>, AtomicBool);
+struct Left(std::sync::Mutex<Vec<String>>, AtomicBool, std::sync::Mutex<Vec<bitsov_app::home_node::BoxPin>>, AtomicBool);
 
 impl bitsov_app::home_node::BoxPinStore for Left {
-    fn read(&self, _: &str) -> Result<Option<bitsov_app::home_node::BoxPin>, remote_access::RemoteError> { Ok(None) }
-    fn save(&self, _: &bitsov_app::home_node::BoxPin) -> Result<(), remote_access::RemoteError> { Ok(()) }
+    fn read(&self, node: &str) -> Result<Option<bitsov_app::home_node::BoxPin>, remote_access::RemoteError> {
+        Ok(self.2.lock().unwrap().iter().find(|pin| pin.node_id == node).cloned())
+    }
+    fn save(&self, pin: &bitsov_app::home_node::BoxPin) -> Result<(), remote_access::RemoteError> {
+        if self.3.load(Ordering::SeqCst) { return Err(remote_access::RemoteError::Local("locked".into())); }
+        let mut pins = self.2.lock().unwrap();
+        pins.retain(|saved| saved.node_id != pin.node_id);
+        pins.push(pin.clone());
+        Ok(())
+    }
     fn forget(&self, node: &str) -> Result<(), remote_access::RemoteError> {
         if self.1.load(Ordering::SeqCst) { return Err(remote_access::RemoteError::Local("locked".into())); }
         self.0.lock().unwrap().push(node.into());
@@ -288,10 +297,10 @@ async fn a_second_new_link_starts_from_the_old_box_again() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_stop_between_any_two_steps_leaves_one_whole_pairing() {
-    const STOPS: [(&str, bool); 11] = [
+    const STOPS: [(&str, bool); 13] = [
         ("the folder is made", false), ("the note is written", false), ("the new link is written", false),
-        ("the new record is written", false), ("the registration is set aside", false),
-        ("the folder is renamed", true), ("the old box is listed", true), ("the record is moved", true),
+        ("the new record is written", false), ("the registration is set aside", false), ("the new box's pin is written", false),
+        ("the folder is renamed", true), ("the old box is listed", true), ("the pin is moved", true), ("the record is moved", true),
         ("the link is moved", true), ("the note is gone", true), ("the folder is gone", true),
     ];
     for (stop, (name, decided)) in STOPS.into_iter().enumerate() {
@@ -312,12 +321,17 @@ async fn a_stop_between_any_two_steps_leaves_one_whole_pairing() {
         std::fs::create_dir(&from).unwrap();
         let copy = |from: PathBuf, to: PathBuf| { std::fs::create_dir_all(to.parent().unwrap()).unwrap(); std::fs::copy(from, to).unwrap(); };
         let note = serde_json::json!({"old_node": node(OLD), "device": registered()});
-        if (1..9).contains(&stop) { device::write_private(&from.join("switch.json"), &serde_json::to_vec(&note).unwrap()).unwrap(); }
-        if stop >= 2 { copy(done.path().join("remote-access/descriptor.json"), if stop < 8 { from.join("remote-access/descriptor.json") } else { remote.join("descriptor.json") }); }
-        if stop >= 3 { copy(new_record.clone(), if stop < 7 { from.join("app-client/pairing.json") } else { boxes.store().join("pairing.json") }); }
+        if (1..11).contains(&stop) { device::write_private(&from.join("switch.json"), &serde_json::to_vec(&note).unwrap()).unwrap(); }
+        if stop >= 2 { copy(done.path().join("remote-access/descriptor.json"), if stop < 10 { from.join("remote-access/descriptor.json") } else { remote.join("descriptor.json") }); }
+        if stop >= 3 { copy(new_record.clone(), if stop < 9 { from.join("app-client/pairing.json") } else { boxes.store().join("pairing.json") }); }
         if stop >= 4 { fresh_registration(&boxes.state(), &boxes.store()); }
-        if stop >= 6 { remote_access::save_left_boxes(boxes.path(), &[node(OLD)]).unwrap(); }
-        if stop == 10 { std::fs::remove_dir_all(&from).unwrap(); }
+        // Its pin is beside the new link before the step that decides, and stays until the store has it.
+        let (key, signature) = box_proof_of(NEW);
+        let endpoint = remote_access::parse_pairing_link(&boxes.next).unwrap().endpoint().to_owned();
+        let pin = bitsov_app::home_node::BoxPin::verify(&node(NEW), &endpoint, &key, &signature).unwrap();
+        if stop >= 5 { device::write_private(&(if stop < 8 { &from } else { &remote }).join("box-pin.json"), &serde_json::to_vec(&pin).unwrap()).unwrap(); }
+        if stop >= 7 { remote_access::save_left_boxes(boxes.path(), &[node(OLD)]).unwrap(); }
+        if stop == 12 { std::fs::remove_dir_all(&from).unwrap(); }
         boxes.restart().await;
         boxes.in_use(if decided { NEW } else { OLD }).await;
         assert_eq!(boxes.saved(), if decided { new_pair() } else { old_pair() }, "stopped after {name}");
@@ -326,6 +340,8 @@ async fn a_stop_between_any_two_steps_leaves_one_whole_pairing() {
         assert_eq!(boxes.state().status_snapshot().box_switch, (!decided && stop > 0).then_some("undone"), "stopped after {name}");
         let left = boxes.left.0.lock().unwrap().clone();
         assert_eq!(left, if decided { vec![node(OLD)] } else { vec![] }, "stopped after {name}");
+        let pins: Vec<_> = boxes.left.2.lock().unwrap().iter().map(|pin| pin.node_id.clone()).collect();
+        assert_eq!(pins, if decided { vec![node(NEW)] } else { vec![] }, "stopped after {name}: the new box's pin");
         assert_eq!(std::fs::read_dir(&remote).unwrap().count(), 1, "stopped after {name}: only the link in use is kept");
         boxes.no_trace_of(if decided { OLD } else { NEW });
         boxes.close().await;
@@ -626,6 +642,36 @@ fn a_pin_waits_for_the_confirmation() {
     assert_eq!(saved.read(&node(OLD)).unwrap().unwrap().endpoint, "new.example:1");
     held.save(&at("later.example:1")).unwrap();
     assert_eq!(saved.read(&node(OLD)).unwrap().unwrap().endpoint, "later.example:1");
+}
+
+// The pin is how a box that restarted locked is known. The store may refuse it just when the switch is
+// settled (a phone that is locked): it is not lost, in this run and after a start, and saved when it can be.
+#[tokio::test]
+async fn a_pin_that_could_not_be_saved_is_kept_and_saved_later() {
+    let known = |boxes: &Boxes| boxes.state().remote_descriptor.lock().unwrap().as_ref().unwrap().box_pin().unwrap().map(|pin| pin.node_id);
+    let mut boxes = Boxes::paired(false).await;
+    *boxes.new.box_proof.lock().unwrap() = Some(box_proof_of(NEW));
+    boxes.left.3.store(true, Ordering::SeqCst);
+    boxes.switch().await.unwrap();
+    boxes.in_use(NEW).await;
+    assert_eq!(boxes.saved(), new_pair());
+    assert_eq!(known(&boxes), Some(node(NEW)), "still known in this run");
+    assert_eq!(live_feed_socket(&boxes.state()).await, 404, "and each new way to the box is open");
+    // From here on the box says nothing of it: what is known is what was kept.
+    *boxes.new.box_proof.lock().unwrap() = None;
+    boxes.restart().await;
+    boxes.in_use(NEW).await;
+    assert_eq!(known(&boxes), Some(node(NEW)), "and after a start");
+    assert!(boxes.left.2.lock().unwrap().is_empty(), "the store refuses still");
+    // The next connection saves it, and nothing waits any more.
+    boxes.left.3.store(false, Ordering::SeqCst);
+    connect_remote_at(&boxes.state(), boxes.path(), false).await.unwrap();
+    assert_eq!(boxes.left.2.lock().unwrap().iter().map(|pin| pin.node_id.clone()).collect::<Vec<_>>(), [node(NEW)]);
+    assert!(boxes.files().iter().all(|(path, _)| !path.ends_with("box-pin.json")));
+    boxes.restart().await;
+    boxes.in_use(NEW).await;
+    assert_eq!(known(&boxes), Some(node(NEW)));
+    boxes.close().await;
 }
 
 // The box in use is named from what is saved, also when it has not answered since the start.

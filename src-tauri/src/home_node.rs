@@ -5,7 +5,7 @@ use base64::Engine;
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoxPin {
     pub node_id: String,
     pub endpoint: String,
@@ -72,7 +72,8 @@ pub trait BoxPinStore: Send + Sync {
 }
 
 /// The pin of a box that is not confirmed yet, in memory only: what is saved for that box, or for the
-/// same box at another address, stays as it was until `confirm`. After it this is the saved store.
+/// same box at another address, stays as it was until `confirm`. After it this is the saved store, and a
+/// pin that store refused stays here until it takes one.
 pub struct HeldPins {
     saved: std::sync::Arc<dyn BoxPinStore>,
     held: std::sync::Mutex<(bool, Option<BoxPin>)>,
@@ -81,23 +82,41 @@ pub struct HeldPins {
 impl HeldPins {
     pub fn new(saved: std::sync::Arc<dyn BoxPinStore>) -> Self { Self { saved, held: Default::default() } }
 
+    /// A box that is confirmed, and whose pin the saved store has not taken yet.
+    pub fn unsaved(saved: std::sync::Arc<dyn BoxPinStore>, pin: BoxPin) -> Self {
+        Self { saved, held: std::sync::Mutex::new((true, Some(pin))) }
+    }
+
+    pub fn held(&self) -> Option<BoxPin> { self.held.lock().unwrap().1.clone() }
+
     pub fn confirm(&self) -> Result<(), RemoteError> {
         let mut held = self.held.lock().unwrap();
         held.0 = true;
-        held.1.take().map_or(Ok(()), |pin| self.saved.save(&pin))
+        if let Some(pin) = &held.1 { self.saved.save(pin)?; }
+        held.1 = None;
+        Ok(())
     }
 }
 
 impl BoxPinStore for HeldPins {
     fn read(&self, node_id: &str) -> Result<Option<BoxPin>, RemoteError> {
         let held = self.held.lock().unwrap();
-        if held.0 { return self.saved.read(node_id); }
-        Ok(held.1.clone().filter(|pin| pin.node_id == node_id))
+        let pin = held.1.clone().filter(|pin| pin.node_id == node_id);
+        if held.0 && pin.is_none() { return self.saved.read(node_id); }
+        Ok(pin)
     }
     fn save(&self, pin: &BoxPin) -> Result<(), RemoteError> {
         let mut held = self.held.lock().unwrap();
-        if held.0 { return self.saved.save(pin); }
-        held.1 = Some(pin.clone());
+        if !held.0 {
+            held.1 = Some(pin.clone());
+            return Ok(());
+        }
+        match self.saved.save(pin) {
+            Ok(()) => held.1 = None,
+            // The very pin that waits for the store: known here, so the way to the box stays open.
+            Err(error) if held.1.as_ref() != Some(pin) => return Err(error),
+            Err(_) => {}
+        }
         Ok(())
     }
 }

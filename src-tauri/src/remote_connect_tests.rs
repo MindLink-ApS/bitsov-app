@@ -554,6 +554,8 @@ struct BoxControl {
     provisional: std::sync::atomic::AtomicBool,
     /// Hold each identity reply this long.
     identity_delay_ms: std::sync::atomic::AtomicU64,
+    /// Its box static key and the node's signature over it, when it sends them.
+    box_proof: std::sync::Mutex<Option<(String, String)>>,
     /// The keys the box lists for this app, when it does.
     device_keys: std::sync::Mutex<Option<serde_json::Value>>,
 }
@@ -561,8 +563,10 @@ struct BoxControl {
 /// The box static a locked box presents, and the node's signature over it.
 const BOX_STATIC_SECRET: [u8; 32] = [45; 32];
 
-fn box_proof() -> (String, String) {
-    let node = SigningKey::from_bytes(&[42; 32]);
+fn box_proof() -> (String, String) { box_proof_of(42) }
+
+fn box_proof_of(seed: u8) -> (String, String) {
+    let node = SigningKey::from_bytes(&[seed; 32]);
     let node_id = hex::encode(node.verifying_key().as_bytes());
     let key = hex::encode(x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(BOX_STATIC_SECRET)).as_bytes());
     let signature = node.sign(format!("bitsov-box-transport-v1:{node_id}:{key}").as_bytes());
@@ -642,6 +646,9 @@ async fn controlled_box_session(mut stream: tokio::net::TcpStream, node_id: Stri
     let mut reply = String::from_utf8(reply).unwrap();
     if let Some(id) = control.client_id.lock().unwrap().as_ref() { reply = reply.replace(&"a".repeat(32), id); }
     if control.provisional.load(Ordering::SeqCst) { reply = reply.replace(r#"["read"]"#, "[]"); }
+    if let Some((key, signature)) = control.box_proof.lock().unwrap().as_ref().filter(|_| !locked && reply.contains(r#""status":"ok""#)) {
+        reply = format!(r#"{},"box_transport_pubkey":"{key}","box_transport_signature":"{signature}"}}"#, reply.trim_end_matches('}'));
+    }
     let reply = reply.as_bytes();
     encrypted_write(&mut stream, &mut noise, reply).await?;
     if !reply.starts_with(br#"{"v":1,"status":"ok""#) { return Ok(()); }
@@ -666,8 +673,12 @@ async fn controlled_box_session(mut stream: tokio::net::TcpStream, node_id: Stri
                 refusal(&control.challenge_status).unwrap_or((200, serde_json::json!({"challenge":"bitsov-pair-token-v1:test"})))
             } else if path == "/api/v1/pair/token" {
                 control.token_requests.fetch_add(1, Ordering::SeqCst);
+                // Named as a box names it, for the binding that a box with a known pin is remembered by.
+                let claims = serde_json::json!({"cid": control.client_id.lock().unwrap().clone().unwrap_or_else(|| "a".repeat(32)),
+                    "epc": 1, "idf": bitsov_app::home_node::identity_fingerprint(&node_id)}).to_string();
+                let token = format!("h.{}.s", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims));
                 refusal(&control.token_status).unwrap_or((200,
-                    serde_json::json!({"token":"fixture.token", "expires_at":now_unix()+600,
+                    serde_json::json!({"token":token, "expires_at":now_unix()+600,
                         "scopes": if control.provisional.load(Ordering::SeqCst) { vec![] } else { vec!["read"] }})))
             } else if path == "/api/v1/node/lock" {
                 (control.lock_status.load(Ordering::SeqCst), serde_json::json!({"error":"unavailable"}))

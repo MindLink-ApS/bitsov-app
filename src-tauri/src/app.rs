@@ -2886,6 +2886,8 @@ async fn attach_remote_with(
     if descriptor.has_code() { fresh_registration(state, &app_data_dir.join(PAIRING_STORE_DIR)); }
     state.remote_retry.set_endpoint(descriptor.endpoint());
     let held = if state.box_switching.load(Ordering::SeqCst) { state.box_switch_pins.lock().unwrap().clone() } else { None };
+    let held = held.or_else(|| (!state.box_switching.load(Ordering::SeqCst)).then(|| remote_access::unsaved_pin(app_data_dir)).flatten()
+        .map(|pin| Arc::new(bitsov_app::home_node::HeldPins::unsaved(state.remote_pins.clone(), pin))));
     let descriptor = descriptor.with_pin_store(held.map_or_else(|| state.remote_pins.clone(), |held| held));
     let store = app_data_dir.join(PAIRING_STORE_DIR);
     let link_dir = link_dir(state, app_data_dir);
@@ -3466,6 +3468,7 @@ async fn connect_remote_with(state: &NodeState, app_data_dir: &Path, wait: bool,
                 let Ok(guard) = state.remote_recovery.try_lock() else { return Ok(()); };
                 guard
             };
+            save_left_pin(state, app_data_dir);
             if state.remote_proxy.lock().unwrap().is_none() {
                 // A switch the app was stopped in is over: the old box is the one to open.
                 if !state.box_switching.load(Ordering::SeqCst) {
@@ -4967,6 +4970,9 @@ fn settle_switch(state: &NodeState, app_data_dir: &Path) -> Result<(), String> {
     // Held over the rename: a no that came first stops it, and one that comes later is told so.
     let mut say = state.box_switch_say.lock().unwrap();
     if say.refused || !say.agreed { return Err(NOT_COMPARED.into()); }
+    if let Some(pin) = state.box_switch_pins.lock().unwrap().as_ref().and_then(|pins| pins.held()) {
+        remote_access::keep_new_pin(app_data_dir, &pin).map_err(|error| error.to_string())?;
+    }
     match state.remote_proxy.lock().unwrap().as_ref() {
         Some(proxy) => proxy.confirm_switch(app_data_dir),
         None => remote_access::confirm_switch(app_data_dir),
@@ -4975,13 +4981,28 @@ fn settle_switch(state: &NodeState, app_data_dir: &Path) -> Result<(), String> {
     say.settled = true;
     drop(say);
     if let Some(pins) = state.box_switch_pins.lock().unwrap().take() {
-        if let Err(error) = pins.confirm() { eprintln!("[pairing] {error}"); }
+        match pins.confirm() {
+            Ok(()) => remote_access::pin_is_saved(app_data_dir),
+            Err(error) => eprintln!("[pairing] the new box's pin is saved later: {error}"),
+        }
     }
     note_saved_box(state, app_data_dir);
     first_contact_self::set_mark(state, None);
     pairing_imported_at(state, app_data_dir);
     forget_left_boxes(state, app_data_dir);
     Ok(())
+}
+
+/// The protected store refused the pin of the box in use when its switch was settled, or the app was
+/// stopped before it was asked: tried again before every connection, until it is there.
+fn save_left_pin(state: &NodeState, app_data_dir: &Path) {
+    let Some(pin) = remote_access::unsaved_pin(app_data_dir) else { return };
+    // A newer one, from the box itself, is not written over.
+    let known = matches!(state.remote_pins.read(&pin.node_id), Ok(Some(saved)) if saved.endpoint == pin.endpoint);
+    match if known { Ok(()) } else { state.remote_pins.save(&pin) } {
+        Ok(()) => remote_access::pin_is_saved(app_data_dir),
+        Err(error) => eprintln!("[pairing] the box's pin is not saved yet: {error}"),
+    }
 }
 
 /// End an unconfirmed switch on disk. The old link and record were never changed; this device's

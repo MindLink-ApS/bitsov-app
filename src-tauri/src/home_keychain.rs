@@ -193,6 +193,8 @@ fn erase(node: &str, suffix: &str) -> Result<(), String> {
 }
 
 pub fn save_binding(node: &str, binding: &UnlockBinding) -> Result<(), String> {
+    // Tests never reach the user's keychain.
+    if cfg!(test) { return Ok(()); }
     store(
         node,
         "unlock-binding",
