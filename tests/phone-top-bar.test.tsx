@@ -6,6 +6,7 @@ import { sampleSource, SAMPLE_OWN_ID, SAMPLE_PEERS } from '../src/control/sample
 import { markVerified, petnameOf, replaceContactKey, resetContactsForTests, setPetname } from '../src/control/petnames';
 import type { Source } from '../src/control/source';
 import { leftToUse, type GrantInput } from '../src/control/sendPath';
+import { sendPrecheck } from '../src/control/sendPrecheck';
 import { setLanguagePref } from '../src/i18n';
 
 let dispose: (() => void) | undefined;
@@ -160,18 +161,34 @@ const room = (budget: Record<string, unknown> = {}, grant: Record<string, unknow
     node_grant: { expires_at_ms: HOUR, budget_msat: 500_000, remaining_msat: 500_000, per_call_max_msat: 400_000, message_per_payment_max_msat: 400_000, ...grant }, ...budget } as never,
 });
 
-it('what is left is the smallest of the box, the app, the approval and the money', () => {
+it('what is left is the smallest of the approval, the app and the money', () => {
   expect(leftToUse(room(), 10_000)).toBe(500_000);
   expect(leftToUse(room({ ceiling_msat: 450_000 }), 10_000)).toBe(450_000);
   expect(leftToUse(room({ rows: [{ target: PEER, room: false, limit_msat: 90_000, spent_msat: 2000 }] }), 10_000)).toBe(88_000);
-  expect(leftToUse(room({ box_budget: { daily_msat: 1, day_left_msat: 70_000, weekly_msat: 1, week_left_msat: 600_000 } }), 10_000)).toBe(70_000);
-  expect(leftToUse(room({ box_budget: { daily_msat: 1, day_left_msat: 70_000, weekly_msat: 1, week_left_msat: 60_000 } }), 10_000)).toBe(60_000);
   expect(leftToUse(room({ week_msat: 100_000, week_accounted_msat: 95_000 }), 10_000)).toBe(5000);
   expect(leftToUse(room(), 40)).toBe(40_000);
 });
 
+it('follows the rule of the check before a payment: what a live approval holds is already set aside in the box’s day and week', () => {
+  // The box's own day and week leave that out, so they are what is left BESIDE the approval, never a limit on it.
+  const day = room({ box_budget: { daily_msat: 1, day_left_msat: 0, weekly_msat: 1, week_left_msat: 0 } });
+  expect(leftToUse(day, 10_000)).toBe(500_000);
+  const input = (allInMsat: number) => ({ ready: true, cooldown: false, allInMsat, spendableSats: 10_000, budget: day.budget, target: PEER, nowMs: 0, invoiceOk: true });
+  expect(sendPrecheck(input(400_000) as never)).toBeNull();
+  // A box that has no weekly budget says nothing of a day: the approval is what it allows.
+  expect(leftToUse(room({ box_budget: undefined }), 10_000)).toBe(500_000);
+});
+
+it('too little is said, not hidden: what is left is the same whether this send fits in it or not', () => {
+  const little = room({}, { remaining_msat: 3000 });
+  expect(leftToUse({ ...little, costMsat: 1000 }, 10_000)).toBe(3000);
+  expect(leftToUse({ ...little, costMsat: 7000 }, 10_000)).toBe(3000);
+  expect(leftToUse({ ...room({}, { remaining_msat: 0 }), costMsat: 7000 }, 10_000)).toBe(0);
+  // Above what one payment may be, the approval still has what it has.
+  expect(leftToUse({ ...room(), costMsat: 450_000 }, 10_000)).toBe(500_000);
+});
+
 it('says nothing of what is left while one of them is not known', () => {
-  expect(leftToUse(room({ box_budget: undefined }), 10_000)).toBeNull();
   expect(leftToUse(room({ node_grant: null }), 10_000)).toBeNull();
   expect(leftToUse(room({ week_msat: 100_000 }), 10_000)).toBeNull();
   expect(leftToUse(room({ paused: true }), 10_000)).toBeNull();
@@ -219,6 +236,8 @@ it('removes the connection only after a question that says where the money is', 
   expect($('[data-remove-box-yes]')).not.toBeNull();
   fails = false; $('[data-remove-box-yes]')!.click(); await settle();
   expect(forget).toHaveBeenCalledTimes(2);
+  // It says which box, so that only what is kept of that one goes.
+  expect(forget).toHaveBeenLastCalledWith(SAMPLE_OWN_ID);
   expect($('[data-sheet]')).toBeNull();
   expect($('[data-remove-box-done]')?.textContent).toContain('Your money is still on your box');
   expect($('[data-you-row="remove"]')).toBeNull();
@@ -232,4 +251,18 @@ it('while the box is on its way back the bar speaks of the box, never of the per
     expect($('.track-head [data-phone-link-state]')?.textContent).toBe(words);
     dispose?.(); dispose = undefined; document.body.innerHTML = '';
   }
+});
+
+it('says how little is left in the sheet itself, where the send does not fit', async () => {
+  await mount({ change: (s) => {
+    const read = s.budgetStatus, wallet = s.wallet;
+    s.wallet = async () => ({ ...await wallet(), lightning_spendable_sats: 12_345 });
+    s.budgetStatus = async () => ({ ...await read(), ceiling_msat: 5_000_000, spent_msat: 0, unsettled_msat: 0, rows: [{ target: PEER, room: false, limit_msat: 900_000, spent_msat: 0 }],
+      node_grant: { expires_at_ms: Date.now() + HOUR, budget_msat: 500_000, remaining_msat: 3000, per_call_max_msat: 400_000, message_per_payment_max_msat: 400_000 } }) as never;
+  } });
+  await chat(); await write('hello');
+  await vi.waitFor(() => expect($('[data-press-cost]')).not.toBeNull());
+  expect(Number($('[data-press-cost]')!.dataset.pressCost)).toBeGreaterThan(3000);
+  $('[data-press-cost]')!.click(); await settle();
+  expect($('[data-facts-note]')?.textContent).toBe('You have 3 sats left to use.');
 });

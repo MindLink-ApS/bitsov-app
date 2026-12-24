@@ -35,9 +35,17 @@ it('is deleted when the box is forgotten, and only then', async () => {
   await expect(hostSource.remoteAccessForget()).rejects.toBe('busy');
   expect(keptCost(BOX, 'a')).toBe(1005);
   vi.stubGlobal('__TAURI_INTERNALS__', { invoke: () => Promise.resolve() });
+  rememberCost(OTHER, 'b', { amount_msat: 1000, fee_paid_msat: 7 });
+  await hostSource.remoteAccessForget(BOX.toUpperCase());
+  // Only the box that was forgotten: another box's are another box's.
+  expect(keptCost(BOX, 'a')).toBeNull();
+  expect(keptCost(OTHER, 'b')).toBe(1007);
+  reloadCostsForTests();
+  expect([keptCost(BOX, 'a'), keptCost(OTHER, 'b')]).toEqual([null, 1007]);
+  // Without a word of which box it was, everything goes: nothing of it may stay behind.
   await hostSource.remoteAccessForget();
   vi.unstubAllGlobals();
-  expect(keptCost(BOX, 'a')).toBeNull();
+  expect(keptCost(OTHER, 'b')).toBeNull();
   expect(Object.keys(localStorage)).toEqual(['other']);
   forgetCosts();
 });
@@ -50,4 +58,11 @@ it('keeps the newest, and reads nothing out of a damaged store', () => {
   localStorage.setItem(`bitsov.message-costs.v1.${BOX}`, '[["x","1000"],["y",-1],["z",2000],7]');
   reloadCostsForTests();
   expect([keptCost(BOX, 'x'), keptCost(BOX, 'y'), keptCost(BOX, 'z')]).toEqual([null, null, 2000]);
+});
+
+it('deletes every box’s when all of them are to go', () => {
+  for (const box of [BOX, OTHER]) rememberCost(box, 'a', { amount_msat: 1000, fee_paid_msat: 5 });
+  forgetCosts();
+  reloadCostsForTests();
+  expect([keptCost(BOX, 'a'), keptCost(OTHER, 'a')]).toEqual([null, null]);
 });
