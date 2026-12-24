@@ -670,6 +670,24 @@ describe('the one who accepts', () => {
     await vi.waitFor(() => expect(text('[data-redeemed-next]')).toBe('You can write now.'), { timeout: 4000 });
   }, 20_000);
 
+  // The box cannot confirm the ceiling, and there is no plain price either. Send says the reason and has no figure,
+  // so the page has none: their door, which would answer here, is never asked and never gone by.
+  it.each([['none was shared', { peer_msat: null, peer_age_secs: null }], ['it is stale', { peer_stale: true }]])('their price: the ceiling cannot be confirmed and %s → no figure, here or in the chat', async (_name, no) => {
+    const answer = { ...FINE, ...no, send_unavailable: 'Quote unavailable: something the app has no words for' };
+    const asked = await priced(async () => answer, async () => ({ recipient: ANNA, admission_msat: 0, message_msat: 1000, max_routing_fee_msat: 1000, total_msat: 2000, expires_at: Math.floor(Date.now() / 1000) + 600 }));
+    await vi.waitFor(() => expect(text('[data-redeemed-next]')).toBe(UNREAD), { timeout: 4000 });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(text('[data-redeemed-next]')).toBe(UNREAD);
+    expect(asked.door).toBe(0);
+    // The message box to the same person, on the same answer.
+    press(`[data-track="peer:${ANNA}"]`);
+    await vi.waitFor(() => expect($('[data-composer] textarea')).not.toBeNull());
+    type('[data-composer] textarea', 'hello');
+    await new Promise((r) => setTimeout(r, 300));
+    expect($('[data-cost-msat]')?.getAttribute('data-cost-msat') ?? null).toBeNull();
+    expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
+  });
+
   it('their price: still being read → waited for, not called a failure', async () => {
     await priced(() => new Promise(() => {}));
     await vi.waitFor(() => expect(text('[data-redeemed-next]')).toBe(WAITS), { timeout: 4000 });

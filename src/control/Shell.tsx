@@ -30,7 +30,7 @@ import { dataUrlOf, fitPicture, isPicture, megabytes, placeLine, type PlaceLine 
 type ChosenPhoto = { smaller: boolean; placeLine: PlaceLine; preview: string | null; place: string };
 import { CallRepairs } from './CallRepairs';
 import { checkFacts, PAYMENT_UNKNOWN_FINAL, type PaymentFacts, provenUnpaid, sendFacts } from './paymentOutcome';
-import { HOST_APPROVE_CONTACT_FIRST, HOST_DELIVERED_BY_BOX, HOST_HOLDS, hostText, UPGRADE_FOR_ALL_IN } from './hostCopy';
+import { HOST_APPROVE_CONTACT_FIRST, HOST_DELIVERED_BY_BOX, HOST_HOLDS, hostText } from './hostCopy';
 import { AddDevice } from '../onboarding/AddDevice';
 import { PairWords } from '../onboarding/PairWords';
 import { CALL_STATE_WORD, OnCallPill } from './OnCallPill';
@@ -115,7 +115,7 @@ import { ownMacOff, OWN_MAC_OFF_LINES, type OwnMacOff } from './ownMacOff';
 import { callAsks as callAsksFor } from './callAsks';
 import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, rememberUsable, sameBox, settleCard, spendNow, updatePayment, type LoggedActivity, type SpendNow } from './wallet';
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
-import { bookRemaining, doorQuoteProblem, doorQuoteReader, firstContactWanted, gatedPay, liveGrantLeft, meetMessageCost, messageCostMsat, messageSendPath, plainPriced, sendsViaBudget } from './sendPath';
+import { bookRemaining, doorQuoteProblem, doorQuoteReader, firstContactWanted, gatedPay, liveGrantLeft, messagePrice, messageSendPath, plainPriced, priceReadProblem, sendsViaBudget, type MessagePrice } from './sendPath';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
 import { answerCost, callCost, callErrorLine, callPerPaymentMax, CALL_ANSWER, CALL_OFFER, createCallEngine, RECOVERY_CLOSING, type RingSetup, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
 import { CallReportCopy } from './CallReportCopy';
@@ -174,7 +174,7 @@ import {
 } from './prefs';
 import { markVerified, petnameClash, petnameOf, petnameShownOf, petnameTakenByOther, reconcileKeyChange, setPetname, shortFingerprint, verifyState } from './petnames';
 import { addRequest, addRequestToken, inviteText, pasteKind, readAddRequest, readInviteText, readOwnName, rememberOwnName, type AddRequestProblem } from './addRequest';
-import { ACCEPT_WAIT_MS, meetState, quoteCost } from './meetState';
+import { ACCEPT_WAIT_MS, meetState } from './meetState';
 import { PersonCode } from './CodeToCompare';
 import { addressKind, addressNote, addressRefusal, startAddress, usableAddress } from './inviteAddress';
 import { recipientOffline, refusalLine, type Reach } from './offlineWords';
@@ -9335,13 +9335,11 @@ function Composer(props: {
   /** The ordinary request to be added: the other person pastes it whole. */
   const askInviteText = () => addRequest(props.ownId, readOwnName(props.ownId) ?? ownNames()[0]);
   const reachNow = () => (room() ? undefined : props.actions.reach?.(target()));
-  const sendUnavailableLine = (reason: string): string => {
-    const known = quoteProblemMessage(reason, moneyWho(), reachNow());
-    if (known) return known;
-    // A fixed host line with its own Danish row (`hostCopy`): the app's words, not the host's.
-    if (reason === UPGRADE_FOR_ALL_IN) return tr('uiPriceUnavailable', hostText(UPGRADE_FOR_ALL_IN));
-    return tr('caPriceCannotBeReadNow');
-  };
+  /** One message's price to this contact, by the one decision the page after an accept uses too. */
+  const peerPrice = (): MessagePrice => messagePrice({
+    quote: props.quote, error: props.quoteError, doorWanted: doorWanted(), door: door()?.peer === target() ? door() : null, name: moneyWho(), reach: reachNow(),
+    doorRefused: (total) => { const refused = refusedFor(target()); return refused !== null && total <= refused && !passFitsHere(target(), total); },
+  });
   /** Only for a refusal shown as the generic line: the host's own words, folded behind ⓘ. */
   const priceDetail = (): string | null => {
     const reason = props.quote?.send_unavailable;
@@ -9354,35 +9352,23 @@ function Composer(props: {
     if (!room() && !cardPriced()) {
       // Priced live, but the send would dial this expired card first.
       if (cardExpired()) return tr('uiTheirCardHasExpired');
-      if (props.quoteError) return quoteProblemMessage(props.quoteError.error, moneyWho(), reachNow()) ?? tr('caPriceUnavailableCouldNotReadPeerPrice');
-      if (!props.quote) return tr('uiPriceLoading');
-      if (props.quote.send_unavailable) return sendUnavailableLine(props.quote.send_unavailable);
+      const unread = priceReadProblem(props.quote, props.quoteError, moneyWho(), reachNow());
+      if (unread) return unread.text;
     }
     if (readmitPrice()) return Number.isSafeInteger(readmitPrice()!.total_msat) && readmitPrice()!.total_msat > 0 ? null : tr('uiPriceUnavailableInvalidPrice');
     if (room()) return props.cost ? null : tr('uiPriceLoading');
-    if (doorWanted() && door()) {
-      const d = door()!;
-      if (d.loading) return tr('uiPriceLoading');
-      // The page after an accept says the very same (`doorQuoteProblem`).
+    // A read card is priced only by its own signed quote, never by a live price read; and once expired it
+    // cannot be read again. (A quote read from their box is, when Send is pressed: `doorLapsed`.)
+    if (cardPriced()) {
+      const d = door();
+      if (!d || d.loading) return tr('uiPriceLoading');
       const unread = doorQuoteProblem(d, moneyWho(), reachNow());
       if (unread || !d.quote) return unread ?? tr('uiPriceUnavailableFirstContactQuoteUnavailable');
-      // An expired quote is read again when Send is pressed (doorLapsed), with no
-      // line of its own; a read card's own quote cannot be read again.
-      if (d.quote.expires_at * 1000 <= props.now && cardPriced()) return tr('uiTheirCardHasExpired');
+      if (d.quote.expires_at * 1000 <= props.now) return tr('uiTheirCardHasExpired');
       const refused = refusedFor(target());
-      if (refused !== null && d.quote.total_msat <= refused && !passFitsHere(target(), d.quote.total_msat)) return tr('uiFirstContactRefusedAtThisTotal');
-      return null;
+      return refused !== null && d.quote.total_msat <= refused && !passFitsHere(target(), d.quote.total_msat) ? tr('uiFirstContactRefusedAtThisTotal') : null;
     }
-    // A read card is priced only by its own signed quote, never by a live price read.
-    if (cardPriced()) return tr('uiPriceLoading');
-    const q = props.quote!;
-    if (q.peer_msat === null) return tr('uiPriceUnavailablePeerHasNotSharedAPrice');
-    if (!Number.isSafeInteger(q.peer_msat) || q.peer_msat < 0) return tr('uiPriceUnavailableInvalidPeerPrice');
-    if (q.peer_stale) return tr('uiPriceUnavailablePeerPriceIsStale');
-    if (!Number.isSafeInteger(q.max_routing_fee_msat) || q.max_routing_fee_msat! < 0)
-      return tr('uiPriceUnavailableRoutingFeeAllowanceMissing');
-    if (!props.cost || !Number.isSafeInteger(props.cost.msat)) return tr('uiPriceUnavailableInvalidPrice');
-    return null;
+    return peerPrice().problem?.text ?? null;
   };
   const paymentResult = (result: Outcome<unknown>) => {
     if (!result.ok) {
@@ -9485,11 +9471,9 @@ function Composer(props: {
     const resume = props.admissionResume;
     const problem = priceProblem();
     const again = readmitPrice();
-    // The figure itself is the one function the page after an accept also uses (`messageCostMsat`).
-    const msat = messageCostMsat({
-      resumeCapMsat: resume ? resume.cap_msat : null, problem: !resume && problem !== null, readmitTotalMsat: again ? again.total_msat : null,
-      doorWanted: doorWanted(), doorQuote: doorWanted() ? doorQuote() : null, plainMsat: props.cost?.msat ?? null,
-    });
+    // A person's own figure is the one decision the page after an accept also uses (`messagePrice`).
+    const msat = resume ? resume.cap_msat : problem !== null ? null : again ? again.total_msat
+      : room() ? props.cost?.msat ?? null : cardPriced() ? doorQuote()?.total_msat ?? null : peerPrice().msat;
     if (resume) return { msat, estimate: false, basis: tr('uiOriginalCapIncludingAdmissionAlreadyPaidOnlyThe') };
     if (problem) return { msat, estimate: false, basis: problem };
     if (again) {
@@ -13687,52 +13671,49 @@ function NewTrack(props: {
   const inviterConnected = () => { const r = redeemed(); return !!r && props.peersKnown && props.connectedNow(r.inviter); };
   // Their price, read once the secure session is up (a read: it pays and sends nothing), every 10 s while it is up.
   // The plain price, and for a first contact their door quote: the figure is Send's (`meetMessageCost`).
-  const [meetPrice, setMeetPrice] = createSignal<number | null>(null);
+  const [meetRead, setMeetRead] = createSignal<{ quote: PriceQuote | null; error?: { error: unknown } }>({ quote: null });
   // Their door quote as last read: null until the first answer; a failed read or no quote keeps its reason.
   const [meetDoor, setMeetDoor] = createSignal<{ quote: FirstContactQuote | null; error?: unknown } | null>(null);
-  /** Their price was read, and there is no plain one to go by: then their door quote is asked for, as Send does. */
-  const [meetUnpriced, setMeetUnpriced] = createSignal(false);
-  /** Their price could not be read: the reason as it came. Null while it is read, and once it is. */
-  const [meetUnread, setMeetUnread] = createSignal<{ reason: unknown } | null>(null);
-  const meetDoorWanted = (peer: string) => props.payNow().firstContact?.(peer, !meetUnpriced()) ?? false;
+  const meetDoorWanted = (peer: string) => props.payNow().firstContact?.(peer, plainPriced(meetRead().quote)) ?? false;
+  /** The message box's own decision (`messagePrice`) on what this page has read. */
+  const meetDecided = (peer: string): MessagePrice => messagePrice({
+    ...meetRead(), doorWanted: meetDoorWanted(peer), door: meetDoor() ?? { quote: null, loading: true },
+    doorRefused: (total) => { const refused = props.actions.doorRefusedFor(peer); return refused !== null && total <= refused; },
+    name: peerPlainName(peer), reach: props.actions.reach?.(peer),
+  });
   const meetCost = (): number | null => {
     const r = redeemed();
-    if (!r) return null;
-    return meetMessageCost({ doorWanted: meetDoorWanted(r.inviter), doorQuote: meetDoor()?.quote ?? null, plainMsat: meetPrice(), nowMs: props.now });
+    const p = r ? meetDecided(r.inviter) : null;
+    // Send reads an expired door quote again at the press; here nothing is pressed, so it promises nothing until it is read.
+    return !p || (p.expiresAtMs !== undefined && p.expiresAtMs <= props.now) ? null : p.msat;
   };
-  /** Why there is no figure, in Send's words, once their box answered without one (`doorQuoteProblem`). */
+  /** Why there is no figure, in Send's words; with what to do where Send has none of its own. Null while it is read. */
   const meetPriceProblem = (peer: string): string | null => {
-    const name = peerPlainName(peer), d = meetDoor(), unread = meetUnread();
-    if (meetDoorWanted(peer)) return d ? doorQuoteProblem(d, name, props.actions.reach?.(peer)) : null;
-    // The plain price is the one that counts, and it could not be read. Their door's total is another price: never said here.
-    if (!unread) return null;
-    if (unread.reason === UPGRADE_FOR_ALL_IN) return tr('uiPriceUnavailable', hostText(UPGRADE_FOR_ALL_IN));
-    return quoteProblemMessage(unread.reason, name, props.actions.reach?.(peer)) ?? tr('meetPriceUnread', name);
+    const p = meetDecided(peer).problem;
+    return !p || p.reading ? null : p.unread ? tr('meetPriceUnread', peerPlainName(peer)) : p.text;
   };
   const redeemedPeer = createMemo(() => { const r = redeemed(); return r ? props.contacts()?.get(r.inviter.toLowerCase()) : undefined; });
   const sessionUp = createMemo(() => (inviterConnected() && redeemedPeer()?.session === true ? redeemed()!.inviter : null));
   createEffect(on(sessionUp, (id) => {
-    setMeetPrice(null);
-    setMeetUnpriced(false);
-    setMeetUnread(null);
+    setMeetRead({ quote: null });
     setMeetDoor(null);
     if (!id) return;
     let live = true;
-    // Asked again while the page is open: a stale price is no price (`quoteCost`), and a price can change.
+    // Asked again while the page is open: a stale price is no price, and a price can change.
     // A first contact's door quote too, while none is held or the one held is near its end (their box answers
     // one such request per 10 s; asking approves and pays nothing): one read at a time, and a failed read
     // never replaces a quote still valid (`doorQuoteReader`).
     const door = doorQuoteReader((peer) => props.actions.doorQuote(peer), () => untrack(meetDoor),
       (d) => { if (live) setMeetDoor(d); }, () => Date.now());
     const read = () => {
-      const ask = () => { if (untrack(() => meetDoorWanted(id))) door(id); };
-      void props.source.priceQuote(id).then((q) => {
+      // Only where their door's figure would count: never while their price itself is unread.
+      const ask = () => { if (untrack(() => meetDoorWanted(id) && !meetRead().error && !meetRead().quote?.send_unavailable)) door(id); };
+      void props.source.priceQuote(id).then((quote) => {
         if (!live) return;
-        setMeetPrice(quoteCost(q));
-        setMeetUnread(q.send_unavailable ? { reason: q.send_unavailable } : null);
-        const unpriced = !plainPriced(q);
-        if (unpriced !== untrack(meetUnpriced)) { setMeetUnpriced(unpriced); ask(); }
-      }, (reason) => { if (live && untrack(meetPrice) === null) setMeetUnread({ reason }); });
+        const before = untrack(() => meetDoorWanted(id));
+        setMeetRead({ quote });
+        if (untrack(() => meetDoorWanted(id)) !== before) ask();
+      }, (error) => { if (live && untrack(meetRead).quote === null) setMeetRead({ quote: null, error: { error } }); });
       ask();
     };
     const timer = setInterval(read, 10_000);

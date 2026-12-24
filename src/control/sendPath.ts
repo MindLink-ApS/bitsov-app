@@ -10,9 +10,10 @@
  */
 
 import { t } from '../i18n';
+import { hostText, UPGRADE_FOR_ALL_IN } from './hostCopy';
 import type { Reach } from './offlineWords';
-import { budgetStand, firstContactSend, grantPaymentMax, quoteProblemMessage, type BudgetStand } from './state';
-import type { BudgetView, FirstContactQuote } from './types';
+import { budgetStand, costToSend, firstContactSend, grantPaymentMax, quoteProblemMessage, type BudgetStand } from './state';
+import type { BudgetView, FirstContactQuote, PriceQuote } from './types';
 
 /** What the book still allows a target today: the day's total and its own row (null: no row limit). */
 export function bookRemaining(b: BudgetView | null, target: string, room: boolean): { total: number; contact: number | null } | null {
@@ -169,35 +170,8 @@ export function firstContactWanted(b: BudgetView | null, target: string, room: b
   return neverWritten;
 }
 
-/** A read plain price can be gone by; one still being read is waited for, never replaced by a door quote. */
+/** A plain price that is there to go by; one still being read is waited for, never replaced by a door quote. */
 export const plainPriced = (q: { peer_msat: number | null; peer_stale: boolean } | null | undefined): boolean => !q || (q.peer_msat !== null && !q.peer_stale);
-
-/**
- * What one message costs, msat, as Send stands it against the budget and the grant: a resumed
- * admission's cap; nothing while the price has a problem; a re-admission's total; a first contact's
- * door quote total (admission included); else the plain price with its fee ceiling (`costToSend`).
- */
-export function messageCostMsat(i: {
-  resumeCapMsat: number | null; problem: boolean; readmitTotalMsat: number | null;
-  doorWanted: boolean; doorQuote: FirstContactQuote | null; plainMsat: number | null;
-}): number | null {
-  if (i.resumeCapMsat !== null) return i.resumeCapMsat;
-  if (i.problem) return null;
-  if (i.readmitTotalMsat !== null) return i.readmitTotalMsat;
-  if (i.doorWanted && i.doorQuote) return i.doorQuote.total_msat;
-  return i.plainMsat;
-}
-
-/**
- * The figure the page after an accept goes by: Send's (`messageCostMsat`), but for a first contact only
- * once their door quote is read, valid and not past its expiry. Until then it promises nothing.
- */
-export function meetMessageCost(i: { doorWanted: boolean; doorQuote: FirstContactQuote | null; plainMsat: number | null; nowMs: number }): number | null {
-  const q = i.doorQuote;
-  const fresh = q && Number.isSafeInteger(q.total_msat) && q.total_msat > 0 && q.expires_at * 1000 > i.nowMs ? q : null;
-  if (i.doorWanted && !fresh) return null;
-  return messageCostMsat({ resumeCapMsat: null, problem: false, readmitTotalMsat: null, doorWanted: i.doorWanted, doorQuote: fresh, plainMsat: i.plainMsat });
-}
 
 /**
  * A first contact's door quote read that gives no figure, in Send's own words (the composer and the page
@@ -207,4 +181,59 @@ export function doorQuoteProblem(d: { quote: FirstContactQuote | null; error?: u
   if (!d.quote) return quoteProblemMessage(d.error, name, reach) ?? t('uiPriceUnavailableFirstContactQuoteUnavailable');
   if (!Number.isSafeInteger(d.quote.total_msat) || d.quote.total_msat <= 0) return t('uiPriceUnavailableInvalidPrice');
   return null;
+}
+
+/** Why there is no figure. `reading`: not answered yet. `unread`: the app has no words of its own for the reason. */
+export type PriceProblem = { text: string; reading?: true; unread?: true };
+/** One message's price: a figure, or why there is none; never both. `expiresAtMs`: the end of the door quote it stands on. */
+export type MessagePrice = { msat: number; problem: null; expiresAtMs?: number } | { msat: null; problem: PriceProblem; expiresAtMs?: undefined };
+
+/** Whether their price could be read at all. Until it could, no figure counts, their door's least of all. */
+export function priceReadProblem(quote: PriceQuote | null, error: { error: unknown } | undefined, name: string, reach?: Reach): PriceProblem | null {
+  if (error) {
+    const known = quoteProblemMessage(error.error, name, reach);
+    return known ? { text: known } : { text: t('caPriceUnavailableCouldNotReadPeerPrice'), unread: true };
+  }
+  if (!quote) return { text: t('uiPriceLoading'), reading: true };
+  const reason = quote.send_unavailable;
+  if (!reason) return null;
+  const known = quoteProblemMessage(reason, name, reach);
+  if (known) return { text: known };
+  // A fixed host line with its own Danish row (`hostCopy`): the app's words, not the host's.
+  if (reason === UPGRADE_FOR_ALL_IN) return { text: t('uiPriceUnavailable', hostText(UPGRADE_FOR_ALL_IN)) };
+  return { text: t('caPriceCannotBeReadNow'), unread: true };
+}
+
+/**
+ * What one message to a contact costs, or why that cannot be said: the one decision of the message box and
+ * of the page after an accept, so what the page promises is what Send takes. In order: their price read
+ * (`priceReadProblem`); for a first contact their door's own quote, once it is asked for; else the plain
+ * price with its fee ceiling (`costToSend`).
+ */
+export function messagePrice(i: {
+  quote: PriceQuote | null; error?: { error: unknown };
+  doorWanted: boolean;
+  /** Their door as last read; null: not asked. */
+  door: (DoorRead & { loading?: boolean }) | null;
+  /** Their box refused this total before and nothing lifted that. */
+  doorRefused: (total: number) => boolean;
+  name: string; reach?: Reach;
+}): MessagePrice {
+  const no = (problem: PriceProblem): MessagePrice => ({ msat: null, problem });
+  const unread = priceReadProblem(i.quote, i.error, i.name, i.reach);
+  if (unread) return no(unread);
+  if (i.doorWanted && i.door) {
+    if (i.door.loading) return no({ text: t('uiPriceLoading'), reading: true });
+    const problem = doorQuoteProblem(i.door, i.name, i.reach);
+    if (problem !== null) return no({ text: problem });
+    const total = i.door.quote!.total_msat;
+    return i.doorRefused(total) ? no({ text: t('uiFirstContactRefusedAtThisTotal') }) : { msat: total, problem: null, expiresAtMs: i.door.quote!.expires_at * 1000 };
+  }
+  const q = i.quote!;
+  if (q.peer_msat === null) return no({ text: t('uiPriceUnavailablePeerHasNotSharedAPrice') });
+  if (!Number.isSafeInteger(q.peer_msat) || q.peer_msat < 0) return no({ text: t('uiPriceUnavailableInvalidPeerPrice') });
+  if (q.peer_stale) return no({ text: t('uiPriceUnavailablePeerPriceIsStale') });
+  if (!Number.isSafeInteger(q.max_routing_fee_msat) || q.max_routing_fee_msat! < 0) return no({ text: t('uiPriceUnavailableRoutingFeeAllowanceMissing') });
+  const msat = costToSend({ kind: 'peer', id: '' }, q)?.msat;
+  return msat !== undefined && Number.isSafeInteger(msat) ? { msat, problem: null } : no({ text: t('uiPriceUnavailableInvalidPrice') });
 }

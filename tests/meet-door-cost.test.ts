@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { meetState, type MeetFacts } from '../src/control/meetState';
-import { doorQuoteProblem, firstContactWanted, gatedPay, meetMessageCost, messageSendPath, plainPriced } from '../src/control/sendPath';
+import { doorQuoteProblem, firstContactWanted, gatedPay, messagePrice, messageSendPath, plainPriced } from '../src/control/sendPath';
 import { budgetStand, costToSend } from '../src/control/state';
 import { setLanguagePref } from '../src/i18n';
 import type { BudgetView, FirstContactQuote, PriceQuote } from '../src/control/types';
@@ -9,7 +9,7 @@ afterEach(() => setLanguagePref('en'));
 
 /*
  * After an accept, "You can write now" goes by the figure Send stands against the budget: for a first
- * contact their door quote's total, admission included (`messageCostMsat`). Until that quote is read
+ * contact their door quote's total, admission included (`messagePrice`). Until that quote is read
  * it promises nothing.
  */
 const PEER = 'cd'.repeat(32);
@@ -30,7 +30,8 @@ const view = (left: number): BudgetView => ({
 
 function page(b: BudgetView, quote: FirstContactQuote | null): { next?: string; canWrite: boolean; needsBudget?: true; cost: number | null } {
   const doorWanted = firstContactWanted(b, PEER, false, false, false, true);
-  const cost = meetMessageCost({ doorWanted, doorQuote: quote, plainMsat: PLAIN, nowMs: NOW });
+  const p = messagePrice({ quote: PRICE, doorWanted, door: quote ? { quote } : { quote: null, loading: true }, doorRefused: () => false, name: 'Anna' });
+  const cost = p.expiresAtMs !== undefined && p.expiresAtMs <= NOW ? null : p.msat;
   const facts: MeetFacts = {
     known: true, usable: true, net: 'public', onThisMac: true, tailscale: null, reach: null, connected: true, reached: true, waited: 0, answering: 0,
     session: true, cost, funds: 100_000, keepsDialing: true, remote: false,
@@ -141,5 +142,31 @@ describe('a contact the box holds a session with', () => {
     expect(budgetStand(roomy, PEER, false, 6_001, false, true, true).kind).toBe('grant_limited');
     // Someone new: the owner's one-time OK covers the door total.
     expect(budgetStand(roomy, PEER, false, 12_000).kind).toBe('first');
+  });
+});
+
+describe('one decision for the message box and the page', () => {
+  const at = (over: Partial<Parameters<typeof messagePrice>[0]>) => messagePrice({ quote: PRICE, doorWanted: false, door: null, doorRefused: () => false, name: 'Anna', ...over });
+  const D = { quote: door(2_000) };
+  it('a price read that failed, or a ceiling that cannot be confirmed, has no figure, whatever their door says', () => {
+    for (const doorWanted of [false, true]) {
+      expect(at({ quote: null, error: { error: new Error('x') }, doorWanted, door: D })).toMatchObject({ msat: null, problem: { unread: true } });
+      for (const q of [PRICE, { ...PRICE, peer_msat: null }, { ...PRICE, peer_stale: true }])
+        expect(at({ quote: { ...q, send_unavailable: 'host words' }, doorWanted, door: D })).toMatchObject({ msat: null, problem: { unread: true } });
+      expect(at({ quote: null, doorWanted, door: D })).toMatchObject({ msat: null, problem: { reading: true } });
+    }
+  });
+  it('a first contact stands on their door once it is read; the plain price never stands in for a missing or refused one', () => {
+    expect(at({ doorWanted: true, door: D })).toMatchObject({ msat: 5_000, problem: null });
+    expect(at({ doorWanted: true, door: { quote: null, loading: true } })).toMatchObject({ msat: null, problem: { reading: true } });
+    expect(at({ doorWanted: true, door: { quote: null } }).msat).toBe(null);
+    expect(at({ doorWanted: true, door: D, doorRefused: (t) => t <= 5_000 }).problem?.text).toBe('Their node refused this total before anything was paid. Get a fresh price to send.');
+  });
+  it('else the plain price with its fee ceiling, and none that is missing, stale or broken', () => {
+    expect(at({ door: D })).toEqual({ msat: PLAIN, problem: null });
+    for (const no of [{ peer_msat: null }, { peer_stale: true }, { peer_msat: -1 }, { max_routing_fee_msat: undefined }]) {
+      const p = at({ quote: { ...PRICE, ...no } as PriceQuote });
+      expect(p.msat).toBe(null); expect(p.problem?.reading ?? p.problem?.unread).toBeUndefined();
+    }
   });
 });

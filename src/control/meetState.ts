@@ -10,8 +10,6 @@
 import { possessive, t as tr } from '../i18n';
 import type { AddressKind } from './inviteAddress';
 import type { ContactReach, TailscaleState } from './source';
-import { costToSend } from './state';
-import type { PriceQuote } from './types';
 
 export type MeetFacts = {
   /** The box's contacts list is its current answer. */
@@ -50,16 +48,6 @@ export type MeetFacts = {
   /** The automatic starter request runs for this box: its waiting line (`starterWaitLine`), else null. */
   starter?: { line: string; state?: string } | null;
 };
-
-/**
- * Most one message costs, with its fee, from a price quote: null while there is no price to go by. A stale
- * price (`peer_stale`) is no price: the page keeps asking until a fresh one comes.
- */
-export function quoteCost(q: PriceQuote): number | null {
-  if (q.send_unavailable || q.peer_stale || q.peer_msat === null || q.max_routing_fee_msat === undefined) return null;
-  // Send's own figure for this price (`costToSend`): the message, at least the smallest payment, and its fee ceiling.
-  return costToSend({ kind: 'peer', id: '' }, q)?.msat ?? null;
-}
 
 /** How long after an accept the app waits before it says the box has not reached them. */
 export const ACCEPT_WAIT_MS = 60_000;
