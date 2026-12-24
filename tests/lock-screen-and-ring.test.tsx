@@ -296,18 +296,25 @@ describe('the ringtone', () => {
   const view = (over = {}) => ({ phase: 'incoming', callId: 'c1', peer: 'a'.repeat(64), silenced: false, outgoing: false, ...over }) as never;
   /** Stands in for the webview's audio: `allow` false refuses play, as WebKit does without a touch. */
   let allow: boolean; let stuck: boolean; let made: FakeAudio[];
+  /** A list here holds every play() back until the test lets it go, and the sound starts (or is refused) only then:
+      a hang-up or a quiet press can come in between. */
+  let held: (() => void)[] | null;
+  const letGo = async () => { const waiting = held ?? []; held = null; for (const go of waiting) go(); await settle(); };
   class FakeAudio extends EventTarget {
     loop = false; volume = 1; muted = false; paused = true; currentTime = 0; plays: boolean[] = [];
     constructor(public src: string) { super(); made.push(this); }
     play() {
       this.plays.push(this.muted);
-      if (!allow) return Promise.reject(new DOMException('no gesture', 'NotAllowedError'));
-      this.paused = false; if (!stuck) this.currentTime = 0.1;
-      return Promise.resolve();
+      const start = () => {
+        if (!allow) throw new DOMException('no gesture', 'NotAllowedError');
+        this.paused = false; if (!stuck) this.currentTime = 0.1;
+      };
+      if (held) return new Promise<void>((done, refuse) => held!.push(() => { try { start(); done(); } catch (e) { refuse(e); } }));
+      try { start(); return Promise.resolve(); } catch (e) { return Promise.reject(e); }
     }
     pause() { if (!this.paused) { this.paused = true; this.dispatchEvent(new Event('pause')); } }
   }
-  beforeEach(() => { allow = true; stuck = false; made = []; vi.stubGlobal('Audio', FakeAudio); });
+  beforeEach(() => { allow = true; stuck = false; held = null; made = []; vi.stubGlobal('Audio', FakeAudio); });
   /** One view object per state, as the call engine gives: a different one is a waiting call. */
   const alerts = () => { const now = view(); show(() => <IncomingCallAlerts view={now} waiting={[]} nameOf={() => 'Robin'} />); };
 
@@ -356,6 +363,52 @@ describe('the ringtone', () => {
     setOver({ phase: 'ended' }); await settle();
     expect($('[data-ring-soundless]')).toBeNull();
   });
+  /** One call whose state the test changes: `over` ends it, `quiet` is the press that quiets it. */
+  const live = () => {
+    const [quiet, setQuiet] = createSignal(false);
+    const [over, setOver] = createSignal<object>({});
+    show(() => { const now = createMemo(() => view(over())); return <IncomingCallAlerts view={now()} waiting={[]} nameOf={() => 'Robin'} quiet={() => quiet()} />; });
+    return { setQuiet, hangUp: () => setOver({ phase: 'ended' }) };
+  };
+  it.each(['hung up', 'quieted'] as const)('a call %s while its ringtone is still starting does not ring on', async (how) => {
+    held = [];
+    const call = live(); await settle();
+    if (how === 'hung up') call.hangUp(); else call.setQuiet(true);
+    await settle();
+    await letGo();
+    expect(made).toHaveLength(1);
+    expect(made[0].paused).toBe(true);
+    expect($('[data-ring-soundless]')).toBeNull();
+  });
+  it.each(['hung up', 'quieted'] as const)('a call %s while "Slå lyd til" is still starting the ringtone does not ring on', async (how) => {
+    allow = false;
+    const call = live(); await settle();
+    allow = true; held = [];
+    $<HTMLButtonElement>('[data-ring-sound-on]')!.click(); await settle();
+    if (how === 'hung up') call.hangUp(); else call.setQuiet(true);
+    await settle();
+    expect($('[data-ring-soundless]')).toBeNull();
+    await letGo();
+    expect(made).toHaveLength(1);
+    expect(made[0].paused).toBe(true);
+    expect($('[data-ring-soundless]')).toBeNull();
+  });
+  it.each([['starts', true], ['is refused', false]] as const)('a press whose sound %s after the call got a new one says nothing about the new one', async (_, starts) => {
+    allow = false;
+    const call = live(); await settle();
+    held = [];
+    $<HTMLButtonElement>('[data-ring-sound-on]')!.click(); await settle();
+    // Quieted and ringing again: the call has a new sound, refused like the first.
+    call.setQuiet(true); await settle();
+    const pressed = held; held = null;
+    call.setQuiet(false); await settle();
+    expect(made).toHaveLength(2);
+    expect($('[data-ring-soundless]')!.textContent).toContain('Det ringer uden lyd');
+    allow = starts; held = pressed; await letGo();
+    expect(made.map(a => a.paused)).toEqual([true, true]);
+    expect($('[data-ring-soundless]')!.textContent).toContain('Det ringer uden lyd');
+    expect($('[data-ring-sound-on]')).not.toBeNull();
+  });
   it('a ringtone that ended a moment ago still takes Escape from the question: no answer until the moment has passed', async () => {
     fixedClock();
     const choices: boolean[] = [];
@@ -390,5 +443,16 @@ describe('the ringtone', () => {
     setOver({ phase: 'incoming' }); await settle();
     expect(made).toHaveLength(1);
     expect(made[0]).toMatchObject({ plays: [true, false], paused: false, loop: true });
+  });
+  it('on an iPhone a first touch refused after the screen is gone does not listen for the next touch', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(IPHONE);
+    vi.stubGlobal('__TAURI_INTERNALS__', {});
+    allow = false;
+    show(() => <IncomingCallAlerts view={view({ phase: 'idle' })} waiting={[]} nameOf={() => 'Robin'} />);
+    document.dispatchEvent(new Event('touchend'));
+    dispose!(); dispose = undefined;
+    await settle();
+    document.dispatchEvent(new Event('touchend')); await settle();
+    expect(made).toHaveLength(1);
   });
 });

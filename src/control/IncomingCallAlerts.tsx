@@ -19,6 +19,10 @@ export const RING_HEARD_MS = 2_000;
  * Volume zero and a phone's own sound settings cannot be read here. On an iPhone
  * the first touch also starts the ringtone muted once, so WebKit lets that
  * element play later without a touch. Nothing rings while the app is suspended.
+ *
+ * play() settles later: the call may have ended or been quieted meanwhile. A
+ * sound is its call's only while it is the one in `sounds` under that call;
+ * after every wait this is asked again, and a sound that is no one's is stopped.
  */
 export function IncomingCallAlerts(props: { view: CallView; waiting: CallView[]; nameOf: (peer: string) => string; quiet?: (id: string) => boolean }) {
   const sounds = new Map<string, HTMLAudioElement>();
@@ -28,25 +32,39 @@ export function IncomingCallAlerts(props: { view: CallView; waiting: CallView[];
   let touched: HTMLAudioElement | null = null;
   onMount(() => {
     if (appPlatform() !== 'ios') return;
+    let gone = false;
     const unlock = () => {
       const audio = new Audio(ringUrl);
       audio.muted = true;
       void Promise.resolve(audio.play()).then(() => {
         audio.pause(); audio.currentTime = 0; audio.muted = false;
         touched = audio;
-      }).catch(() => { /* The next touch tries again. */ document.addEventListener('touchend', unlock, { once: true }); });
+      }).catch(() => { /* The next touch tries again, while this is on the screen. */ if (!gone) document.addEventListener('touchend', unlock, { once: true }); });
     };
     document.addEventListener('touchend', unlock, { once: true });
-    onCleanup(() => document.removeEventListener('touchend', unlock));
+    onCleanup(() => { gone = true; document.removeEventListener('touchend', unlock); });
   });
   const incoming = () => [props.view, ...props.waiting].filter(v => v.phase === 'incoming' && !v.silenced && v.callId && v.peer);
   const ringing = () => incoming().filter(v => !props.quiet?.(`${v.peer}:${v.callId}`));
+  const silence = (audio: HTMLAudioElement) => { audio.pause(); audio.currentTime = 0; };
   const stop = (id: string) => {
     const audio = sounds.get(id);
     // Out of the map first: a pause from here is not a lost ringtone.
     // The Escape stack is told: for a moment, Escape in a sheet with the focus is still about this ringtone.
-    if (audio) { sounds.delete(id); audio.pause(); audio.currentTime = 0; ringtoneStopped(); }
+    if (audio) { sounds.delete(id); silence(audio); ringtoneStopped(); }
     if (soundless()?.id === id) setSoundless(null);
+  };
+  /**
+   * Starts a sound for its call. True: it plays. False: it could not start. Null: while it
+   * was starting the call ended, was quieted or got another sound, so this one is stopped
+   * and there is nothing to say about it.
+   */
+  const start = async (id: string, audio: HTMLAudioElement): Promise<boolean | null> => {
+    let started = true;
+    try { await audio.play(); } catch { started = false; }
+    if (sounds.get(id) === audio) return started;
+    silence(audio);
+    return null;
   };
   createEffect(() => {
     const calls = ringing();
@@ -67,7 +85,7 @@ export function IncomingCallAlerts(props: { view: CallView; waiting: CallView[];
         audio.addEventListener('pause', silent);
         setTimeout(() => { if (audio.paused || audio.currentTime === 0) silent(); }, RING_HEARD_MS);
       }
-      void Promise.resolve(audio.play()).catch(silent);
+      void start(id, audio).then(started => { if (started === false) silent(); });
     }
   });
   onCleanup(() => { for (const id of sounds.keys()) stop(id); });
@@ -75,10 +93,8 @@ export function IncomingCallAlerts(props: { view: CallView; waiting: CallView[];
     const id = soundless()?.id;
     const audio = id && sounds.get(id);
     if (!id || !audio) return;
-    try {
-      await audio.play();
-      if (soundless()?.id === id) setSoundless(null);
-    } catch { if (soundless()?.id === id) setSoundless({ id, failed: true }); }
+    const started = await start(id, audio);
+    if (started !== null && soundless()?.id === id) setSoundless(started ? null : { id, failed: true });
   };
   return <>
     <span class="sr-only" role="alert" aria-live="assertive" aria-atomic="true" data-incoming-announcement>
