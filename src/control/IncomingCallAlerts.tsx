@@ -26,6 +26,8 @@ export const RING_HEARD_MS = 2_000;
  */
 export function IncomingCallAlerts(props: { view: CallView; waiting: CallView[]; nameOf: (peer: string) => string; quiet?: (id: string) => boolean }) {
   const sounds = new Map<string, HTMLAudioElement>();
+  /** Per ringing sound: takes away its pause listener and the timer that asks whether it was heard. */
+  const watches = new Map<string, () => void>();
   const heardWaiting = new Set<string>();
   /** The call ringing without sound; `failed` once a press could not start it either. */
   const [soundless, setSoundless] = createSignal<{ id: string; failed: boolean } | null>(null);
@@ -51,7 +53,8 @@ export function IncomingCallAlerts(props: { view: CallView; waiting: CallView[];
     const audio = sounds.get(id);
     // Out of the map first: a pause from here is not a lost ringtone.
     // The Escape stack is told: for a moment, Escape in a sheet with the focus is still about this ringtone.
-    if (audio) { sounds.delete(id); silence(audio); ringtoneStopped(); }
+    // Its listener and timer go with it: nothing late is left to speak about a call that is gone.
+    if (audio) { sounds.delete(id); watches.get(id)?.(); watches.delete(id); silence(audio); ringtoneStopped(); }
     if (soundless()?.id === id) setSoundless(null);
   };
   /**
@@ -83,7 +86,8 @@ export function IncomingCallAlerts(props: { view: CallView; waiting: CallView[];
       const silent = () => { if (!waiting && sounds.get(id) === audio) setSoundless({ id, failed: false }); };
       if (!waiting) {
         audio.addEventListener('pause', silent);
-        setTimeout(() => { if (audio.paused || audio.currentTime === 0) silent(); }, RING_HEARD_MS);
+        const heard = setTimeout(() => { if (audio.paused || audio.currentTime === 0) silent(); }, RING_HEARD_MS);
+        watches.set(id, () => { audio.removeEventListener('pause', silent); clearTimeout(heard); });
       }
       void start(id, audio).then(started => { if (started === false) silent(); });
     }

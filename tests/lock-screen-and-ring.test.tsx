@@ -302,7 +302,11 @@ describe('the ringtone', () => {
   const letGo = async () => { const waiting = held ?? []; held = null; for (const go of waiting) go(); await settle(); };
   class FakeAudio extends EventTarget {
     loop = false; volume = 1; muted = false; paused = true; currentTime = 0; plays: boolean[] = [];
+    /** Listeners now on this element. */
+    listening = 0;
     constructor(public src: string) { super(); made.push(this); }
+    addEventListener(...args: Parameters<EventTarget['addEventListener']>) { this.listening++; super.addEventListener(...args); }
+    removeEventListener(...args: Parameters<EventTarget['removeEventListener']>) { this.listening--; super.removeEventListener(...args); }
     play() {
       this.plays.push(this.muted);
       const start = () => {
@@ -392,6 +396,17 @@ describe('the ringtone', () => {
     expect(made).toHaveLength(1);
     expect(made[0].paused).toBe(true);
     expect($('[data-ring-soundless]')).toBeNull();
+  });
+  it.each(['hung up', 'quieted', 'off the screen'] as const)('a call %s takes the listener and the timer of its ringtone with it', async (how) => {
+    vi.useFakeTimers();
+    const call = live(); await settle();
+    expect(made[0].listening).toBe(1);
+    expect(vi.getTimerCount()).toBe(1);
+    if (how === 'hung up') call.hangUp(); else if (how === 'quieted') call.setQuiet(true); else { dispose!(); dispose = undefined; }
+    await settle();
+    expect(made[0].paused).toBe(true);
+    expect(made[0].listening).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
   });
   it.each([['starts', true], ['is refused', false]] as const)('a press whose sound %s after the call got a new one says nothing about the new one', async (_, starts) => {
     allow = false;
