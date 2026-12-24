@@ -49,7 +49,7 @@ it.each(['iPhone', 'Android'])('starts %s on Chats, pushes a conversation and re
 });
 it('routes Wallet and You, retaining funding, sharing, settings, devices and every rail destination', async () => {
   await mount();
-  for (const selector of ['[data-track="add"]', '[data-track="porch"]', '[data-assistants]', '[data-room-new]', '[data-track="new"]']) expect(visible(selector).length, selector).toBeGreaterThan(0);
+  for (const selector of ['[data-room-new]', '[data-track="new"]']) expect(visible(selector).length, selector).toBeGreaterThan(0);
   await click('[data-phone-tab="wallet"]');
   expect(visible('[data-wallet-page]')).toHaveLength(1);
   expect(visible('[data-phone-status]')).toHaveLength(1);
@@ -57,6 +57,8 @@ it('routes Wallet and You, retaining funding, sharing, settings, devices and eve
   expect(visible('[data-wallet-receive]')).toHaveLength(1);
   await click('[data-phone-tab="you"]');
   expect(visible('[data-phone-you]')).toHaveLength(1);
+  // Helpers and public pages are for later: under You, not between the chats.
+  for (const selector of ['[data-track="porch"]', '[data-assistants]']) expect(visible(`[data-phone-you] ${selector}`).length, selector).toBeGreaterThan(0);
   expect(visible('[data-wallet-page]')).toHaveLength(0);
   await click('[data-phone-share]');
   expect(document.querySelector('[data-tab="frontdoor"]')?.getAttribute('aria-selected')).toBe('true');
@@ -75,12 +77,12 @@ it('only adds Calls when read history contains a call and opens its conversation
   await click('[data-phone-calls] button');
   expect(visible('[data-composer]')).toHaveLength(1);
 });
-it('keeps connection status and the money-blocked notice visible on every phone tab', async () => {
+it('says once, beside the title of every phone tab, that the box is away', async () => {
   await mount({ live: false });
   for (const tab of ['chats', 'wallet', 'you']) {
     await click(`[data-phone-tab="${tab}"]`);
-    expect(visible('[data-phone-status]')).toHaveLength(1);
-    expect(visible('[data-money-notice]')).toHaveLength(1);
+    expect(visible('.phone-title [data-phone-link-state="connecting"]').map(el => el.textContent)).toEqual(['Connecting…']);
+    expect(visible('[data-money-notice], [data-node-offline], .node-pill')).toHaveLength(0);
   }
 });
 it.each([{ platform: 'Macintosh', narrow: true }, { platform: 'iPad', narrow: false }])('preserves the existing shell for $platform at narrow=$narrow', async options => {
@@ -136,14 +138,24 @@ it.each(['data-first-spend-scrim', 'data-owner-approval-sheet', 'data-starter-ba
   expect(visibleBackDestination()?.route).toBe('thread');
 });
 
-it('shows offline Retry on the phone landing list', async () => {
-  const { reconnect } = await mount({ offline: true, live: false });
-  expect(visible('[data-phone-list]')).toHaveLength(1);
-  // One action: Retry, first. Help sits after it and only explains.
-  expect(visible('[data-node-offline] [data-offline-retry]')).toHaveLength(1);
-  expect(visible('[data-node-offline] button').map(b => b.hasAttribute('data-offline-retry') ? 'retry' : b.hasAttribute('data-help-open') ? 'help' : 'other')).toEqual(['retry', 'help']);
-  await click('[data-node-offline] [data-offline-retry]');
-  expect(reconnect).toHaveBeenCalledOnce();
+it('offers Retry behind the line once the box has been silent for 30 s, and closes it when the box answers', async () => {
+  vi.useFakeTimers();
+  try {
+    const { reconnect, setConnected } = await mount({ offline: true, live: false });
+    expect(visible('[data-phone-list]')).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(visible('[data-phone-link]'), 'nothing to press yet').toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(visible('[data-phone-link]')[0]?.textContent).toBe('Box not answering');
+    await click('[data-phone-list] [data-phone-link]');
+    // One action, Retry; Help comes after it and only explains.
+    expect([...document.querySelectorAll('[data-sheet] [data-node-offline] button')].map(b => b.hasAttribute('data-offline-retry') ? 'retry' : b.hasAttribute('data-help-open') ? 'help' : 'other')).toEqual(['retry', 'help']);
+    await click('[data-sheet] [data-offline-retry]');
+    expect(reconnect).toHaveBeenCalledOnce();
+    setConnected(true); await tick();
+    expect(document.querySelector('[data-sheet]')).toBeNull();
+    expect(visible('[data-phone-link]')).toHaveLength(0);
+  } finally { vi.useRealTimers(); }
 });
 it('shows unresolved call repair rows on the phone landing list', async () => {
   await mount({ repair: true });
@@ -229,4 +241,52 @@ it('only checks the newest page of unchanged negative history after a link gap',
   expect(visible('[data-phone-tab="calls"]')).toHaveLength(0);
   expect(vi.mocked(source.messages).mock.calls.length).toBe((await source.peers()).length);
   expect(vi.mocked(source.messages).mock.calls.every(([, before]) => before === undefined)).toBe(true);
+});
+it('shows a stored balance only with the time it was read while the box is away, never as money to spend now', async () => {
+  const { source, setConnected } = await mount();
+  const wallet = source.wallet;
+  source.wallet = async () => ({ ...await wallet(), lightning_spendable_sats: 12_345 });
+  await click('[data-phone-tab="wallet"]');
+  await vi.waitFor(() => expect(document.querySelector('[data-wallet-spend-now="12345"]')).not.toBeNull());
+  setConnected(false); await tick();
+  expect(document.querySelector('[data-wallet-spend-now]')).toBeNull();
+  const stored = document.querySelector('[data-wallet-spend-stored]')!;
+  expect(stored.textContent!.replace(/\s/g, ' ')).toMatch(/^12 345 satsLast seen today at \d\d:\d\d$/);
+  expect(stored.textContent).not.toMatch(/now|can spend/i);
+  setConnected(true); await tick();
+  await vi.waitFor(() => expect(document.querySelector('[data-wallet-spend-stored]')).toBeNull());
+});
+it('says at the message box, once something is written, that nothing is sent while the box is away', async () => {
+  const { source, setConnected } = await mount();
+  const send = vi.spyOn(source, 'send');
+  await click('[data-phone-list] [data-track^="peer:"]');
+  setConnected(false); await tick();
+  const reason = () => document.querySelector('[data-composer] [data-send-disabled-reason]')!;
+  const box = document.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!;
+  box.value = 'hi'; box.dispatchEvent(new Event('input', { bubbles: true })); await tick();
+  expect(reason().textContent).toBe('Can’t send now: your box is not answering.');
+  expect(reason().classList.contains('sr-only')).toBe(false);
+  expect(document.querySelector<HTMLButtonElement>('[data-composer] [data-send]')!.disabled).toBe(true);
+  // Nor does the contact look online over a box that does not answer.
+  expect(document.querySelector('[data-head-status]')?.getAttribute('data-head-status')).toBe('connecting');
+  expect(send).not.toHaveBeenCalled();
+});
+it('puts the chat’s own heading in focus, not Back', async () => {
+  await mount(); await click('[data-phone-list] [data-track^="peer:"]');
+  expect(document.activeElement?.matches('.track-head h1')).toBe(true);
+});
+it('Escape closes Help on top of the sheet first, then the sheet', async () => {
+  vi.useFakeTimers();
+  try {
+    await mount({ live: false });
+    await vi.advanceTimersByTimeAsync(31_000);
+    await click('[data-phone-list] [data-phone-link]');
+    await click('[data-sheet] [data-help-open]');
+    const escape = async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); await tick(); };
+    await escape();
+    expect(document.querySelector('[data-help-overlay]')).toBeNull();
+    expect(document.querySelector('[data-sheet]')).not.toBeNull();
+    await escape();
+    expect(document.querySelector('[data-sheet]')).toBeNull();
+  } finally { vi.useRealTimers(); }
 });

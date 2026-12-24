@@ -77,6 +77,8 @@ import { ChainNotice } from './ChainNotice';
 import { DelayedSkeletonRows, DelayedSpinner } from './DelayedSpinner';
 import { StreamFrame, StreamNoteContext } from './StreamFrame';
 import { isChainUnavailable, MONEY_NOT_READY, readinessLine, readinessSource } from './readiness';
+import { avatarHue, PhoneAdvanced, PhoneChats, PhoneTitle } from './PhoneChats';
+import { createPhoneLink, PhoneLinkLine } from './phoneLink';
 import { boxCause, boxCauseLine, causeNeedsReopen } from './boxCause';
 import { BoxEndButton, boxEndLine, restarting, startHelps, type BoxEnd } from './boxEnd';
 import { macSaysOffline } from './macOnline';
@@ -84,7 +86,7 @@ import { QuitButton } from './QuitButton';
 import { capNumber, fundingGate, fundingSource, wordsSaved, WORDS_NOT_SAVED, type FundingGate } from './fundingGate';
 import { WordsFirst } from './FundingGateNote';
 import { batch, createComputed, createEffect, createMemo, createResource, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack } from 'solid-js';
-import { Portal } from 'solid-js/web';
+import { Dynamic, Portal } from 'solid-js/web';
 import { HEAD_SPIN_TIMEOUT_MS, headChip, headStatus, headStatusShown, headStatusWord, type HeadStatus } from './threadHead';
 import { createStore, produce, reconcile } from 'solid-js/store';
 import { qrSvg } from '../qr';
@@ -289,6 +291,8 @@ type Props = {
   hostedBy?: string | null;
   retryAfterSecs?: number | null;
   offline?: JSX.Element;
+  /** When this box last answered (unix ms); null when not known. */
+  lastSeen?: number | null;
   onReconnect?: () => Promise<void>;
   source: Source;
   /** Setup completed for this trust boundary: keep the shell mounted. */
@@ -1350,6 +1354,9 @@ export function ControlCenter(props: Props) {
     if ((o || failed) && !track() && !phoneLayout() && peersLoaded()) untrack(() => openAtStart(peers()));
   }, { defer: true }));
   const loadRooms = () => attempt('rooms', () => source.rooms(), setRooms);
+  // When, and at which box, the wallet was last read: a stored figure shows only with its time, and never for another box.
+  const [walletRead, setWalletRead] = createSignal<{ box: string; at: number } | null>(null);
+  const walletSeenAt = () => { const r = walletRead(); return !live() && r && sameBox(r.box, ownId()) ? r.at : null; };
   // Whether the last wallet read succeeded. A failed one (not_ready after a restart too) must not
   // drive the call gates below.
   const [walletKnown, setWalletKnown] = createSignal(false);
@@ -1365,7 +1372,7 @@ export function ControlCenter(props: Props) {
     return attempt('wallet', () => source.wallet().catch((e: unknown) => {
       if (current() && asActionError(e).code === 'not_ready') setWallet(null);
       throw e;
-    }), value => { watchWalletAt = Date.now(); if (sameBox(box, ownId())) rememberUsable(value, box); setWallet(value); setWalletKnown(true); },
+    }), value => { watchWalletAt = Date.now(); if (sameBox(box, ownId())) rememberUsable(value, box); setWallet(value); setWalletRead({ box, at: Date.now() }); setWalletKnown(true); },
       () => setWalletKnown(false), current);
   };
   // A weekly budget open replaces the waiting request: a spending read that overlaps it can show the
@@ -1540,10 +1547,11 @@ export function ControlCenter(props: Props) {
   // Threads whose history has been read. A thread made only by live traffic (a file, a call
   // receipt, a room envelope) on a chat never opened is partial, so its preview is still read.
   const historyRead = new Set<string>();
-  /** The newest text line of what is known: the thread here, or the preview read for a chat not opened yet. */
+  /** The newest text line of what is known: the thread here, or the preview read for a chat not opened yet; undefined while neither was read. */
   const newestLine = (key: string) => {
     const thread = threads.t[key] ? lastLine(threads.t[key]) : null;
     const preview = previews[key] ?? null;
+    if (!thread && previews[key] === undefined && !threads.t[key] && key.startsWith('peer:')) return undefined;
     return !thread ? preview : !preview ? thread : preview.at > thread.at ? preview : thread;
   };
   let previewTimer: ReturnType<typeof setTimeout> | undefined;
@@ -3760,7 +3768,8 @@ export function ControlCenter(props: Props) {
   const openPhoneTrack = (next: TrackRef) => {
     phoneOpener = document.activeElement as HTMLElement | null;
     setPhoneTab('chats'); setTrack(next);
-    queueMicrotask(() => document.querySelector<HTMLButtonElement>('[data-ios-back="thread"]')?.focus());
+    // The conversation's heading, for a screen reader: a focused Back would wear a ring nobody asked for.
+    queueMicrotask(() => { const h = document.querySelector<HTMLElement>('.track-head h1'); h?.setAttribute('tabindex', '-1'); h?.focus(); });
   };
   const closeWallet = () => { setWalletTab(null); if (phoneShell()) setPhoneTab('chats'); };
   const fundGate = () => fundingGate(ownId(), wallet(), wordsExempt());
@@ -3783,6 +3792,10 @@ export function ControlCenter(props: Props) {
   const moneyNotice = () => <p class="hint money-notice" data-money-notice data-cause={cause()} role="status">{boxCauseLine(cause(), props.remote, props.boxEnd, macSaysOffline())}
     <Show when={causeNeedsReopen(cause(), props.remote)}><Show when={cause() === 'stopped'} fallback={<QuitButton onQuit={() => source.appQuit()} />}>
       <BoxEndButton end={props.boxEnd} onStart={startBox} onQuit={() => source.appQuit()} /></Show></Show></p>;
+  // A phone says it in one place, beside the page's title; what cannot be sent now is said where it is written.
+  const linkState = createPhoneLink({ shown: phoneShell, pill, answering: () => live() && !pill().stuck, paused: () => overview()?.money_ready === false, paired: () => !props.phone || props.remote === true });
+  const phoneLine = () => <PhoneLinkLine state={linkState()} pill={pill()} cause={boxCauseLine(cause(), props.remote, props.boxEnd, macSaysOffline())}
+    lastSeen={props.lastSeen} retryAfterSecs={props.retryAfterSecs} onRetry={() => props.onReconnect?.()} />;
   const [streamFrames, setStreamFrames] = createSignal(0);
   const streamNote = { show: () => moneyBlocked() && !phoneShell(), note: moneyNotice, frame: (d: 1 | -1) => setStreamFrames((n) => n + d) };
 
@@ -3814,25 +3827,20 @@ export function ControlCenter(props: Props) {
       </Show>
       <Show when={phoneShell()}>
         <header class="phone-status" data-phone-status inert={contextOpen() || phoneGuard.blocked()}>
-          <button class="node-pill" data-pill={pill().tone} onClick={() => openPhoneSettings('node')} aria-haspopup="dialog">
-            <span class={`dot ${pill().tone}`} classList={{ live: pill().live }} />
-            <span class="what">{pill().text}</span>
-          </button>
           <OnCallPill view={callView()} onReturn={() => {
             setWalletTab(null); setPhoneTab('chats');
             if (callView().peer) setTrack({ kind: 'peer', id: callView().peer!.toLowerCase() });
             queueMicrotask(() => callPanel?.focus());
           }} />
-          {props.offline}
           <CallRepairs source={source} refreshKey={callView().error} blocked={moneyBlocked()}
             onEnded={() => { void loadBudget(); void loadWallet(); }} />
-          <Show when={moneyBlocked()}>{moneyNotice()}</Show>
         </header>
       </Show>
-      <Rail
-        phone={phoneShell()}
+      <Dynamic component={phoneShell() ? PhoneChats : Rail}
+        link={phoneLine()}
+        DoorAdd={DoorAddContact}
         hidden={phoneShell() && (phoneTab() !== 'chats' || track() !== null)}
-        listRef={el => { phoneList = el; }}
+        listRef={(el: HTMLElement) => { phoneList = el; }}
         callView={callView()}
         onReturnToCall={() => {
           const peer = callView().peer;
@@ -4193,21 +4201,18 @@ export function ControlCenter(props: Props) {
       <Show when={phoneShell()}>
         <Show when={phoneTab() === 'you'}>
           <section class="phone-page" data-phone-you inert={contextOpen()} aria-label={tr('uiYou')}>
-            <h1>{tr('uiYou')}</h1>
-            <button type="button" class="phone-node-status in-you" data-pill={pill().tone} aria-haspopup="dialog" onClick={() => openPhoneSettings('node')}>
-              <span class={`dot ${pill().tone}`} classList={{ live: pill().live }} aria-hidden="true" />
-              <span class="what">{pill().text}</span>
-            </button>
+            <PhoneTitle title={tr('uiYou')} link={phoneLine()} />
             <button class="primary" data-phone-share onClick={() => openPhoneSettings('frontdoor')}>{tr('phoneShare')}</button>
             <button class="soft" data-phone-settings onClick={() => openPhoneSettings('body')}>{tr('uiProfileAndSettings')}</button>
             <button class="soft" data-phone-devices onClick={() => openPhoneSettings('devices')}>{tr('phoneAddDevice')}</button>
             <Show when={approvalsWaiting() > 0}><button class="soft" onClick={() => openPhoneSettings('node')}>{tr('uiApprovalsWaiting')} ({approvalsWaiting()})</button></Show>
+            <PhoneAdvanced onOpen={openPhoneTrack} />
           </section>
         </Show>
         <Show when={phoneTab() === 'calls'}>
           <section class="phone-page" data-phone-calls inert={contextOpen()} aria-label={tr('phoneCalls')}>
-            <h1>{tr('phoneCalls')}</h1>
-            <For each={callPeers()}>{id => <button class="track-link" onClick={() => openPhoneTrack({ kind: 'peer', id })}>
+            <PhoneTitle title={tr('phoneCalls')} link={phoneLine()} />
+            <For each={callPeers()}>{id => <button class="phone-more-row" onClick={() => openPhoneTrack({ kind: 'peer', id })}>
               <span class="name">{nameOf(id)}</span><span class="meta">{tr('phoneOpenChat')}</span>
             </button>}</For>
           </section>
@@ -4518,6 +4523,8 @@ export function ControlCenter(props: Props) {
             onClose={closeWallet}
             fundGate={fundGate()}
             embedded={phoneShell()}
+            phoneLine={phoneLine()}
+            seenAt={walletSeenAt()}
             wallet={wallet()}
             starter={{ nodeId: ownId(), ...starterReadFor(ownId(), overview()),
               api: { current: () => source.starterCurrent(ownId()), request: id => source.starterRequest(ownId(), id) } }}
@@ -4696,9 +4703,6 @@ function SettingsDisplay(props: { own: OwnStun | null }) {
 // ---- rail -----------------------------------------------------------------
 
 function Rail(props: {
-  phone?: boolean;
-  hidden?: boolean;
-  listRef?: (el: HTMLElement) => void;
   callView: CallView;
   onReturnToCall: () => void;
   pill: ReturnType<typeof nodePill>;
@@ -4732,7 +4736,7 @@ function Rail(props: {
   /** The Wallet page headline's spendable sats, or null: never the node's legacy total. */
   spendableSats: SpendNow;
   /** A contact row's newest text line and its time (text only, never an amount). */
-  lastOf?: (key: string) => { text: string; at: number } | null;
+  lastOf?: (key: string) => { text: string; at: number } | null | undefined;
   /** Owner approvals this device may give, waiting now (0 hides the badge and the menu entry). */
   approvalsWaiting?: number;
   onApprovals?: () => void;
@@ -4797,19 +4801,7 @@ function Rail(props: {
   };
 
   return (
-    <nav class={props.phone ? 'phone-chat-list' : 'rail'} hidden={props.hidden} ref={props.listRef} tabindex={props.phone ? -1 : undefined} data-phone-list={props.phone ? '' : undefined} classList={{ 'rail-setup': !props.active }} aria-label={tr(props.phone ? 'phoneChats' : 'uiTracks')} inert={props.behind}>
-      <Show when={props.phone}>
-        <div class="phone-list-head">
-          <h1>{tr('phoneChats')}</h1>
-          {/* The box's state lives here on a phone, not over every chat: a dot, and its words when they matter. */}
-          <button type="button" class="phone-node-status" data-phone-node-status data-pill={props.pill.tone} title={tr('uiOpenNodeSettings', props.pill.text)}
-            aria-haspopup="dialog" onClick={() => (props.onNode ?? props.onProfile)()} disabled={!props.active}>
-            <span class={`dot ${props.pill.tone}`} classList={{ live: props.pill.live }} aria-hidden="true" />
-            <span class="what">{props.pill.text}</span>
-          </button>
-        </div>
-      </Show>
-      <Show when={!props.phone}>
+    <nav class="rail" classList={{ 'rail-setup': !props.active }} aria-label={tr('uiTracks')} inert={props.behind}>
       <div class="mark" role="img" aria-label={tr('uiBrandName')} data-brand-mark>
         <img src={brandMark} alt="" width="32" height="32" />
       </div>
@@ -4824,7 +4816,6 @@ function Rail(props: {
         </Show>
       </button>
 
-      </Show>
       <div class="track-group">
         <h2>{tr('uiContacts')}</h2>
         <Show when={props.active} fallback={<p class="track-empty">{tr('uiAvailableAfterSetup')}</p>}>
@@ -4945,7 +4936,7 @@ function Rail(props: {
         <Show when={props.sample}>
           <span class="mode-tag" data-sample>{tr('uiSampleDataNoNode')}</span>
         </Show>
-        <Show when={!props.phone}><div class="avatar-menu-wrap">
+        <div class="avatar-menu-wrap">
           <Show when={menuOpen()}>
             <div class="avatar-scrim" onClick={() => setMenuOpen(false)} />
             <div class="avatar-menu" role="menu" aria-label={tr('uiYou')} data-avatar-menu>
@@ -4986,7 +4977,7 @@ function Rail(props: {
               <span class="approvals-badge" data-approvals-badge aria-label={tr('uiApprovalWaiting', props.approvalsWaiting ?? 0, props.approvalsWaiting === 1 ? '' : tr('pluralApprovalSuffix'))}>{props.approvalsWaiting}</span>
             </Show>
           </button>
-        </div></Show>
+        </div>
       </div>
     </nav>
   );
@@ -5015,6 +5006,8 @@ function writeLastTrack(node: string, t: TrackRef & { id: string }) {
 
 function TrackHead(props: {
   title: string;
+  /** Whose chat: the avatar's colour follows the key. */
+  person?: string;
   sub?: JSX.Element;
   extra?: JSX.Element;
   onContext: () => void;
@@ -5032,7 +5025,7 @@ function TrackHead(props: {
         when={props.onContact}
         fallback={<h1 data-meet-title={props.step ? '' : undefined} tabindex={props.step ? -1 : undefined}>{props.title}</h1>}
       >
-        <span class="head-avatar" aria-hidden="true">{initials(props.title)}</span>
+        <span class="head-avatar" style={{ '--hue': avatarHue(props.person ?? '') }} aria-hidden="true">{initials(props.title.split(' · ')[0].replace(/[“”]/g, ''))}</span>
         <button
           type="button"
           class="track-title-btn"
@@ -5363,6 +5356,7 @@ function Conversation(props: {
   return (
     <>
       <TrackHead
+        person={'id' in props.track ? props.track.id : undefined}
         title={props.name}
         sub={sub()}
         metaRef={setMetaSlot}
@@ -10883,7 +10877,7 @@ function Composer(props: {
     if (phoneGate()) return gatedFirstTotal() ? `${phoneGate()} ${tr('phoneSendFirstMessagePrice', moneyWho(), gatedFirstTotal()!)}` : phoneGate();
     if (mode() === 'pay' && queue.blocked()) return tr('payHoldUnknown');
     if (payWay() === 'cannot') return cannotLine();
-    if (props.moneyBlocked) return tr('firstSpendOffline');
+    if (props.moneyBlocked) return tr(props.linkDown ? 'sendBoxAway' : 'firstSpendOffline');
     if (spends() && props.budgetStale) return tr('firstSpendChecking');
     if (busy()) return tr('firstSpendBusy');
     if (contactWaiting()) return tr('uiWaitingForContactApproval');
@@ -11738,7 +11732,7 @@ function Composer(props: {
         </div></TouchIdFirst>}
       </Show>
       <Show when={spends()}>
-        <Show when={!props.budgetStale} fallback={<p class="spend-line" data-budget-stale>{tr('uiSpendGrantStaleCheckingYourNodeAutoPay')}</p>}>
+        <Show when={!props.budgetStale} fallback={<p class="spend-line" classList={{ 'sr-only': props.linkDown }} data-budget-stale>{tr('uiSpendGrantStaleCheckingYourNodeAutoPay')}</p>}>
           <Show
             when={viaBudget()}
             fallback={<SpendBar spend={props.spend} error={props.approvalError ?? props.spendError} now={props.now} actions={props.actions} hasPending={props.hasPending} pendingKey={props.pendingKey} foldWhenClear stays={mode() === 'message' ? (consent() ? tr('uiYourMessageWaitsInItsBubbleAndSends') : tr('uiYourDraftIsKeptNothingIsSentUntil')) : undefined} />}

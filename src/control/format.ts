@@ -149,6 +149,16 @@ export function clock(ms: number): string {
   return `${String(d.getHours()).padStart(2, '0')}${language() === 'da' ? '.' : ':'}${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+/** The day as people say it: today, yesterday, the weekday for a week, then the date, with the year only when it is another. */
+export function dayWord(at: number, now = Date.now()): string {
+  const midnight = (ms: number) => new Date(ms).setHours(0, 0, 0, 0);
+  const days = Math.max(0, Math.round((midnight(now) - midnight(at)) / 86_400_000));
+  if (days <= 1) return new Intl.RelativeTimeFormat(language(), { numeric: 'auto' }).format(-days, 'day');
+  if (days < 7) return new Date(at).toLocaleDateString(language(), { weekday: 'long' });
+  return new Date(at).toLocaleDateString(language(), { day: 'numeric', month: 'short', ...(new Date(at).getFullYear() === new Date(now).getFullYear() ? {} : { year: 'numeric' }) });
+}
+export const seenAt = (at: number): string => t('phoneSeenAt', dayWord(at), clock(at));
+
 export function day(ms: number): string {
   return new Date(ms).toLocaleDateString(language(), { weekday: 'short', month: 'short', day: 'numeric' });
 }
