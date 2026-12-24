@@ -207,11 +207,12 @@ export function RememberUnlock(props: {
   onMount(() => card.focus({ preventScroll: true }));
   // One Escape does one thing. A ringtone that sounds goes quiet and this stays: the host has
   // already used up the offer, so "Not now" by a press meant for the ring could not be taken back.
-  // With no ringtone sounding, Escape means "Not now".
+  // A key held down is one press, and so is a second one within a moment of the ringtone stopping.
+  // With no ringtone sounding or just stopped, a new press of Escape means "Not now".
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key !== 'Escape' || event.defaultPrevented) return;
     event.preventDefault();
-    if (escapeQuietsRing()) return;
+    if (event.repeat || escapeQuietsRing()) return;
     if (saved()) props.onDone(); else void choose(false);
   };
   return <div class="remember-scrim" data-remember-unlock>

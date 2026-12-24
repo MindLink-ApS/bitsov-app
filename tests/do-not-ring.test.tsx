@@ -255,6 +255,11 @@ describe('through the real shell', () => {
   });
 
   // The question after a typed password holds the focus and answers Escape itself. One Escape does one thing.
+  // The Escape stack remembers when a ringtone last stopped: these run on a clock far behind the real one,
+  // a minute on for each test, so that nothing an earlier test left counts in them and nothing they leave
+  // counts later. It moves only when the test says so (vi.waitFor moves it a little).
+  let then = new Date(2026, 0, 1, 12).getTime();
+  const fixedClock = () => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(then += 60_000); };
   const question = async () => {
     const { RememberUnlock } = await import('../src/onboarding/LockedNode');
     const choices: boolean[] = [];
@@ -267,6 +272,8 @@ describe('through the real shell', () => {
     return { choices, host, escape };
   };
   it('Escape in the question after unlocking quiets a ring that sounds, and the question stays; the next Escape means not now', async () => {
+    fixedClock();
+    const { RING_ESCAPE_MS } = await import('../src/control/escapeStack');
     const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
     const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
     away();
@@ -282,11 +289,17 @@ describe('through the real shell', () => {
     expect($('[data-call-panel="incoming"]')).not.toBeNull();
     expect(choices).toEqual([]);
     expect(host.querySelector('[data-remember-yes]')).not.toBeNull();
+    // Pressed again at once, it is still the press that quieted the ring.
+    await escape();
+    expect(choices).toEqual([]);
+    expect(host.querySelector('[data-remember-yes]')).not.toBeNull();
+    vi.setSystemTime(Date.now() + RING_ESCAPE_MS);
     await escape();
     expect(choices).toEqual([false]);
     expect($('[data-call-panel="incoming"]')).not.toBeNull();
   });
   it('a call that rings quietly under "Do not ring" leaves Escape to the question', async () => {
+    fixedClock();
     localStorage.setItem(DO_NOT_RING_KEY, JSON.stringify({ kind: 'manual', from: Date.now() - 1000, until: null }));
     away();
     const { ring, $ } = await shell();

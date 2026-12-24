@@ -2,6 +2,7 @@ import { createEffect, createSignal, onCleanup, onMount, Show } from 'solid-js';
 import { t } from '../i18n';
 import { shownPhase, type CallView } from './call';
 import { appPlatform } from '../platform';
+import { ringtoneStopped } from './escapeStack';
 import ringUrl from '../assets/incoming-ring.wav';
 import './ringSound.css';
 
@@ -43,7 +44,8 @@ export function IncomingCallAlerts(props: { view: CallView; waiting: CallView[];
   const stop = (id: string) => {
     const audio = sounds.get(id);
     // Out of the map first: a pause from here is not a lost ringtone.
-    if (audio) { sounds.delete(id); audio.pause(); audio.currentTime = 0; }
+    // The Escape stack is told: for a moment, Escape in a sheet with the focus is still about this ringtone.
+    if (audio) { sounds.delete(id); audio.pause(); audio.currentTime = 0; ringtoneStopped(); }
     if (soundless()?.id === id) setSoundless(null);
   };
   createEffect(() => {

@@ -8,7 +8,7 @@ import { appleBiometry } from '../src/platform';
 import { LockedNode, RememberUnlock } from '../src/onboarding/LockedNode';
 import { CallRepairs } from '../src/control/CallRepairs';
 import { IncomingCallAlerts, RING_HEARD_MS } from '../src/control/IncomingCallAlerts';
-import { escapeDepth, onEscape } from '../src/control/escapeStack';
+import { escapeDepth, onEscape, RING_ESCAPE_MS } from '../src/control/escapeStack';
 
 const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148';
 const IPAD = 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148';
@@ -18,11 +18,18 @@ const show = (ui: () => any) => { mount = document.createElement('div'); documen
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => mount.querySelector<T>(s);
 const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
 /** What is read without opening Details. */
+/** The Escape stack remembers when a ringtone last stopped. Tests that press Escape in the question run on a clock
+    that stands still, far behind the real one and a minute on for each test: nothing an earlier test left counts
+    in them, and nothing they leave counts later. */
+let then = new Date(2026, 0, 1, 12).getTime();
+const fixedClock = () => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(then += 60_000); };
+const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
 const face = () => { const c = mount.cloneNode(true) as HTMLElement; c.querySelectorAll('details > :not(summary), .sr-only').forEach(n => n.remove()); return c.textContent!; };
 beforeEach(() => setLanguagePref('da'));
 afterEach(() => { dispose?.(); dispose = undefined; mount?.remove(); setLanguagePref('system'); localStorage.clear(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('after unlocking', () => {
+  beforeEach(fixedClock);
   it.each([['ios', 'Face ID'], ['desktop', 'Touch ID']] as const)('asks in Danish on %s', (platform, name) => {
     show(() => <RememberUnlock platform={platform} onChoose={async () => {}} onDone={() => {}} />);
     expect($('h2')!.textContent).toBe(`Brug ${name} næste gang?`);
@@ -64,11 +71,54 @@ describe('after unlocking', () => {
     expect(quiet).toHaveBeenCalledOnce();
     expect(choices).toEqual([]);
     expect($('[data-remember-yes]')).not.toBeNull();
+    later(RING_ESCAPE_MS);
     press(); await settle();
     expect(quiet).toHaveBeenCalledOnce();
     expect(choices).toEqual([false]);
     off();
     expect(escapeDepth()).toBe(0);
+  });
+  it.each([['held down', true], ['pressed again at once', false]] as const)('Escape %s after it quieted a ringtone is still that one press: no answer', async (_, repeat) => {
+    const choices: boolean[] = [];
+    let sounds = true;
+    const off = onEscape(() => { sounds = false; }, () => sounds);
+    show(() => <RememberUnlock platform="desktop" onChoose={async c => { choices.push(c); }} onDone={() => {}} />);
+    const dialog = $('[role="dialog"]')!;
+    const press = (init: KeyboardEventInit = {}) => { const key = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...init }); dialog.dispatchEvent(key); return key; };
+    press();
+    expect(press({ repeat }).defaultPrevented).toBe(true);
+    await settle();
+    expect(choices).toEqual([]);
+    expect($('[data-remember-yes]')).not.toBeNull();
+    // A key still down after the moment has passed is no answer either; a new press is.
+    later(RING_ESCAPE_MS);
+    press({ repeat: true }); await settle();
+    expect(choices).toEqual([]);
+    press(); await settle();
+    expect(choices).toEqual([false]);
+    off();
+  });
+  it('a clock set back does not keep Escape from the question', async () => {
+    const choices: boolean[] = [];
+    let sounds = true;
+    const off = onEscape(() => { sounds = false; }, () => sounds);
+    show(() => <RememberUnlock platform="desktop" onChoose={async c => { choices.push(c); }} onDone={() => {}} />);
+    const press = () => $('[role="dialog"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    press();
+    later(-5_000);
+    press(); await settle();
+    expect(choices).toEqual([false]);
+    off();
+  });
+  it('a key already down when the question opens is not an answer', async () => {
+    const choices: boolean[] = [];
+    show(() => <RememberUnlock platform="desktop" onChoose={async c => { choices.push(c); }} onDone={() => {}} />);
+    const key = new KeyboardEvent('keydown', { key: 'Escape', repeat: true, bubbles: true, cancelable: true });
+    $('[role="dialog"]')!.dispatchEvent(key);
+    await settle();
+    expect(key.defaultPrevented).toBe(true);
+    expect(choices).toEqual([]);
+    expect($('[data-remember-yes]')).not.toBeNull();
   });
   it('a call that already rings quietly leaves Escape to the question', async () => {
     const choices: boolean[] = [];
@@ -133,6 +183,36 @@ describe('where the question sits', () => {
     return own.map((value, edge) => over[edge] ?? value ?? '');
   });
 
+  /** One property of one element: what the card layout sets, else what the sheet set. */
+  const declared = (rules: string | null, name: string, property: string) => {
+    let found: string | undefined;
+    for (const set of [sheet, rules ?? '']) for (const [, selector, body] of set.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      if (!selector.split(',').some(one => one.trim() === name)) continue;
+      const hit = new RegExp(`(?:^|;)\\s*${property}:\\s*([^;]+)`).exec(body);
+      if (hit) found = hit[1].trim();
+    }
+    return found;
+  };
+  /** A length in px: numbers, max(), min(), calc() with + and -, and var() from `vars` (else its fallback). Anything else fails the test. */
+  const px = (text: string, vars: Record<string, number>): number => {
+    const tokens = text.match(/var\(\s*--[\w-]+(?:\s*,[^()]*)?\)|max|min|calc|-?\d*\.?\d+(?:px)?|[(),+-]/g) ?? [];
+    if (tokens.join('').replace(/\s/g, '') !== text.replace(/\s/g, '')) throw new Error(`cannot read ${text}`);
+    let i = 0;
+    const one = (): number => {
+      const token = tokens[i++];
+      if (token === 'max' || token === 'min') { i++; const list = [sum()]; while (tokens[i] === ',') { i++; list.push(sum()); } i++; return Math[token](...list); }
+      if (token === 'calc' || token === '(') { if (token === 'calc') i++; const inner = sum(); i++; return inner; }
+      const named = /^var\(\s*(--[\w-]+)\s*(?:,\s*([^()]*))?\)$/.exec(token ?? '');
+      if (named) { if (named[1] in vars) return vars[named[1]]; if (named[2] === undefined) throw new Error(`no value for ${named[1]}`); return parseFloat(named[2]); }
+      if (token === undefined || Number.isNaN(parseFloat(token))) throw new Error(`cannot read ${text}`);
+      return parseFloat(token);
+    };
+    const sum = (): number => { let total = one(); while (tokens[i] === '+' || tokens[i] === '-') total += tokens[i++] === '+' ? one() : -one(); return total; };
+    const length = sum();
+    if (i !== tokens.length) throw new Error(`cannot read ${text}`);
+    return length;
+  };
+
   it('is a card only where there is room for one: a phone on its side keeps the sheet from the bottom edge', () => {
     expect(cards).toHaveLength(1);
     const card = (s: Screen) => meets(cards[0].when, s);
@@ -150,6 +230,17 @@ describe('where the question sits', () => {
     for (const [edge, name] of ['top', 'right', 'bottom', 'left'].entries()) {
       expect(`${scrim[edge]} | ${card[edge]}`, name).toContain(`var(--safe-area-${name}, 0px)`);
     }
+  });
+  it.each([['the sheet', null], ['the card', 0]] as const)('in %s the round X stays out of the right safe area, and keeps its place where there is none', (_, which) => {
+    const rules = which === null ? null : cards[which].rules;
+    const [scrim, card] = layout(rules);
+    const margin = declared(rules, '.remember-card .remember-close', 'margin-right')!;
+    // From the screen's right edge to the X's own box: the scrim's padding, the card's, and the X's margin (negative: it reaches out of the words' column).
+    for (const inset of [0, 13, 14, 20, 24, 47, 59]) {
+      const sizes = { '--s-3': 12, '--s-4': 16, '--safe-area-right': inset };
+      expect(px(scrim[1] || '0px', sizes) + px(card[1], sizes) + px(margin, sizes), `inset ${inset}`).toBeGreaterThanOrEqual(inset);
+    }
+    expect(px(margin, { '--safe-area-right': 0 })).toBe(-7);
   });
 });
 
@@ -264,6 +355,27 @@ describe('the ringtone', () => {
     expect($('[data-ring-soundless]')).not.toBeNull();
     setOver({ phase: 'ended' }); await settle();
     expect($('[data-ring-soundless]')).toBeNull();
+  });
+  it('a ringtone that ended a moment ago still takes Escape from the question: no answer until the moment has passed', async () => {
+    fixedClock();
+    const choices: boolean[] = [];
+    const [over, setOver] = createSignal<object>({});
+    show(() => { const now = createMemo(() => view(over())); return <>
+      <IncomingCallAlerts view={now()} waiting={[]} nameOf={() => 'Robin'} />
+      <RememberUnlock platform="desktop" onChoose={async c => { choices.push(c); }} onDone={() => {}} />
+    </>; });
+    await settle();
+    expect(made[0].paused).toBe(false);
+    // The caller gives up as the finger comes down.
+    setOver({ phase: 'ended' }); await settle();
+    expect(made[0].paused).toBe(true);
+    const press = async () => { $('[role="dialog"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); await settle(); };
+    await press();
+    expect(choices).toEqual([]);
+    expect($('[data-remember-yes]')).not.toBeNull();
+    later(RING_ESCAPE_MS);
+    await press();
+    expect(choices).toEqual([false]);
   });
   it('on an iPhone the first touch starts the ringtone muted once, and the call rings with that element', async () => {
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(IPHONE);
