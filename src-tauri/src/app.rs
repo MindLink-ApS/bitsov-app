@@ -1126,6 +1126,8 @@ impl NodeState {
     }
 
     fn acknowledge_trust(&self, node_id: &str, remote: bool, legacy: bool) -> Result<bool, String> {
+        // The terms of a box that is not confirmed yet are not the old box's.
+        if self.box_switching.load(Ordering::SeqCst) { return Err(NOT_COMPARED.into()); }
         let _write = self.trust_write.lock().unwrap();
         let view = self.pairing_snapshot();
         let current_id = self.node_id.lock().unwrap().clone();
@@ -4985,6 +4987,7 @@ fn settle_switch(state: &NodeState, app_data_dir: &Path) -> Result<(), String> {
             None => remote_access::confirm_switch(app_data_dir),
         }.map_err(|error| error.to_string())?;
         state.box_switching.store(false, Ordering::SeqCst);
+        device::keep(&app_data_dir.join(PAIRING_STORE_DIR), false);
     }
     say.settled = true;
     drop(say);
@@ -5018,6 +5021,7 @@ fn save_left_pin(state: &NodeState, app_data_dir: &Path) {
 /// switch and the next start each do it first, and until then nothing reads it.
 fn undo_switch(state: &NodeState, app_data_dir: &Path) {
     state.box_switching.store(false, Ordering::SeqCst);
+    device::keep(&app_data_dir.join(PAIRING_STORE_DIR), false);
     // The new box's pin was never saved.
     *state.box_switch_pins.lock().unwrap() = None;
     let undo = || -> Result<(), String> {
@@ -5202,6 +5206,7 @@ async fn connect_box_at<R: tauri::Runtime>(
     if staged.is_some() {
         state.box_switch_undone.store(false, Ordering::SeqCst);
         state.box_switching.store(true, Ordering::SeqCst);
+        device::keep(&dir.join(PAIRING_STORE_DIR), true);
         // What is on disk for the old box waits there until the switch is settled or undone.
         *state.first_contact_armed.lock().unwrap() = None;
         state.budget_after_pairing.store(false, Ordering::SeqCst);
@@ -13154,7 +13159,7 @@ fn local_device_record(state: &NodeState, store: &Path) -> Result<Option<device:
     }
     match device::load_record(&records) {
         Some(record) => Ok(Some(record)),
-        None => device::recover_record(store).map(Some),
+        None => device::recover_record(store, &records).map(Some),
     }
 }
 

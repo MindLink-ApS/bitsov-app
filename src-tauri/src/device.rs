@@ -373,7 +373,27 @@ pub fn load_record(store: &Path) -> Option<Record> {
     serde_json::from_slice(&bytes).ok()
 }
 
+/// Said when something would write over what the old box knows of this device.
+pub const KEPT: &str = "This device's approval key is not changed while you switch to another box.";
+
+/// The stores of a box that is being switched from. Until the switch is settled or ended nothing here
+/// writes over them or deletes from them, whoever asks and whatever failed: every writer is below.
+static KEPT_STORES: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+pub fn keep(store: &Path, kept: bool) {
+    let mut all = KEPT_STORES.lock().unwrap();
+    all.retain(|known| known != store);
+    if kept { all.push(store.to_path_buf()); }
+}
+
+fn is_kept(store: &Path) -> bool { KEPT_STORES.lock().unwrap().iter().any(|known| known == store) }
+
+fn refuse_if_kept(store: &Path) -> Result<(), ActionError> {
+    if is_kept(store) { Err(ActionError::new("device_key", KEPT)) } else { Ok(()) }
+}
+
 pub fn save_record(store: &Path, record: &Record) -> Result<(), ActionError> {
+    refuse_if_kept(store)?;
     write_private(&store.join(RECORD_FILE), &serde_json::to_vec(record).expect("record serializes"))
         .map_err(|e| ActionError::new("device_key", format!("Could not save the device key record: {e}")))
 }
@@ -392,6 +412,8 @@ pub fn read_blob(store: &Path) -> std::io::Result<Option<Vec<u8>>> {
 }
 
 pub fn save_blob(store: &Path, blob: &[u8]) -> Result<(), ActionError> {
+    // A first key may be made; one that is there is the old box's too.
+    if material_present(store).unwrap_or(true) { refuse_if_kept(store)?; }
     #[cfg(all(not(test), any(target_os = "ios", all(target_os = "macos", not(feature = "mobile")))))]
     { crate::apple_key_material::save(store, blob).map_err(|e| ActionError::new("device_key", e)) }
     #[cfg(all(target_os = "macos", feature = "mobile", not(test)))]
@@ -403,6 +425,7 @@ pub fn save_blob(store: &Path, blob: &[u8]) -> Result<(), ActionError> {
 
 /// Forget the key (the owner revoked it, or it no longer works on this Mac).
 pub fn forget(store: &Path) {
+    if is_kept(store) { return eprintln!("[device-key] {KEPT}"); }
     let _ = forget_with(store, || delete_protected(store));
 }
 
@@ -416,6 +439,7 @@ fn delete_protected(store: &Path) -> Result<(), String> {
 /// Retry a prior deletion before an explicit enrollment, never read its blob.
 pub fn retry_forget(store: &Path) -> Result<(), ActionError> {
     if store.join("device-key.forget").exists() {
+        refuse_if_kept(store)?;
         forget_with(store, || delete_protected(store)).map_err(|e| ActionError::new("device_key", e))?;
     }
     Ok(())
@@ -461,8 +485,9 @@ pub fn material_present(store: &Path) -> std::io::Result<bool> {
     Ok(false)
 }
 
-/// Recover interrupted publication from public metadata, without protected data.
-pub fn recover_record(store: &Path) -> Result<Record, ActionError> {
+/// Recover interrupted publication from public metadata, without protected data. `records`: where the
+/// record belongs, which during a switch is not beside the key.
+pub fn recover_record(store: &Path, records: &Path) -> Result<Record, ActionError> {
     let bytes = read_private(&store.join("device-key.public")).map_err(|e| ActionError::new("device_key", e.to_string()))?;
     #[allow(unused_mut)]
     let mut public = bytes.and_then(|v| hex::decode(v).ok()).and_then(|v| <[u8; 65]>::try_from(v).ok());
@@ -473,7 +498,7 @@ pub fn recover_record(store: &Path) -> Result<Record, ActionError> {
     let public = public.filter(|p| p[0] == 4).ok_or_else(|| ActionError::new("device_key",
         "Device key recovery metadata is missing. The existing key was preserved."))?;
     let record = Record { public_key: hex::encode(public), ..Default::default() };
-    save_record(store, &record)?;
+    save_record(records, &record)?;
     Ok(record)
 }
 
@@ -513,7 +538,7 @@ mod tests {
         let public = [4; 65];
         write_private(&dir.path().join("device-key.public"), hex::encode(public).as_bytes()).unwrap();
         write_private(&dir.path().join("device-key.keychain"), b"public marker").unwrap();
-        let record = recover_record(dir.path()).unwrap();
+        let record = recover_record(dir.path(), dir.path()).unwrap();
         assert_eq!(record.public_key, hex::encode(public));
         assert!(!record.registered);
         assert_eq!(load_record(dir.path()), Some(record));
@@ -526,7 +551,7 @@ mod tests {
         std::fs::remove_file(dir.path().join("device-key.blob.tmp")).unwrap();
         write_private(&dir.path().join("device-key.keychain"), b"public marker").unwrap();
         assert!(material_present(dir.path()).unwrap());
-        assert!(recover_record(dir.path()).is_err());
+        assert!(recover_record(dir.path(), dir.path()).is_err());
         assert!(dir.path().join("device-key.keychain").exists());
     }
     #[test]

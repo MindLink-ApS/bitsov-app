@@ -651,10 +651,66 @@ async fn nothing_of_the_new_box_is_usable_before_the_switch_is_settled() {
     add_device::complete_second_join(&state).await.unwrap();
     assert_eq!(boxes.saved(), new_pair());
     assert!(!device::load_record(&boxes.store()).unwrap().registered, "now it is what the new box knows of it");
+    let settled = device::load_record(&boxes.store()).unwrap();
+    device::save_record(&boxes.store(), &settled).expect("the store is the new box's, and open again");
+    device::save_blob(&boxes.store(), b"a key made here later").unwrap();
     assert!(state.ordinary_token().unwrap().is_some());
     assert!(call_api(&state, reqwest::Method::GET, "/messages/conversations", None).await.is_ok());
     assert_eq!(*boxes.new.other_requests.lock().unwrap(), ["/api/v1/messages/conversations"]);
     boxes.close().await;
+}
+
+// Whatever goes wrong with this device's key at the new box, what is kept for the old one is the same,
+// byte for byte, and Cancel gives that box back with this device registered.
+#[tokio::test]
+async fn no_failure_at_the_new_box_writes_over_what_the_old_one_knows() {
+    let invalid = || ActionError::new("device_invalid", "the key no longer works");
+    // Named, never shown: the files hold keys.
+    let changed = |now: &[(PathBuf, Vec<u8>)], before: &[(PathBuf, Vec<u8>)]| -> Vec<String> {
+        now.iter().chain(before).filter(|one| !(now.contains(one) && before.contains(one)))
+            .map(|(path, _)| path.file_name().unwrap().to_string_lossy().into_owned()).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+    };
+    let mut wrong = vec![];
+    for failure in ["the new record is gone", "the new record is unreadable", "the key is refused when it signs",
+        "the key is refused when it is read", "the key is another", "a new key is made", "the terms are accepted", "the request is withdrawn"] {
+        let boxes = Boxes::paired(true).await;
+        device::write_private(&boxes.store().join("device-key.public"), registered().public_key.as_bytes()).unwrap();
+        let before = files(&boxes.store());
+        boxes.switch().await.unwrap();
+        until("the new box shows its words", || boxes.state().status_snapshot().ready).await;
+        let (state, store) = (boxes.state(), boxes.store());
+        drop(state.remote_recovery.lock().await);
+        let there = boxes.path().join("remote-access/switch-next/app-client");
+        let record = there.join(device::RECORD_FILE);
+        let public = |_: &[u8]| -> Result<[u8; device_key::PUBLIC_KEY_LEN], device_key::DeviceKeyError> { Err(device_key::DeviceKeyError::Invalid) };
+        match failure {
+            "the new record is gone" | "the new record is unreadable" => {
+                if failure.ends_with("gone") { std::fs::remove_file(&record).unwrap(); } else { device::write_private(&record, b"broken").unwrap(); }
+                // Made again, not registered, and beside the new link.
+                let view = do_device_key_status(&state).await;
+                if view.is_err() || device::load_record(&there).is_none_or(|made| made.registered || made.public_key != registered().public_key) {
+                    wrong.push(format!("{failure}: not made again beside the new link"));
+                }
+            }
+            "the key is refused when it signs" => { forget_invalid_signing_key(&store, &invalid()); }
+            "the key is refused when it is read" => { let _ = local_key_with(&state, &store, public); }
+            "the key is another" => { let _ = local_key_with(&state, &store, |_| Ok([4; device_key::PUBLIC_KEY_LEN])); }
+            "a new key is made" => { let _ = device::save_blob(&store, b"another key"); }
+            "the terms are accepted" => { let _ = state.acknowledge_trust(&node(NEW), true, false); }
+            _ => { let _ = do_device_key_cancel(&state).await; }
+        }
+        let now = changed(&files(&store), &before);
+        if !now.is_empty() { wrong.push(format!("{failure}: {now:?}")); }
+        end_box_switch(boxes.app.handle(), &state, boxes.path()).await;
+        boxes.in_use(OLD).await;
+        let after = changed(&files(&store), &before);
+        if !after.is_empty() { wrong.push(format!("{failure}, and Cancel: {after:?}")); }
+        if device::load_record(&store) != Some(registered()) { wrong.push(format!("{failure}: not registered at the old box after Cancel")); }
+        // It is the old box's again, and can be changed as before.
+        if device::save_record(&store, &registered()).is_err() || device::save_blob(&store, b"another key").is_err() { wrong.push(format!("{failure}: still closed after Cancel")); }
+        boxes.close().await;
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 // This computer's own box keeps its password beside the others: leaving a box never takes it.
