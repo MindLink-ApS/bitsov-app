@@ -2572,6 +2572,8 @@ html[data-theme='light'] .cc[data-phone-shell='true'] { --bubble-out-bg: #f6dcc0
 html[data-theme='light'] .cc[data-phone-in-chat='true'] .send-btn.arrow:disabled { background: var(--line); color: #77736a; }
 .cc[data-phone-in-chat='true'] .signal-bar:has(> .send-btn:not(.arrow):not([hidden])) { flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; }
 
+.cc[data-phone-in-chat='true'] .press-cost { display: block; color: var(--ink); font-size: clamp(15px, .882353rem, 30px); line-height: 1.35; font-variant-numeric: tabular-nums; }
+
 /* The tab bar: icon over label, translucent, one hairline. */
 .cc[data-phone-shell='true'] .phone-tabs {
   gap: 0; padding: 5px max(var(--s-1), env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(var(--s-1), env(safe-area-inset-left));

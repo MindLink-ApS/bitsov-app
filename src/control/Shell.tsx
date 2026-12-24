@@ -9494,6 +9494,13 @@ function Composer(props: {
     if (cap - price <= fee) return null;
     return { msat: cap, text: fmtAmount(cap, 'up'), first: false };
   };
+  /** On a phone: the most this press can cost, over Send, for every message that is paid for. The same number the send is capped at. */
+  const pressCost = (): number | null => {
+    if (!phone() || mode() !== 'message' || !draft().trim() || props.moneyBlocked || phoneGate() !== null || priceNeedsAction() || priceProblem()) return null;
+    if (doorWanted() && !readmitPrice()) return firstMessageMax()?.msat ?? null;
+    const cap = messageShown().msat;
+    return cap !== null && Number.isSafeInteger(cap) && cap > 0 ? cap : null;
+  };
   const firstContactCostLine = (): string | null => {
     // Gated: no itemised line and no price problem; the reason carries the one price.
     if (gatedFirst()) return null;
@@ -11629,7 +11636,8 @@ function Composer(props: {
           <Show when={firstContactCostLine() && firstContactCostLine() !== priceLine()}><span class="first-contact-cost sr-only" data-first-contact-cost>{firstContactCostLine()}</span></Show>
           {/* Money, one rule for every message: the header shows the price; a first contact, or a press that can cost more than
               that price plus the ordinary fee ceiling, shows the most it can cost here, before the press, whatever approves it. */}
-          <Show when={pressMax()}>{(m) => <span class="first-message-max" data-press-max={m().msat} data-first-message-max={m().first ? m().msat : undefined}>{m().first ? tr('firstMessageAtMost', m().text) : tr('pressAtMost', m().text)}</span>}</Show>
+          <Show when={phone() ? pressCost() : null}>{(cap) => <span class="press-cost" data-press-cost={cap()}>{tr('pressCostsAtMost', fmtAmount(cap(), 'up'))}</span>}</Show>
+          <Show when={phone() ? null : pressMax()}>{(m) => <span class="first-message-max" data-press-max={m().msat} data-first-message-max={m().first ? m().msat : undefined}>{m().first ? tr('firstMessageAtMost', m().text) : tr('pressAtMost', m().text)}</span>}</Show>
           <Show when={refusedHere()}>
             {(r) => (
               <span class="door-try-again" data-door-try-again>
