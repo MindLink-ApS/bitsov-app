@@ -25,6 +25,7 @@ const LIMIT = 'a limit or a status line, not money moved; the approval it leads 
 const FIGURES = 'the page of technical readings of the box: flows and limits it reports, nothing to pay or receive there';
 const WORDS = 'builds a sentence, a label or a tooltip; the card that shows it is judged where it is drawn';
 const INSIDE = 'drawn inside a card that has the mark (the call card shows it whenever it says what a call cost)';
+const AWAY = 'the box does not answer, so its network is not known: neither claim is made, and nothing can be paid there';
 const EXEMPT: Record<string, [number, string]> = {
   'control/AiTrack.tsx fig': [1, WORDS],
   'control/BodyPanel.tsx Bars': [2, FIGURES],
@@ -37,6 +38,9 @@ const EXEMPT: Record<string, [number, string]> = {
   'control/CallRepairs.tsx CallRepairs': [1, WORDS],
   'control/Discover.tsx FrontDoorCardView': [2, DOOR],
   'control/ExactAmount.tsx AmountWithExact': [2, WORDS],
+  'control/PhoneWallet.tsx NotDone': [2, INSIDE],
+  'control/PhoneWallet.tsx RecentMoney': [1, INSIDE],
+  'control/PhoneWallet.tsx StoredWallet': [1, AWAY],
   'control/PhoneWallet.tsx WalletFigure': [1, INSIDE],
   'control/WalletPage.tsx ActivityAmount': [1, INSIDE],
   'control/Porch.tsx PorchPanel': [1, WORDS],

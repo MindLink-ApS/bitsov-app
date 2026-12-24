@@ -7,6 +7,8 @@ import { isPersonMuted } from './mutedPeople';
 import { petnameOf, petnameTakenByOther, savedPeople, setPetname } from './petnames';
 import { BoxSilent, createPhoneLink, PhoneLinkLine } from './phoneLink';
 import { PhoneTabs } from './PhoneShell';
+import { StoredWallet } from './PhoneWallet';
+import { lastSeen as keptFigure } from './walletSeen';
 import { Sheet } from './sheet';
 import { avatarHue, PhoneTitle } from './phoneParts';
 import { shownSelfName, selfNameClash } from './selfName';
@@ -162,17 +164,24 @@ export function PhoneChats(props: {
  * title. The shell itself stays closed until the box has answered and been recognised, so nothing is read, sent
  * or claimed here; a press says where the messages are.
  */
-export function StoredChats(props: { lastSeen?: number | null; retryAfterSecs?: number | null; onRetry: () => void | Promise<void>; onChangeBox: () => void }) {
+export function StoredChats(props: { box?: string | null; lastSeen?: number | null; retryAfterSecs?: number | null; onRetry: () => void | Promise<void>; onChangeBox: () => void }) {
   const [asked, setAsked] = createSignal(false);
   const pill: Pill = { tone: 'warn', text: '', live: false, stuck: true };
   const state = createPhoneLink({ shown: () => true, pill: () => pill, answering: () => false, paused: () => false, paired: () => true });
   const people = (): Peer[] => savedPeople().map((p) => ({ node_id: p.id, addr: '', label: null, connected: false, fingerprint: p.id.slice(0, 8) }));
   const ask = () => setAsked(true);
+  const seen = () => keptFigure(props.box);
+  const [picked, setTab] = createSignal<'chats' | 'wallet'>('chats');
+  const tab = () => (seen() ? picked() : 'chats');
+  const line = () => <PhoneLinkLine state={state()} pill={pill} cause="" lastSeen={props.lastSeen} retryAfterSecs={props.retryAfterSecs} onRetry={props.onRetry} onChangeBox={props.onChangeBox} />;
   return <div class="cc" data-phone-shell="true" data-phone-stored>
-    <PhoneChats behind={false} link={<PhoneLinkLine state={state()} pill={pill} cause="" lastSeen={props.lastSeen} retryAfterSecs={props.retryAfterSecs} onRetry={props.onRetry} onChangeBox={props.onChangeBox} />}
+    <Show when={tab() === 'wallet' ? seen() : null}>{(s) => <StoredWallet seen={s()} link={line()} />}</Show>
+    <Show when={tab() === 'chats'}>
+    <PhoneChats behind={false} link={line()}
       peers={people()} boundRooms={[]} boundName={() => ''} nodeRooms={false} onNewRoom={ask} knocks={[]} DoorAdd={() => null} unread={{}} lastOf={() => null}
       openKey={null} onOpen={ask} sample={false} begins={false} />
-    <PhoneTabs selected="chats" calls={false} behind={false} onSelect={(tab) => { if (tab !== 'chats') ask(); }} />
+    </Show>
+    <PhoneTabs selected={tab()} calls={false} behind={false} onSelect={(to) => { if (to === 'chats' || (to === 'wallet' && seen())) setTab(to); else ask(); }} />
     <Show when={asked()}>
       <Sheet title={t(state() === 'silent' ? 'uiNodeNotAnswering' : 'phoneLinkConnecting')} onClose={() => setAsked(false)}>
         <p>{t('storedChatsWait')}</p>

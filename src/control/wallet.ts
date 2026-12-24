@@ -242,6 +242,45 @@ export function mergeActivity(...lists: Activity[][]): Activity[] {
   return [...byId.values()].sort((a, b) => b.at - a.at || a.id.localeCompare(b.id));
 }
 
+/** What one person and one day moved one way, or one payment or request on its own. */
+export type Gathered = {
+  id: string; at: number; who: string | null; direction: 'in' | 'out';
+  what: 'messages' | 'calls' | 'one';
+  /** How many messages; null when the day may hold more than was read, and for calls. */
+  count: number | null;
+  /** The sum, or null when it is not known: no figure then, never a part of one. */
+  msat: number | null;
+  /** The sum leaves out fees that were not told. */
+  plusFee: boolean;
+  /** The one item of a row of its own: its state is said, and it is never added to another. */
+  item?: Activity;
+};
+
+/**
+ * Messages and calls gathered per person, day and direction, newest first. A payment or a request stands alone,
+ * so one that failed or is not known is never in the same sum as money that moved.
+ * `cost`: what an own message cost in all, null when the fee was never told.
+ * `readFrom`: for a person whose history was read only in part, the oldest time that was read; the day it falls
+ * on may hold more, so that row says neither a number nor a sum.
+ */
+export function gatherActivity(items: Activity[], cost: (messageId: string) => number | null, readFrom: (who: string) => number | null = () => null): Gathered[] {
+  const day = (at: number) => new Date(at).setHours(0, 0, 0, 0);
+  const rows = new Map<string, Gathered>(), out: Gathered[] = [];
+  for (const a of items) {
+    if (a.kind === 'payment' || a.kind === 'invoice' || !a.who) { out.push({ id: a.id, at: a.at, who: a.who, direction: a.direction, what: 'one', count: null, msat: a.msat, plusFee: false, item: a }); continue; }
+    const what = a.kind === 'call' ? 'calls' : 'messages', key = `${a.who}|${day(a.at)}|${what}|${a.direction}`;
+    const whole = a.direction === 'out' && what === 'messages' ? cost(a.id.replace(/^m:/, '')) : null;
+    const from = readFrom(a.who), partial = from !== null && day(a.at) <= day(from);
+    let row = rows.get(key);
+    if (!row) { row = { id: key, at: a.at, who: a.who, direction: a.direction, what, count: what === 'messages' ? 0 : null, msat: 0, plusFee: false }; rows.set(key, row); out.push(row); }
+    row.at = Math.max(row.at, a.at);
+    if (row.count !== null) row.count = partial ? null : row.count + 1;
+    row.msat = row.msat === null || partial || a.msat === null ? null : row.msat + (whole ?? a.msat);
+    if (a.direction === 'out' && whole === null) row.plusFee = true;
+  }
+  return out.sort((a, b) => b.at - a.at || a.id.localeCompare(b.id));
+}
+
 export function filterActivity(items: Activity[], kind: KindFilter, direction: DirectionFilter): Activity[] {
   return items.filter((a) =>
     (kind === 'all'
@@ -280,6 +319,8 @@ export type LoggedActivity = Activity & {
   /** Invoices we issued: the invoice itself, to read whether it was paid. */
   bolt11?: string;
   expiresAt?: number;
+  /** The box it was made at. Older entries have none. */
+  box?: string;
   /** A payment not final when logged: its ledger id in the box's book, to read its outcome later. */
   pendingId?: string;
 };
@@ -350,8 +391,14 @@ export function artifactActivity(a: Artifact, who: string | null): LoggedActivit
   return null;
 }
 
-/** Add entries not logged yet. An entry already logged keeps its status. */
-export function logActivity(entries: LoggedActivity[]) {
+/** Entries made at this box. */
+export const ofBox = (items: LoggedActivity[], box: string): LoggedActivity[] => items.filter((a) => sameBox(a.box, box));
+/** Older entries that never said their box: nobody can tell whose they are, so they are in no sum and no list of this box's. */
+export const ofNoBox = (items: LoggedActivity[]): LoggedActivity[] => items.filter((a) => !a.box).sort((a, b) => b.at - a.at);
+
+/** Add entries not logged yet, with the box they were made at. An entry already logged keeps its status. */
+export function logActivity(added: LoggedActivity[], box?: string | null) {
+  const entries = boxId(box) ? added.map((a) => ({ ...a, box: boxId(box) })) : added;
   const known = new Set(log.items().map((a) => a.id));
   const fresh = entries.filter((a) => !known.has(a.id));
   if (fresh.length) saveLog([...log.items(), ...fresh]);

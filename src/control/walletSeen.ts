@@ -1,0 +1,27 @@
+/**
+ * The last figure this device read of what a box's owner can use, for the day the box does not answer.
+ *
+ * Kept in this app's own storage, per box: whole sats and when they were read, nothing else. Shown only with
+ * that time, never as what can be used now, and nothing decides by it. Removing the box deletes all of it.
+ */
+const KEY = 'bitsov.wallet-seen.v1.';
+export type WalletSeen = { sats: number; at: number };
+const whole = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+const name = (box: string | null | undefined) => { const id = (box ?? '').trim().toLowerCase(); return id ? KEY + id : null; };
+
+export function rememberSeen(box: string | null | undefined, seen: WalletSeen): void {
+  const key = name(box);
+  if (!key || !whole(seen.sats) || !whole(seen.at)) return;
+  try { localStorage.setItem(key, JSON.stringify([seen.sats, seen.at])); } catch { /* nothing kept: nothing is shown later */ }
+}
+export function lastSeen(box: string | null | undefined): WalletSeen | null {
+  const key = name(box);
+  if (!key) return null;
+  try {
+    const kept: unknown = JSON.parse(localStorage.getItem(key) ?? 'null');
+    return Array.isArray(kept) && whole(kept[0]) && whole(kept[1]) ? { sats: kept[0], at: kept[1] } : null;
+  } catch { return null; }
+}
+export function forgetSeen(): void {
+  try { for (const key of Object.keys(localStorage)) if (key.startsWith(KEY)) localStorage.removeItem(key); } catch { /* nothing to delete */ }
+}

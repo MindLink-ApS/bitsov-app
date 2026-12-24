@@ -12,6 +12,7 @@ import { isMobilePlatform } from '../platform';
 import { language } from '../i18n';
 import { invoke } from '@tauri-apps/api/core';
 import { forgetCosts } from './messageCosts';
+import { forgetSeen } from './walletSeen';
 import { listen } from '@tauri-apps/api/event';
 import type { NodeStatus, PairingView } from '../onboarding/pairing';
 import type {
@@ -394,7 +395,7 @@ export const hostSource: Source = {
   pairingStatus: () => invoke<PairingView>('pairing_status'),
   trustAcknowledge: (node_id, remote, legacy) => invoke<boolean>('trust_acknowledge', { node_id, remote, legacy }),
   pairingRetry: () => invoke<PairingView>('pairing_retry'),
-  remoteAccessForget: async () => { await invoke<void>('remote_access_forget'); forgetCosts(); },
+  remoteAccessForget: async () => { await invoke<void>('remote_access_forget'); forgetCosts(); forgetSeen(); },
   remoteAccessPreview: (link) => invoke<RemotePreviewView>('remote_access_preview', { link }),
   remoteAccessImport: async (link) => {
     try { return await invoke<RemoteImportView>('remote_access_connect', { link }); }

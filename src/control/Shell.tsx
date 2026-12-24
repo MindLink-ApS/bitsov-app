@@ -81,6 +81,7 @@ import { PhoneChats, PhoneIntro } from './PhoneChats';
 import { avatarHue, FactsSheet, InPhone, PhoneBar, PhoneTitle } from './phoneParts';
 import { BoxPage, LanguagePage, LookPage, PhoneYou, RemoveBox, TechnicalRows, youParent, youTitle, type YouPage } from './PhoneYou';
 import { keptCost, rememberCost, wholeCost } from './messageCosts';
+import { rememberSeen, type WalletSeen } from './walletSeen';
 import { createPhoneLink, PhoneLinkLine } from './phoneLink';
 import { boxCause, boxCauseLine, causeNeedsReopen } from './boxCause';
 import { BoxEndButton, boxEndLine, restarting, startHelps, type BoxEnd } from './boxEnd';
@@ -1368,6 +1369,15 @@ export function ControlCenter(props: Props) {
   // direct-channel checks, the wallet views, the watch) can show an older balance meanwhile.
   // Only the newest wallet read counts: an older one that answers late, after a newer one found
   // the box getting ready, cannot put its figures back.
+  // The last figure read while no payment was open: what there was before one whose result is not known.
+  const [clearFigure, setClearFigure] = createSignal<WalletSeen | null>(null);
+  const noteFigure = (value: WalletOverview, box: string) => {
+    const sats = spendNow(value, moneyBlocked(), box);
+    if (typeof sats !== 'number' || queue.blocked() !== null || (budget()?.unsettled_msat ?? 0) > 0) return;
+    const seen = { sats, at: Date.now() };
+    setClearFigure(seen);
+    if (!boxRemoved()) rememberSeen(box, seen);
+  };
   let walletRevision = 0;
   const loadWallet = () => {
     const revision = ++walletRevision;
@@ -1376,11 +1386,11 @@ export function ControlCenter(props: Props) {
     return attempt('wallet', () => source.wallet().catch((e: unknown) => {
       if (current() && asActionError(e).code === 'not_ready') setWallet(null);
       throw e;
-    }), value => { watchWalletAt = Date.now(); if (sameBox(box, ownId())) rememberUsable(value, box); setWallet(value); setWalletRead({ box: box || ownId(), at: Date.now() }); setWalletKnown(true); },
+    }), value => { watchWalletAt = Date.now(); if (sameBox(box, ownId())) rememberUsable(value, box); setWallet(value); setWalletRead({ box: box || ownId(), at: Date.now() }); setWalletKnown(true); noteFigure(value, box || ownId()); },
       () => setWalletKnown(false), current);
   };
   /** The figures belong to one box: when it is another box, or none, they go, and so does a read still under way. */
-  const dropWallet = () => { walletRevision++; batch(() => { setWallet(null); setWalletRead(null); setWalletKnown(false); setErrors('wallet', undefined); setWaiting('wallet', undefined); }); };
+  const dropWallet = () => { walletRevision++; batch(() => { setWallet(null); setWalletRead(null); setClearFigure(null); setWalletKnown(false); setErrors('wallet', undefined); setWaiting('wallet', undefined); }); };
   let walletBox = '';
   createComputed(on(ownId, (id) => {
     if (!id || sameBox(id, walletBox)) return;
@@ -2156,7 +2166,7 @@ export function ControlCenter(props: Props) {
         if (entry) entries.push(entry);
       }
     }
-    untrack(() => logActivity(entries));
+    untrack(() => logActivity(entries, ownId()));
   });
 
   let settingsBusy = () => false;
@@ -4583,6 +4593,8 @@ export function ControlCenter(props: Props) {
             paymentHold={queue.blocked() ? tr('payHoldUnknown') : null}
             paymentOpen={!!queue.blocked() || (budget()?.unsettled_msat ?? 0) > 0}
             spendHeld={!!queue.blocked()}
+            before={clearFigure()}
+            openMsat={props.live === false || errors.budget || errors.budgetPoll ? null : budget()?.unsettled_msat ?? null}
             spend={spend()}
             budget={budget()}
             spendGate={<SpendBar spend={spend()} error={errors.spend ?? errors.spendPoll} now={now()} actions={actions} />}

@@ -706,7 +706,7 @@ function AppScreen() {
     <Show when={!phoneFlow() && !phoneTrustFlow() && (!onPhone || phoneSetup() !== null)}>
     <Show
       when={trustAck()}
-      fallback={<Show when={!storedChats()} fallback={<StoredChats lastSeen={boxLastSeen()} retryAfterSecs={status().retry_after_secs} onRetry={retryPairing} onChangeBox={() => setChangeNode(true)} />}>
+      fallback={<Show when={!storedChats()} fallback={<StoredChats box={status().node_id} lastSeen={boxLastSeen()} retryAfterSecs={status().retry_after_secs} onRetry={retryPairing} onChangeBox={() => setChangeNode(true)} />}>
         <ControlCenter localApproval={pairing().state === 'fallback'} spendScoped={pairing().scopes.includes('spend')} remote={pairing().remote} localOwner={status().local_owner === true && !pairing().remote} phone={onPhone} retryAfterSecs={status().retry_after_secs} onReconnect={retryPairing} source={source()} active={false} ready={status().ready} boxStopped={status().box_stopped === true} boxStartedHere={status().box_started_here} boxEnd={status().box_end} onStartBox={startBoxAgain} error={status().error} pillStatus={pillStatus()} ownId={status().node_id} firstRun={firstRun} />
       </Show>}
     >

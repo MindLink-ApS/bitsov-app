@@ -33,6 +33,7 @@ export default defineConfig({
     'phone-landscape.spec.ts',
     'phone-room.spec.ts',
     'phone-send-and-get.spec.ts',
+    'phone-wallet-moves.spec.ts',
     'phone-wallet.spec.ts',
     'photo-fit.spec.ts',
     'rail-labels.spec.ts',

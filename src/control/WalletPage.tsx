@@ -7,7 +7,7 @@ import { t } from '../i18n';
 import { StripIsMark, TestMoneyFirst, TestMoneyMark, testStripShown } from './testMoney';
 import { shortPayee } from './bolt11';
 import { Group, PhoneBar, PhoneTitle, Row } from './phoneParts';
-import { IfBoxBreaks, RECENT, ShareCode, RecentMoney, WalletButtons, WalletFigure, WalletRows } from './PhoneWallet';
+import { IfBoxBreaks, NotDone, notDone, RECENT, ShareCode, RecentMoney, WalletButtons, WalletFigure, WalletRows } from './PhoneWallet';
 import { SettledPayment } from './SettledPayment';
 import { NodeText, plainLine, SoftError } from './SoftError';
 import { DelayedSpinner } from './DelayedSpinner';
@@ -35,7 +35,12 @@ import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from '
 import { CustodyBadgeView } from './custody';
 import { spendLine } from './state';
 import type { PayPath } from './payOnce';
+import { keptCost } from './messageCosts';
+import type { WalletSeen } from './walletSeen';
 import {
+  gatherActivity,
+  ofBox,
+  ofNoBox,
   activityTotals, bitcoinUri, channelWords, filterActivity, loggedActivity, mergeActivity, messageActivity, openInvoices, readRecipient,
   sortedChannels, splitBalance, statusWords, updateInvoice,
   type Activity, type DirectionFilter, type KindFilter, type LoggedActivity,
@@ -177,6 +182,9 @@ export function WalletPage(props: {
   paymentOpen?: boolean;
   /** This app holds its paid sends until a check knows that result (check first). */
   spendHeld?: boolean;
+  /** The last figure read with no payment open, and what the open ones can take at most (null: not known). */
+  before?: WalletSeen | null;
+  openMsat?: number | null;
   spend: SpendView | null;
   /** The budget book and the node grant: Send checks its limits before Confirm. */
   budget?: BudgetView | null;
@@ -224,7 +232,7 @@ export function WalletPage(props: {
     if (reading) return;
     reading = true;
     try {
-      const open = openInvoices(loggedActivity(), Date.now()).slice(0, 10);
+      const open = openInvoices(ofBox(loggedActivity(), props.ownId), Date.now()).slice(0, 10);
       const checks: Record<string, InvoiceCheck> = {};
       for (const a of open) {
         const status = await props.reads.invoiceStatus(a.bolt11!).catch(() => null);
@@ -257,6 +265,7 @@ export function WalletPage(props: {
   const onStep = (back: (() => boolean) | null) => { stepBack = back; };
   const goHome = () => { if (stepBack?.()) return; setBehind(null); props.onTab('activity'); };
   const activity = createActivity(props);
+  const openItems = () => activity.all().filter((a) => notDone(a, props.now)).slice(0, 5);
   // Each page of a phone's wallet begins at its top, not where the last one was scrolled to.
   let body: HTMLDivElement | undefined;
   createEffect(on([() => props.tab, behind], () => { if (phone() && body) body.scrollTop = 0; }, { defer: true }));
@@ -416,16 +425,18 @@ export function WalletPage(props: {
       <div class="wallet-body" ref={(el) => { body = el; }} classList={{ 'phone-wallet': phone() }}>
         <Show when={home()}>
           <WalletFigure wallet={props.wallet} ownId={props.ownId} error={props.walletError} waiting={props.walletWaiting} blocked={props.moneyBlocked}
-            held={props.spendHeld} open={props.paymentOpen} seenAt={props.seenAt} onReconnect={props.onReconnect ?? props.onRefresh} />
-          <WalletButtons away={!!props.seenAt} onSend={() => props.onTab('send')} onReceive={() => props.onTab('receive')} />
+            held={props.spendHeld} before={props.before} openMsat={props.openMsat} open={props.paymentOpen} seenAt={props.seenAt} onReconnect={props.onReconnect ?? props.onRefresh} />
+          <WalletButtons away={!!props.seenAt} held={props.spendHeld} onSend={() => props.onTab('send')} onReceive={() => props.onTab('receive')} />
         </Show>
         <Show when={props.starter}>
           <StarterBalance {...props.starter!} open={starterOpen()} onOpen={() => setStarterOpen(true)} onHidden={() => setStarterOpen(false)} />
         </Show>
         <Show when={!starterOpen()}>
-        <Show when={!phone() || home() || props.tab === 'send'}>{props.pendingResult}</Show>
+        <Show when={!phone() || props.tab === 'send'}>{props.pendingResult}</Show>
         <Show when={home()}>
-          <RecentMoney rows={activity.all().slice(0, RECENT)} now={props.now} nameOf={props.personName ?? props.nameOf} incomplete={!activity.loading() && activity.incomplete()}
+          <NotDone items={openItems()} now={props.now} held={!!props.spendHeld} open={!!props.paymentOpen} check={props.pendingResult}
+            unread={(a) => { const c = invoiceCheck((a as LoggedActivity).bolt11); return c === 'unknown' ? tr('caInvoiceStateUnknown') : c === 'unread' ? tr('caInvoiceNotChecked') : null; }} />
+          <RecentMoney rows={activity.gathered().filter((g) => !g.item || !notDone(g.item, props.now)).slice(0, RECENT)} now={props.now} nameOf={props.personName ?? props.nameOf} incomplete={!activity.loading() && activity.incomplete()}
             status={(a) => invoiceWords(a, props.now, invoiceCheck((a as LoggedActivity).bolt11))} amount={(a) => <ActivityAmount a={a} />} onAll={() => setBehind('all')} />
           <WalletRows wallet={props.wallet} onLimits={() => props.onLimits?.()} onBroken={() => setBehind('broken')} />
         </Show>
@@ -493,6 +504,9 @@ const paymentOpen = (a: Activity) => a.kind === 'payment' && a.status !== 'settl
 /** One sentence for "no channels", wherever it shows (Wallet → Channels, Settings → Wallet). */
 export const NO_CHANNELS = () => tr('caNoChannelsYetAChannelIsHowYourNode');
 
+/** How many messages the host reads at a time (`control.rs`, DEFAULT_PAGE). */
+const HISTORY_PAGE = 50;
+
 /** The movements this app can tell: the latest page of each history, and its own log of payments and invoices. */
 function createActivity(props: {
   ownId: string;
@@ -506,6 +520,8 @@ function createActivity(props: {
 }) {
   const [read, setRead] = createSignal<Message[]>([]);
   const [reading, setLoading] = createSignal(true);
+  // A page that came back full may not be the whole history: from where it was read, per person.
+  const [readFrom, setReadFrom] = createSignal<Record<string, number>>({});
   // How many histories could not be read: "no payments" is only true when all of them were.
   const [unread, setUnread] = createSignal(0);
   // The latest page of each contact's and room's history, read once per open.
@@ -514,15 +530,17 @@ function createActivity(props: {
     let failed = 0;
     void Promise.all(props.histories.map((id) => props.reads.messages(id).catch(() => { failed++; return [] as Message[]; }))).then((pages) => {
       setRead(pages.flat());
+      setReadFrom(Object.fromEntries(pages.flatMap((page, i) => (page.length >= HISTORY_PAGE ? [[props.histories[i].toLowerCase(), Math.min(...page.map((m) => m.timestamp))]] : []))));
       setUnread(failed);
       setLoading(false);
     });
   }));
   const all = createMemo(() => mergeActivity(
     messageActivity([...read(), ...props.threadMessages], props.ownId),
-    loggedActivity(),
+    ofBox(loggedActivity(), props.ownId),
   ));
-  return { all, loading: () => reading() || props.historiesPending === true, incomplete: () => unread() > 0 || props.historiesIncomplete === true };
+  const gathered = createMemo(() => gatherActivity(all(), (id) => keptCost(props.ownId, id), (who) => readFrom()[who.toLowerCase()] ?? null));
+  return { all, gathered, loading: () => reading() || props.historiesPending === true, incomplete: () => unread() > 0 || props.historiesIncomplete === true };
 }
 
 /** What a movement was: a sign only for money that moved, and in words when nothing was paid. */
@@ -532,6 +550,21 @@ function ActivityAmount(props: { a: Activity }) {
     {a().msat === null ? '' : <AmountWithExact msat={a().msat!} round={a().direction === 'in' ? 'down' : 'up'} prefix={a().direction === 'in' ? '+' : a().kind !== 'payment' || a().status === 'settled' ? '−' : ''} />}
     {a().kind === 'payment' && a().status === 'failed' ? <span data-activity-nothing-paid>{` · ${t('walletNothingWasPaid')}`}</span> : ''}
   </>;
+}
+
+function ActivityRow(props: { a: Activity; status: string | null; nameOf: (id: string) => string; dated?: boolean }) {
+  const a = props.a;
+  return <li class="wallet-row" data-activity={a.kind} data-activity-dir={a.direction} data-activity-id={a.id}>
+    <span class={paymentOpen(a) ? 'wallet-icon open' : `wallet-icon ${a.kind}`} aria-hidden="true"
+      data-activity-open-mark={paymentOpen(a) ? '' : undefined}>{paymentOpen(a) ? OPEN_MARK : ICON[a.kind]}</span>
+    <span class="wallet-row-main">
+      <span class="wallet-row-title">{activityLabel(a)}</span>
+      <span class="hint">
+        {a.who ? `${props.nameOf(a.who)} · ` : ''}{props.dated ? `${day(a.at)} · ` : ''}{clock(a.at)}{props.status ? ` · ${props.status}` : ''}
+      </span>
+    </span>
+    <span class="wallet-row-amount" classList={{ in: a.direction === 'in', pending: a.kind === 'invoice' && a.status !== 'paid' }}><ActivityAmount a={a} /></span>
+  </li>;
 }
 
 function ActivityView(props: {
@@ -547,6 +580,7 @@ function ActivityView(props: {
   const { all, loading, incomplete } = props.activity;
   const shown = createMemo(() => filterActivity(all(), kind(), direction()));
   const totals = () => activityTotals(shown());
+  const earlier = createMemo(() => filterActivity(ofNoBox(loggedActivity()), kind(), direction()));
 
   return (
     <section class="wallet-panel" data-wallet-activity>
@@ -585,30 +619,18 @@ function ActivityView(props: {
               )
               : <li class="empty hint" data-activity-empty="filtered">{t('extraNothingMatchesThisFilter')}</li>
           }>
-            {(a, i) => {
-              const newDay = () => i() === 0 || day(shown()[i() - 1].at) !== day(a.at);
-              const status = () => invoiceWords(a, props.now, props.invoiceCheck?.((a as LoggedActivity).bolt11));
-              return (
-                <>
-                  <Show when={newDay()}><li class="wallet-day">{day(a.at)}</li></Show>
-                  <li class="wallet-row" data-activity={a.kind} data-activity-dir={a.direction} data-activity-id={a.id}>
-                    <span class={paymentOpen(a) ? 'wallet-icon open' : `wallet-icon ${a.kind}`} aria-hidden="true"
-                      data-activity-open-mark={paymentOpen(a) ? '' : undefined}>{paymentOpen(a) ? OPEN_MARK : ICON[a.kind]}</span>
-                    <span class="wallet-row-main">
-                      <span class="wallet-row-title">{activityLabel(a)}</span>
-                      <span class="hint">
-                        {a.who ? `${props.nameOf(a.who)} · ` : ''}{clock(a.at)}{status() ? ` · ${status()}` : ''}
-                      </span>
-                    </span>
-                    <span class="wallet-row-amount" classList={{ in: a.direction === 'in', pending: a.kind === 'invoice' && a.status !== 'paid' }}>
-                      <ActivityAmount a={a} />
-                    </span>
-                  </li>
-                </>
-              );
-            }}
+            {(a, i) => <>
+              <Show when={i() === 0 || day(shown()[i() - 1].at) !== day(a.at)}><li class="wallet-day">{day(a.at)}</li></Show>
+              <ActivityRow a={a} status={invoiceWords(a, props.now, props.invoiceCheck?.((a as LoggedActivity).bolt11))} nameOf={props.nameOf} />
+            </>}
           </For>
         </ul>
+      </Show>
+      <Show when={earlier().length}>
+        <section data-activity-earlier>
+          <h3 class="wallet-day">{t('movedEarlier')}</h3>
+          <ul class="wallet-list"><For each={earlier()}>{(a) => <ActivityRow a={a} dated status={invoiceWords(a, props.now, undefined)} nameOf={props.nameOf} />}</For></ul>
+        </section>
       </Show>
       <p class="hint" data-activity-scope>
         {t('extraMessagesAndCallsAreTheLatestYourNode')} {deviceWord() === 'computer' ? t('uiMac') : deviceWord() === 'phone' ? t('phone') : deviceWord()}{t('extraYourNodeDoesNotListTheOthersYet')}
