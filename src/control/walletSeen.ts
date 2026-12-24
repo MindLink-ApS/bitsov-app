@@ -22,6 +22,8 @@ export function lastSeen(box: string | null | undefined): WalletSeen | null {
     return Array.isArray(kept) && whole(kept[0]) && whole(kept[1]) ? { sats: kept[0], at: kept[1] } : null;
   } catch { return null; }
 }
+/** The boxes this device keeps a last figure for. */
+export const seenBoxes = (): string[] => { try { return Object.keys(localStorage).flatMap((key) => (key.startsWith(KEY) ? [key.slice(KEY.length)] : [])); } catch { return []; } };
 /** Without a box, every box's figure goes. */
 export function forgetSeen(box?: string | null): void {
   const key = name(box);

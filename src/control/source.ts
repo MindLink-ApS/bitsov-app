@@ -11,8 +11,8 @@ import type { ApprovalRequest, ApprovalView, DeviceKeysView, PairedDevice } from
 import { isMobilePlatform } from '../platform';
 import { language } from '../i18n';
 import { invoke } from '@tauri-apps/api/core';
-import { forgetCosts } from './messageCosts';
-import { forgetSeen } from './walletSeen';
+import { costBoxes, forgetCosts } from './messageCosts';
+import { forgetSeen, seenBoxes } from './walletSeen';
 import { listen } from '@tauri-apps/api/event';
 import type { NodeStatus, PairingView } from '../onboarding/pairing';
 import type {
@@ -387,6 +387,8 @@ export type PaySettled = ({ ok: true; value: string } | { ok: false; error: Acti
   node_id?: string | null;
 };
 
+/** A box's id as the host writes it when it only names it (`node_id_fingerprint`). */
+const boxFingerprint = (id: string) => `${id.slice(0, 8)}…${id.slice(-8)}`;
 export const hostSource: Source = {
   mode: 'node',
   nodeStatus: () => invoke<NodeStatus>('node_status'),
@@ -412,7 +414,14 @@ export const hostSource: Source = {
       throw error;
     }
   },
-  remoteAccessReplace: (link) => invoke<RemoteImportView>('remote_access_connect', { link }),
+  // Once the host has taken the new box, the old one can only be used after being paired anew: what this
+  // device kept of it goes. Before that, or when it is the same box paired again, everything stays.
+  remoteAccessReplace: async (link) => {
+    const now = await invoke<RemoteImportView>('remote_access_connect', { link });
+    for (const box of costBoxes()) if (boxFingerprint(box) !== now.node_id_fingerprint) forgetCosts(box);
+    for (const box of seenBoxes()) if (boxFingerprint(box) !== now.node_id_fingerprint) forgetSeen(box);
+    return now;
+  },
   nodeSetupLocal: (confirmed) => invoke<void>('node_setup_local', { confirmed }),
   appQuit: () => invoke<void>('app_quit'),
   boxStartAgain: () => invoke<void>('box_start_again'),
