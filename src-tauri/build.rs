@@ -16,6 +16,8 @@ fn main() {
     println!("cargo:rerun-if-env-changed=VITE_STARTER_BALANCE");
     // Beta spend limits (budget::beta_spend_limits): read with option_env!.
     println!("cargo:rerun-if-env-changed=VITE_BETA_SPEND_LIMITS");
+    // The most a box may hold (funding_cap): the host reads the page's own setting with option_env!.
+    println!("cargo:rerun-if-env-changed=VITE_BETA_FUNDING_CAP_SATS");
     println!("cargo:rerun-if-env-changed=BITSOV_BUILD_NETWORK");
     // The box version this checkout bundles (box_version.rs): what its config may hold.
     println!("cargo:rerun-if-changed=../scripts/fetch-node-sidecar.sh");

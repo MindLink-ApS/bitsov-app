@@ -322,6 +322,8 @@ struct NodeState {
     network_restricted: bool,
     /// The mainnet beta profile: the check expects mainnet instead of signet.
     mainnet_only: bool,
+    /// The most the box may hold while money is added from this app (`funding_cap`); `None`: no ceiling here.
+    funding_cap_sats: Option<u64>,
     network_refusal: Mutex<crate::network_policy::NetworkRefusal>,
     network_auth_epoch: Mutex<u64>,
     /// The epoch whose credential passed its checks: identity (when the node
@@ -985,6 +987,11 @@ impl Default for NodeState {
     }
 }
 
+/// The ceiling a profile holds deposits to: the build's own number, in the app for real bitcoin only.
+fn profile_funding_cap(profile: crate::profile::Profile, build_cap_sats: Option<u64>) -> Option<u64> {
+    build_cap_sats.filter(|_| profile.mainnet_only())
+}
+
 impl NodeState {
     fn for_identifier(identifier: &str) -> Self {
         Self::for_profile(crate::profile::Profile::of(identifier))
@@ -992,7 +999,8 @@ impl NodeState {
 
     fn for_profile(profile: impl Into<crate::profile::Profile>) -> Self {
         let profile = profile.into();
-        let state = Self { remote_only: profile.remote_only(), network_restricted: profile.network_restricted(), mainnet_only: profile.mainnet_only(), ..Self::default() };
+        let state = Self { remote_only: profile.remote_only(), network_restricted: profile.network_restricted(), mainnet_only: profile.mainnet_only(),
+            funding_cap_sats: profile_funding_cap(profile, bitsov_app::funding_cap::BUILD_CAP_SATS), ..Self::default() };
         state.remote_mode.store(state.remote_only, Ordering::SeqCst);
         #[cfg(all(desktop, not(feature = "mobile")))]
         state.local_startup.store(!state.remote_only, Ordering::SeqCst);
@@ -1238,6 +1246,7 @@ impl NodeState {
             remote_only: false,
             network_restricted: false,
             mainnet_only: false,
+            funding_cap_sats: None,
             network_refusal: Mutex::new(crate::network_policy::NetworkRefusal::None),
             network_auth_epoch: Mutex::new(0),
             network_verified: Mutex::new(None),
@@ -5088,6 +5097,22 @@ fn words_on_paper(state: &NodeState, confirmed: Option<bool>) -> Result<(), Stri
     Ok(())
 }
 
+/// The room left for a new deposit under this app's ceiling, in sats; `None` where the build
+/// names no ceiling. What the box holds and what a deposit already started may still bring in
+/// are read from the box now. Neither read: no room is known, and nothing is started.
+async fn deposit_room(state: &NodeState) -> Result<Option<u64>, String> {
+    let Some(cap) = state.funding_cap_sats else { return Ok(None) };
+    let unread = |_| bitsov_app::funding_cap::UNREAD.to_string();
+    let wallet = read_wallet(state).await.map_err(unread)?;
+    let (status, body) = call_api(state, reqwest::Method::GET, "/onboarding/state", None).await.map_err(unread)?;
+    let on_its_way = if status == reqwest::StatusCode::NOT_FOUND { 0 } else {
+        let fund: FundState = decode("/onboarding/state", status, &body).map_err(unread)?;
+        if fund.current_step == FUNDING_SEEN { 0 }
+        else { u64::from(fund.funding_amount_sats_required.unwrap_or(0).saturating_sub(fund.funding_amount_sats_received)) }
+    };
+    Ok(Some(bitsov_app::funding_cap::room_sats(cap, bitsov_app::funding_cap::held_sats(&wallet), on_its_way)))
+}
+
 /// `GET /onboarding/state`. `None` means the first-run funding flow has not been
 /// started yet — the node answers 404 until `/onboarding/start` has run once.
 #[tauri::command(rename_all = "snake_case")]
@@ -5129,6 +5154,10 @@ async fn fund_start(
     words_on_paper(state.inner(), words_confirmed)?;
     if funding_amount_sats == 0 {
         return Err("the funding amount must be at least 1 sat".into());
+    }
+    // The page lowers a deposit to what is left under the ceiling; the host holds it too.
+    if let Some(room) = deposit_room(state.inner()).await? {
+        bitsov_app::funding_cap::check_deposit(room, u64::from(funding_amount_sats))?;
     }
     let body = serde_json::json!({
         "tier": "full",
@@ -38691,6 +38720,85 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             body: tauri::ipc::InvokeBody::Json(body), headers: Default::default(), invoke_key: tauri::test::INVOKE_KEY.into(),
         }).map(|r| r.deserialize::<serde_json::Value>().unwrap());
         (app, ask)
+    }
+
+    /// The app for real bitcoin holds a deposit to the room left under its ceiling in the host as
+    /// well: a number above it starts nothing and the box is not asked, whatever the page sent. A
+    /// deposit that was started is money on its way and takes its room.
+    #[test]
+    fn the_mainnet_app_starts_no_deposit_above_the_room_under_its_ceiling() {
+        let box_with = |held_sats: u64| -> Routes {
+            let started = Arc::new(Mutex::new(None::<serde_json::Value>));
+            Arc::new(move |m, p, b| match p {
+                "/payments/balance" => (200, serde_json::json!({"balance_msat": held_sats * 1000, "onchain_total_sats": held_sats}).to_string()),
+                "/payments/channels" => (200, "[]".into()),
+                "/onboarding/state" => started.lock().unwrap().as_ref().map_or((404, "{}".into()), |s| (200, s.to_string())),
+                "/onboarding/start" => {
+                    let asked = serde_json::from_str::<serde_json::Value>(b).unwrap()["funding_amount_sats"].clone();
+                    let state = serde_json::json!({"current_step": "awaiting-funding", "tier": "full", "funding_address": "bc1qmadeup",
+                        "funding_amount_sats_required": asked, "funding_amount_sats_received": 0, "funding_evidence": null});
+                    *started.lock().unwrap() = Some(state.clone());
+                    (200, state.to_string())
+                }
+                _ => happy()(m, p, b),
+            })
+        };
+        let deposit = |sats: u64| serde_json::json!({"funding_amount_sats": sats, "words_confirmed": true});
+        // 20,000 sats in the box, a ceiling of 50,000: room for 30,000.
+        let mut node = fake(AuthMode::Local, box_with(20_000));
+        node.state.mainnet_only = true;
+        node.state.funding_cap_sats = Some(50_000);
+        let seen = node.seen.clone();
+        let starts = move || seen.lock().unwrap().iter().filter(|(m, t, ..)| m == "POST" && t.ends_with("/onboarding/start")).count();
+        let (_app, ask) = ipc_of(node.state, tauri::test::mock_context(tauri::test::noop_assets()), tauri::generate_handler![super::fund_start]);
+        for above in [30_001, 50_000, 4_294_967_295u64] {
+            let refused = ask("fund_start", deposit(above)).expect_err("a deposit above the room starts nothing").to_string();
+            assert!(refused.contains("at most 30\u{202f}000 sats") && refused.contains("Nothing was started"), "{above}: {refused}");
+        }
+        assert_eq!(starts(), 0, "the box is not asked");
+        assert_eq!(ask("fund_start", deposit(30_000)).unwrap()["funding_amount_sats_required"], 30_000);
+        assert_eq!(starts(), 1);
+        // That deposit is on its way: beside it there is no room left.
+        let full = ask("fund_start", deposit(1)).expect_err("no room beside a deposit on its way").to_string();
+        assert!(full.contains("reached the ceiling"), "{full}");
+        assert_eq!(starts(), 1);
+
+        // A box at or over the ceiling, and a balance that cannot be read: nothing is started.
+        for (routes, says) in [(box_with(50_000), "reached the ceiling"), (box_with(70_000), "reached the ceiling"),
+            (Arc::new(|m: &str, p: &str, b: &str| if p == "/payments/balance" { (500, "{}".into()) } else { happy()(m, p, b) }) as Routes, "not read yet")] {
+            let mut node = fake(AuthMode::Local, routes);
+            node.state.mainnet_only = true;
+            node.state.funding_cap_sats = Some(50_000);
+            let seen = node.seen.clone();
+            let (_app, ask) = ipc_of(node.state, tauri::test::mock_context(tauri::test::noop_assets()), tauri::generate_handler![super::fund_start]);
+            let refused = ask("fund_start", deposit(1)).expect_err(says).to_string();
+            assert!(refused.contains(says), "{refused}");
+            assert!(!seen.lock().unwrap().iter().any(|(m, t, ..)| m == "POST" && t.ends_with("/onboarding/start")), "{says}: the box is not asked");
+        }
+
+        // A build that names no ceiling starts what it is asked, as before.
+        let mut node = fake(AuthMode::Local, box_with(20_000));
+        node.state.mainnet_only = true;
+        let (_app, ask) = ipc_of(node.state, tauri::test::mock_context(tauri::test::noop_assets()), tauri::generate_handler![super::fund_start]);
+        assert_eq!(ask("fund_start", deposit(900_000)).unwrap()["funding_amount_sats_required"], 900_000);
+    }
+
+    /// The profile of the app for real bitcoin carries the build's ceiling, and no other profile does.
+    #[cfg(not(feature = "regtest-test"))]
+    #[test]
+    fn only_the_mainnet_profile_carries_the_builds_ceiling() {
+        use crate::profile::{Profile, MAINNET_BETA_IDENTIFIER};
+        let build = Some(50_000);
+        assert_eq!(profile_funding_cap(Profile::for_build(MAINNET_BETA_IDENTIFIER, false, true), build), build);
+        assert_eq!(profile_funding_cap(Profile::for_build(MAINNET_BETA_IDENTIFIER, false, true), None), None, "a build that names none");
+        assert_eq!(profile_funding_cap(Profile::for_build(MAINNET_BETA_IDENTIFIER, false, false), build), None, "the identifier without the feature");
+        for identifier in ["tech.mindlink.bitsov", "tech.mindlink.bitsov.beta", "tech.mindlink.bitsov.remotetest"] {
+            for feature in [false, true] {
+                assert_eq!(profile_funding_cap(Profile::for_build(identifier, false, feature), build), None, "{identifier}");
+            }
+        }
+        let state = NodeState::for_profile(Profile::for_build(MAINNET_BETA_IDENTIFIER, false, true));
+        assert_eq!(state.funding_cap_sats, bitsov_app::funding_cap::BUILD_CAP_SATS, "the state is given the build's own number");
     }
 
     /// An app that runs no box on this computer forgets its box only after the person was asked
