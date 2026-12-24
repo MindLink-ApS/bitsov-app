@@ -1265,7 +1265,12 @@ pub fn prepare_launch_for_network(
     network: &str,
     load: impl FnOnce(&Path, bool) -> Result<Zeroizing<Vec<u8>>, String>,
 ) -> Result<Zeroizing<Vec<u8>>, String> {
-    prepare_launch_with(config, network, spend_keys_for_this_build(), load)
+    let loaded = prepare_launch_with(config, network, spend_keys_for_this_build(), load)?;
+    if network == "signet" && call_cap_for_this_build() && add_call_cap_if_absent(config).is_err() {
+        // The file is as it was: the box starts with its own, longer limit.
+        eprintln!("[local-owner] the 60-minute call limit was not added to the box config");
+    }
+    Ok(loaded)
 }
 
 pub(super) fn prepare_launch_with(
@@ -1325,7 +1330,6 @@ pub(super) fn add_spend_section_if_absent(config: &Path, network: &str, spend_ke
 }
 
 fn append_spend_section(config: &Path) -> Result<SpendSection, Box<dyn std::error::Error>> {
-    use std::io::Write;
     const KEYS: [&str; 4] = ["max_per_payment_sats", "max_daily_sats", "max_weekly_sats", "breaker_sats_per_10_minutes"];
     let meta = std::fs::symlink_metadata(config)?;
     if !meta.file_type().is_file() {
@@ -1356,15 +1360,72 @@ fn append_spend_section(config: &Path) -> Result<SpendSection, Box<dyn std::erro
     if added.len() != KEYS.len() || KEYS.iter().any(|k| added.get(*k).and_then(|v| v.as_integer()) != spend[*k].as_i64()) {
         return Err("section did not read back".into());
     }
+    replace_config(config, &meta, &text)?;
+    Ok(SpendSection::Added)
+}
+
+/// The box's settings file, replaced atomically with `text`, keeping its mode.
+fn replace_config(config: &Path, meta: &std::fs::Metadata, text: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write;
     let dir = config.parent().ok_or("missing config directory")?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    tmp.write_all(&text)?;
+    tmp.write_all(text)?;
     tmp.as_file().set_permissions(meta.permissions())?;
     tmp.as_file().sync_all()?;
     tmp.persist(config)?;
     // The file is replaced; a folder sync that fails does not undo that.
     let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
-    Ok(SpendSection::Added)
+    Ok(())
+}
+
+/// The most minutes one call may last in all, renewals included, on a box this
+/// app sets up (`[calls] max_renewed_call_minutes`; the box's own default is 120).
+const CALL_MOST_MINUTES: i64 = 60;
+const CALL_CAP_KEY: &str = "max_renewed_call_minutes";
+
+/// Only when the bundled box takes the key: an older one would not start with it.
+pub(crate) fn call_cap_for_this_build() -> bool {
+    crate::box_version::box_takes_call_cap(PINNED_NODE_TAG)
+}
+
+/// A box set up before the call limit: at each start, before the box runs, the one
+/// line goes into its `[calls]`, as `[spend]` does above. True when it was added.
+pub(super) fn add_call_cap_if_absent(config: &Path) -> Result<bool, Box<dyn std::error::Error>> {
+    let meta = std::fs::symlink_metadata(config)?;
+    if !meta.file_type().is_file() {
+        return Err("not a plain file".into());
+    }
+    let before = std::fs::read_to_string(config)?;
+    let Some(text) = with_call_cap(&before) else { return Ok(false) };
+    replace_config(config, &meta, text.as_bytes())?;
+    Ok(true)
+}
+
+/// The same file with the key after its `[calls]` line. None, and the file stays as
+/// it is, unless it says signet, has `[calls]` with a call limit of at most
+/// [`CALL_MOST_MINUTES`] and no such key yet, and reads back as itself plus the key.
+fn with_call_cap(before: &str) -> Option<String> {
+    let parsed: toml::Table = toml::from_str(before).ok()?;
+    let signet = parsed.get("lightning")?.get("network")?.as_str()? == "signet";
+    let calls = parsed.get("calls")?.as_table()?;
+    let longer = calls.get("max_call_minutes")?.as_integer()? > CALL_MOST_MINUTES;
+    if !signet || longer || calls.contains_key(CALL_CAP_KEY) {
+        return None;
+    }
+    let mut at = 0;
+    before.split_inclusive('\n').find(|line| { at += line.len(); line.ends_with('\n') && line.trim() == "[calls]" })?;
+    let text = format!("{}{CALL_CAP_KEY} = {CALL_MOST_MINUTES}\n{}", &before[..at], &before[at..]);
+    let mut after: toml::Table = toml::from_str(&text).ok()?;
+    let added = after.get_mut("calls")?.as_table_mut()?.remove(CALL_CAP_KEY)?;
+    (added.as_integer() == Some(CALL_MOST_MINUTES) && after == parsed).then_some(text)
+}
+
+/// How long a call may last in all on the box that started with this config, as
+/// the file says it. The box itself says so only when it refuses a longer one.
+pub(crate) fn call_most_minutes(config: &Path) -> Option<u16> {
+    let value: toml::Table = toml::from_str(&std::fs::read_to_string(config).ok()?).ok()?;
+    let minutes = value.get("calls")?.get(CALL_CAP_KEY)?.as_integer()?;
+    u16::try_from(minutes).ok().filter(|m| (1..=240).contains(m))
 }
 
 /// #237 has no config-only CLI. Match prepare_start's default_for_tier(Full),
@@ -1440,7 +1501,7 @@ pub(super) fn write_bootstrap_config_with_hub(
     network: &str,
     hub: Option<&BuildStarterHub>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    write_bootstrap_config_full(config, network, hub, spend_keys_for_this_build())
+    write_bootstrap_config_full(config, network, hub, spend_keys_for_this_build(), call_cap_for_this_build())
 }
 
 pub(super) fn write_bootstrap_config_full(
@@ -1448,6 +1509,7 @@ pub(super) fn write_bootstrap_config_full(
     network: &str,
     hub: Option<&BuildStarterHub>,
     spend_keys: bool,
+    call_cap: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use std::io::Write;
     let (esplora, fallback, chain, chain_fallback) = match network {
@@ -1513,6 +1575,9 @@ pub(super) fn write_bootstrap_config_full(
             "providers": [{"node_id": hub.ln_pubkey, "address": hub.ln_addr, "trust_no_reserve": true}]
         });
     }
+    if call_cap {
+        value["calls"][CALL_CAP_KEY] = CALL_MOST_MINUTES.into();
+    }
     if let Some(spend) = spend_section(network).filter(|_| spend_keys) {
         value["spend"] = spend;
     }
@@ -1551,7 +1616,7 @@ mod spend_upgrade_tests {
     fn box_file(network: &str) -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("konsensus.toml");
-        write_bootstrap_config_full(&config, network, None, false).unwrap();
+        write_bootstrap_config_full(&config, network, None, false, false).unwrap();
         (dir, config)
     }
     fn bytes(p: &Path) -> Vec<u8> {
@@ -1694,6 +1759,97 @@ mod spend_upgrade_tests {
 }
 
 #[cfg(test)]
+mod call_cap_tests {
+    use super::*;
+
+    const LINE: &str = "max_renewed_call_minutes = 60\n";
+
+    fn box_file(network: &str, call_cap: bool) -> (tempfile::TempDir, std::path::PathBuf, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("konsensus.toml");
+        write_bootstrap_config_full(&config, network, None, false, call_cap).unwrap();
+        let text = std::fs::read_to_string(&config).unwrap();
+        (dir, config, text)
+    }
+
+    #[test]
+    fn a_new_box_ends_a_call_at_sixty_minutes_where_the_box_takes_the_key() {
+        for network in ["signet", "bitcoin"] {
+            let (_dir, config, text) = box_file(network, true);
+            let value: toml::Value = toml::from_str(&text).unwrap();
+            assert_eq!(value["calls"].get(CALL_CAP_KEY).and_then(|v| v.as_integer()), Some(60), "{network}");
+            assert_eq!(value["calls"]["max_call_minutes"].as_integer(), Some(10), "{network}");
+            assert_eq!(call_most_minutes(&config), Some(60), "{network}");
+            let (_dir, config, text) = box_file(network, false);
+            assert!(!text.contains(CALL_CAP_KEY), "{network}: an older box would not start");
+            assert_eq!(call_most_minutes(&config), None);
+        }
+    }
+
+    #[test]
+    fn a_box_set_up_before_gets_the_one_line_and_nothing_else_changes() {
+        let (dir, config, before) = box_file("signet", false);
+        #[cfg(unix)]
+        std::fs::set_permissions(&config, std::os::unix::fs::PermissionsExt::from_mode(0o640)).unwrap();
+        assert!(add_call_cap_if_absent(&config).unwrap());
+        let after = std::fs::read_to_string(&config).unwrap();
+        assert_eq!(after, before.replace("[calls]\n", &format!("[calls]\n{LINE}")));
+        assert_ne!(after, before);
+        assert_eq!(call_most_minutes(&config), Some(60));
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&config).unwrap().permissions()) & 0o777, 0o640);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "no temp file left");
+        // The next start changes nothing.
+        assert!(!add_call_cap_if_absent(&config).unwrap());
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), after);
+    }
+
+    /// The owner's own figure, a longer first stretch, real money, no `[calls]`, or a file
+    /// the line cannot safely go into: every one stays byte for byte.
+    #[test]
+    fn any_other_file_stays_as_it_is() {
+        let (_dir, config, own) = box_file("signet", false);
+        let calls = "[calls]\nmax_call_minutes = 10\n";
+        assert!(own.contains(calls));
+        let with = |new: &str| own.replace(calls, new);
+        for text in [
+            with("[calls]\nmax_call_minutes = 10\nmax_renewed_call_minutes = 240\n"),
+            with("[calls]\nmax_call_minutes = 90\n"),
+            with("[calls]\nstun_listen = \"0.0.0.0:3478\"\n"),
+            with(""),
+            format!("calls = {{ max_call_minutes = 10 }}\n{}", with("")),
+            // The only bare `[calls]` line is inside a text.
+            format!("note = \"\"\"\n[calls]\n\"\"\"\n{}", with("[calls] # mine\nmax_call_minutes = 10\n")),
+            box_file("bitcoin", false).2,
+            "[calls\n".into(),
+        ] {
+            std::fs::write(&config, &text).unwrap();
+            assert!(!add_call_cap_if_absent(&config).unwrap(), "{text}");
+            assert_eq!(std::fs::read_to_string(&config).unwrap(), text);
+        }
+        #[cfg(unix)]
+        {
+            let (dir, real, before) = box_file("signet", false);
+            let link = dir.path().join("linked.toml");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            assert!(add_call_cap_if_absent(&link).is_err());
+            assert_eq!(std::fs::read_to_string(&real).unwrap(), before);
+        }
+        assert!(add_call_cap_if_absent(Path::new("/nowhere/konsensus.toml")).is_err());
+    }
+
+    /// Only a figure the box itself could have started with is said.
+    #[test]
+    fn a_figure_the_box_would_refuse_is_not_known() {
+        let (_dir, config, own) = box_file("signet", false);
+        for (minutes, said) in [("1", Some(1)), ("240", Some(240)), ("0", None), ("241", None), ("-5", None), ("\"60\"", None)] {
+            std::fs::write(&config, own.replace("[calls]\n", &format!("[calls]\nmax_renewed_call_minutes = {minutes}\n"))).unwrap();
+            assert_eq!(call_most_minutes(&config), said, "{minutes}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod lifecycle_tests {
     use super::*;
     #[test]
@@ -1756,7 +1912,7 @@ mod lifecycle_tests {
         let root = tempfile::tempdir().unwrap();
         let dir = std::fs::canonicalize(root.path()).unwrap();
         let config = dir.join("konsensus.toml");
-        write_bootstrap_config_full(&config, "signet", None, true).unwrap();
+        write_bootstrap_config_full(&config, "signet", None, true, true).unwrap();
         let value: toml::Table = toml::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
         assert!(value["pairing"].get("unattended_device_approvals").is_none(), "not needed, never written");
         // Setup: no identity yet, owner mode on.

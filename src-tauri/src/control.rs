@@ -670,6 +670,11 @@ pub struct NodeOverview {
     /// reservation stays the authority. Absent when unknown or out of range.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_call_minutes: Option<u16>,
+    /// The most minutes one call may last in all, renewals included, from the
+    /// settings this app started its own box with (the box does not report it).
+    /// Display only. Absent for any other box, and when the settings do not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_renewed_call_minutes: Option<u16>,
     /// This box's own Lightning node key, so a request from this very box is
     /// refused before its review. Absent when the box does not say.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -816,6 +821,7 @@ impl NodeOverview {
                 _ => None,
             },
             max_call_minutes: status.max_call_minutes.filter(|m| (1..=CALL_MAX_BLOCKS).contains(&u64::from(*m))),
+            max_renewed_call_minutes: None,
             lightning_node_pubkey: status.lightning_node_pubkey.as_deref().and_then(ln_key),
             node_version: node_release(status.node_version.as_deref()),
             starter_hub_node_id: None,

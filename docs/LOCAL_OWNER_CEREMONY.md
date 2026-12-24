@@ -136,6 +136,13 @@ The node's own default is `whitelist`, and a mainnet config keeps it by leaving
 the key out. The guard checks both and fails on any other value. The node
 refuses to start in this mode unless `[payment_gate] verify_lightning_settlement`
 is on, which the same config writes.
+
+The app also writes `[calls] max_renewed_call_minutes = 60` (the node's own default is
+120): one call ends after 60 minutes in all, however often it is made longer. Only for a
+bundled box of v0.3.0-rc27 or later, as an older one refuses the unknown key and does not
+start. A signet box set up before gets the one line in its `[calls]` at its next start;
+a value that is there, a `max_call_minutes` above 60 and a mainnet config are never changed.
+An app from before this change bundles an older box: do not go back to one on the same folder.
 The rc9 `lightning.lsps2_service` block (node #233) is intentionally omitted from
 bootstrap because the node supplies it through serde defaults. The guard checks
 `enabled = false` and every tariff/resource default individually; it does not

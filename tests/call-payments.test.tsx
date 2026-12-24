@@ -104,7 +104,7 @@ describe('paying the minutes of one outgoing call', () => {
   beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(1_790_000_000_000); });
   afterEach(() => { vi.useRealTimers(); });
 
-  function session(node: ReturnType<typeof fakeNode>, pay?: MinutesDeps['pay'], pays = true, hold?: MinutesDeps['hold'], most: number = QUOTE.reservation_max_msat!, boxMinutes?: number) {
+  function session(node: ReturnType<typeof fakeNode>, pay?: MinutesDeps['pay'], pays = true, hold?: MinutesDeps['hold'], most: number = QUOTE.reservation_max_msat!, boxMinutes?: number, boxMostMinutes?: number) {
     const views: MinutesView[] = [];
     const stops: MinutesStop[] = [];
     const deps: MinutesDeps = {
@@ -115,6 +115,7 @@ describe('paying the minutes of one outgoing call', () => {
     const minutes = createCallMinutes({
       peer: A, callId: ID, agreedBlockMsat: BLOCK, reservationMaxMsat: most, pays, deps, now: () => Date.now(),
       ...(boxMinutes ? { boxMinutes: () => boxMinutes } : {}),
+      ...(boxMostMinutes ? { boxMostMinutes: () => boxMostMinutes } : {}),
       onChange: (v) => views.push(v), onStop: (s) => stops.push(s),
     });
     const last = () => views[views.length - 1];
@@ -359,6 +360,24 @@ describe('paying the minutes of one outgoing call', () => {
     // Minute 21 and on are paid from the stretch pressed; nothing stopped.
     expect(s.deps.pay).toHaveBeenCalledTimes(22);
     expect(s.stops).toEqual([]);
+  });
+
+  it('a press never asks for more than the box lets one call last in all', async () => {
+    const node = fakeNode({ now: () => Date.now(), minutes: 6 });
+    const s = session(node, undefined, true, undefined, 6 * (BLOCK + FEE), 10, 9);
+    const asked: number[] = [];
+    s.deps.goOn = renewing(node, asked);
+    await s.confirmed();
+    s.minutes.start();
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    expect(s.last().boxMostMinutes).toBe(9);
+    await s.minutes.goOn();
+    expect(asked).toEqual([3]);
+    // At the most: no press goes to the host at all.
+    await vi.advanceTimersByTimeAsync(10);
+    expect(s.last().reservation?.max_call_minutes).toBe(9);
+    await s.minutes.goOn();
+    expect(asked).toEqual([3]);
   });
 
   it('a box whose call limit is 10 is asked for 10 by one press, whatever the first hold held', async () => {
@@ -1719,6 +1738,7 @@ describe('node-routed calls carry audio only, and a dead media session stops the
     const offered: unknown[] = [];
     const e = routedEngine(minutesOf(node, vi.fn()), {
       callLimitMinutes: () => 10,
+      callMostMinutes: () => 60,
       holdRenew: () => true,
       signal: async (_peer, kind, _plaintext, _max, minutes) => { offered.push({ kind, minutes }); return okReceipt(kind); },
     });
@@ -1726,6 +1746,7 @@ describe('node-routed calls carry audio only, and a dead media session stops the
     await vi.waitFor(() => expect(offered.length).toBe(1));
     expect(offered[0]).toEqual({ kind: 400, minutes: { ...CONSENT, renew_minutes: 10 } });
     await vi.waitFor(() => expect(e.last().minutes?.renews).toBe(true));
+    expect(e.last().minutes?.boxMostMinutes).toBe(60);
   });
 
   it.each([0, -1, 2.5, Number.NaN, Number.POSITIVE_INFINITY, 241, Number.MAX_SAFE_INTEGER + 2])('a call limit of %s agrees no renewal: the offer carries none', async (limit) => {

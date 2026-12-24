@@ -296,6 +296,9 @@ fn assert_bootstrap_matches_node_init(binary: &Path, network: &str) {
     assert_eq!(app["calls"]["max_call_minutes"].as_integer(), Some(10));
     assert_eq!(node["calls"]["max_call_minutes"].as_integer(), Some(60));
     node["calls"]["max_call_minutes"] = 10.into();
+    // A call ends at 60 minutes in all on a box that takes the key; the node's own default is 120.
+    let most = app["calls"].as_table_mut().unwrap().remove("max_renewed_call_minutes");
+    assert_eq!(most.and_then(|v| v.as_integer()), super::call_cap_for_this_build().then_some(60), "{network}");
     // A signet box opens its door with a price; the node's own default stays the
     // closed door, checked below with the other omitted defaults.
     let door = app.as_table_mut().unwrap().remove("admission_mode");

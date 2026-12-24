@@ -233,6 +233,8 @@ export type NodeOverview = {
   reported_custody_mode?: CustodyMode | null;
   /** The node's call limit (`[calls] max_call_minutes`, 1-240) a new call reserves against; absent from older nodes. */
   max_call_minutes?: number | null;
+  /** The most minutes one call may last in all, from this app's own box's settings; absent for any other box. */
+  max_renewed_call_minutes?: number | null;
   /** The starter hub's node id as the app's build configures it (the box's `starter.hub_node_id`); absent: none known. */
   starter_hub_node_id?: string | null;
   /** The running box's own release from owner `/status` (`0.3.0-rc25`); absent when it does not say. */

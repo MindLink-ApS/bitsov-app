@@ -5329,6 +5329,16 @@ fn starter_hub_node_id() -> Option<&'static str> {
     option_env!("BITSOV_STARTER_HUB_NODE_ID").filter(|id| !id.is_empty())
 }
 
+/// How long a call may last in all on this app's own box, from the config it started with.
+#[cfg(all(desktop, not(feature = "mobile")))]
+fn own_call_most(state: &NodeState) -> Option<u16> {
+    let config = state.config.lock().ok().and_then(|config| config.clone())?;
+    local_owner::call_most_minutes(&config)
+}
+
+#[cfg(not(all(desktop, not(feature = "mobile"))))]
+fn own_call_most(_: &NodeState) -> Option<u16> { None }
+
 async fn read_node_overview(state: &NodeState) -> Result<control::NodeOverview, String> {
     let status: control::NodeStatusResponse = get_json(state, "/status").await?;
     // An invalid report is unknown, never permission to use a different chain.
@@ -5338,8 +5348,9 @@ async fn read_node_overview(state: &NodeState) -> Result<control::NodeOverview, 
     // The hub this build writes into a box it sets up: known by id, never by its label.
     overview.starter_hub_node_id = starter_hub_node_id();
     // Local seed labels need verified provenance, not a loopback URL alone.
-    overview.custody_mode =
-        control::custody_mode(overview.custody_mode, verified_local_node(state));
+    let own_box = verified_local_node(state);
+    overview.custody_mode = control::custody_mode(overview.custody_mode, own_box);
+    if own_box { overview.max_renewed_call_minutes = own_call_most(state); }
     // Only while the node answering is the LDK node that config started.
     if !state.signet_only && !network_reported && overview.lightning_backend.as_deref() == Some("ldk") {
         overview.network = state.configured_network.lock().unwrap().clone();
@@ -38170,6 +38181,26 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         // Out of range is unknown.
         remember_reported_call_limit(&node.state, &status(&own, Some(0)));
         assert_eq!(call_window_fits(&node.state, minutes(200)).unwrap_err().code, "call_window_short");
+    }
+
+    /// How long a call may last in all is this app's own setting for its own box: from the
+    /// config it started that box with, and never said of a box it has not proven its own.
+    #[tokio::test]
+    async fn the_longest_call_is_said_only_from_this_apps_own_box_config() {
+        let node = fake(AuthMode::Local, Arc::new(|m, p, b| {
+            if p == "/status" { (200, serde_json::json!({"status": "ok", "node_id": A, "max_call_minutes": 10}).to_string()) } else { happy()(m, p, b) }
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("konsensus.toml");
+        assert_eq!(own_call_most(&node.state), None, "no config");
+        *node.state.config.lock().unwrap() = Some(config.clone());
+        assert_eq!(own_call_most(&node.state), None, "no file");
+        std::fs::write(&config, "[calls]\nmax_call_minutes = 10\nmax_renewed_call_minutes = 60\n").unwrap();
+        assert_eq!(own_call_most(&node.state), Some(60));
+        // The fake box is not this app's own process.
+        let overview = read_node_overview(&node.state).await.unwrap();
+        assert_eq!((overview.max_call_minutes, overview.max_renewed_call_minutes), (Some(10), None));
+        assert!(serde_json::to_value(&overview).unwrap().get("max_renewed_call_minutes").is_none());
     }
 
     /// A read that fails while the request is prepared (the budget proposal,

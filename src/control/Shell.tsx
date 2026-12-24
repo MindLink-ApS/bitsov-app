@@ -2705,6 +2705,7 @@ export function ControlCenter(props: Props) {
     },
     grant: () => budget()?.node_grant ?? null,
     callLimitMinutes,
+    callMostMinutes: () => overview()?.max_renewed_call_minutes ?? null,
     // A direct channel peer only when the node reported their Lightning key and the wallet lists an
     // active channel to it; otherwise unknown, and the pre-Ring check uses the routed hold.
     directChannel: (peer, q) => callDirect(peer, q),
@@ -6152,7 +6153,9 @@ function videoStatusLine(status: VideoStatus | null | undefined): string | null 
 /** How long the hold lasts, read from the hold itself: the most held divided by one minute's ceiling (price and routing). */
 function holdLength(q: CallQuote): string {
   const minute = (q.block_msat ?? 0) + (q.block_max_routing_fee_msat ?? 0);
-  const minutes = minute > 0 ? Math.floor((q.reservation_max_msat ?? 0) / minute) : 0;
+  return callLength(minute > 0 ? Math.floor((q.reservation_max_msat ?? 0) / minute) : 0);
+}
+function callLength(minutes: number): string {
   if (minutes > 0 && minutes % 60 === 0) return minutes === 60 ? tr('callLimitHour') : tr('callLimitHours', String(minutes / 60));
   return tr('callLimitMinutes', String(minutes));
 }
@@ -6308,14 +6311,14 @@ function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?
     // A refusal that passes by itself (the breaker) may be pressed again; any other keeps the agreed end.
     const refusal = m().goOnAnswer === 'refused' ? m().goOnRefusal?.code ?? null : null;
     if (m().goOnAnswer === 'refused' && !(refusal && GO_ON_AGAIN.has(refusal))) return null;
-    const adds = pressMinutes(h, pressAsk(m()));
-    // The last press any box can make (the call reaches the most minutes a call may last): said before it.
-    return adds > 0 ? { adds, msat: adds * (h.per_block_msat + h.per_block_fee_msat), last: adds >= minutesLeftToGoOn(h) } : null;
+    const adds = pressMinutes(h, pressAsk(m()), m().boxMostMinutes);
+    // The last press this box can take (the call reaches the most minutes a call may last): said before it.
+    return adds > 0 ? { adds, msat: adds * (h.per_block_msat + h.per_block_fee_msat), last: adds >= minutesLeftToGoOn(h, m().boxMostMinutes) } : null;
   };
   /** At the most minutes a call may last: no button, one true line instead. */
   const atCap = () => {
     const h = hold();
-    return !!props.goOn && !props.ended && !m().renews && m().confirmed && !m().stop && !!h && !h.closed && soon() !== null && minutesLeftToGoOn(h) === 0;
+    return !!props.goOn && !props.ended && !m().renews && m().confirmed && !m().stop && !!h && !h.closed && soon() !== null && minutesLeftToGoOn(h, m().boxMostMinutes) === 0;
   };
   const refusedWhy = () => goOnRefusalWhy(m().goOnRefusal?.code ?? null, props.name ?? '', props.boxBudget);
   const goOnLine = () => (
@@ -6362,8 +6365,8 @@ function CallMinutesLine(props: { minutes: MinutesView; ended: boolean; confirm?
           <div data-call-minutes="confirm">
             <p class="hint" data-call-hold>{tr('uiMinutesHold', fmtAmount(h().reserved_msat, 'up'), String(h().max_call_minutes), fmtAmount(h().per_block_msat, 'up'), fmtAmount(h().per_block_fee_msat, 'up'))}</p>
             {/* What the host's renewal of this hold adds: the agreed minutes at its pinned price, within the most agreed before Ring. */}
-            <Show when={m().renews && renewalMinutes(h(), m().renewMinutes ?? null, m().reservationMaxMsat)}>
-              {(adds) => <p class="hint" data-call-hold-renews>{tr('uiMinutesRenews', String(h().max_call_minutes), String(adds()))}</p>}
+            <Show when={m().renews && renewalMinutes(h(), m().renewMinutes ?? null, m().reservationMaxMsat, m().boxMostMinutes)}>
+              {(adds) => <p class="hint" data-call-hold-renews>{tr('uiMinutesRenews', String(h().max_call_minutes), String(adds()), callLength(m().boxMostMinutes ?? 240))}</p>}
             </Show>
             <Show when={props.confirm && !m().autoConfirming}>
               {/* The call only connects once the hold is confirmed: say so next to the button, in plain words. */}
