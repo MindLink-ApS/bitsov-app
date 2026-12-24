@@ -1,5 +1,6 @@
-import { createContext, type JSX, Show } from 'solid-js';
+import { createContext, For, type JSX, Show } from 'solid-js';
 import { t } from '../i18n';
+import { Sheet } from './sheet';
 
 /** Set around the phone's pages: a part shared with the computer draws itself the phone's way. */
 export const InPhone = createContext<() => boolean>(() => false);
@@ -63,4 +64,14 @@ export function Choices<T extends string>(props: { label: string; options: { id:
       <Show when={props.value === o.id}><svg class="phone-tick" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M5 12.500l4.5 4.500L19 7.5" /></svg></Show>
     </button>)}
   </div>;
+}
+
+/** What there is to know of one thing, in a sheet: its words, then a line for each fact the app holds. */
+export function FactsSheet(props: { title: string; text?: string | null; facts: { name: string; value: string; exact?: string | null; data?: string }[]; onClose: () => void }) {
+  return <Sheet title={props.title} onClose={props.onClose}>
+    <Show when={props.text}><p class="facts-text">{props.text}</p></Show>
+    <dl class="fact-list" data-facts>
+      <For each={props.facts}>{(f) => <div data-fact={f.data}><dt>{f.name}</dt><dd>{f.value}<Show when={f.exact}><small>{f.exact}</small></Show></dd></div>}</For>
+    </dl>
+  </Sheet>;
 }

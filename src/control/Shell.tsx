@@ -78,7 +78,8 @@ import { DelayedSkeletonRows, DelayedSpinner } from './DelayedSpinner';
 import { StreamFrame, StreamNoteContext } from './StreamFrame';
 import { isChainUnavailable, MONEY_NOT_READY, readinessLine, readinessSource } from './readiness';
 import { PhoneAdvanced, PhoneChats } from './PhoneChats';
-import { avatarHue, InPhone, PhoneTitle } from './phoneParts';
+import { avatarHue, FactsSheet, InPhone, PhoneTitle } from './phoneParts';
+import { keptCost, rememberCost, wholeCost } from './messageCosts';
 import { createPhoneLink, PhoneLinkLine } from './phoneLink';
 import { boxCause, boxCauseLine, causeNeedsReopen } from './boxCause';
 import { BoxEndButton, boxEndLine, restarting, startHelps, type BoxEnd } from './boxEnd';
@@ -2212,6 +2213,7 @@ export function ControlCenter(props: Props) {
     // is open, so a read card for them no longer waits for its first send.
     if (t.kind === 'peer' && doorstep[t.id.toLowerCase()]?.pending) setDoorstep(t.id.toLowerCase(), 'pending', false);
     setPaid(receipt.message_id, receipt.amount_msat);
+    rememberCost(ownId(), receipt.message_id, receipt);
     setAllowances(receipt.message_id, {
       total_msat: receipt.total_msat ?? receipt.amount_msat + (receipt.readmission_msat ?? 0) + (receipt.max_routing_fee_msat ?? 0),
       max_routing_fee_msat: receipt.max_routing_fee_msat ?? 0,
@@ -3645,6 +3647,7 @@ export function ControlCenter(props: Props) {
         confirmOperation(t, r.value.operation_id, r.value.message_id);
         if (isVoiceNote(200, file.name)) voiceUrls.set(r.value.message_id, Promise.resolve(URL.createObjectURL(file)));
         setPaid(r.value.message_id, r.value.amount_msat);
+        rememberCost(ownId(), r.value.message_id, r.value);
         setAllowances(r.value.message_id, { total_msat: r.value.total_msat ?? r.value.amount_msat + (r.value.max_routing_fee_msat ?? 0), max_routing_fee_msat: r.value.max_routing_fee_msat ?? 0, fee_paid_msat: r.value.fee_paid_msat, readmission_msat: r.value.readmission_msat });
         if (!deliveries[r.value.message_id]) setDeliveries(r.value.message_id, deliveryFromReceipt(r.value));
         setThreads('fresh', r.value.message_id, true);
@@ -5485,6 +5488,7 @@ function Conversation(props: {
                   <Match when={message()}>
                     {(m) => (
                       <MessageView
+                        ownId={props.ownId}
                         m={m()}
                         out={isOutgoing(m(), props.ownId)}
                         room={props.track.kind === 'room'}
@@ -5636,6 +5640,8 @@ function bubbleSide(row: StreamItem, ownId: string): string | null {
 }
 
 function MessageView(props: {
+  /** The box this chat is on. */
+  ownId: string;
   m: Message;
   out: boolean;
   room: boolean;
@@ -5719,7 +5725,32 @@ function MessageView(props: {
   // On a phone the time and the mark stand in the bubble's own corner, and only under what has no bubble.
   const phone = useContext(InPhone);
   const carded = () => payable() !== null || ownRequest() !== null;
-  const time = () => <BubbleTime at={props.m.timestamp} delivery={props.out ? props.delivery : undefined} />;
+  /** All this message cost its owner: only a whole, proven sum. Null says nothing. */
+  const costAll = () => props.out ? wholeCost({ amount_msat: props.paid ?? props.m.payment_amount_msat, ...props.allowance }) ?? keptCost(props.ownId, props.m.id) : null;
+  const [factsOpen, setFactsOpen] = createSignal(false);
+  const time = () => <BubbleTime at={props.m.timestamp} delivery={props.out ? props.delivery : undefined} cost={costAll()} onOpen={() => setFactsOpen(true)} />;
+  /** The words that say who a received message is from: a name they chose themselves is written with ~. */
+  const from = () => petnameShownOf(props.m.sender) ?? (shownSelfName(props.m.sender) ? `~${shownSelfName(props.m.sender)}` : props.nameOf(props.m.sender));
+  const facts = () => {
+    const at = props.m.timestamp, status = props.delivery?.status, known = props.paid !== undefined || props.m.payment_amount_msat != null;
+    const today = new Date(at).toDateString() === new Date().toDateString();
+    const sum = (msat: number, round: Rounding) => ({ value: msat === 0 ? tr('factsFree') : fmtAmount(msat, round),
+      exact: denom() === 'sats' && wholeSats(msat, round).rounded ? tr('amountExactly', exactAmount(msat)) : null });
+    const again = props.out ? props.allowance?.readmission_msat : undefined;
+    return [
+      { name: tr('factsSent'), value: today ? clock(at) : `${capital(dayWord(at))} ${clock(at)}`, data: 'sent' },
+      ...(props.out && status ? [status === 'accepted' || status === 'delivered' ? { name: tr('factsArrived'), value: tr('factsYes'), data: 'arrived' } : { name: tr('factsStatus'), value: DELIVERY_TEXT[status], data: 'status' }] : []),
+      ...(!known && costAll() === null ? [] : props.out
+        ? [costAll() !== null ? { name: tr('factsYouPaid'), ...sum(costAll()!, 'up'), data: 'paid' } : { name: tr('factsYouPaid'), value: tr('factsPlusFee', fmtAmount(amount(), 'up')), data: 'paid' }]
+        : [{ name: tr('factsYouGot'), ...sum(amount(), 'down'), data: 'got' }]),
+      ...(again ? [{ name: tr('factsReadmission'), ...sum(again, 'up'), data: 'readmission' }] : []),
+    ];
+  };
+  /** Pressing the bubble opens its facts; a link, a player or marked text inside it keeps the press. */
+  const pressed = (e: MouseEvent) => {
+    if (!phone() || carded() || (e.target as Element).closest('button, a, input, summary, audio, video') || window.getSelection()?.toString()) return;
+    setFactsOpen(true);
+  };
   return (
     <article class={`msg ${props.out ? 'out' : 'in'}`} classList={{ fresh: entrance.fresh() }} onAnimationEnd={entrance.finish} data-message={props.m.id}>
       <Show when={!props.out && props.room}>
@@ -5728,7 +5759,7 @@ function MessageView(props: {
       <Show
         when={payable()}
         fallback={<Show when={ownRequest()} fallback={
-          <div class="bubble" classList={{ file: props.m.kind === 200, 'big-emoji': bigEmoji() > 0 }} data-kind={props.m.kind} data-big-emoji={bigEmoji() || undefined}>
+          <div class="bubble" classList={{ file: props.m.kind === 200, 'big-emoji': bigEmoji() > 0 }} data-kind={props.m.kind} data-big-emoji={bigEmoji() || undefined} onClick={pressed}>
             <Show when={props.m.kind === 200} fallback={
               <Show when={attachmentOf(props.m.plaintext)} fallback={request()?.ok && hostVerdict() === null ? tr('chatRequestPreview') : props.m.plaintext ?? tr('extraEncryptedContentNotAvailableOnThisDevice')}>
                 {(a) => <AttachmentCard attachment={a()} />}
@@ -5766,8 +5797,12 @@ function MessageView(props: {
       <Show when={notPayable()}>
         {(reason) => <p class="hint request-note" data-request-plain={reason()}>{NOT_PAYABLE_NOTE[reason()]}</p>}
       </Show>
+      <Show when={factsOpen()}>
+        <FactsSheet title={props.out ? tr('factsYours') : tr('factsFrom', from())} text={carded() || props.m.kind === 200 || attachmentOf(props.m.plaintext) ? null : props.m.plaintext} facts={facts()} onClose={() => setFactsOpen(false)} />
+      </Show>
+      <Show when={!phone() || carded() || bigEmoji()}>
       <div class="stamp">
-        <Show when={props.paid !== undefined || props.m.payment_amount_msat != null}>
+        <Show when={!phone() && (props.paid !== undefined || props.m.payment_amount_msat != null)}>
           {/* A sent message's cost is one tap away, not printed under every bubble. */}
           <Show
             when={props.out}
@@ -5796,13 +5831,14 @@ function MessageView(props: {
             <span data-readmission-paid>{tr('extraInclAdmissionAgain')} {sats(props.allowance!.readmission_msat!, 'up')} {satUnit(props.allowance!.readmission_msat!, 'up')}</span>
           </Show>
         </Show>
-        <Show when={!phone()} fallback={<Show when={carded() || bigEmoji()}>{time()}</Show>}>
+        <Show when={!phone()} fallback={time()}>
           <span>{clock(props.m.timestamp)}</span>
           <Show when={props.out && props.delivery}>
             <DeliveryMark d={props.delivery!} />
           </Show>
         </Show>
       </div>
+      </Show>
       <Show when={props.out}>
         {/* The same payment the cost toggle counts: this session's receipt, else the box's history record. */}
         <RefusedNote d={props.delivery} paidMsat={props.paid ?? props.m.payment_amount_msat ?? undefined} peer={props.room ? null : props.m.recipient} />
@@ -7558,12 +7594,17 @@ function BubbleMark(props: { status: Delivery['status'] | 'sending' }) {
   </span>;
 }
 
-/** The time, and for one's own message its mark, in the bubble's corner on a phone. */
-function BubbleTime(props: { at: number; delivery?: Delivery; sending?: boolean }) {
-  return <span class="bubble-time">
-    {clock(props.at)}
+/**
+ * The time in the bubble's corner on a phone, and for one's own message its mark and what it cost, when that is
+ * known whole. It is the button that opens the message's facts; the bubble around it takes the same press.
+ */
+function BubbleTime(props: { at: number; delivery?: Delivery; sending?: boolean; cost?: number | null; onOpen: () => void }) {
+  return <button type="button" class="bubble-time" data-message-facts aria-haspopup="dialog" onClick={() => props.onOpen()}>
+    <Show when={props.cost}>{(msat) => <span data-message-paid={msat()}>{fmtAmount(msat(), 'up', true)}{' · '}</span>}</Show>
+    <span>{clock(props.at)}</span>
     <Show when={props.sending ? 'sending' as const : props.delivery?.status}>{(s) => <BubbleMark status={s()} />}</Show>
-  </span>;
+    <span class="sr-only">{tr('factsOpen')}</span>
+  </button>;
 }
 
 /**
@@ -7726,6 +7767,8 @@ function ArtifactView(props: { records?: PaymentRecords; now?: number; /** The c
           // this bubble was first seen sending (not waiting), so a re-render cannot restart it. The
           // bubble is replaced by its result or card, which ends the count: never after a result.
           const [still, setStill] = createSignal(false);
+          const [open, setOpen] = createSignal(false);
+          const cap = () => <span class="sats" classList={{ 'sr-only': phone() && !m().waiting }} data-sending-cap={m().capMsat}>{m().waiting ? (m().waitWord === 'allowed' ? tr('chatSendsWhenAllowed') : tr('chatSendsWhenApproved')) : tr('chatSending')} {tr('chatUpTo')} {fmtAmount(m().capMsat, 'up', true)}</span>;
           // A bubble only ever leaves waiting (never returns to it), so the line starts hidden once.
           createEffect(on(() => [m().id, !!m().waiting] as const, ([id, waiting]) => {
             if (waiting) return;
@@ -7736,10 +7779,12 @@ function ArtifactView(props: { records?: PaymentRecords; now?: number; /** The c
           }));
           return (
             <article class="msg out sending" data-sending={m().waiting ? 'waiting' : ''} aria-busy="true">
-              <div class="bubble"><OwnText text={m().text} /><Show when={phone()}><BubbleTime at={m().at} sending /></Show></div>
-              <div class="stamp">
-                <span class="sats" data-sending-cap={m().capMsat}>{m().waiting ? (m().waitWord === 'allowed' ? tr('chatSendsWhenAllowed') : tr('chatSendsWhenApproved')) : tr('chatSending')} {tr('chatUpTo')} {fmtAmount(m().capMsat, 'up', true)}</span>
-              </div>
+              <div class="bubble"><OwnText text={m().text} /><Show when={phone()}><BubbleTime at={m().at} sending onOpen={() => setOpen(true)} /></Show></div>
+              <Show when={open()}>
+                <FactsSheet title={tr('factsYours')} text={m().text} onClose={() => setOpen(false)}
+                  facts={[{ name: tr('factsStatus'), value: tr('chatSending'), data: 'status' }, { name: tr('factsCostsAtMost'), value: fmtAmount(m().capMsat, 'up'), data: 'cap' }]} />
+              </Show>
+              <Show when={phone() && !m().waiting} fallback={<div class="stamp">{cap()}</div>}>{cap()}</Show>
               <Show when={still()}><p class="hint" role="status" data-still-sending>{tr('chatStillSending')}</p></Show>
             </article>
           );

@@ -7,6 +7,7 @@ import { hostSource, type Source } from '../../src/control/source';
 import type { Message, Peer } from '../../src/control/types';
 import { setLanguagePref } from '../../src/i18n';
 import { applyResolvedTheme } from '../../src/control/prefs';
+import { rememberCost } from '../../src/control/messageCosts';
 import { setPetname } from '../../src/control/petnames';
 import '../../src/styles.css';
 import '../../src/assistant/endpoint.css';
@@ -95,6 +96,8 @@ Object.assign(window, { __TAURI_INTERNALS__: {
   metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main', windowLabel: 'main' } },
 }, __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} } });
 
+// Sent from this phone, with the fee proven by the box.
+if (query.get('fees') !== '0') for (const message of own()) rememberCost(SAMPLE_OWN_ID, message, { amount_msat: 2000, fee_paid_msat: 0 });
 setLanguagePref(query.get('lang') === 'en' ? 'en' : 'da');
 document.documentElement.dataset.platform = 'ios';
 applyResolvedTheme(query.get('theme') === 'light' ? 'light' : 'dark');
