@@ -10,7 +10,7 @@ import { DeviceApprovals } from './DeviceApprovals';
 import { SoftError } from '../control/SoftError';
 import { softenError } from '../control/userFacing';
 import { createEffect, createSignal, For, Match, onMount, Show, Switch } from 'solid-js';
-import { normalizePairingLink, onboardingDiagnostic, pairingProblem, withoutErrorPrefix, type PairingProblem, onboardingSteps, scopeWords, SECURE_STORAGE_KEPT, type NodeStatus, type PairingView } from './pairing';
+import { CONNECT_BOX_FIRST, normalizePairingLink, onboardingDiagnostic, pairingProblem, withoutErrorPrefix, type PairingProblem, onboardingSteps, scopeWords, SECURE_STORAGE_KEPT, type NodeStatus, type PairingView } from './pairing';
 import type { DeviceView } from '../control/types';
 import type { RemoteImportView, RemotePreviewView } from '../control/source';
 import { usePairingActivity } from '../pairingActivity';
@@ -185,6 +185,9 @@ export function Onboarding(props: {
   // Nor is a new box here offered beside somebody's link that could not be read.
   // The mainnet beta connects only to a box elsewhere: this Mac is never offered as one.
   const noLocal = () => mainnetBuild() || localUnavailable() || props.status().link_unreadable === true;
+  // An app that runs no box on this computer: there is no "where", only the link to the box, and
+  // no other BitSov that could show it. The first link is made at the box.
+  const noBoxHere = () => !phone() && (mainnetBuild() || props.status().error === CONNECT_BOX_FIRST);
   // This Mac is the default. A home box stays available under Advanced, so the first screen's choice is create or restore.
   // Folded only while This Mac is the choice: a home box already chosen (a pairing link, a saved box) stays in view and in one group.
   const foldHome = () => !phone() && !noLocal() && stage() === 'node' && target() === 'local';
@@ -361,10 +364,10 @@ export function Onboarding(props: {
       >
         <header class="ob-head" data-ob-head="node">
           <Show when={target() !== 'local'}><BoxIllustration /></Show>
-          <h1>{phone() ? t('obConnectDevice', device()) : props.status().local_setup_needed && target() === 'local' ? t('obSetUpMacTitle') : t('obWhereNode')}</h1>
+          <h1>{phone() ? t('obConnectDevice', device()) : noBoxHere() ? t('obConnectBoxTitle') : props.status().local_setup_needed && target() === 'local' ? t('obSetUpMacTitle') : t('obWhereNode')}</h1>
           <p class="lede">{phone()
             ? t('obDevicePayments', device())
-            : t('obPaymentsShort')}</p>
+            : noBoxHere() ? t('obConnectBoxLede') : t('obPaymentsShort')}</p>
         </header>
       </Show>
 
@@ -662,7 +665,9 @@ export function Onboarding(props: {
       <Show when={target() !== 'local'}>
       <form class="panel pairing remote-form" data-remote-access onSubmit={importRemote}>
         <h2>{props.onScanRemote ? t('obScanPasteLink') : t('obPasteLink')}</h2>
-        <p class="hint">{t('obJoinFromOwner')}</p>
+        <Show when={noBoxHere()} fallback={<p class="hint">{t('obJoinFromOwner')}</p>}>
+          <p class="hint" data-link-from-box>{t('obLinkFromBox')}</p>
+        </Show>
         <p class="hint">{t('obAfterPowerCut')}</p>
         <Show when={props.onScanRemote}>
           <p class="hint">{t('obCameraPurpose')}</p>

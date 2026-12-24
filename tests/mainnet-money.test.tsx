@@ -308,6 +308,32 @@ it.each([
   expect(calls).not.toContain('identity_restore');
 });
 
+// ---- the first screen after install ----
+
+it.each([
+  ['en', 'Connect to your box', 'This BitSov connects to a box on another computer.', 'Make the pairing link at your box, then paste it here.'],
+  ['da', 'Forbind til din boks', 'Denne BitSov forbinder til en boks på en anden computer.', 'Lav parringslinket på din boks, og indsæt det her.'],
+] as const)('the first screen after install asks for the link from the box, and says nothing failed (%s)', async (lang, title, lede, where) => {
+  setLanguagePref(lang);
+  const { calls } = boxElsewhere({
+    // What the host of an app that runs no box says while no link is saved.
+    node_status: () => ({ ready: false, node_id: null, error: 'Connect this BitSov to your box on another computer to continue.', mainnet_beta: true, returning: false }),
+    pairing_status: () => ({ state: 'starting', scopes: [], short_code: null, code_from_node: false, reason: null, remote: true, bootstrap: null }),
+  });
+  dispose = render(() => <App />, host);
+  await vi.waitFor(() => expect($('[data-remote-access]')).not.toBeNull());
+  expect($('[data-soft-error]')).toBeNull();
+  expect($('[data-soft-reconnect]')).toBeNull();
+  expect(host.textContent).not.toMatch(/Your box is unavailable|Din boks er ikke tilgængelig|needs attention|kræver handling|Starting your box|Starter din boks/);
+  expect($('[data-step="node"]')?.dataset.status).toBe('active');
+  expect(host.querySelector('.state.error')).toBeNull();
+  expect($('[data-ob-head="node"] h1')?.textContent).toBe(title);
+  expect($('[data-ob-head="node"] .lede')?.textContent).toBe(lede);
+  expect($('[data-remote-access] [data-link-from-box]')?.textContent).toBe(where);
+  expect($('[data-remote-access]')!.textContent).not.toMatch(/Add a device|Tilføj en enhed/);
+  expect(calls).not.toContain('pairing_retry');
+});
+
 it('the line at the top has a class of its own: nothing done to the test-money note can touch it', () => {
   setMainnetBuild(true);
   dispose = render(() => <MainnetBetaNote />, host);

@@ -115,6 +115,12 @@ export type PairingView = {
   refused?: boolean;
 };
 
+/**
+ * What the host of an app that runs no box says while no link to a box is saved (the host's
+ * `REMOTE_ONLY_PAIR`). It is the first screen after install, not a failure: nothing was tried.
+ */
+export const CONNECT_BOX_FIRST = 'Connect this BitSov to your box on another computer to continue.';
+
 export type StepStatus = 'todo' | 'active' | 'done' | 'failed' | 'skipped' | 'blocked';
 export type Step = { id: 'node' | 'pair' | 'identity' | 'fund'; label: string; status: StepStatus };
 
@@ -135,7 +141,7 @@ export const INITIAL_PAIRING: PairingView = {
  */
 export function onboardingSteps(status: NodeStatus, pairing: PairingView, trustAck: boolean, phone = false): Step[] {
   const nodeUp = pairing.state !== 'starting' || status.ready;
-  const node: StepStatus = nodeUp ? 'done' : status.error ? 'failed' : 'active';
+  const node: StepStatus = nodeUp ? 'done' : status.error && status.error !== CONNECT_BOX_FIRST ? 'failed' : 'active';
 
   const pair: StepStatus = phone && (!pairing.remote || !nodeUp)
     ? 'active'

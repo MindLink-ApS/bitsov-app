@@ -29,7 +29,7 @@ import { qrSvg } from './qr';
 import { Onboarding, type NodeTarget } from './onboarding/Onboarding';
 import { BoxStarting, START_SLOW_MS } from './onboarding/BoxStarting';
 import { QuitButton } from './control/QuitButton';
-import { FIRST_RUN_PHONE_MESSAGE, INITIAL_PAIRING, type NodeStatus, type PairingView } from './onboarding/pairing';
+import { CONNECT_BOX_FIRST, FIRST_RUN_PHONE_MESSAGE, INITIAL_PAIRING, type NodeStatus, type PairingView } from './onboarding/pairing';
 import { amount as fmtAmount } from './control/format';
 import { ControlCenter } from './control/Shell';
 import { markLocalSetupCompleted } from './control/setupSession';
@@ -249,6 +249,9 @@ function AppScreen() {
   // Once pairing has an outcome, the start spinner no longer describes the state.
   usePairingActivity(() => showRemember() || restoring() || repairing());
   const starting = () => pairing().state === 'starting' || pairing().state === 'pending';
+  // An app that runs no box, with no link saved yet: the first screen after install. Nothing was
+  // tried, so nothing failed and nothing is starting: the page asks for the link.
+  const connectFirst = createMemo(() => status().error === CONNECT_BOX_FIRST);
 
   let readWatchSamples: (() => WatchSamples) | null = null;
   const watchRevisions: Partial<Record<AssistantId, string>> = {};
@@ -527,9 +530,9 @@ function AppScreen() {
             when={showIdentityGate()}
             fallback={
               <Show
-                when={status().error && pairing().state !== 'failed' && !offline()}
+                when={status().error && !connectFirst() && pairing().state !== 'failed' && !offline()}
                 fallback={
-                  <Show when={waitingAfterSetup()} fallback={<Show when={starting() && !status().local_setup_needed && !networkRefused()}>
+                  <Show when={waitingAfterSetup()} fallback={<Show when={starting() && !connectFirst() && !status().local_setup_needed && !networkRefused()}>
                     <div class="state">
                       <DelayedSpinner />
                       {pairing().remote ? t('obConnectingNode') : t('obStartingNode')}

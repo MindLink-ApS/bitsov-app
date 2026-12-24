@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
-import { FIRST_RUN_PHONE_MESSAGE } from '../src/onboarding/pairing';
+import { CONNECT_BOX_FIRST, FIRST_RUN_PHONE_MESSAGE } from '../src/onboarding/pairing';
 
 // Host refusals the UI reads by text must say the same thing on both sides, and call the home node "box".
 const rust = (file: string) => readFileSync(`src-tauri/src/${file}`, 'utf8');
@@ -29,4 +29,9 @@ it('says box, not node, in the money and approval refusals', () => {
   }
   expect(rust('app.rs')).not.toMatch(/Approve at the node instead/);
   expect(rust('device.rs')).not.toMatch(/approvals are off on your node/);
+});
+
+it('keeps the first-screen sentence of an app that runs no box identical on the host and the page', () => {
+  // The page reads this status by its text and shows the link form in place of a failure.
+  expect(rust('network_policy.rs')).toContain(`pub(crate) const REMOTE_ONLY_PAIR: &str = ${JSON.stringify(CONNECT_BOX_FIRST)};`);
 });
