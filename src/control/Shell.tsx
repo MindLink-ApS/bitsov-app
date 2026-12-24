@@ -11113,7 +11113,7 @@ function Composer(props: {
   // claims online for a room, and shows its member count (in the chip) instead.
   const status = (): HeadStatus => room()
     ? (props.linkDown ? 'connecting' : 'unknown')
-    : headStatus({ linkDown: !!props.linkDown, connected: props.peerConnected, offline: headOffline(), loading: headLoading() });
+    : headStatus({ linkDown: !!props.linkDown, connected: props.peerConnected, offline: headOffline() });
   /** The all-in ceiling Send caps at: the first line behind ⓘ, never the chip. Display only. */
   const ceilingMsat = () => (headProblem() || headLoading() ? null : messageShown().msat);
   /** The door's two parts for a first contact (or a readmission): what it takes to reach them, then per message. */

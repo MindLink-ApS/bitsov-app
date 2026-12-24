@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, on, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, on, onCleanup, Show, untrack } from 'solid-js';
 import { t } from '../i18n';
 import { isIpad } from '../platform';
 import { seenAt } from './format';
@@ -24,16 +24,42 @@ export function phoneLink(s: { pill: Pill; answering: boolean; paused: boolean; 
   return s.silent ? 'silent' : 'connecting';
 }
 
-/** The state above, followed over time. The silence is counted from when this phone saw it, never from an old time. */
+/** After a sleep the box gets this long to answer before the line says that it does not. */
+export const WAKE_GRACE_MS = 2_000;
+/** Ticks further apart than this: the phone slept, and what it knew of the box is as old as its last tick. */
+const SLEPT_MS = 10_000;
+/** How long after a sleep an answer may still be the one from before it (the box is asked every second or two). */
+const STALE_MS = 15_000;
+
+/**
+ * The state above, followed over time. The silence is counted by the clock on the wall from the last time the box
+ * was known to answer, so a phone that wakes after hours does not begin a new wait; one just started counts from its start.
+ */
 export function createPhoneLink(read: { shown: () => boolean; pill: () => Pill; answering: () => boolean; paused: () => boolean; paired: () => boolean }) {
   const [silent, setSilent] = createSignal(false);
   const quiet = createMemo(() => read.shown() && !read.answering());
+  let answered = Date.now(), tick = answered, woke = -Infinity;
+  const clock = () => { const now = Date.now(); if (now - tick > SLEPT_MS) woke = now; return tick = now; };
+  const look = () => {
+    const now = clock();
+    if (!untrack(quiet)) {
+      if (now - woke > STALE_MS) answered = now;
+      setSilent(false);
+    } else setSilent(now - answered >= BOX_SILENT_MS && now - woke >= WAKE_GRACE_MS);
+  };
   createEffect(on(quiet, (now) => {
-    setSilent(false);
+    const at = clock();
+    if (now && at - woke > STALE_MS) answered = at;
+    look();
     if (!now) return;
-    const timer = setTimeout(() => setSilent(true), BOX_SILENT_MS);
+    const timer = setTimeout(look, BOX_SILENT_MS);
     onCleanup(() => clearTimeout(timer));
   }));
+  createEffect(() => {
+    if (!read.shown()) return;
+    const timer = setInterval(look, 1000);
+    onCleanup(() => clearInterval(timer));
+  });
   return () => phoneLink({ pill: read.pill(), answering: read.answering(), paused: read.paused(), paired: read.paired(), silent: silent() });
 }
 
@@ -72,13 +98,14 @@ export function PhoneLinkLine(props: {
   onRetry: () => void | Promise<void>;
   /** Leads to another box, where the page has no other way there. */
   onChangeBox?: () => void;
-  /** In a chat's bar, under a person's name: amber, with a chevron, since grey there reads as "last seen". */
+  /** In a chat's bar, under a person's name: amber, with a chevron, since grey there reads as
+   * "last seen", and always in words about the box: "Connecting…" there reads as the person. */
   inChat?: boolean;
 }) {
   const [open, setOpen] = createSignal(false);
   // Nothing to explain any more: the box answers.
   createEffect(() => { if (props.state === null || props.state === 'connecting') setOpen(false); });
-  const words = () => props.state === 'connecting' ? t('phoneLinkConnecting') : props.state === 'silent' ? t('uiNodeNotAnswering') : props.pill.text;
+  const words = () => props.state === 'connecting' ? t(props.inChat ? 'phoneLinkConnectingBox' : 'phoneLinkConnecting') : props.state === 'silent' ? t('uiNodeNotAnswering') : props.pill.text;
   return <>
     <span class="phone-link" classList={{ 'in-chat': props.inChat }} role="status" data-phone-link-state={props.state ?? 'ok'}>
       <Show when={props.state}>

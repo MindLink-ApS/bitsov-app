@@ -124,6 +124,7 @@ export const appEn = {
   "approvalSettingsDevices": "Settings → Devices",
   "phoneChats": "Chats",
   "phoneLinkConnecting": "Connecting…",
+  "phoneLinkConnectingBox": "Connecting to your box…",
   "phoneCalls": "Calls",
   "phoneNavigation": "Main navigation",
   "phoneShare": "Share my card / QR",
@@ -1584,6 +1585,7 @@ export const appDa: Record<keyof typeof appEn, string> = {
 
   "phoneChats": "Chats",
   "phoneLinkConnecting": "Forbinder…",
+  "phoneLinkConnectingBox": "Forbinder til din boks…",
   "phoneCalls": "Opkald",
   "phoneNavigation": "Hovednavigation",
   "phoneShare": "Del mit kort / QR",
