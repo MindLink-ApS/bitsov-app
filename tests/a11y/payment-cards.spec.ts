@@ -34,7 +34,7 @@ for (const phone of [true, false]) {
         await page.waitForTimeout(600); // A press on Confirm right after the review opened does not count.
         await page.locator('[data-pay-confirm]').click();
         const paid = card.locator('[data-request-paid]');
-        await expect(paid).toHaveText(da ? /^Betalt kl\. \d\d:\d\d\.$/ : /^Paid at \d\d:\d\d\.$/);
+        await expect(paid).toHaveText(da ? /^Betalt kl\. \d\d\.\d\d\.$/ : /^Paid at \d\d:\d\d\.$/);
         await seen(page, card);
         if (da) await keep(page, '02-payer-paid');
         // A restart: only what is kept on the device and the box's record remain.
@@ -72,7 +72,7 @@ for (const phone of [true, false]) {
         await page.evaluate(() => (window as unknown as { settle: () => void }).settle());
         // By itself, at the next read.
         const paid = card.locator('[data-own-request-paid]');
-        await expect(paid).toHaveText(da ? /^Betalt kl\. \d\d:\d\d\. Du modtog 400 sats\.$/ : /^Paid at \d\d:\d\d\. You received 400 sats\.$/, { timeout: 15_000 });
+        await expect(paid).toHaveText(da ? /^Betalt kl\. \d\d\.\d\d\. Du modtog 400 sats\.$/ : /^Paid at \d\d:\d\d\. You received 400 sats\.$/, { timeout: 15_000 });
         await seen(page, card);
         if (da) await keep(page, '12-asker-paid');
         // A restart with a box that does not answer: what it said before stays.

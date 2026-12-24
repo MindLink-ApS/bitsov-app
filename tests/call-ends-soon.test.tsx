@@ -123,7 +123,7 @@ describe('the card in the last two minutes', () => {
     const m = minutesAt(19 * MIN, { goOnAnswer: 'gone_on' }, 40);
     card(() => live({ ...m, paidUntilMs: ANSWERED + 20 * MIN, paidUntilBlocks: 20, blocks: 20 }), () => {});
     const end = new Date(ANSWERED + 40 * MIN);
-    const hhmm = `${String(end.getHours()).padStart(2, '0')}:${String(end.getMinutes()).padStart(2, '0')}`;
+    const hhmm = `${String(end.getHours()).padStart(2, '0')}.${String(end.getMinutes()).padStart(2, '0')}`;
     expect($('[data-call-gone-on]')!.textContent).toBe(`Du kan tale til ${hhmm}. Minutterne koster højst 600 sats i alt.`);
     expect(endsLine()).toBeNull();
     expect($('[data-call-go-on-press]')).toBeNull();
@@ -132,7 +132,7 @@ describe('the card in the last two minutes', () => {
   it('a refusal says why from what the box said, and the end stays as agreed', () => {
     vi.setSystemTime(ANSWERED + 18 * MIN + 10_000);
     const end = new Date(ANSWERED + 20 * MIN);
-    const hhmm = `${String(end.getHours()).padStart(2, '0')}:${String(end.getMinutes()).padStart(2, '0')}`;
+    const hhmm = `${String(end.getHours()).padStart(2, '0')}.${String(end.getMinutes()).padStart(2, '0')}`;
     const cases: [string, string, boolean][] = [
       ['grant_recipient', 'dit budget til Kim rækker ikke.', false],
       ['grant_exhausted', 'dit budget i boksen er brugt.', false],
@@ -153,7 +153,7 @@ describe('the card in the last two minutes', () => {
   it('the box\'s own day or week is said as such; a used approval inside a weekly budget says what is next', () => {
     vi.setSystemTime(ANSWERED + 18 * MIN + 10_000);
     const end = new Date(ANSWERED + 20 * MIN);
-    const hhmm = `${String(end.getHours()).padStart(2, '0')}:${String(end.getMinutes()).padStart(2, '0')}`;
+    const hhmm = `${String(end.getHours()).padStart(2, '0')}.${String(end.getMinutes()).padStart(2, '0')}`;
     const box = (day: number, week: number): BoxBudgetView => ({ daily_msat: 12_500_000, day_left_msat: day, weekly_msat: 25_000_000, week_left_msat: week });
     const cases: [string, BoxBudgetView | null, string, string | null][] = [
       ['box_day_used', null, 'boksens beløb for de seneste 24 timer er brugt.', null],
@@ -185,7 +185,7 @@ describe('the card in the last two minutes', () => {
     // The node may have grown the hold meanwhile; the owner did not see it confirmed.
     card(() => live(minutesAt(19 * MIN, { goOnAnswer: 'unknown', heldMinutes: 20 }, 40)), () => {});
     const end = new Date(ANSWERED + 20 * MIN);
-    const hhmm = `${String(end.getHours()).padStart(2, '0')}:${String(end.getMinutes()).padStart(2, '0')}`;
+    const hhmm = `${String(end.getHours()).padStart(2, '0')}.${String(end.getMinutes()).padStart(2, '0')}`;
     expect($('[data-call-go-on-unknown]')!.textContent).toBe(`Svaret fra boksen kom ikke frem. Indtil den siger andet, slutter opkaldet kl. ${hhmm}.`);
     expect(endsLine()).toBe('Opkaldet slutter om 1:00.');
     expect($('[data-call-go-on-refused]')).toBeNull();
@@ -230,7 +230,7 @@ describe('a yes whose longer hold the box does not show yet', () => {
     vi.setSystemTime(ANSWERED + 18 * MIN + 30_000);
     card(() => live(minutesAt(18 * MIN + 30_000, { goOnAnswer: 'unknown', heldMinutes: 20, goOnRefusal: { code: 'call_go_on_pending', message: 'x' } })), vi.fn());
     const end = new Date(ANSWERED + 20 * MIN);
-    const hhmm = `${String(end.getHours()).padStart(2, '0')}:${String(end.getMinutes()).padStart(2, '0')}`;
+    const hhmm = `${String(end.getHours()).padStart(2, '0')}${lang === 'da' ? '.' : ':'}${String(end.getMinutes()).padStart(2, '0')}`;
     expect($('[data-call-go-on-unknown="call_go_on_pending"]')!.textContent).toBe(lang === 'da'
       ? `Boksen sagde ja, men viser ikke det længere opkald endnu. Indtil da slutter opkaldet kl. ${hhmm}.`
       : `Your box said yes, but does not show the longer call yet. Until it does, the call ends at ${hhmm}.`);

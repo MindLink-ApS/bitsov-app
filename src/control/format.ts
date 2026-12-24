@@ -146,7 +146,7 @@ export function uptime(secs: number): string {
 
 export function clock(ms: number): string {
   const d = new Date(ms);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return `${String(d.getHours()).padStart(2, '0')}${language() === 'da' ? '.' : ':'}${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
 export function day(ms: number): string {
