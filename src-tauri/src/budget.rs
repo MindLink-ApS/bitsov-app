@@ -983,6 +983,8 @@ pub struct BoxBudgetView {
     pub day_left_msat: u64,
     pub weekly_msat: u64,
     pub week_left_msat: u64,
+    /// The most one payment may be, as signed. A call's whole hold and its offer count as one.
+    pub per_call_max_msat: u64,
 }
 
 impl BoxBudgetView {
@@ -995,6 +997,7 @@ impl BoxBudgetView {
             day_left_msat: allowance.remaining_msat.min(allowance.daily_msat),
             weekly_msat: allowance.weekly_msat?,
             week_left_msat: allowance.weekly_remaining_msat?,
+            per_call_max_msat: allowance.per_call_max_msat,
         })
     }
 }
@@ -1293,13 +1296,15 @@ mod tests {
             remaining_msat: 0, weekly_msat: Some(25_000_000), weekly_remaining_msat: Some(13_000_000),
         };
         assert_eq!(BoxBudgetView::of(&a, 1_500), Some(BoxBudgetView {
-            daily_msat: 12_500_000, day_left_msat: 0, weekly_msat: 25_000_000, week_left_msat: 13_000_000,
+            daily_msat: 12_500_000, day_left_msat: 0, weekly_msat: 25_000_000, week_left_msat: 13_000_000, per_call_max_msat: 6_000_000,
         }));
         assert_eq!(BoxBudgetView::of(&a, 2_000), None, "ended");
         assert_eq!(BoxBudgetView::of(&crate::grant::Allowance { weekly_msat: None, weekly_remaining_msat: None, ..a.clone() }, 1_500), None);
         // Never more left in the day than the day.
         let odd = BoxBudgetView::of(&crate::grant::Allowance { remaining_msat: 99_000_000, ..a }, 1_500).unwrap();
         assert_eq!(odd.day_left_msat, 12_500_000);
+        // The most one payment may be, as it was signed: a call holds as one.
+        assert_eq!(serde_json::to_value(&odd).unwrap()["per_call_max_msat"], 6_000_000);
         let shown = serde_json::to_value(view(&Book::new(ME), Autopay::default().view(1), false, 1)).unwrap();
         assert!(shown.get("box_budget").is_none());
     }

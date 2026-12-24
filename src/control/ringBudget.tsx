@@ -149,6 +149,9 @@ export function callHoldBounds(q: CallQuote | null, callLimitMinutes: number | n
   };
 }
 
+/** The most the call card suggests for one contact's day in this app: an hour's call and a little beside it. */
+export const CALL_CONTACT_DAY_MSAT = 1_000_000;
+
 /** What is left for this contact on a live grant; null when unknown. */
 function contactLeftMsat(grant: NodeGrantSummary | null, peer: string, now: number): number | null {
   if (!grant || grant.expires_at_ms <= now) return null;

@@ -3347,10 +3347,10 @@ describe('the shell: consent, running cost, stop states and summary', () => {
   describe('a call that ends at 60 minutes in all, where the app cannot set the box', () => {
     // As the host gives it for real bitcoin: sixty minutes and the closing hangup, and sixty in all.
     const HOUR: CallQuote = { ...QUOTE, reservation_max_msat: 60 * (BLOCK + FEE) + 6_000 };
-    const hourBox = (limit: number, budget?: () => unknown) => stubHost({ quote: () => HOUR, ...(budget ? { budget } : {}),
-      replies: { node_overview: () => ({ node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0,
+    const hourBox = (limit: number, budget?: () => unknown, replies: Record<string, Reply> = {}, capabilities = ['call_hold_renew_v1']) => stubHost({ quote: () => HOUR, ...(budget ? { budget } : {}),
+      replies: { ...replies, node_overview: () => ({ node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0,
         lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(),
-        capabilities: ['call_hold_renew_v1'], max_call_minutes: limit, max_renewed_call_minutes: 60 }) } });
+        capabilities, max_call_minutes: limit, max_renewed_call_minutes: 60 }) } });
     const card = async () => {
       await openShell();
       $<HTMLButtonElement>('[data-call="audio"]')!.click();
@@ -3427,6 +3427,97 @@ describe('the shell: consent, running cost, stop states and summary', () => {
       setLanguagePref(lang);
       expect(await card()).toContain(said);
       expect($('[data-call-confirm="audio"]')).not.toBeNull();
+    });
+
+    it('that line has one button: Budget opens on this contact with what the call needs, and only Save changes it', async () => {
+      const row = { target: A, room: false, limit_msat: 100_000, spent_msat: 7_000, unsettled_msat: 0, accounted_msat: 7_000 };
+      const saved = book({ rows: [{ ...row, limit_msat: 928_000 }] });
+      const host = hourBox(60, book({ rows: [row] }), { budget_set: saved });
+      await card();
+      $<HTMLButtonElement>('[data-call-app-limit-change]')!.click();
+      await vi.waitFor(() => expect($<HTMLInputElement>('[data-budget-input]')?.value).toBe('928'));
+      expect($(`[data-budget-row="${A}"] [data-budget-input]`)).not.toBeNull();
+      expect(host.used('budget_set')).toHaveLength(0);
+      $<HTMLButtonElement>('[data-budget-save]')!.click();
+      await vi.waitFor(() => expect(host.used('budget_set').map((c) => c.args)).toEqual([{ target: A, room: false, limit_msat: 928_000 }]));
+      expect(host.used('call_signal')).toHaveLength(0);
+    });
+
+    it.each([
+      ['never above 1,000 sats a day', { limit_msat: 100_000, accounted_msat: 95_000 }, {}, '1000'],
+      ['never above the app’s own day', { limit_msat: 100_000, accounted_msat: 0 }, { ceiling_msat: 500_000 }, '500'],
+      ['never above the box’s day', { limit_msat: 100_000, accounted_msat: 0 }, { spend_bounds: { per_payment_max_msat: 300_000, daily_max_msat: 300_000, weekly_max_msat: 2_100_000, max_msat_per_10_minutes: 1_000_000, reported: true } }, '300'],
+      ['nothing to offer at 1,000 already', { limit_msat: 1_000_000, accounted_msat: 500_000 }, {}, null],
+    ] as const)('what that button suggests: %s', async (_name, row, over, value) => {
+      hourBox(60, book({ rows: [{ target: A, room: false, spent_msat: 0, unsettled_msat: 0, ...row }], ...over }));
+      await card();
+      expect($('[data-call-app-limit]')).not.toBeNull();
+      if (value === null) { expect($('[data-call-app-limit-change]')).toBeNull(); return; }
+      $<HTMLButtonElement>('[data-call-app-limit-change]')!.click();
+      await vi.waitFor(() => expect($<HTMLInputElement>('[data-budget-input]')?.value.replace(/\s/g, '')).toBe(value));
+    });
+
+    const week = (per: number) => ({ box_budget: { daily_msat: 2_500_000, day_left_msat: 0, weekly_msat: 17_500_000, week_left_msat: 15_000_000, per_call_max_msat: per } });
+    const OWNER = ['call_hold_renew_v1', 'owner_device_approval_v1', 'owner_device_approval_local_self_v1', 'owner_device_approval_weekly_budget_v1', 'owner_device_approval_weekly_budget_self_v1'];
+    const owner: Record<string, Reply> = {
+      device_key_status: () => ({ state: 'registered', fingerprint: 'AB' }),
+      owner_device_keys: () => ({ device_approvals: 'enabled', owner_device_count: 1, owner_device_root: true, owner_key_cooldown_until: null, local_owner_device: true,
+        device_keys: [{ key_id: 'k1', fingerprint: 'AB', name: null, registered_at: 1 }] }),
+      owner_approvals_pending: () => [],
+    };
+
+    it.each([
+      ['en', 'Your weekly budget allows 700 sats a payment; this call can take 921 sats. Ring first asks for a new one.', '1\u202f000 sats'],
+      ['da', 'Dit ugebudget tillader 700 sats pr. betaling; opkaldet kan koste 921 sats. Ring beder først om et nyt.', '1\u202f000 sats'],
+    ] as const)('a weekly budget signed with 700 a payment: said before Ring, and Ring opens the new one, never the call (%s)', async (lang, said, asks) => {
+      const host = hourBox(60, book(week(700_000), { per_call_max_msat: 700_000 }), owner, OWNER);
+      setLanguagePref(lang);
+      await card();
+      await vi.waitFor(() => expect($('[data-call-weekly-renew]')?.textContent).toBe(said));
+      $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+      await vi.waitFor(() => expect($('[data-call-weekly] [data-weekly-ask]')).not.toBeNull());
+      expect($('[data-call-weekly] [data-weekly-terms-line]')!.textContent).toContain(asks);
+      expect(host.used('call_signal')).toHaveLength(0);
+      expect(host.used('spend_request')).toHaveLength(0);
+    });
+
+    it('the new weekly budget approved there: back at Ring, nothing more to say, and still no call by itself', async () => {
+      let per = 700_000;
+      const asked = { op_id: 'wk', node: 'fp', client_id: 'c', client_pubkey: 'ab'.repeat(32), epoch: 1, grant_op: null, nonce: '11'.repeat(16), expires_at: Math.floor(Date.now() / 1000) + 300,
+        request: { kind: 'weekly_budget', terms: { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 1_000_000, days: 7 } },
+        approval_message: 'm', status: 'pending', owner_action: null, self_approval: true };
+      const host = hourBox(60, () => book(week(per), { per_call_max_msat: per })(), { ...owner,
+        owner_approval_request: () => asked, weekly_budget_self_approve: () => ({ ...asked, status: 'consumed' }),
+        weekly_budget_open: () => { per = 1_000_000; return { state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 600_000, pending: null, window_ms: 600_000 }; } }, OWNER);
+      await card();
+      await vi.waitFor(() => expect($('[data-call-weekly-renew]')).not.toBeNull());
+      $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+      await vi.waitFor(() => expect($('[data-call-weekly] [data-weekly-ask]')).not.toBeNull());
+      $<HTMLButtonElement>('[data-call-weekly] [data-weekly-ask]')!.click();
+      await vi.waitFor(() => expect($('[data-call-approval]')).toBeNull(), { timeout: 4_000 });
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-confirm="audio"]')?.disabled).toBe(false));
+      expect($('[data-call-weekly-renew]')).toBeNull();
+      expect(host.used('owner_approval_request').map((c) => c.args)).toEqual([{ request: asked.request }]);
+      expect(host.used('call_signal')).toHaveLength(0);
+    });
+
+    it('no way to renew it here: the reason and who can, and no Ring', async () => {
+      const host = hourBox(60, book(week(700_000), { per_call_max_msat: 700_000 }));
+      expect(await card()).toContain('Your weekly budget allows 700 sats a payment; this call can take 921 sats.');
+      expect($('[data-call-never]')).not.toBeNull();
+      expect($('[data-call-confirm="audio"]')).toBeNull();
+      expect(host.used('call_signal')).toHaveLength(0);
+    });
+
+    it.each([
+      ['a weekly budget of 1,000 a payment', week(1_000_000), { per_call_max_msat: 1_000_000 }],
+      ['an approval the owner wrote beside it, which allows more', week(700_000), { per_call_max_msat: 2_500_000 }],
+      ['an older host that does not say', { box_budget: { daily_msat: 2_500_000, day_left_msat: 0, weekly_msat: 17_500_000, week_left_msat: 15_000_000 } }, { per_call_max_msat: 700_000 }],
+    ])('%s: nothing is said, and Ring calls', async (_name, over, grant) => {
+      const host = hourBox(60, book(over, grant));
+      await card();
+      expect($('[data-call-weekly-renew], [data-call-never]')).toBeNull();
+      await agreed(host);
     });
   });
 
@@ -3880,7 +3971,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect(shell).toContain("?? (props.offline && buttonOff() ? offWhy() : null) ?? why() ?? oneCost() ??");
     // The weekly card is not shown twice while the call's approval shows it, and that approval gives one reason.
     expect(shell).toContain("weeklyNeeded() && !weeklyLater() && !callApproval() && track()?.kind !== 'new' && hasSomeone() ? weeklyCard(actions) : null");
-    expect(shell).toContain("!(weeklyNeeded() || (callApprovalPeer() && callApprovalMost() !== null))");
+    expect(shell).toContain("!(weeklyNeeded() || callRenew() || (callApprovalPeer() && callApprovalMost() !== null))");
     expect(readFileSync('src/styles.css', 'utf8')).toContain('.call-panel > .call-actions:empty { display: none; }');
   });
 

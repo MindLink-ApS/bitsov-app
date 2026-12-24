@@ -74,6 +74,25 @@ for (const [width, height] of [[1280, 800], [900, 650]] as const) for (const the
       await card.locator('[data-call-confirm="audio"]').click();
       await expect(page.locator('[data-call-approval-most="921000"]')).toBeInViewport();
       await seen(page, `${id}-12-call-approve`);
+      // The app's own day for this contact: one press opens it in Budget, with what the call needs in the field.
+      await at('short');
+      await card.locator('[data-call-app-limit-change]').click();
+      await expect(page.locator('[data-budget-input]')).toHaveValue('941');
+      await expect(page.locator('[data-budget-input]')).toBeInViewport();
+      await expect(page.locator('[data-budget-save]')).toBeInViewport();
+      await seen(page, `${id}-14-call-limit`);
+      await at('week');
+      await expect(card.locator('[data-call-weekly-renew]')).toBeInViewport();
+      await seen(page, `${id}-15-call-week`);
+      await card.locator('[data-call-confirm="audio"]').click();
+      await expect(page.locator('[data-call-weekly] [data-weekly-ask]')).toBeInViewport();
+      await seen(page, `${id}-16-call-week-new`);
+      for (const ring of ['paid', 'free']) {
+        await open(page, `net=bitcoin&call=needs&ring=${ring}`);
+        await expect(page.locator('[data-call-answer-says]')).toBeInViewport();
+        await expect(page.locator('[data-call-accept]')).toBeInViewport();
+        await seen(page, `${id}-17-ringing-${ring}`);
+      }
       for (const why of ['needs', 'long']) {
         await at(why);
         await expect(card.locator('[data-call-never]')).toBeInViewport();

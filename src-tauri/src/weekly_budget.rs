@@ -156,11 +156,14 @@ pub(crate) fn self_prompt(view: &View) -> String {
 }
 
 /// What this app asks for (ownerApproval.ts `WEEKLY_BUDGET_TERMS_STANDARD`),
-/// the numbers its card states. A self approval signs nothing else.
+/// the numbers its card states. A self approval signs nothing else. A payment
+/// is at most 1,000 sats: the box holds a whole call as one, and an hour at 10
+/// a minute with routing is 906 and the offer. That is also what a box lets go
+/// in ten minutes.
 pub(crate) const STANDARD: Terms = Terms {
     weekly_msat: 17_500_000,
     daily_msat: 2_500_000,
-    per_call_max_msat: 700_000,
+    per_call_max_msat: 1_000_000,
     days: 7,
 };
 
@@ -362,9 +365,13 @@ where
     if now_client.as_deref() != Some(client) {
         return Err(changed());
     }
+    // The box closes an open window with the budget it came from; the next one is asked for with
+    // what this one has left (`post_elevation_request`). Read last: a message may have gone meanwhile.
+    let open = if state.node_grant.lock().unwrap().is_some() { read_grant(state).await.ok().flatten() } else { None };
     // A Cancel during the prompt: the signature is dropped, never posted.
     live()?;
     let result = owner_approval::post_approve(state, &path, key_id, &signature).await?;
+    *state.renewed_window.lock().unwrap() = open;
     Ok(result)
 }
 

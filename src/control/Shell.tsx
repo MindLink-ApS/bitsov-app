@@ -14,7 +14,7 @@ import { createPhoneLayout, createPhoneNavigationGuard, PhoneTabs, type PhoneTab
 import { MediaView } from './CallMedia';
 import { CallVideoStage } from './CallVideoStage';
 import { macSettingsButton, MicAccessNote } from './MicAccessNote';
-import { callFit, callHoldMsat, type CallHoldParts, callWaitText, currentCallLimit, directChannelTo, knownCallLimit, ringBlockedByContactBudget, ringBudgetShort, ringBudgetText, RingBudgetNote, ringVelocityShort, type ReportedBounds } from './ringBudget';
+import { CALL_CONTACT_DAY_MSAT, callFit, callHoldMsat, callHoldParts, type CallHoldParts, callWaitText, currentCallLimit, directChannelTo, knownCallLimit, ringBlockedByContactBudget, ringBudgetShort, ringBudgetText, RingBudgetNote, ringVelocityShort, type ReportedBounds } from './ringBudget';
 import { callContinuity, callReadiness, freeReplies, holdRenewal } from './callCapabilities';
 import { createMessageNotifications, NotificationSettings } from './messageNotifications';
 import { isTauri, invoke } from '@tauri-apps/api/core';
@@ -597,9 +597,13 @@ export type Actions = {
   /** The most minutes one call may last in all, where the app knows it. */
   callMostMinutes?: () => number | null;
   /** Why no call to this contact can start as things are, or null. */
-  ringNever?: (peer: string) => string | null;
+  ringNever?: (peer: string, q: CallQuote | null) => string | null;
+  /** The live weekly budget's own per-payment limit is below this call: what it allows and what the call can take. Ring asks for a new one. */
+  weeklyShort?: (peer: string, q: CallQuote) => { allowsMsat: number; mostMsat: number } | null;
   /** What this app's own daily limit for a contact still lets a call take; null without one. */
   appLeftFor?: (peer: string) => number | null;
+  /** Budget, on this contact's limit, with what a call of `mostMsat` needs filled in; null when the limit cannot usefully go up. */
+  appLimitFor?: (peer: string, mostMsat: number) => (() => void) | null;
   callView?: () => CallView;
   /** Open the meeting planner with this contact picked. Pays nothing. */
   planMeeting: (peer: string) => void;
@@ -2448,17 +2452,45 @@ export function ControlCenter(props: Props) {
    * one call than a call may last here, or an open budget approval has no budget for this contact at
    * all (the host then asks for a first message; a call never opens one).
    */
-  const ringNever = (peer: string): string | null => {
+  const ringNever = (peer: string, q: CallQuote | null): string | null => {
     if (!nodeRoutedAudio()) return null;
+    const week = q && weeklyShort(peer, q);
+    if (week && !canRenewFor(week.mostMsat)) return tr('callWeeklyTooSmall', fmtAmount(week.allowsMsat, 'down'), fmtAmount(week.mostMsat, 'up'));
     const [limit, most, b] = [callLimitMinutes(), callMostMinutes(), budget()];
     if (limit !== null && most !== null && limit > most) return tr('callBoxTooLong', String(limit), String(most));
     const row = b?.rows.find((r) => !r.room && r.target.toLowerCase() === peer.toLowerCase());
     return b && !b.paused && b.autopay.state === 'open' && row?.limit_msat == null ? tr('callNeedsMessageFirst', peerPlainName(peer)) : null;
   };
+  const contactRow = (peer: string) => budget()?.rows.find((r) => !r.room && r.target.toLowerCase() === peer.toLowerCase());
+  const accountedOf = (row: BudgetRow) => row.accounted_msat ?? row.spent_msat + (row.unsettled_msat ?? 0);
   /** What this app's own rolling-day limit for a contact still lets a call take; null without one. */
   const appLeftFor = (peer: string): number | null => {
-    const row = budget()?.rows.find((r) => !r.room && r.target.toLowerCase() === peer.toLowerCase());
-    return row?.limit_msat == null ? null : Math.max(0, row.limit_msat - (row.accounted_msat ?? row.spent_msat + (row.unsettled_msat ?? 0)));
+    const row = contactRow(peer);
+    return row?.limit_msat == null ? null : Math.max(0, row.limit_msat - accountedOf(row));
+  };
+  /** Budget opens on this contact with this figure in its field; nothing changes before Save. */
+  const [budgetEdit, setBudgetEdit] = createSignal<{ target: string; msat: number } | null>(null);
+  const appLimitFor = (peer: string, mostMsat: number): (() => void) | null => {
+    const [b, row] = [budget(), contactRow(peer)];
+    if (!b || row?.limit_msat == null) return null;
+    const needs = Math.ceil((accountedOf(row) + mostMsat) / 1000) * 1000;
+    const msat = Math.min(needs, CALL_CONTACT_DAY_MSAT, b.ceiling_msat, b.spend_bounds?.daily_max_msat ?? Infinity);
+    return msat > row.limit_msat ? () => { setBudgetEdit({ target: row.target, msat }); actions.openBudget?.(); } : null;
+  };
+  /**
+   * Inside a live weekly budget the box takes a whole call (its hold and its offer) as one payment,
+   * at most the figure that was signed. An approval the owner wrote beside it allows its own.
+   */
+  const weeklyShort = (peer: string, q: CallQuote): { allowsMsat: number; mostMsat: number } | null => {
+    const [allowsMsat, g] = [budget()?.box_budget?.per_call_max_msat, shownCallGrant()];
+    if (!nodeRoutedAudio() || allowsMsat === undefined || (g && g.per_call_max_msat > allowsMsat)) return null;
+    const mostMsat = callHoldParts(q, callLimitMinutes(), callDirect(peer, q))?.mostMsat ?? 0;
+    return mostMsat > allowsMsat ? { allowsMsat, mostMsat } : null;
+  };
+  /** A new weekly budget can be asked for here, and what this app asks for holds such a call. */
+  const canRenewFor = (mostMsat: number) => {
+    const offer = weeklyCard(actions)?.offer;
+    return !!offer && !offer.quiet && !offer.pausedUntilMs && (offer.asked?.per_call_max_msat ?? 0) >= mostMsat;
   };
   /**
    * Why Ring would be refused before anything is reserved, or null. Every way of placing
@@ -2468,7 +2500,7 @@ export function ControlCenter(props: Props) {
    * spending window. The confirm shows the same words.
    */
   const ringRefusal = (peer: string, q: CallQuote): string | null => {
-    const never = ringNever(peer);
+    const never = ringNever(peer, q);
     if (never !== null) return never;
     const grant = shownCallGrant();
     const limit = callLimitMinutes();
@@ -2511,6 +2543,14 @@ export function ControlCenter(props: Props) {
   /** The one place a call is placed by Ring. */
   const ringCall = (peer: string, media: CallMedia, q: CallQuote, startedFrom?: string) => {
     if (moneyBlocked() || ringRefusal(peer, q) !== null) return;
+    const week = weeklyShort(peer, q);
+    if (week) {
+      openCallApproval();
+      setCallApprovalPeer(peer);
+      setCallRenew(week);
+      rememberPress(peer, media);
+      return;
+    }
     if (contactShortFor(peer, q)) {
       const fit = callFit(q, callLimitMinutes(), shownCallGrant(), budget()?.spend_bounds, Date.now(), callDirect(peer, q));
       openCallApproval();
@@ -2563,6 +2603,8 @@ export function ControlCenter(props: Props) {
   const [callApprovalPeer, setCallApprovalPeer] = createSignal<string>();
   /** The true most of the call the approval is asked for (beta: a contact budget too small for it); null when none. */
   const [callApprovalMost, setCallApprovalMost] = createSignal<number | null>(null);
+  /** The approval is a new weekly budget: the live one's per-payment limit is below the call; null otherwise. */
+  const [callRenew, setCallRenew] = createSignal<{ allowsMsat: number; mostMsat: number } | null>(null);
   const [callBudgetRequest, setCallBudgetRequest] = createSignal<{ peer: string; opId: string } | null>(null);
   const callBudgetPending = () => {
     const request = callBudgetRequest();
@@ -2573,6 +2615,7 @@ export function ControlCenter(props: Props) {
     callApprovalRevision++;
     setCallApprovalPeer(undefined);
     setLiftAsked(null);
+    setCallRenew(null);
   };
   const [callApproving, setCallApproving] = createSignal(false);
   const [callBudgetSats, setCallBudgetSats] = createSignal<string | null>(null);
@@ -2634,6 +2677,10 @@ export function ControlCenter(props: Props) {
   createEffect(on(weeklyNeeded, (need, was) => {
     if (was && !need && callApproval() && callApprovalPeer()) closeCallApprovalToRing();
   }));
+  createEffect(() => {
+    const [renew, allows] = [callRenew(), budget()?.box_budget?.per_call_max_msat];
+    if (renew && allows !== undefined && allows >= renew.mostMsat) untrack(closeCallApprovalToRing);
+  });
   const showCallBudgetRequest = (amountMsat: number | null) => {
     callApprovalFrom = null;
     clearCallApprovalPeer();
@@ -3107,7 +3154,9 @@ export function ControlCenter(props: Props) {
     callHoldRenew: callRenews,
     callMostMinutes,
     ringNever,
+    weeklyShort,
     appLeftFor,
+    appLimitFor,
     callGrant: shownCallGrant,
     callAsks: () => callAsks(),
     spendBounds: () => budget()?.spend_bounds ?? null,
@@ -4386,6 +4435,8 @@ export function ControlCenter(props: Props) {
               nameOf={(id, room) => (room ? rooms().find((r) => r.id.toLowerCase() === id)?.name ?? tr('caRoom') : nameOf(id))}
               actions={actions}
               pauseLine={ownMac()}
+              edit={budgetEdit()}
+              onEditTaken={() => setBudgetEdit(null)}
             />
           </Match>
           <Match when={tab() === 'frontdoor'}>
@@ -4435,7 +4486,7 @@ export function ControlCenter(props: Props) {
             <Show when={!actions.ownMacOff?.()}>
             <strong>{tr(canStillAnswer() || answerCallEnded() ? 'caApproveSpendingBeforeAnswering' : 'caApproveSpendingBeforeCalling')}</strong>
             {/* One reason: a placed call that waits on the weekly budget or its contact's budget says that alone. */}
-            <Show when={canStillAnswer() || answerCallEnded() || !(weeklyNeeded() || (callApprovalPeer() && callApprovalMost() !== null))}>
+            <Show when={canStillAnswer() || answerCallEnded() || !(weeklyNeeded() || callRenew() || (callApprovalPeer() && callApprovalMost() !== null))}>
               <p class="hint">{tr(answerCallEnded() ? 'caApproveAfterEndedCall' : 'caSpendingNeedsApprovalAfterApprovalPressCallOrAccept')}</p>
             </Show>
             {/* One approval sized for the call, with its true most: the contact's own budget cannot hold it. */}
@@ -4447,7 +4498,7 @@ export function ControlCenter(props: Props) {
               <p class="hint" data-call-pending-budget-hint>{tr('caPendingRequestMayNotCoverCall')}</p>
             </Show>
             {/* On a Mac's own box with no weekly budget yet the call is paid from one: its card, not a console request. */}
-            <Show when={weeklyNeeded() ? weeklyCard(actions) : null} fallback={<>
+            <Show when={weeklyNeeded() || callRenew() ? weeklyCard(actions) : null} fallback={<>
             <SpendBar spend={spend()} error={errors.spend ?? errors.spendPoll} now={now()} actions={{ ...actions, moneyBlocked: callApprovalBlocked, approve: approveCallSpending }} requestBudgetMsat={callBudgetMsat()} stays={tr(answerCallEnded() ? 'caApproveAfterEndedCall' : 'caNothingIsPaidUntilYouPressCallOrAccept')} />
             <Show when={!actions.ownMacOff?.() && !spend()?.pending && spend()?.state !== 'pending' && spend()?.state !== 'unavailable'}>
               <Show when={callBudgetSats() !== null}>
@@ -4460,7 +4511,7 @@ export function ControlCenter(props: Props) {
             </Show>
             </>}>
               {(w) => <div data-call-weekly>
-                <p class="hint" data-call-weekly-line>{tr('weeklyFirstCall')}</p>
+                <p class="hint" data-call-weekly-line>{callRenew() ? tr('callWeeklyRenewHere', fmtAmount(callRenew()!.allowsMsat, 'down'), fmtAmount(callRenew()!.mostMsat, 'up')) : tr('weeklyFirstCall')}</p>
                 <WeeklyBudgetCard offer={w().offer} actions={w().actions} now={now()} />
               </div>}
             </Show>
@@ -5933,7 +5984,8 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
     return nodeRoutedAudio() && !r.ready && r.reason === 'no_grant' ? props.actions.callAsks?.() ?? null : null;
   };
   /** Known now, so there is no Ring to press: the reason, said on the card. */
-  const never = () => props.actions.ringNever?.(props.peer) ?? null;
+  const never = () => props.actions.ringNever?.(props.peer, quote()) ?? null;
+  const weekShort = () => (priceReady() && quote() ? props.actions.weeklyShort?.(props.peer, quote()!) ?? null : null);
   const cannotRing = () => asks()?.live === false || never() !== null;
   /** The app's own limit for this contact ends the call before its time. */
   const appShort = () => {
@@ -6125,8 +6177,11 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
             <Show when={priceReady() && !cannotRing() && nodeRoutedAudio() && quote()?.block_msat != null ? quote() : null}>{(q) => <>
               <MinutesConsent quote={q()} ringMsat={cost()} limitMinutes={props.actions.callLimitMinutes?.() ?? null} renews={props.actions.callHoldRenew?.() === true} mostMinutes={props.actions.callMostMinutes?.() ?? null}
                 oneLine={betaSpendLimitsEnabled() || fit()?.minutes === props.actions.callMostMinutes?.() ? fit() : null} more={stunLine} />
-              <Show when={appShort() !== null}><p class="hint" role="note" data-call-app-limit={appShort()!}>{tr('callAppLimitShort', props.name, fmtAmount(appShort()!, 'down'))}</p></Show>
-              <Show when={contactShort() && !waits()}><p class="hint" role="note" data-call-contact-approve>{tr('callContactApproveFirst', props.name)}</p></Show>
+              <Show when={appShort() !== null}><p class="hint" role="note" data-call-app-limit={appShort()!}>{tr('callAppLimitShort', props.name, fmtAmount(appShort()!, 'down'))}
+                <Show when={props.actions.appLimitFor?.(props.peer, fit()!.mostMsat)}>{(go) => <>{' '}<button type="button" class="link" data-call-app-limit-change onClick={() => go()()}>{tr('callAppLimitChange')}</button></>}</Show>
+              </p></Show>
+              <Show when={weekShort()}>{(w) => <p class="hint" role="note" data-call-weekly-renew>{tr('callWeeklyRenew', fmtAmount(w().allowsMsat, 'down'), fmtAmount(w().mostMsat, 'up'))}</p>}</Show>
+              <Show when={contactShort() && !waits() && !weekShort()}><p class="hint" role="note" data-call-contact-approve>{tr('callContactApproveFirst', props.name)}</p></Show>
             </>}</Show>
             <Show when={waits()} fallback={<Show when={velocity()}><p class="hint" role="status" data-call-velocity>{tr('caCallVelocityBeforeRing')}</p></Show>}>
               {(w) => <p class="hint" role="status" data-call-wait={w().why ?? ''}>{callWaitText(w(), props.name)}</p>}
@@ -6781,6 +6836,13 @@ export function CallPanel(props: {
         </Show>
         <Show when={props.waiting && props.answerBlocked && v().phase === 'incoming'}><p class="hint">{tr('incomingWaiting')}</p></Show>
         <Show when={noPrice() && !props.freeReply && v().phase === 'incoming'}><p class="hint" role="status" data-call-answer-price>{tr('caCallAnswerNoPrice')}</p></Show>
+        {/* Who pays, and what answering costs, in one line outside Details. A free answer needs no price; without a price it waits for it. */}
+        <Show when={v().phase === 'incoming' && !v().silenced}>
+          <Show when={props.freeReply}><p class="hint" data-call-answer-says>{tr('callWhoPaysFree', who())}</p></Show>
+          <Show when={answerCeiling()}>
+            {(m) => <div><p class="hint" data-call-answer-says>{tr('callWhoPays', who(), fmtAmount(m(), 'up'))}</p><TestMoneyMark /></div>}
+          </Show>
+        </Show>
         {/* Decline is free: a free reply that tells them when both nodes take one, else the local ignore whose ring runs out by itself. */}
         <Show when={v().phase === 'incoming' && !v().silenced}>
           <p class="hint" data-call-decline-note>{tr(props.freeReply ? 'caCallDeclineToldNote' : 'caCallDeclineFreeNote')}</p>
@@ -7063,7 +7125,7 @@ export function CallPanel(props: {
               </div>
             </Show>
             {/* What answering can cost this owner, in words: the answer, their own hangup, and only a reconnect beyond that (each one signal, all-in).
-                Kept one tap away here: the ringing card itself carries no price. */}
+                The whole of it is kept one tap away here; the card itself says only the answer's own figure. */}
             {/* Who this is when they are not a contact: the start of their key, for a deliberate check. */}
             <Show when={!person().known ? v().peer : null}>{(peer) => <p class="hint" data-call-unknown-key>{tr('callUnknownContactKey', shortFingerprint(peer()))}</p>}</Show>
             <Show when={answerCeiling()}>{(m) => <p class="hint" data-call-answer-cost>{tr('caCallAnswerCostNote', fmtAmount(m(), 'up'))}</p>}</Show>
@@ -12550,11 +12612,21 @@ function BudgetPanel(props: {
   actions: Actions;
   /** Beside the pause button: what it stops, and what brings it back. */
   pauseLine?: boolean;
+  /** One contact's limit to open with this figure in its field; taken once. */
+  edit?: { target: string; msat: number } | null;
+  onEditTaken?: () => void;
 }) {
   const [editing, setEditing] = createSignal<string | null>(null);
   const [value, setValue, amountCleared] = createAmountDraft({ unit: () => 'sats', allowZero: true });
   const [note, setNote] = createSignal<string | null>(null);
   const pct = (spent: number, of: number) => `${Math.min(100, of > 0 ? (spent / of) * 100 : 0).toFixed(1)}%`;
+  let list: HTMLDivElement | undefined;
+  createEffect(() => {
+    const to = props.edit;
+    if (!to || !props.budget) return;
+    untrack(() => { setEditing(`peer:${to.target}`); setValue(amountText(to.msat, 'sats')); setNote(null); props.onEditTaken?.(); });
+    queueMicrotask(() => { const field = list?.querySelector<HTMLInputElement>('[data-budget-input]'); field?.scrollIntoView?.({ block: 'center' }); field?.focus(); });
+  });
   const save = async (row: BudgetRow) => {
     if (ambiguousThousands(value(), 'sats')) return setNote(tr('amountUseSpaces'));
     const msat = value().trim() === '0' ? 0 : parseAmount(value(), 'sats');
@@ -12582,7 +12654,7 @@ function BudgetPanel(props: {
     return tr('caApproveAnAppAllInLimitFromAnyConversation');
   };
   return (
-    <div class="panel" data-panel="budget">
+    <div class="panel" data-panel="budget" ref={list}>
       <h2>{tr('caAppPaymentBudget')}</h2>
       <Show when={props.actions.weeklyNeeded?.() ? weeklyCard(props.actions) : null}>
         {(w) => <div data-weekly-in-budget><WeeklyBudgetCard offer={w().offer} actions={w().actions} now={props.now} /></div>}

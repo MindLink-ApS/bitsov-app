@@ -488,6 +488,9 @@ struct NodeState {
     /// under, as last read. `Some` means every paid request re-reads it first.
     /// Memory only, like `spend`.
     node_grant: Mutex<Option<NodeGrant>>,
+    /// The window that was open when this device renewed the weekly budget: the
+    /// box closes it with the old one. Taken by the request for the next window.
+    renewed_window: Mutex<Option<NodeGrant>>,
     /// The box's spend bounds as last read (`spend_bounds_v1`), for the box
     /// and pairing that read them (`KeptBounds`); None, or another box or
     /// pairing: this version's defaults (`grant::SpendBounds::DEFAULT`). Memory only.
@@ -1324,6 +1327,7 @@ impl NodeState {
             pay_watch: pay_once::Watch::default(),
             held_calls: Mutex::new(HeldCalls::default()),
             node_grant: Mutex::new(None),
+            renewed_window: Mutex::new(None),
             spend_bounds: Mutex::new(None),
             all_in_caps_node: Mutex::new(None),
             readmission_ask: Mutex::new(None),
@@ -9354,6 +9358,10 @@ async fn post_elevation_request(state: &NodeState, want: Want, budget_msat: Opti
     let g1 = node_has_g1(state).await.unwrap_or(false);
     let spends = matches!(&*state.auth.lock().unwrap(), AuthMode::Paired(s) if s.scopes.iter().any(|x| x == "spend"));
     let live = if g1 && spends { read_grant(state).await?.filter(|g| g.live(now_ms())) } else { None };
+    // None, right after the weekly budget was renewed: the window the box closed with the old one.
+    let renewed = state.renewed_window.lock().unwrap().take();
+    let ours = matches!((&*state.auth.lock().unwrap(), &renewed), (AuthMode::Paired(s), Some(g)) if s.client_id == g.client_id);
+    let live = live.or(renewed.filter(|g| ours && g.live(now_ms())));
     let unspent = live.as_ref().map_or(0, |g| g.remaining_msat);
     // A G1 node shows the owner a budget to approve; the owner's
     // flags override it. Older nodes get the pre-G1 body.
@@ -38613,6 +38621,53 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             assert_eq!(asked["budget"], serde_json::json!({"budget_msat": 2_400_000, "ttl_secs": 86_400, "per_call_max_msat": 700_000,
                 "per_recipient_msat": {A: 171_000, C: 500_000}}), "late {late}");
         }
+    }
+
+    /// A weekly budget renewed while a window of the old one is open. The box closes that window with
+    /// the old approval and gives back what it did not spend, but only once a new one opens: until then
+    /// it counts whole, and the day looks used up. The new window is asked for with exactly what was left.
+    #[tokio::test]
+    async fn a_renewed_weekly_budget_opens_with_what_the_old_window_had_left() {
+        let renewed = Arc::new(AtomicBool::new(false));
+        let on = renewed.clone();
+        let now = now_unix() as i64;
+        let v = weekly_budget::tests::view(true);
+        let shown = v["approval_message"].as_str().unwrap().to_owned();
+        let op = weekly_budget::tests::OP;
+        let first: Routes = Arc::new(move |m, p, _| {
+            let done = on.load(Ordering::SeqCst);
+            let reply = match p {
+                "/status" => serde_json::json!({"lightning_backend": "mock", "api_capabilities": ["paid_send_caps_v1", "room_terminal_outcomes_v1",
+                    "spend_budget_grant_v1", "owner_device_approval_v1", weekly_budget::CAPABILITY, weekly_budget::SELF_CAPABILITY]}),
+                "/pair/device-keys" => weekly_budget::tests::keys(1, &["ab"], None),
+                "/pair/grant" => {
+                    let mut old = g1_grant(3600, 2_500_000, 2_100_000);
+                    old["client_id"] = "requester".into();
+                    old["per_recipient_msat"] = serde_json::json!({A: 100_000, C: 500_000});
+                    old["used_by_recipient"] = serde_json::json!({C: 200_000});
+                    let per = if done { 1_000_000 } else { 700_000 };
+                    serde_json::json!({"grant": if done { serde_json::Value::Null } else { old },
+                        "allowance": {"daily_msat": 2_500_000, "per_call_max_msat": per, "until": now + 7 * 86_400, "set_by": "device:k1",
+                            "set_at": now, "remaining_msat": 0, "weekly_msat": 17_500_000, "weekly_remaining_msat": 17_500_000}})
+                }
+                r if r == format!("/pair/approval/{op}") => weekly_budget::tests::view(true),
+                r if m == "POST" && r == format!("/pair/approval/{op}/approve") => { on.store(true, Ordering::SeqCst); weekly_budget::tests::view(true) }
+                "/pair/elevation/ab12" => serde_json::json!({"op_id": "ab12", "status": "pending"}),
+                _ => return (0, String::new()),
+            };
+            (200, reply.to_string())
+        });
+        let (node, _dir, _g1) = g1_node_with(&["read", "receive", "spend"], Some(first));
+        if let AuthMode::Paired(session) = &mut *node.state.auth.lock().unwrap() { session.client_id = "requester".into(); }
+        with_book(&node.state, true, |b| { b.set_ceiling(crate::mainnet_limits::DAY_MSAT); Ok(()) }).unwrap();
+        do_budget_status(&node.state).await.unwrap();
+        weekly_budget::self_approve_with(&node.state, "requester", "ab", op, &shown, |_, _| std::future::ready(Ok("3045".to_string()))).await.unwrap();
+        // The page reads the budget in between, and the old window is gone from it.
+        do_budget_status(&node.state).await.unwrap();
+        weekly_budget::open(&node.state).await.unwrap();
+        let (_, asked) = node.posts().into_iter().find(|(p, _)| p == "/pair/elevation-request").expect("asked");
+        assert_eq!(asked["budget"], serde_json::json!({"budget_msat": 2_100_000, "ttl_secs": 86_400, "per_call_max_msat": 1_000_000,
+            "per_recipient_msat": {A: 100_000, C: 300_000}}));
     }
 
     #[tokio::test]

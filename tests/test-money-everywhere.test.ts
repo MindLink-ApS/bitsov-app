@@ -48,12 +48,13 @@ const EXEMPT: Record<string, [number, string]> = {
   'control/Shell.tsx ArtifactView': [4, PRICE],
   'control/HelpPage.tsx lostCapText': [1, LIMIT],
   'control/Shell.tsx BudgetBar': [14, LIMIT],
-  // The buttons' own words and tooltips, Call back's spoken price among them, and what the app's daily limit leaves; the question they open has the mark.
-  'control/Shell.tsx CallButtons': [19, PRICE],
+  // The buttons' own words and tooltips, Call back's spoken price among them, and what the app's daily limit leaves or the weekly budget allows; the question they open has the mark.
+  'control/Shell.tsx CallButtons': [21, PRICE],
   'control/Shell.tsx CallMinutesLine': [20, INSIDE],
   'control/Shell.tsx CallPanel': [13, INSIDE],
   'control/Shell.tsx Composer': [39, PRICE],
-  'control/Shell.tsx ControlCenter': [2, WORDS],
+  // Also why a call needs a new weekly budget: the budget's own card stands right below it, with the mark.
+  'control/Shell.tsx ControlCenter': [6, WORDS],
   'control/Shell.tsx Conversation': [6, DOOR],
   'control/Shell.tsx DoorView': [2, DOOR],
   'control/Shell.tsx InCallPay': [2, WORDS],

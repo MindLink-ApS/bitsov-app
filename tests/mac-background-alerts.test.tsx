@@ -373,7 +373,8 @@ it('through the real shell, a call banner says the most answering costs once the
   expect(callLine).toMatch(/ is calling$/);
   const figure = /^At most (.+) to answer\. Declining is free\.$/.exec(moneyLine)?.[1];
   expect(figure).toBeTruthy();
-  expect(cost).toContain(`at most ${figure}.`);
+  expect(cost).toContain(`at most ${figure} each time`);
+  expect(root.querySelector('[data-call-answer-says]')!.textContent).toContain(`at most ${figure}.`);
   expect(JSON.stringify(native.sendNotification.mock.calls)).not.toContain('private-sdp');
 });
 it('once the person sends, new messages go back to following the bottom', async () => {

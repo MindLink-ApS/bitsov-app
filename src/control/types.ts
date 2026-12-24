@@ -720,6 +720,8 @@ export type BoxBudgetView = {
   day_left_msat: number;
   weekly_msat: number;
   week_left_msat: number;
+  /** The most one payment may be, as signed; a call's whole hold and its offer count as one. Absent on older hosts. */
+  per_call_max_msat?: number;
 };
 
 /** The box's spend bounds, msat. `max_msat_per_10_minutes` is the bound, not the room left. */
