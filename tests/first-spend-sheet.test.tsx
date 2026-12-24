@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSignal } from 'solid-js';
 import { render } from 'solid-js/web';
 import { FirstSpendSheet } from '../src/control/FirstSpendSheet';
-import { setLanguagePref } from '../src/i18n';
+import { language, setLanguagePref } from '../src/i18n';
 import { SAMPLE_PRESETS } from '../src/control/sample';
 import type { BudgetPreset, NodeGrantSummary, PresetId } from '../src/control/types';
 
@@ -10,6 +10,8 @@ let dispose: (() => void) | undefined;
 let mount: HTMLDivElement;
 afterEach(() => { dispose?.(); mount?.remove(); setLanguagePref('en'); });
 const text = (el: Element | null) => el?.textContent?.replace(/\s+/g, ' ') ?? '';
+/** A figure as the language under test writes its thousands. */
+const n = (figure: string) => (language() === 'da' ? figure.replace(/,/g, '.') : figure);
 const button = (selector: string) => mount.querySelector<HTMLButtonElement>(selector)!;
 function setup(options: { presets?: BudgetPreset[]; reason?: string; max?: number; cost?: string; grant?: NodeGrantSummary; initialPreset?: PresetId; onSetupApprovals?: () => void } = {}) {
   const allow = vi.fn();
@@ -53,9 +55,9 @@ describe.each(['en', 'da'] as const)('first spend sheet (%s)', (lang) => {
     const summary = mount.querySelector('[data-first-spend-keyboard-summary]');
     expect(summary).not.toBeNull();
     expect(text(summary)).toContain('Entry fee: 1 sat · message: 2 sats · routing fee at most: 5 sats · total at most: 8 sats');
-    for (const [value, expected] of [['1250', '1 250 sats'], ['1250.5', '1 250 500 msat']]) {
+    for (const [value, expected] of [['1250', '1,250 sats'], ['1250.5', '1,250,500 msat']]) {
       input.value = value; input.dispatchEvent(new Event('input', { bubbles: true }));
-      expect(text(summary)).toContain(lang === 'en' ? `Allow ${expected} in total` : `Tillad ${expected} i alt`);
+      expect(text(summary)).toContain(lang === 'en' ? `Allow ${expected} in total` : `Tillad ${n(expected)} i alt`);
       expect(text(summary)).toContain(lang === 'en' ? 'For up to 24 hours.' : 'I højst 24 timer.');
       expect(button('[data-first-spend-allow]').disabled).toBe(false);
       expect(sheet.scrollTop).toBe(212);
@@ -66,14 +68,14 @@ describe.each(['en', 'da'] as const)('first spend sheet (%s)', (lang) => {
     setLanguagePref(lang); const { allow } = setup();
     mount.querySelector('summary')!.click();
     expect(mount.querySelector('details')!.open).toBe(true);
-    expect(text(button('[data-preset="everyday"]'))).toContain('2 000 sats');
-    expect(text(button('[data-preset="generous"]'))).toContain('10 000 sats');
+    expect(text(button('[data-preset="everyday"]'))).toContain(n('2,000 sats'));
+    expect(text(button('[data-preset="generous"]'))).toContain(n('10,000 sats'));
     button('[data-preset="everyday"]').click();
-    expect(text(button('[data-first-spend-allow]'))).toContain('2 000 sats');
+    expect(text(button('[data-first-spend-allow]'))).toContain(n('2,000 sats'));
     button('[data-first-spend-custom]').click();
     const input = mount.querySelector<HTMLInputElement>('[data-first-spend-amount]')!;
     input.value = '1 250'; input.dispatchEvent(new Event('input', { bubbles: true }));
-    expect(text(button('[data-first-spend-allow]'))).toContain('1 250 sats');
+    expect(text(button('[data-first-spend-allow]'))).toContain(n('1,250 sats'));
     expect(allow).not.toHaveBeenCalled();
     button('[data-first-spend-allow]').click();
     expect(allow).toHaveBeenCalledWith({ ceiling_msat: 1_250_000, id: 'everyday' });
@@ -83,8 +85,8 @@ describe.each(['en', 'da'] as const)('first spend sheet (%s)', (lang) => {
     mount.querySelector('summary')!.click(); button('[data-first-spend-custom]').click();
     const input = mount.querySelector<HTMLInputElement>('[data-first-spend-amount]')!;
     input.value = '1 250.5'; input.dispatchEvent(new Event('input', { bubbles: true }));
-    expect(text(mount.querySelector('h2'))).toContain('1 250 500 msat');
-    expect(text(button('[data-first-spend-allow]'))).toContain('1 250 500 msat');
+    expect(text(mount.querySelector('h2'))).toContain(n('1,250,500 msat'));
+    expect(text(button('[data-first-spend-allow]'))).toContain(n('1,250,500 msat'));
     button('[data-first-spend-allow]').click();
     expect(allow).toHaveBeenCalledWith({ ceiling_msat: 1_250_500, id: 'careful' });
   });
@@ -99,11 +101,11 @@ describe.each(['en', 'da'] as const)('first spend sheet (%s)', (lang) => {
     expect(new Set(chips.map(text)).size).toBe(chips.length);
     const selected = mount.querySelectorAll('[data-preset][aria-checked="true"]');
     expect(selected).toHaveLength(1);
-    expect(text(selected[0])).toContain(budget === 300_500 ? '300 500 msat' : '2 000 sats');
+    expect(text(selected[0])).toContain(n(budget === 300_500 ? '300,500 msat' : '2,000 sats'));
     const grant = mount.querySelector('[data-first-spend-grant]');
     expect(text(grant)).toContain('200 sats');
     expect(text(grant)).toContain(lang === 'en' ? '14:30' : '14.30');
-    expect(text(grant)).not.toContain('300 500');
+    expect(text(grant)).not.toContain(n('300,500'));
     expect(grant?.closest('details')).toBeNull();
     // Clicking the already selected collapsed amount must not silently change
     // the saved contact/room policy to the representative chip's preset.
@@ -158,8 +160,8 @@ describe.each(['en', 'da'] as const)('first spend sheet (%s)', (lang) => {
 
 it('uses changed node preset values, including the default, without hardcoded amounts', () => {
   setup({ presets: SAMPLE_PRESETS.map(p => ({ ...p, ceiling_msat: p.ceiling_msat + 750_000 })) });
-  expect(text(mount.querySelector('h2'))).toBe('Let messages spend up to 1 250 sats in total, for up to 24 hours?');
-  expect(text(button('[data-preset="everyday"]'))).toContain('2 750 sats');
+  expect(text(mount.querySelector('h2'))).toBe('Let messages spend up to 1,250 sats in total, for up to 24 hours?');
+  expect(text(button('[data-preset="everyday"]'))).toContain(n('2,750 sats'));
 });
 it('does not invent a preset if the node supplies none', () => {
   setup({ presets: [] });

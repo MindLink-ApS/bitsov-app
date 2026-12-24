@@ -19,7 +19,7 @@ export function PhoneTitle(props: { title: string; link: JSX.Element; children?:
 }
 
 /** The bar of a page opened from another: a way back at the left, the page's name in the middle. */
-export function PhoneBar(props: { title: string; route: 'settings' | 'settings-page'; onBack: () => void }) {
+export function PhoneBar(props: { title: string; route: 'settings' | 'settings-page' | 'wallet'; onBack: () => void }) {
   return <header class="phone-bar">
     <button type="button" class="phone-bar-back" data-ios-back={props.route} data-settings-close={props.route === 'settings' ? '' : undefined} aria-label={t('uiBack')} onClick={() => props.onBack()}>
       <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 4.5 7.5 12l7.5 7.5" /></svg>
@@ -54,11 +54,11 @@ export function RowGlyph(props: { icon: RowIcon }) {
 }
 
 /** One row that opens a page: what it is, what it is now, and a chevron. */
-export function Row(props: { name: string; icon?: RowIcon; label: string; value?: string | null; onOpen: () => void }) {
+export function Row(props: { name: string; icon?: RowIcon; label: string; small?: string | null; value?: string | null; onOpen: () => void }) {
   return <button type="button" class="phone-row" data-you-row={props.name} onClick={() => props.onOpen()}>
     <Show when={props.icon}>{(i) => <RowGlyph icon={i()} />}</Show>
     <span class="phone-row-words">
-      <span class="phone-row-label">{props.label}</span>
+      <span class="phone-row-label">{props.label}<Show when={props.small}><small>{props.small}</small></Show></span>
       <Show when={props.value}><span class="phone-row-value">{props.value}</span></Show>
     </span>
     <i class="phone-chevron" aria-hidden="true" />

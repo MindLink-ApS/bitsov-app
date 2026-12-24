@@ -165,7 +165,7 @@ export function RoomThread(props: {
   const total = () => planTotal(legs());
   const estimate = () => legs().some((l) => l.state === 'pay' && l.estimate);
   // The headline is the sum of the legs as shown below it, so the figures add up.
-  const headline = () => shownTotalFigure(total()!, legs().flatMap((l) => (l.state === 'pay' ? [l.msat] : [])), estimate(), true);
+  const headline = () => shownTotalFigure(total()!, legs().flatMap((l) => (l.state === 'pay' ? [l.msat] : [])), estimate());
 
   const drafts = props.drafts ?? createChatDrafts();
   const chat = () => trackKey({ kind: 'bound', id: props.room.id });

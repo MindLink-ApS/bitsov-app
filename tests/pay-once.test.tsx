@@ -295,12 +295,12 @@ describe('paying a request on the box’s own Mac', () => {
 
   // The refusal says which limit (its reason); how much that limit is, the box reports beside the budget.
   it.each([
-    ['en', 'payment_limit_per_payment', 'One payment on your box may cost at most 6 010 sats, the fee included. Nothing was paid.'],
-    ['en', 'payment_limit_10_minutes', 'At most 12 100 sats may leave your box within ten minutes. Try again later. Nothing was paid.'],
-    ['en', 'payment_limit_daily', 'At most 12 500 sats may leave your box in 24 hours. Messages and payments count together. Nothing was paid.'],
-    ['en', 'payment_limit_weekly', 'At most 25 000 sats may leave your box in seven days. Messages and payments count together. Nothing was paid.'],
-    ['da', 'payment_limit_per_payment', 'En betaling på din boks må højst koste 6 010 sats, gebyret medregnet. Intet blev betalt.'],
-    ['da', 'payment_limit_daily', 'Der må højst gå 12 500 sats ud af din boks på 24 timer. Beskeder og betalinger tæller sammen. Intet blev betalt.'],
+    ['en', 'payment_limit_per_payment', 'One payment on your box may cost at most 6,010 sats, the fee included. Nothing was paid.'],
+    ['en', 'payment_limit_10_minutes', 'At most 12,100 sats may leave your box within ten minutes. Try again later. Nothing was paid.'],
+    ['en', 'payment_limit_daily', 'At most 12,500 sats may leave your box in 24 hours. Messages and payments count together. Nothing was paid.'],
+    ['en', 'payment_limit_weekly', 'At most 25,000 sats may leave your box in seven days. Messages and payments count together. Nothing was paid.'],
+    ['da', 'payment_limit_per_payment', 'En betaling på din boks må højst koste 6.010 sats, gebyret medregnet. Intet blev betalt.'],
+    ['da', 'payment_limit_daily', 'Der må højst gå 12.500 sats ud af din boks på 24 timer. Beskeder og betalinger tæller sammen. Intet blev betalt.'],
   ] as const)('a refusal by a limit names the box’s own figure for it (%s, %s)', async (lang, reason, words) => {
     setLanguagePref(lang);
     const bounds = { per_payment_max_msat: 6_010_000, daily_max_msat: 12_500_000, weekly_max_msat: 25_000_000, max_msat_per_10_minutes: 12_100_000 };

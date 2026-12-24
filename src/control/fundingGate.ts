@@ -144,11 +144,6 @@ export function capInvoiceMsat(msat: number, gate: Pick<FundingGate, 'capSats' |
   return msat > 0 && msat <= gate.roomMsat ? msat : gate.roomMsat;
 }
 
-/** A whole number with the language's thousands mark: 50.000 in Danish, 50,000 in English. */
-export function capNumber(sats: number): string {
-  return String(sats).replace(/\B(?=(\d{3})+(?!\d))/g, language() === 'da' ? '.' : ',');
-}
-
 export const WORDS_NOT_SAVED = 'words_not_saved';
 export const BETA_CAP_REACHED = 'beta_cap_reached';
 export const BETA_CAP_UNREAD = 'beta_cap_unread';

@@ -83,7 +83,7 @@ describe('deposit panel: one true line per state', () => {
   it('seen: part of the deposit arrived; the same line, with the amount seen', async () => {
     mount({ fundState: async () => deposit({ funding_amount_sats_received: 4_000 }) });
     await flush();
-    expect(root.querySelector('.progress .numbers')?.textContent).toMatch(/4\u202f000 sats of 10\u202f000/);
+    expect(root.querySelector('.progress .numbers')?.textContent).toMatch(/4,000 sats of 10,000/);
     expect(shown(root)).toEqual(['waitingDeposit']);
   });
 

@@ -12,6 +12,7 @@ const ALLOWED: [file: string, line: string, why: string][] = [
   ['src/control/Shell.tsx', 'const ownNamed = others.filter((p) => petnameOf(p));', 'order only'],
   ['src/control/Shell.tsx', '...others.filter((p) => !petnameOf(p))]', 'order only'],
   ['src/control/Shell.tsx', 'const hubRow = (p: Peer) => isStarterHub(p) && !petnameOf(p.node_id);', 'condition'],
+  ['src/control/Shell.tsx', 'const self = petnameOf(id) ? null : shownSelfName(id', 'condition'],
   ['src/control/Shell.tsx', '() => !hubRow(p) && !petnameOf(p.node_id) && selfNameClash(p.node_id, p.label)', 'condition'],
   ['src/control/Shell.tsx', "props.track.kind === 'peer' && props.peer && !petnameOf(props.track.id)", 'condition'],
   ['src/control/Shell.tsx', "{petnameOf(props.target) ? tr('doorTheirsExplained', who())", 'condition'],

@@ -16,7 +16,7 @@ for (const lang of ['en', 'da']) {
     await page.locator('[data-phone-tab="wallet"]').click();
     await expect(page.locator('[data-wallet-page]')).toBeVisible();
     await expect(page.locator('[data-wallet-page] .phone-title h1')).toBeVisible();
-    await page.locator('[data-phone-add-sats]').click();
+    await page.locator('[data-wallet-go="receive"]').click();
     await expect(page.locator('[data-wallet-receive]')).toBeVisible();
     await page.locator('[data-phone-tab="you"]').click();
     await page.locator('[data-you-row="code"]').click();
@@ -274,7 +274,7 @@ for (const lang of ['en', 'da']) {
       const r = el.getBoundingClientRect();
       return r.height > 0 && r.top >= 0 && r.bottom <= visualViewport!.height;
     })).toBe(true);
-    await expect(page.locator('[data-first-spend-keyboard-daily]')).toContainText('1\u202f250\u202f500 msat');
+    await expect(page.locator('[data-first-spend-keyboard-daily]')).toContainText(/1[.,]250[.,]500 msat/);
     await page.evaluate(() => {
       delete (window.visualViewport as any).height;
       window.visualViewport!.dispatchEvent(new Event('resize'));

@@ -1,6 +1,7 @@
 import { Show } from 'solid-js';
 import { t } from '../i18n';
-import { capNumber, markWordsSaved, type FundingGate } from './fundingGate';
+import { markWordsSaved, type FundingGate } from './fundingGate';
+import { satsWhole } from './format';
 
 /**
  * Only a box with no record sees this (set up before the record existed): one
@@ -24,7 +25,7 @@ export function CapLines(props: { gate: FundingGate }) {
     <Show when={props.gate.capSats}>
       {(cap) => (
         <>
-          <p class="hint" data-fund-cap>{t('fundCapLine', capNumber(cap()))}</p>
+          <p class="hint" data-fund-cap>{t('fundCapLine', satsWhole(cap()))}</p>
           <Show when={props.gate.full}>
             <Show when={props.gate.heldSats !== null} fallback={<p class="hint" role="status" data-fund-cap-unread>{t('fundCapUnread')}</p>}>
               <Show when={props.gate.openFull} fallback={<p role="status" data-fund-cap-reached>{t('fundCapReached')}</p>}>

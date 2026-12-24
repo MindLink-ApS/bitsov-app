@@ -16,9 +16,9 @@ export const HEAD_SPIN_TIMEOUT_MS = 15_000;
 export function headChip(msat: number | null, estimate: boolean, members?: number): string {
   if (msat === null || !Number.isSafeInteger(msat) || msat < 0) return '–';
   let figure: string;
-  if (estimate) figure = `${estimatedSats(msat, true, 'up', true)} ${satUnit(msat, 'up')}`;
-  else if (denom() === 'btc') figure = `${sats(msat, 'up', true)} ${satUnit(msat, 'up')}`;
-  else figure = `${satsWhole(wholeSats(msat, 'up').sats, true)} ${satUnit(msat, 'up')}`;
+  if (estimate) figure = `${estimatedSats(msat, true, 'up')} ${satUnit(msat, 'up')}`;
+  else if (denom() === 'btc') figure = `${sats(msat, 'up')} ${satUnit(msat, 'up')}`;
+  else figure = `${satsWhole(wholeSats(msat, 'up').sats)} ${satUnit(msat, 'up')}`;
   if (members === undefined) return figure;
   return `${figure} · ${members === 1 ? t('headMember') : t('headMembers', members)}`;
 }

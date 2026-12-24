@@ -43,7 +43,7 @@ for (const lang of ['en', 'da']) for (const scene of ['chat', 'wallet', 'first-s
       })).toBe(true);
       const editing = await page.evaluate(() => (window as any).dynamicTypeGeometry());
       expect(editing.failures).toEqual([]);
-      expect(await page.locator('[data-first-spend-keyboard-daily]').innerText()).toContain('1\u202f250\u202f500 msat');
+      expect(await page.locator('[data-first-spend-keyboard-daily]').innerText()).toMatch(/1[.,]250[.,]500 msat/);
     }
   });
 }

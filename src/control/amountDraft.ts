@@ -19,12 +19,12 @@ export function createAmountDraft(options: {
     if (nextUnit === oldUnit && nextLanguage === oldLanguage) return;
     const text = value();
     if (!text.trim()) return;
-    const msat = options.allowZero && text.trim() === '0' ? 0 : parseAmount(text, oldUnit, oldLanguage);
+    const msat = options.allowZero && text.trim() === '0' ? 0 : parseAmount(text, oldUnit);
     if (msat === null || (options.clearOnUnitChange && nextUnit !== oldUnit)) {
       write('');
       setCleared(true);
     } else {
-      write(amountText(msat, nextUnit, nextLanguage));
+      write(amountText(msat, nextUnit));
     }
   }));
   return [value, setValue, cleared] as const;

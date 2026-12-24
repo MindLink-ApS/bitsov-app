@@ -34,7 +34,7 @@ describe('sats display', () => {
     expect(sats(4242, 'up')).toBe('about 5');
     expect(sats(1500, 'up')).toBe('about 2');
     expect(sats(4001, 'up')).toBe('about 5');
-    expect(sats(482_500_000, 'up')).toBe('482\u202f500');
+    expect(sats(482_500_000, 'up')).toBe('482,500');
     expect(satUnit(1000, 'up')).toBe('sat');
     expect(satUnit(2000, 'up')).toBe('sats');
     expect(satUnit(1500, 'up')).toBe('sats');

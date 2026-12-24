@@ -384,7 +384,7 @@ function MembraneOrgan(props: OrganismProps & { fresh: { label: string; stale: b
         <Show when={props.door} fallback={props.doorError ? <span data-door-fresh="stale">{tr('caDoorPriceCouldNotBeRead')}</span> : tr('caDoorPriceNotReadYet')}>
           {(d) => (
             <>
-              {tr('caDoorOpenAt')}{' '}<span class="sats">{sats(d().msat, 'up', true)}</span> {satUnit(d().msat, 'up')}{' '}{tr('caAMessage')}<span class="organ-note">{' '}{tr('caYourPrice')}</span>
+              {tr('caDoorOpenAt')}{' '}<span class="sats">{sats(d().msat, 'up')}</span> {satUnit(d().msat, 'up')}{' '}{tr('caAMessage')}<span class="organ-note">{' '}{tr('caYourPrice')}</span>
               <span class="organ-note" classList={{ stale: doorFresh()!.stale }} data-door-fresh={doorFresh()!.stale ? 'stale' : 'fresh'}>
                 {' '}· {doorFresh()!.label}
               </span>
@@ -443,7 +443,7 @@ function MembraneLine(props: { e: MembraneEntry; hot: boolean; nameOf: (id: stri
             return (
               <span>
                 <span class="ok-word">{tr('caAdmitted')}</span> {a().first_contact ? shortId(a().sender) : props.nameOf(a().sender)}
-                <Show when={a().paid_msat}>{' '}{tr('caPaid')}{' '}<span class="sats">{sats(a().paid_msat!, 'down', true)}</span> {satUnit(a().paid_msat!, 'down')}</Show>
+                <Show when={a().paid_msat}>{' '}{tr('caPaid')}{' '}<span class="sats">{sats(a().paid_msat!, 'down')}</span> {satUnit(a().paid_msat!, 'down')}</Show>
                 <Show when={a().first_contact}>{' '}{tr('caFirstContactNotAdded')}</Show>
               </span>
             );
@@ -455,8 +455,8 @@ function MembraneLine(props: { e: MembraneEntry; hot: boolean; nameOf: (id: stri
             return (
               <span data-membrane-readmission>
                 <span class="ok-word">{tr('caPaidAgain')}</span> {props.nameOf(a().counterparty)} · {gateWords('readmission')}
-                <Show when={a().paid_msat}> · <span class="sats">{sats(a().paid_msat!, 'down', true)}</span> {satUnit(a().paid_msat!, 'down')}</Show>
-                <Show when={a().cap_msat}>{' '}{tr('caWithinTheirBudgetOf')}{' '}<span class="sats">{sats(a().cap_msat!, 'up', true)}</span> {satUnit(a().cap_msat!, 'up')}</Show>
+                <Show when={a().paid_msat}> · <span class="sats">{sats(a().paid_msat!, 'down')}</span> {satUnit(a().paid_msat!, 'down')}</Show>
+                <Show when={a().cap_msat}>{' '}{tr('caWithinTheirBudgetOf')}{' '}<span class="sats">{sats(a().cap_msat!, 'up')}</span> {satUnit(a().cap_msat!, 'up')}</Show>
               </span>
             );
           }}
@@ -476,7 +476,7 @@ function MembraneLine(props: { e: MembraneEntry; hot: boolean; nameOf: (id: stri
               >
                 <span title={r().detail} data-membrane-inbound={r().code}>
                   <span class="err-word">{tr('caRefused')}</span> {r().sender ? props.nameOf(r().sender!) : tr('caUnsigned')} · {gateWords(r().code)}
-                  <Show when={r().required_msat}>{' '}{tr('caNeeded')}{' '}<span class="sats">{sats(r().required_msat!, 'up', true)}</span> {satUnit(r().required_msat!, 'up')}</Show>
+                  <Show when={r().required_msat}>{' '}{tr('caNeeded')}{' '}<span class="sats">{sats(r().required_msat!, 'up')}</span> {satUnit(r().required_msat!, 'up')}</Show>
                 </span>
               </Show>
             );
@@ -555,7 +555,7 @@ function SetpointsOrgan(props: OrganismProps) {
               <Show when={x().grant}>
                 {(g) => (
                   <p class="organ-line" data-setpoint-grant>
-                    {tr('caFiniteNodeGrant')}{' '}<span class="sats">{amount(g().remaining_msat, 'down', true)}</span>{' '}{tr('uiOf')}{' '}{amount(g().budget_msat, 'down')}{' '}{tr('caLeft')}{' '}{hoursLeft(g().expires_at_ms, props.now)}{' '}{tr('caH')}</p>
+                    {tr('caFiniteNodeGrant')}{' '}<span class="sats">{amount(g().remaining_msat, 'down')}</span>{' '}{tr('uiOf')}{' '}{amount(g().budget_msat, 'down')}{' '}{tr('caLeft')}{' '}{hoursLeft(g().expires_at_ms, props.now)}{' '}{tr('caH')}</p>
                 )}
               </Show>
               <For each={x().rows.slice(0, 3)}>
@@ -593,7 +593,7 @@ function SetpointBar(props: { label: string; spent: number; limit: number; note:
     <div class="organ-row setpoint" classList={{ hot: hot(), reached: props.spent >= props.limit }} data-setpoint={props.data}>
       <span class="who">{props.label}</span>
       <span class="meter" aria-hidden="true"><span style={{ width: pct(props.spent, props.limit) }} /></span>
-      <span class="sats">{amount(props.spent, 'up', true)}/{amount(props.limit, 'down', true)}</span>
+      <span class="sats">{amount(props.spent, 'up')}/{amount(props.limit, 'down')}</span>
       <span class="organ-note">{props.note}</span>
     </div>
   );
@@ -621,7 +621,7 @@ function NucleusOrgan(props: OrganismProps) {
       </p>
       <p class="organ-line" data-nucleus-chain>
         <Show when={n().block_height !== null} fallback={tr('caBlockHeightUnknown')}>
-          {tr('caBlock')}{' '}<span class="sats">{satsWhole(n().block_height!, true)}</span>
+          {tr('caBlock')}{' '}<span class="sats">{satsWhole(n().block_height!)}</span>
         </Show>
         <span class="organ-note"> · {n().chain_backend ?? tr('caChainSourceUnknown')}</span>
       </p>

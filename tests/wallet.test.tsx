@@ -59,7 +59,7 @@ describe('wallet: balance and channels in plain words', () => {
     })).toMatchObject({ pending, onchainTotal: 130_000_000, onchain: 90_000_000, reserved: 25_000_000 });
   });
   it('an open channel says what can be sent and received; an offline one says funds stay yours', () => {
-    expect(channelWords(channel())).toMatchObject({ state: 'open', line: 'You can send up to 300\u202f000 sats and receive up to 190\u202f000 sats through it.' });
+    expect(channelWords(channel())).toMatchObject({ state: 'open', line: 'You can send up to 300,000 sats and receive up to 190,000 sats through it.' });
     expect(channelWords(channel({ active: false })).line).toMatch(/offline, or the channel is still opening or closing\. What you hold in it stays yours/);
   });
 });
@@ -340,20 +340,20 @@ describe('the Wallet page', () => {
       for (const method of ['invoice', 'keysend'] as const) {
         // settled: "Paid …", the amount leaves the wallet (−), no suffix
         expect(title(`${method}:settled`)).toBe(w.settled[method]);
-        expect(amount(`${method}:settled`)).toMatch(/^−1\s?250 sats$/);
+        expect(amount(`${method}:settled`)).toMatch(/^−1[.,]250 sats$/);
         // pending, in flight or with no status: not known yet, no sign, no suffix, never "Paid"
         for (const status of ['pending', 'inflight', 'none']) {
           const id = `${method}:${status}`;
           expect(title(id), id).toBe(w.unknown[method]);
           expect(title(id), id).not.toMatch(w.paid);
-          expect(amount(id), id).toMatch(/^1\s?250 sats$/);
+          expect(amount(id), id).toMatch(/^1[.,]250 sats$/);
           expect(row(id).querySelector('[data-activity-nothing-paid]'), id).toBeNull();
         }
         // failed: did not go through, the attempted amount with no sign, then "Nothing was paid"
         const id = `${method}:failed`;
         expect(title(id)).toBe(w.failed[method]);
         expect(title(id)).not.toMatch(w.paid);
-        expect(amount(id)).toMatch(new RegExp(`^1\\s?250 sats${w.nothing}$`));
+        expect(amount(id)).toMatch(new RegExp(`^1[.,]250 sats${w.nothing}$`));
         expect(amount(id)).not.toContain('−');
       }
     });
@@ -383,7 +383,7 @@ describe('the Wallet page', () => {
       await openWallet('activity');
       await vi.waitFor(() => expect(title('p:h1')).toBe(WORDS[locale].settled.keysend));
       expect(host.used('payment_outcome').map((c) => c.args)).toEqual([{ pending_id: 'h1' }]);
-      expect(amount('p:h1')).toMatch(/^−1\s?250 sats$/);
+      expect(amount('p:h1')).toMatch(/^−1[.,]250 sats$/);
       // The fixture's own paid messages add a little; the settled payment is in Sent.
       expect(Number($('[data-activity-out]')!.getAttribute('data-activity-out'))).toBeGreaterThanOrEqual(1_250_000);
       expect($('[data-activity-unknown]')).toBeNull();
@@ -459,7 +459,7 @@ describe('the Wallet page', () => {
       expect($('[data-activity-out]')!.getAttribute('data-activity-out')).toBe('3000');
       expect($('[data-activity-unknown]')!.getAttribute('data-activity-unknown')).toBe('2250500');
       // Rounded up; a fraction of a sat says "about", as every rounded amount does.
-      expect(text('[data-activity-unknown]').replace(/\s/g, ' ')).toBe(locale === 'en' ? 'about 2 251 sats not known yet' : 'ca. 2 251 sats kendes ikke endnu');
+      expect(text('[data-activity-unknown]').replace(/\s/g, ' ')).toBe(locale === 'en' ? 'about 2,251 sats not known yet' : 'ca. 2.251 sats kendes ikke endnu');
     });
 
     it.each(['en', 'da'] as const)('%s: whole sats read exactly "N sats not known yet"', async (locale) => {
@@ -468,7 +468,7 @@ describe('the Wallet page', () => {
       logActivity([{ id: 'keysend:pending', at: Date.now() - 1000, kind: 'payment', direction: 'out', msat: 1_250_000, who: null, label: 'Paid a node directly', status: 'pending' }]);
       await openWallet('activity');
       await vi.waitFor(() => expect($('[data-activity-unknown]')).not.toBeNull());
-      expect(text('[data-activity-unknown]').replace(/\s/g, ' ')).toBe(locale === 'en' ? '1 250 sats not known yet' : '1 250 sats kendes ikke endnu');
+      expect(text('[data-activity-unknown]').replace(/\s/g, ' ')).toBe(locale === 'en' ? '1,250 sats not known yet' : '1.250 sats kendes ikke endnu');
     });
   });
 
@@ -477,7 +477,7 @@ describe('the Wallet page', () => {
     await openWallet();
     expect(text('[data-avatar-balance]')).toBe('');
     await vi.waitFor(() => expect($('[data-balance-total]')?.getAttribute('data-balance-total')).toBe('480000000'));
-    expect(text('[data-balance-total]')).toBe('480\u202f000sats');
+    expect(text('[data-balance-total]')).toBe('480,000sats');
     for (const category of ['spendable', 'reserved', 'closing']) {
       expect(text(`[data-balance-${category}] .split-amount`)).toBe('Unknown');
     }
@@ -506,7 +506,7 @@ describe('the Wallet page', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     await vi.waitFor(() => expect($('[data-wallet-page]')).toBeNull());
     click('[data-profile]');
-    await vi.waitFor(() => expect(text('[data-avatar-balance]')).toBe('4\u2009210 sats'));
+    await vi.waitFor(() => expect(text('[data-avatar-balance]')).toBe('4,210 sats'));
     expect(text('[data-avatar-menu]')).not.toMatch(/480/);
   });
 
@@ -538,7 +538,7 @@ describe('the Wallet page', () => {
     // Even the inactive channel might instead be opening or temporarily offline.
     stubHost({ payments_overview: () => ({ ...WALLET, balance_msat: 505_000_000 }) });
     await openWallet();
-    await vi.waitFor(() => expect(text('[data-balance-total]')).toBe('505\u202f000sats'));
+    await vi.waitFor(() => expect(text('[data-balance-total]')).toBe('505,000sats'));
     expect(text('[data-balance-spendable] .split-amount')).toBe('Unknown');
     expect(text('[data-balance-reserved] .split-amount')).toBe('Unknown');
     expect(text('[data-balance-closing] .split-amount')).toBe('Unknown');
@@ -551,8 +551,8 @@ describe('the Wallet page', () => {
     [{ onchain_total_sats: 190804, onchain_spendable_sats: 2004 }, 'Pending on-chain: Unknown'],
     [{ onchain_total_sats: 130_000, onchain_spendable_sats: 90_000, anchor_reserve_sats: 25_000 }, 'Pending on-chain: Unknown'],
     [{ onchain_total_sats: 130_000, onchain_spendable_sats: 90_000, anchor_reserve_sats: 25_000, onchain_pending_sats: null }, 'Pending on-chain: Unknown'],
-    [{ onchain_total_sats: 130_000, onchain_spendable_sats: 90_000, anchor_reserve_sats: 25_000, onchain_pending_sats: 15_000 }, '15\u202f000 sats pending'],
-    [{ onchain_pending_sats: 188800 }, '188\u202f800 sats pending'],
+    [{ onchain_total_sats: 130_000, onchain_spendable_sats: 90_000, anchor_reserve_sats: 25_000, onchain_pending_sats: 15_000 }, '15,000 sats pending'],
+    [{ onchain_pending_sats: 188800 }, '188,800 sats pending'],
     [{ onchain_pending_sats: 0, onchain_total_sats: 190804, onchain_spendable_sats: 2004 }, '0 sats pending'],
     [{ onchain_total_sats: 190804 }, 'Pending on-chain: Unknown'],
     [{ onchain_spendable_sats: 2004 }, 'Pending on-chain: Unknown'],
@@ -561,7 +561,7 @@ describe('the Wallet page', () => {
   ])('keeps pending funds separate from the headline: %j', async (fields, pending) => {
     stubHost({ payments_overview: () => ({ ...WALLET, balance_msat: 2004000, ...fields }) });
     await openWallet();
-    await vi.waitFor(() => expect(text('[data-balance-total]')).toBe('2\u202f004sats'));
+    await vi.waitFor(() => expect(text('[data-balance-total]')).toBe('2,004sats'));
     expect(text('[data-balance-pending]')).toBe(pending);
     if ('onchain_pending_sats' in fields) expect(text('[data-wallet-basis]')).not.toContain('one total');
     expect($('[data-balance-pending]')?.closest('[data-wallet-balance]')).not.toBeNull();
@@ -591,24 +591,24 @@ describe('the Wallet page', () => {
       closing_sats: 80_000, contested_sats: 7_000,
     }) });
     await openWallet();
-    await vi.waitFor(() => expect(text('[data-balance-lightning] .split-amount')).toBe('210\u202f000 sats'));
-    expect(text('[data-balance-onchain] .split-amount')).toBe('90\u202f000 sats');
+    await vi.waitFor(() => expect(text('[data-balance-lightning] .split-amount')).toBe('210,000 sats'));
+    expect(text('[data-balance-onchain] .split-amount')).toBe('90,000 sats');
     expect(text('[data-balance-onchain-total] .split-name')).toBe('On-chain total');
-    expect(text('[data-balance-onchain-total] .split-amount')).toBe('130\u202f000 sats');
-    expect(text('[data-balance-reserved] .split-amount')).toBe('25\u202f000 sats');
+    expect(text('[data-balance-onchain-total] .split-amount')).toBe('130,000 sats');
+    expect(text('[data-balance-reserved] .split-amount')).toBe('25,000 sats');
     expect(text('[data-balance-pending]')).toBe('Pending on-chain: Unknown');
     expect($('[data-balance-pending]')?.getAttribute('data-balance-pending')).toBe('unknown');
-    expect(text('[data-balance-closing] .split-amount')).toBe('80\u202f000 sats');
-    expect(text('[data-balance-contested] .split-amount')).toBe('7\u202f000 sats');
+    expect(text('[data-balance-closing] .split-amount')).toBe('80,000 sats');
+    expect(text('[data-balance-contested] .split-amount')).toBe('7,000 sats');
     expect(text('[data-balance-lightning]')).toMatch(/outbound capacity.*not.*guarantee.*routing fees.*per-HTLC limits.*remote liquidity/i);
     expect(text('[data-balance-contested]')).toMatch(/conditional.*not guaranteed/i);
     expect(text('[data-wallet-basis]')).toMatch(/overlap.*do not add up/i);
     expect(text('[data-wallet-basis]')).toMatch(/closing.*before sweep fees.*already.*on-chain/i);
     expect(text('[data-balance-reserved]')).toMatch(/included in.*on-chain total/i);
     expect(text('[data-wallet-balance]')).toContain('Total from your box');
-    expect(text('[data-balance-total]')).toBe('480\u202f000sats');
+    expect(text('[data-balance-total]')).toBe('480,000sats');
     // These deliberately non-reconciling amounts must never become a second total.
-    expect(text('[data-wallet-balance]')).not.toMatch(/387\u202f000|412\u202f000|452\u202f000/);
+    expect(text('[data-wallet-balance]')).not.toMatch(/387,000|412,000|452,000/);
     expect(mount.querySelectorAll('.wallet-hero .split-amount')).toHaveLength(6);
     expect(moneyCalls(host)).toHaveLength(0);
   });
@@ -624,7 +624,7 @@ describe('the Wallet page', () => {
       expect(text(`[data-balance-${category}] .split-amount`)).toBe('0 sats');
     }
     expect($('[data-balance-contested]')).toBeNull();
-    expect(text('[data-balance-total]')).toBe('480\u202f000sats');
+    expect(text('[data-balance-total]')).toBe('480,000sats');
   });
 
   it.each([
@@ -655,7 +655,7 @@ describe('the Wallet page', () => {
       anchor_reserve_sats: missing, closing_sats: missing, contested_sats: missing,
     }) });
     await openWallet();
-    await vi.waitFor(() => expect(text('[data-balance-total]')).toBe('480\u202f000sats'));
+    await vi.waitFor(() => expect(text('[data-balance-total]')).toBe('480,000sats'));
     expect([...mount.querySelectorAll('.wallet-hero .split-name')].map((el) => el.textContent))
       .toEqual(['Spendable', 'Reserved (channel fee reserve)', 'Closing/locked']);
     expect([...mount.querySelectorAll('.wallet-hero .split-amount')].map((el) => el.textContent))
@@ -665,7 +665,7 @@ describe('the Wallet page', () => {
   });
 
   it.each([
-    [undefined, '300\u2009000 sats'], [null, '300\u2009000 sats'], [210_000, '210\u2009000 sats'], [0, '0 sats'],
+    [undefined, '300,000 sats'], [null, '300,000 sats'], [210_000, '210,000 sats'], [0, '0 sats'],
   ])('side panel uses outbound capacity and prefers a reported spendable value (%s)', async (reported, expected) => {
     stubHost({ payments_overview: () => ({ ...WALLET, lightning_spendable_sats: reported }) });
     await openWallet();
@@ -714,10 +714,10 @@ describe('the Wallet page', () => {
     stubHost();
     await openWallet('channels');
     await vi.waitFor(() => expect($('[data-channel="c1"]')).not.toBeNull());
-    expect(text('[data-channels-summary]')).toMatch(/1 of 2 open.*You can send 300\u202f000 sats.*receive 190\u202f000 sats/);
+    expect(text('[data-channels-summary]')).toMatch(/1 of 2 open.*You can send 300,000 sats.*receive 190,000 sats/);
     expect($('[data-channel="c1"]')!.getAttribute('data-channel-state')).toBe('open');
     expect($('[data-channel="c1"] [data-channel-capacity]')!.getAttribute('data-channel-capacity')).toBe('500000000');
-    expect(text('[data-channel="c1"] [data-channel-words]')).toMatch(/send up to 300\u202f000 sats and receive up to 190\u202f000 sats/);
+    expect(text('[data-channel="c1"] [data-channel-words]')).toMatch(/send up to 300,000 sats and receive up to 190,000 sats/);
     expect(text('[data-channel="c2"] [data-channel-pill]')).toBe('Not usable now');
     expect(text('[data-channel="c2"] [data-channel-words]')).toMatch(/stays yours/);
   });
@@ -747,8 +747,8 @@ describe('the Wallet page', () => {
     expect($<HTMLButtonElement>('[data-receive-create]')!.disabled).toBe(true);
     expect(text('[data-receive-hint]')).toContain(locale === 'da' ? 'beløb til en Lightning-faktura' : 'needs an amount for a Lightning invoice');
     type('[data-receive-amount]', '1.250');
-    expect($<HTMLButtonElement>('[data-receive-create]')!.disabled).toBe(locale === 'da');
-    if (locale === 'da') expect(text('[data-wallet-receive]')).toContain('Brug mellemrum: 1 000');
+    expect($<HTMLButtonElement>('[data-receive-create]')!.disabled).toBe(true);
+    expect(text('[data-wallet-receive]')).toContain(locale === 'da' ? 'Brug mellemrum: 1 000' : 'Use spaces: 1 000');
     type('[data-receive-amount]', '2500');
     type('[data-receive-memo]', 'lunch');
     click('[data-receive-create]');
@@ -766,13 +766,13 @@ describe('the Wallet page', () => {
     paid = true;
     await vi.waitFor(() => expect(text('[data-receive-state]')).toBe(locale === 'da' ? 'Modtaget' : 'Received'), { timeout: 6000 });
     expect($('[data-receive-state]')!.classList.contains('ok')).toBe(true);
-    expect(text('[data-wallet-settled]')).toContain('2\u202f500 sats');
+    expect(text('[data-wallet-settled]')).toContain(locale === 'da' ? '2.500 sats' : '2,500 sats');
     expect($('[data-receive-invoice] [data-wallet-qr]')).toBeNull();
     expect(host.used('invoice_status').every((c) => c.args!.bolt11 === 'lntb25u1walletreceive')).toBe(true);
     expect(moneyCalls(host)).toHaveLength(0);
     click('[data-wallet-tab="activity"]');
     await vi.waitFor(() => expect($('[data-activity="invoice"]')).not.toBeNull());
-    expect(text('[data-activity="invoice"]')).toMatch(locale === 'da' ? /Faktura · lunch.*Modtaget.*\+2\u202f500 sats/ : /Invoice · lunch.*Received.*\+2\u202f500 sats/);
+    expect(text('[data-activity="invoice"]')).toMatch(locale === 'da' ? /Faktura · lunch.*Modtaget.*\+2\.500 sats/ : /Invoice · lunch.*Received.*\+2,500 sats/);
   }, 10_000);
 
   it.each([1500, null])('Receive shows only the node-reported settled amount: %s', async reported => {
@@ -1255,11 +1255,11 @@ describe('the Wallet page', () => {
     await openWallet();
     await vi.waitFor(() => expect($('[data-wallet-spend-now]')).not.toBeNull());
     expect($('[data-wallet-spend-now]')!.getAttribute('data-wallet-spend-now')).toBe('4210');
-    expect(text('[data-wallet-spend-now]').replace(/\s/g, ' ')).toBe('You can spend 4 210 sats now from your channels.');
+    expect(text('[data-wallet-spend-now]').replace(/\s/g, ' ')).toBe('You can spend 4,210 sats now from your channels.');
     expect(folded($('[data-wallet-spend-now]'))).toBe(false);
     expect(text('[data-wallet-channel-comes-back]')).toBe('When a channel closes, your share comes back to your wallet by itself; it can take time and a small fee.');
     expect(folded($('[data-wallet-channel-comes-back]'))).toBe(false);
-    expect(text('[data-wallet-onchain-more]').replace(/\s/g, ' ')).toBe('12 500 sats more are on the chain; move them into a channel to use them here.');
+    expect(text('[data-wallet-onchain-more]').replace(/\s/g, ' ')).toBe('12,500 sats more are on the chain; move them into a channel to use them here.');
     expect(folded($('[data-wallet-onchain-more]'))).toBe(false);
     expect(text('[data-wallet-coins-come-back]')).toBe('Coins on the chain come back with your recovery phrase.');
     expect(folded($('[data-wallet-coins-come-back]'))).toBe(false);
@@ -1315,8 +1315,8 @@ describe('the Wallet page', () => {
     stubHost({ payments_overview: () => BREAKDOWN });
     await openWallet();
     await vi.waitFor(() => expect($('[data-wallet-spend-now]')).not.toBeNull());
-    expect(text('[data-wallet-spend-now]').replace(/\s/g, ' ')).toBe('Du kan bruge 4 210 sats nu fra dine kanaler.');
-    expect(text('[data-wallet-onchain-more]').replace(/\s/g, ' ')).toBe('12 500 sats mere ligger på kæden; flyt dem til en kanal for at bruge dem her.');
+    expect(text('[data-wallet-spend-now]').replace(/\s/g, ' ')).toBe('Du kan bruge 4.210 sats nu fra dine kanaler.');
+    expect(text('[data-wallet-onchain-more]').replace(/\s/g, ' ')).toBe('12.500 sats mere ligger på kæden; flyt dem til en kanal for at bruge dem her.');
     expect(text('[data-wallet-coins-come-back]')).toBe('Mønter på kæden kommer tilbage med din gendannelsessætning.');
     expect(text('[data-wallet-channel-comes-back]')).toBe('Når en kanal lukkes, kommer din del selv tilbage til din tegnebog; det kan tage tid og et lille gebyr.');
     expect($('[data-wallet-categories] summary')!.textContent).toBe('Detaljer');
@@ -1387,7 +1387,7 @@ describe('the Wallet page', () => {
     await vi.waitFor(() => expect($('[data-wallet-spend-unknown]')).not.toBeNull());
     expect($('[data-wallet-spend-now]')).toBeNull();
     expect($('[data-wallet-onchain-more]')).toBeNull();
-    expect(text('[data-wallet-balance]')).not.toContain('4 210');
+    expect(text('[data-wallet-balance]')).not.toContain('4,210');
     fail = false;
     click('[data-wallet-refresh]');
     await vi.waitFor(() => expect($('[data-wallet-spend-now]')).not.toBeNull());

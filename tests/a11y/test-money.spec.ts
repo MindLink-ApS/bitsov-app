@@ -34,7 +34,7 @@ for (const phone of [false, true]) {
             : 'This is test money. It is worth nothing and cannot be cashed out.');
           await expect(page.locator('body')).not.toContainText(/(?<!\p{L})kr\.?(?!\p{L})|DKK|EUR|€/u);
           if (net === 'signet') await shot(page, `${device}-${lang}-signet-wallet`);
-          await page.locator('[data-phone-add-sats], [data-wallet-tab="receive"]').first().click();
+          await page.locator('[data-wallet-go="receive"]').click();
           const receive = page.locator('[data-wallet-receive]');
           await expect(receive.locator('> [data-test-money]')).toHaveText(mark);
           if (net === 'signet') await shot(page, `${device}-${lang}-signet-receive`);

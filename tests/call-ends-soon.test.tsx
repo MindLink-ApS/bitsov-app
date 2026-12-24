@@ -161,7 +161,7 @@ describe('the card in the last two minutes', () => {
       // A used approval: the day or week with no room left, else the approval, and #974's next step.
       ['grant_exhausted', box(500, 9_000_000), 'boksens beløb for de seneste 24 timer er brugt.', 'Din boks’ beløb for de seneste 24 timer er brugt.'],
       ['grant_exhausted', box(500, 500), 'boksens beløb for de seneste 7 dage er brugt.', 'Din boks’ beløb for de seneste 7 dage er brugt.'],
-      ['grant_exhausted', box(4_000_000, 9_000_000), 'dit budget i boksen er brugt.', 'Din boks har 4\u202f000 sats tilbage'],
+      ['grant_exhausted', box(4_000_000, 9_000_000), 'dit budget i boksen er brugt.', 'Din boks har 4.000 sats tilbage'],
       ['grant_exhausted', null, 'dit budget i boksen er brugt.', null],
     ];
     for (const [code, budget, why, next] of cases) {

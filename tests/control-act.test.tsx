@@ -777,7 +777,7 @@ describe('acting from the track', () => {
     host.spend.v = openView();
     await openShell();
     $<HTMLButtonElement>('[data-profile]')!.click();
-    await waitFor(() => expect(text('[data-avatar-balance]')).toBe('4\u2009210 sats'));
+    await waitFor(() => expect(text('[data-avatar-balance]')).toBe('4,210 sats'));
     $<HTMLButtonElement>('[data-profile]')!.click();
     type('[data-composer] textarea', 'hi');
     submit();
@@ -1828,8 +1828,8 @@ describe('acting from the track', () => {
     });
 
     it.each([
-      ['sats', '0.999', 'Between 1 sat and 100\u202f000\u202f000 sats.'],
-      ['sats', '100000000.001', 'Between 1 sat and 100\u202f000\u202f000 sats.'],
+      ['sats', '0.999', 'Between 1 sat and 100,000,000 sats.'],
+      ['sats', '100000000.0010', 'Between 1 sat and 100,000,000 sats.'],
       ['btc', '1.00000000001', 'Between 0.00000001 BTC and 1 BTC.'],
       ['btc', '0.000000009', 'Between 0.00000001 BTC and 1 BTC.'],
     ] as const)('refuses %s %s outside the host bounds before review', async (unit, typed, message) => {
@@ -1885,24 +1885,26 @@ describe('acting from the track', () => {
       const host = stubHost();
       await openShell();
       $<HTMLButtonElement>('[data-composer-mode="request"]')!.click();
-      type('[data-request-amount]', '1.001');
+      type('[data-request-amount]', '1.0010');
       setLanguagePref('da');
       expect($<HTMLInputElement>('[data-request-amount]')!.value).toBe('1.0010');
       expect($('[data-amount-invalid]')).toBeNull();
       setLanguagePref('en');
-      expect($<HTMLInputElement>('[data-request-amount]')!.value).toBe('1.001');
+      expect($<HTMLInputElement>('[data-request-amount]')!.value).toBe('1.0010');
       submit();
       await waitFor(() => expect(host.used('invoice_create')[0]?.args?.amount_msat).toBe(1001));
     });
 
-    it('keeps the English 1.000 draft at one sat on a unit switch', async () => {
+    it('refuses 1.000 in English too, and a unit switch clears it: pasted from a Danish screen it is a thousand', async () => {
       stubHost();
       await openShell();
       $<HTMLButtonElement>('[data-composer-mode="request"]')!.click();
       type('[data-request-amount]', '1.000');
+      expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
+      expect(text('[data-amount-invalid]')).toBe('Use spaces: 1 000');
       setDenom('btc');
-      expect($<HTMLInputElement>('[data-request-amount]')!.value).toBe('0.00000001');
-      expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false);
+      expect($<HTMLInputElement>('[data-request-amount]')!.value).toBe('');
+      expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
     });
 
     it('keeps the same msat when the denomination switches', async () => {
