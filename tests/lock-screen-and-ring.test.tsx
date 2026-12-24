@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createMemo, createSignal } from 'solid-js';
 import { render } from 'solid-js/web';
 import { setLanguagePref } from '../src/i18n';
@@ -6,6 +8,7 @@ import { appleBiometry } from '../src/platform';
 import { LockedNode, RememberUnlock } from '../src/onboarding/LockedNode';
 import { CallRepairs } from '../src/control/CallRepairs';
 import { IncomingCallAlerts, RING_HEARD_MS } from '../src/control/IncomingCallAlerts';
+import { escapeDepth, onEscape } from '../src/control/escapeStack';
 
 const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148';
 const IPAD = 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148';
@@ -47,11 +50,106 @@ describe('after unlocking', () => {
     expect(choices).toEqual([false]);
     expect(done).toHaveBeenCalledOnce();
   });
+  it('while a ringtone sounds, Escape quiets it and the question stays; the next Escape means not now', async () => {
+    const choices: boolean[] = [];
+    // Stands in for the ringing call's card: its Escape quiets the ringtone, and it says whether one sounds.
+    let sounds = true;
+    const quiet = vi.fn(() => { sounds = false; });
+    const off = onEscape(quiet, () => sounds);
+    show(() => <RememberUnlock platform="desktop" onChoose={async c => { choices.push(c); }} onDone={() => {}} />);
+    const dialog = $('[role="dialog"]')!;
+    const press = () => { const key = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }); dialog.dispatchEvent(key); return key; };
+    expect(press().defaultPrevented).toBe(true);
+    await settle();
+    expect(quiet).toHaveBeenCalledOnce();
+    expect(choices).toEqual([]);
+    expect($('[data-remember-yes]')).not.toBeNull();
+    press(); await settle();
+    expect(quiet).toHaveBeenCalledOnce();
+    expect(choices).toEqual([false]);
+    off();
+    expect(escapeDepth()).toBe(0);
+  });
+  it('a call that already rings quietly leaves Escape to the question', async () => {
+    const choices: boolean[] = [];
+    const quiet = vi.fn();
+    const off = onEscape(quiet, () => false);
+    show(() => <RememberUnlock platform="desktop" onChoose={async c => { choices.push(c); }} onDone={() => {}} />);
+    $('[role="dialog"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await settle();
+    expect(quiet).not.toHaveBeenCalled();
+    expect(choices).toEqual([false]);
+    off();
+  });
   it('names the sensor of the iPhone by its screen: a Home button means Touch ID', () => {
     for (const [width, height] of [[375, 667], [667, 375], [414, 736], [320, 568]]) expect(appleBiometry('ios', { width, height })).toBe('Touch ID');
     for (const [width, height] of [[440, 956], [375, 812], [320, 693]]) expect(appleBiometry('ios', { width, height })).toBe('Face ID');
     expect(appleBiometry('android', { width: 375, height: 667 })).toBeNull();
     expect(appleBiometry('desktop')).toBeNull();
+  });
+});
+
+describe('where the question sits', () => {
+  const css = readFileSync(join(__dirname, '../src/onboarding/lockedNode.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  /** Every @media that restyles the question, and the sheet's own rules outside them. */
+  const blocks = [...css.matchAll(/@media ([^{]+)\{((?:[^{}]*\{[^{}]*\})+)\s*\}/g)];
+  const cards = blocks.filter(b => b[2].includes('.remember-')).map(b => ({ when: b[1].trim(), rules: b[2] }));
+  const sheet = blocks.reduce((rest, b) => rest.replace(b[0], ''), css);
+  type Screen = { width: number; height: number; pointer: 'fine' | 'coarse'; hover: 'hover' | 'none' };
+  /** Whether a screen meets a media condition. A feature this does not know fails the test: add it here first. */
+  const meets = (when: string, s: Screen) => when.split(',').some(part => [...part.matchAll(/\(([a-z-]+):\s*([^)]+)\)/g)].every(([, feature, value]) => {
+    if (feature === 'min-width') return s.width >= parseFloat(value);
+    if (feature === 'min-height') return s.height >= parseFloat(value);
+    if (feature === 'pointer') return s.pointer === value;
+    if (feature === 'hover') return s.hover === value;
+    throw new Error(`unknown media feature ${feature}`);
+  }));
+  const finger = { pointer: 'coarse', hover: 'none' } as const;
+  const mouse = { pointer: 'fine', hover: 'hover' } as const;
+  /** The four paddings of one element in a set of rules (top, right, bottom, left), or null when the rules set none. */
+  const padding = (rules: string, name: string) => {
+    const edges: (string | undefined)[] = [undefined, undefined, undefined, undefined];
+    for (const [, selector, body] of rules.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      if (!selector.split(',').some(one => one.trim() === name)) continue;
+      for (const [, edge, value] of body.matchAll(/(?:^|;)\s*padding(-top|-right|-bottom|-left)?:\s*([^;]+)/g)) {
+        if (edge) { edges[['-top', '-right', '-bottom', '-left'].indexOf(edge)] = value; continue; }
+        // Split on the spaces outside brackets.
+        const parts: string[] = []; let depth = 0; let part = '';
+        for (const ch of value.trim()) {
+          if (ch === '(') depth++; if (ch === ')') depth--;
+          if (ch === ' ' && depth === 0) { if (part) parts.push(part); part = ''; } else part += ch;
+        }
+        if (part) parts.push(part);
+        const [top, right = top, bottom = top, left = right] = parts;
+        edges.splice(0, 4, top, right, bottom, left);
+      }
+    }
+    return edges;
+  };
+  /** One layout's paddings: what the card layout sets, else what the sheet set. */
+  const layout = (rules: string | null) => ['.remember-scrim', '.remember-card'].map(name => {
+    const own = padding(sheet, name);
+    const over = rules === null ? [] : padding(rules, name);
+    return own.map((value, edge) => over[edge] ?? value ?? '');
+  });
+
+  it('is a card only where there is room for one: a phone on its side keeps the sheet from the bottom edge', () => {
+    expect(cards).toHaveLength(1);
+    const card = (s: Screen) => meets(cards[0].when, s);
+    // iPhones and an Android phone on their side: wide, low, and used by finger.
+    for (const [width, height] of [[667, 375], [844, 390], [932, 430], [956, 440], [915, 412]]) expect(card({ width, height, ...finger }), `${width}×${height}`).toBe(false);
+    expect(card({ width: 440, height: 956, ...finger })).toBe(false);
+    // A tablet either way up, and a computer's window however low.
+    expect(card({ width: 744, height: 1133, ...finger })).toBe(true);
+    expect(card({ width: 1180, height: 820, ...finger })).toBe(true);
+    expect(card({ width: 900, height: 560, ...mouse })).toBe(true);
+    expect(card({ width: 640, height: 900, ...mouse })).toBe(false);
+  });
+  it.each([['the sheet', null], ['the card', 0]] as const)('%s keeps every safe area, in the scrim or in the card', (_, which) => {
+    const [scrim, card] = layout(which === null ? null : cards[which].rules);
+    for (const [edge, name] of ['top', 'right', 'bottom', 'left'].entries()) {
+      expect(`${scrim[edge]} | ${card[edge]}`, name).toContain(`var(--safe-area-${name}, 0px)`);
+    }
   });
 });
 

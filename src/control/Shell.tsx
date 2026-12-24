@@ -6662,7 +6662,8 @@ export function CallPanel(props: {
     if (!props.quietRing) return;
     const phase = v().phase;
     if (props.approvalOpen) return;
-    if (phase === 'incoming' && !v().silenced) onCleanup(onEscape(() => props.quietRing?.()));
+    // It sounds until quieted by hand, by "Ring ikke" or as a repeat: a sheet with the focus gives it Escape only then.
+    if (phase === 'incoming' && !v().silenced) onCleanup(onEscape(() => props.quietRing?.(), () => !props.ringQuiet && !props.quietWhy));
     else if (phase === 'ended' && escapeMayClose()) onCleanup(onEscape(() => props.dismiss()));
   });
   /** What the card shows: interrupted node-routed media reads as Reconnecting (display only; the engine stays live). */

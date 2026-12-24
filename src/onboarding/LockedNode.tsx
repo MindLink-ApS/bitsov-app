@@ -1,4 +1,5 @@
 import { hostText } from '../control/hostCopy';
+import { escapeQuietsRing } from '../control/escapeStack';
 import { HelpLink } from '../control/HelpPage';
 import { t } from '../i18n';
 import { usePairingActivity } from '../pairingActivity';
@@ -204,9 +205,13 @@ export function RememberUnlock(props: {
   let card!: HTMLElement;
   // Read out and reachable by keyboard at once. No trap: a call that rings meanwhile shows above this and can be answered.
   onMount(() => card.focus({ preventScroll: true }));
+  // One Escape does one thing. A ringtone that sounds goes quiet and this stays: the host has
+  // already used up the offer, so "Not now" by a press meant for the ring could not be taken back.
+  // With no ringtone sounding, Escape means "Not now".
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key !== 'Escape' || event.defaultPrevented) return;
     event.preventDefault();
+    if (escapeQuietsRing()) return;
     if (saved()) props.onDone(); else void choose(false);
   };
   return <div class="remember-scrim" data-remember-unlock>

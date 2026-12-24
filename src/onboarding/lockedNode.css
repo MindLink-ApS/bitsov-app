@@ -37,8 +37,10 @@ html:is([data-platform='ios'], [data-platform='android']) .locked-node :is(.hub-
 .locked-hub .hub-trust-toggle { display: none; }
 .locked-hub[open] { padding-bottom: var(--s-3); }
 
-/* The offer: a sheet from the bottom edge on a phone; in the middle on a computer or tablet.
-   Under a ringing call's card, which must stay reachable. */
+/* The offer: a sheet from the bottom edge; a card in the middle where there is room for one,
+   which is a tall window (a tablet) or a computer with a mouse. A phone on its side is wide
+   but low and used by finger: it keeps the sheet. Both keep every safe area, the sheet in the
+   card and the card in the scrim. Under a ringing call's card, which must stay reachable. */
 .remember-scrim { position: fixed; inset: 0; z-index: 45; display: grid; place-items: end center; overflow-y: auto; background: rgba(0, 0, 0, .55); padding-top: calc(var(--safe-area-top, 0px) + var(--s-3)); }
 .remember-card {
   box-sizing: border-box; width: 100%; display: flex; flex-direction: column; gap: var(--s-4);
@@ -54,8 +56,11 @@ html:is([data-platform='ios'], [data-platform='android']) .locked-node :is(.hub-
 .remember-card .remember-close::before { content: ''; position: absolute; inset: 7px; border-radius: 50%; background: var(--line); }
 .remember-card .remember-close svg { position: relative; }
 .remember-card .remember-no { min-height: 44px; margin-top: calc(-1 * var(--s-2)); border: 0; background: none; color: var(--ink); font-weight: 500; }
-@media (min-width: 700px) {
-  .remember-scrim { place-items: center; padding: var(--s-4); }
+@media (min-width: 700px) and (min-height: 700px), (min-width: 700px) and (hover: hover) and (pointer: fine) {
+  .remember-scrim {
+    place-items: center;
+    padding: max(var(--s-4), var(--safe-area-top, 0px)) max(var(--s-4), var(--safe-area-right, 0px)) max(var(--s-4), var(--safe-area-bottom, 0px)) max(var(--s-4), var(--safe-area-left, 0px));
+  }
   .remember-card { width: min(100%, 420px); padding: 20px 20px var(--s-3); border: 1px solid var(--line-strong); border-radius: 20px; }
 }
 
