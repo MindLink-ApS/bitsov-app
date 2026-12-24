@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSignal } from 'solid-js';
 import { render } from 'solid-js/web';
@@ -144,6 +145,25 @@ describe('the last figure, kept for the day the box is away', () => {
     expect(JSON.parse(localStorage.getItem(keys[0])!)).toEqual([12_345, expect.any(Number)]);
   });
 
+  it('is kept only after the box has said, after that very read, that no payment is open', async () => {
+    vi.useFakeTimers();
+    // The app starts with an unfinished payment: the figure already lacks its money, and the budget has not been read.
+    let answer: (msat: number) => void = () => {}, fail = false; const reads: number[] = [];
+    await wallet((s) => {
+      const budget = s.budgetStatus;
+      s.budgetStatus = async () => { reads.push(1); if (fail) throw { code: 'node', message: 'down' }; const open = await new Promise<number>((r) => { answer = r; }); return { ...await budget(), unsettled_msat: open }; };
+    });
+    expect(reads.length).toBeGreaterThan(0);
+    expect(lastSeen(SAMPLE_OWN_ID), 'not read is not nothing open').toBeNull();
+    answer(505_000); await settle();
+    expect(lastSeen(SAMPLE_OWN_ID), 'a payment is open').toBeNull();
+    fail = true; await vi.advanceTimersByTimeAsync(25_000); await settle();
+    expect(lastSeen(SAMPLE_OWN_ID), 'a read that failed says nothing').toBeNull();
+    fail = false; await vi.advanceTimersByTimeAsync(4_000); answer(0); await settle();
+    await vi.advanceTimersByTimeAsync(25_000); answer(0); await settle(); await vi.advanceTimersByTimeAsync(4_000); answer(0); await settle();
+    expect(lastSeen(SAMPLE_OWN_ID)?.sats).toBe(12_345);
+  });
+
   it('a start with the box away shows it with its time and nothing to send; without one the tab asks as before', async () => {
     vi.useFakeTimers(); phone();
     rememberSeen(SAMPLE_OWN_ID, { sats: 12_345, at: Date.now() - HOUR });
@@ -171,4 +191,10 @@ describe('the last figure, kept for the day the box is away', () => {
     expect([lastSeen(SAMPLE_OWN_ID), lastSeen(OTHER)]).toEqual([null, null]);
     for (const bad of ['{', '5', '[1]', '[-1,2]', '["5",2]', '[1.5,2]']) { localStorage.setItem(`bitsov.wallet-seen.v1.${OTHER}`, bad); expect(lastSeen(OTHER), bad).toBeNull(); }
   });
+});
+
+it('the press that gives up for good does not look like the check beside it', () => {
+  const css = readFileSync('src/styles.css', 'utf8');
+  const rule = /\.phone-not-done-check button\[data-stop-retrying\]\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+  expect(rule).toMatch(/background:\s*none/); expect(rule).toMatch(/color:\s*var\(--err\)/);
 });

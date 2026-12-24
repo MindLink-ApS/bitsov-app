@@ -2539,6 +2539,8 @@ html:is([data-platform='ios'], [data-platform='android']) .info-modal.sheet {
 .phone-not-done p > span { color: var(--muted); font-size: clamp(15px, .882353rem, 30px); }
 .phone-not-done-check { margin-top: 10px; }
 .phone-not-done-check button { width: 100%; min-height: 52px; border: 0; border-radius: 14px; background: var(--ink); color: var(--bg); font-size: clamp(17px, 1rem, 34px); font-weight: 600; text-decoration: none; }
+/* It gives the payment up for good: words alone, never the look of the check beside it. */
+.phone-not-done-check button[data-stop-retrying] { margin-top: 8px; background: none; color: var(--err); font-weight: 400; }
 .phone-not-done-ask { display: grid; min-height: 56px; align-content: center; margin: 6px 0 0; }
 .phone-recent > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; }
 .phone-recent .phone-heading { margin: 0; }

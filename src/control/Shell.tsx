@@ -1371,13 +1371,22 @@ export function ControlCenter(props: Props) {
   // the box getting ready, cannot put its figures back.
   // The last figure read while no payment was open: what there was before one whose result is not known.
   const [clearFigure, setClearFigure] = createSignal<WalletSeen | null>(null);
+  // It waits for the box's own word: only a budget read begun after this very figure, and saying that nothing
+  // is open, proves that the figure is not one a payment has already taken from. Not read is not "nothing open".
+  let figureWaits: { seen: WalletSeen; box: string; after: number } | null = null;
   const noteFigure = (value: WalletOverview, box: string) => {
     const sats = spendNow(value, moneyBlocked(), box);
-    if (typeof sats !== 'number' || queue.blocked() !== null || (budget()?.unsettled_msat ?? 0) > 0) return;
-    const seen = { sats, at: Date.now() };
-    setClearFigure(seen);
-    if (!boxRemoved()) rememberSeen(box, seen);
+    figureWaits = typeof sats === 'number' && queue.blocked() === null ? { seen: { sats, at: Date.now() }, box, after: budgetReadSeq } : null;
   };
+  createEffect(() => {
+    const applied = budgetReadApplied(), b = budget(), sure = budgetConfirmed() && !errors.budgetPoll, held = queue.blocked() !== null;
+    const w = figureWaits;
+    if (!w || applied <= w.after || !b || !sure) return;
+    figureWaits = null;
+    if (held || b.unsettled_msat !== 0 || !sameBox(w.box, ownId()) || boxRemoved()) return;
+    setClearFigure(w.seen);
+    rememberSeen(w.box, w.seen);
+  });
   let walletRevision = 0;
   const loadWallet = () => {
     const revision = ++walletRevision;
@@ -1390,7 +1399,7 @@ export function ControlCenter(props: Props) {
       () => setWalletKnown(false), current);
   };
   /** The figures belong to one box: when it is another box, or none, they go, and so does a read still under way. */
-  const dropWallet = () => { walletRevision++; batch(() => { setWallet(null); setWalletRead(null); setClearFigure(null); setWalletKnown(false); setErrors('wallet', undefined); setWaiting('wallet', undefined); }); };
+  const dropWallet = () => { walletRevision++; batch(() => { setWallet(null); setWalletRead(null); setClearFigure(null); figureWaits = null; setWalletKnown(false); setErrors('wallet', undefined); setWaiting('wallet', undefined); }); };
   let walletBox = '';
   createComputed(on(ownId, (id) => {
     if (!id || sameBox(id, walletBox)) return;
