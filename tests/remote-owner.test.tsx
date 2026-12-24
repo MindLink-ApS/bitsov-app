@@ -13,7 +13,7 @@ function mount(api: (input: SetupInput) => Promise<SetupView>) {
 const SHOW = 'Nobody can see my screen. Show the words';
 function click(root: HTMLElement, text: string) {
   // A test that is not about the page before the words goes past it.
-  if (text === 'I wrote it down' && root.textContent?.includes(SHOW)) click(root, SHOW);
+  if (text === 'I wrote it down. Clear the words from the screen' && root.textContent?.includes(SHOW)) click(root, SHOW);
   const button = [...root.querySelectorAll('button')].find(b => b.textContent?.includes(text));
   expect(button).toBeTruthy(); button!.click();
 }
@@ -68,7 +68,7 @@ it('reveals backup only after Match and polls only a submitted confirmation awai
   expect(root.innerHTML).not.toContain('three');
   click(root, SHOW);
   expect(root.querySelector('[data-phrase-brings-back]')?.textContent).toBe('Your phrase brings back your account and your wallet. Money in open payment channels needs a helper to run the recovery. That takes days.');
-  click(root, 'I wrote it down'); await flush();
+  click(root, 'I wrote it down. Clear the words from the screen'); await flush();
   expect(root.textContent).not.toContain('one two three');
   expect(root.querySelector('[data-screen-seen]')).not.toBeNull();
   const inputs = root.querySelectorAll<HTMLInputElement>('[data-backup]');
@@ -107,7 +107,7 @@ it('asks for corrected backup words instead of polling the same failed check', a
     if(input.action==='match')return {state:'backup',mnemonic:'one two three four five six seven eight nine ten eleven twelve',backup_check:[0,4,9],expires_at:Date.now()/1000+600};
     return {state:'backup_check',backup_check:[0,4,9]};
   });
-  await start(root);click(root,'Match');await flush();click(root,'I wrote it down');
+  await start(root);click(root,'Match');await flush();click(root,'I wrote it down. Clear the words from the screen');
   click(root,'Confirm recovery phrase');await flush();
   expect(root.querySelectorAll('[data-backup]')).toHaveLength(3);
   expect(root.textContent).toContain('did not match');
@@ -126,7 +126,7 @@ it('recovers a lost finalize reply through an explicit poll without replaying co
     return { state: 'done' };
   });
   await start(root); click(root, 'Match'); await flush();
-  click(root, 'I wrote it down'); click(root, 'Confirm recovery phrase'); await flush();
+  click(root, 'I wrote it down. Clear the words from the screen'); click(root, 'Confirm recovery phrase'); await flush();
   expect(root.textContent).toContain('finalize reply was lost');
   expect(root.querySelectorAll('[data-backup]')).toHaveLength(0);
   await vi.advanceTimersByTimeAsync(6000);
@@ -147,7 +147,7 @@ it('backs approval polling off to ten seconds and stops once finalized', async (
     return { state: approved ? 'done' : 'waiting_for_box_approval' };
   });
   await start(root); click(root, 'Match'); await flush();
-  click(root, 'I wrote it down'); click(root, 'Confirm recovery phrase'); await flush();
+  click(root, 'I wrote it down. Clear the words from the screen'); click(root, 'Confirm recovery phrase'); await flush();
   for (const delay of [2000, 4000, 8000, 10000, 10000]) {
     const before = calls.length;
     await vi.advanceTimersByTimeAsync(delay - 1);

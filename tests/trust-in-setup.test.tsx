@@ -50,8 +50,10 @@ const anyWords = (root: HTMLElement) => {
 };
 const clickButton = async (root: HTMLElement, text: string) => {
   if (text.startsWith('Confirm')) anyWords(root);
-  if (text === 'I wrote it down' || text === 'Jeg har skrevet den ned') showWords(root);
+  if (text === 'I wrote it down. Clear the words from the screen' || text === 'Jeg har skrevet den ned. Fjern ordene fra skærmen') showWords(root);
   [...root.querySelectorAll('button')].find(b => b.textContent === text)!.click();
+  // Cancel on the words and their check asks first.
+  if (text === 'Cancel setup') root.querySelector<HTMLButtonElement>('[data-cancel-yes]')?.click();
   await tick();
 };
 
@@ -267,7 +269,7 @@ describe('LocalOwnerCeremony disclosure and signal rules', () => {
     expect(mount!.querySelector('[data-gate="g6-local-trust-in-setup"]')).toBeNull();
 
     // Shown on the backup confirm step, above the confirm button.
-    await clickButton(mount!, lang === 'en' ? 'I wrote it down' : 'Jeg har skrevet den ned');
+    await clickButton(mount!, lang === 'en' ? 'I wrote it down. Clear the words from the screen' : 'Jeg har skrevet den ned. Fjern ordene fra skærmen');
     const panel = mount!.querySelector<HTMLElement>('[data-gate="g6-local-trust-in-setup"]');
     expect(panel).not.toBeNull();
     const confirm = mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!;
@@ -311,7 +313,7 @@ describe('LocalOwnerCeremony disclosure and signal rules', () => {
       { touchId: true, onTrustReadInSetup: onMixedTrust },
     );
     await clickButton(mount!, 'Create identity');
-    await clickButton(mount!, 'I wrote it down');
+    await clickButton(mount!, 'I wrote it down. Clear the words from the screen');
     await clickButton(mount!, 'Confirm with Touch ID');
     expect(onMixedTrust).toHaveBeenCalledTimes(1);
     expect(onMixedTrust).toHaveBeenCalledWith(mixedCaseId);
@@ -331,10 +333,10 @@ describe('LocalOwnerCeremony disclosure and signal rules', () => {
       { touchId: true, onTrustReadInSetup: onSecondTrust },
     );
     await clickButton(mount!, 'Create identity');
-    await clickButton(mount!, 'I wrote it down');
+    await clickButton(mount!, 'I wrote it down. Clear the words from the screen');
     await clickButton(mount!, 'Cancel setup');
     await clickButton(mount!, 'Create identity');
-    await clickButton(mount!, 'I wrote it down');
+    await clickButton(mount!, 'I wrote it down. Clear the words from the screen');
     await clickButton(mount!, 'Confirm with Touch ID');
     expect(onSecondTrust).toHaveBeenCalledTimes(1);
     expect(onSecondTrust).toHaveBeenCalledWith(secondId);
@@ -349,7 +351,7 @@ describe('LocalOwnerCeremony disclosure and signal rules', () => {
       { touchId: true, onTrustReadInSetup: onEmptyTrust, onComplete },
     );
     await clickButton(mount!, 'Create identity');
-    await clickButton(mount!, 'I wrote it down');
+    await clickButton(mount!, 'I wrote it down. Clear the words from the screen');
     await clickButton(mount!, 'Confirm with Touch ID');
     expect(onEmptyTrust).not.toHaveBeenCalled();
     expect(onComplete).toHaveBeenCalledTimes(1);
@@ -362,7 +364,7 @@ describe('LocalOwnerCeremony disclosure and signal rules', () => {
     const onCancelTrust = vi.fn();
     mountCeremony({}, { touchId: true, onTrustReadInSetup: onCancelTrust });
     await clickButton(mount!, 'Create identity');
-    await clickButton(mount!, 'I wrote it down');
+    await clickButton(mount!, 'I wrote it down. Clear the words from the screen');
     expect(mount!.querySelector('[data-gate="g6-local-trust-in-setup"]')).not.toBeNull();
     await clickButton(mount!, 'Cancel setup');
     expect(onCancelTrust).not.toHaveBeenCalled();
@@ -376,7 +378,7 @@ describe('LocalOwnerCeremony disclosure and signal rules', () => {
       { touchId: true, onTrustReadInSetup: onExpireTrust },
     );
     await clickButton(mount!, 'Create identity');
-    await clickButton(mount!, 'I wrote it down');
+    await clickButton(mount!, 'I wrote it down. Clear the words from the screen');
     await new Promise(r => setTimeout(r, 70));
     expect(mount!.textContent).toContain('Setup time expired');
     expect(onExpireTrust).not.toHaveBeenCalled();
@@ -392,7 +394,7 @@ describe('LocalOwnerCeremony disclosure and signal rules', () => {
       { touchId: true, onTrustReadInSetup: onUnmountTrust, onComplete },
     );
     await clickButton(mount!, 'Create identity');
-    await clickButton(mount!, 'I wrote it down');
+    await clickButton(mount!, 'I wrote it down. Clear the words from the screen');
     anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await tick();
     expect(onUnmountTrust).not.toHaveBeenCalled();
@@ -423,7 +425,7 @@ describe('LocalOwnerCeremony disclosure and signal rules', () => {
       },
     );
     await clickButton(mount!, 'Create identity');
-    await clickButton(mount!, 'I wrote it down');
+    await clickButton(mount!, 'I wrote it down. Clear the words from the screen');
     expect(onPendingMounted).not.toHaveBeenCalled();
     anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await tick();
@@ -453,7 +455,7 @@ describe('LocalOwnerCeremony disclosure and signal rules', () => {
       },
     );
     await clickButton(mount!, 'Create identity');
-    await clickButton(mount!, 'I wrote it down');
+    await clickButton(mount!, 'I wrote it down. Clear the words from the screen');
     anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await tick();
     expect(onPendingUnmounted).toHaveBeenCalledTimes(1);
@@ -471,7 +473,7 @@ describe('LocalOwnerCeremony disclosure and signal rules', () => {
       { touchId: true, onTrustPending: vi.fn(), onTrustPendingCancelled: onCancelledResolved },
     );
     await clickButton(mount!, 'Create identity');
-    await clickButton(mount!, 'I wrote it down');
+    await clickButton(mount!, 'I wrote it down. Clear the words from the screen');
     anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
     await tick();
     dispose!();
@@ -496,7 +498,7 @@ describe('LocalOwnerCeremony disclosure and signal rules', () => {
         },
       );
       await clickButton(mount!, 'Create identity');
-      await clickButton(mount!, 'I wrote it down');
+      await clickButton(mount!, 'I wrote it down. Clear the words from the screen');
       anyWords(mount!); mount!.querySelector<HTMLButtonElement>('[data-local-owner] button:not(.quiet)')!.click();
       await tick();
       expect(onPendingIneligible).not.toHaveBeenCalled();
