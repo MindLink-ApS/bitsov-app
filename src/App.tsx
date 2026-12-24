@@ -33,7 +33,7 @@ import { FIRST_RUN_PHONE_MESSAGE, INITIAL_PAIRING, type NodeStatus, type Pairing
 import { amount as fmtAmount } from './control/format';
 import { ControlCenter } from './control/Shell';
 import { markLocalSetupCompleted } from './control/setupSession';
-import { fundingRefusal, markWordsSaved, type FundingGate } from './control/fundingGate';
+import { capNumber, fundingRefusal, markWordsSaved, type FundingGate } from './control/fundingGate';
 import { CapLines, WordsFirst } from './control/FundingGateNote';
 import { asActionError, INITIAL_PILL_STATUS, pillStatusAfter, type PillStatus } from './control/state';
 import { hostSource, inHost, sampleRequest, type SampleStart, type Source } from './control/source';
@@ -1026,12 +1026,20 @@ function IdentityGate(props: {
  */
 export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked?: () => boolean; gate?: () => FundingGate }) {
   const wordsHeld = () => props.gate?.().words === false;
-  const capHeld = () => props.gate?.().full === true;
   const [fund, setFund] = createSignal<FundState | null | undefined>(undefined);
+  // A deposit under way that itself fills the ceiling keeps its own panel: only other ways in are held.
+  const underWay = () => !!fund() && !fund()!.funded;
+  const capHeld = () => { const g = props.gate?.(); return g?.full === true && !(g.depositFull && underWay()); };
   const [address, setAddress] = createSignal<FundingAddress | null>(null);
   // Why the payments endpoint gave no address, so the owner is not left waiting.
   const [addressError, setAddressError] = createSignal<string | null>(null);
-  const [amount, setAmount] = createSignal(String(DEFAULT_FUNDING_SATS));
+  // The most a new deposit may ask for under the ceiling, in sats; null without a ceiling.
+  const roomSats = () => { const g = props.gate?.(); return g && g.capSats !== null && g.roomMsat !== null ? Math.floor(g.roomMsat / 1000) : null; };
+  // The field starts at what fits; once typed in, it is the person's own number.
+  const [typed, setTyped] = createSignal<string | null>(null);
+  const amount = () => typed() ?? String(Math.min(DEFAULT_FUNDING_SATS, roomSats() ?? DEFAULT_FUNDING_SATS));
+  // A typed amount above what is left is lowered, and said so before the deposit is started.
+  const lowered = () => { const room = roomSats(); const asked = Number(amount()); return room !== null && room > 0 && Number.isInteger(asked) && asked > room ? room : null; };
   const [busy, setBusy] = createSignal(false);
   // `summary` is the plain sentence for a host failure; the raw text stays behind Details.
   const [error, setError] = createSignal<{ message: string; summary?: 'obFundStateFailed' } | null>(null);
@@ -1129,11 +1137,12 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
     // Trying again retires the previous start failure, including a bad amount.
     setStartError(null);
     setRefused(null);
-    const value = Number(amount());
-    if (!Number.isInteger(value) || value < 1 || value > 4_294_967_295) {
+    const asked = Number(amount());
+    if (!Number.isInteger(asked) || asked < 1 || asked > 4_294_967_295) {
       setError({ message: t('obWholeSats') });
       return;
     }
+    const value = lowered() ?? asked;
     setBusy(true);
     setError(null);
     try {
@@ -1179,6 +1188,11 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
   });
   const required = () => fund()?.funding_amount_sats_required ?? 0;
   const received = () => fund()?.funding_amount_sats_received ?? 0;
+  // Beside the address of a deposit under way: an address takes any amount, so the most to send is said.
+  const mostToSend = () => {
+    const g = props.gate?.();
+    return g && g.capSats !== null && g.heldSats !== null && underWay() ? Math.max(0, Math.min(required() - received(), g.capSats - g.heldSats)) : 0;
+  };
   const progress = () => (required() > 0 ? Math.min(100, (received() / required()) * 100) : 0);
 
   return (
@@ -1205,13 +1219,14 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
                   inputmode="numeric"
                   disabled={busy()}
                   value={amount()}
-                  onInput={(e) => setAmount(e.currentTarget.value)}
+                  onInput={(e) => setTyped(e.currentTarget.value)}
                 />
                 <span class="unit">sats</span>
               </div>
               <button type="submit" class="primary money" data-fund-start disabled={busy() || props.moneyBlocked?.()}>
                 {busy() ? t('obStarting') : t('obGetDepositAddress')}
               </button>
+              <Show when={lowered()}>{(room) => <p class="hint" role="status" data-fund-cap-clamp>{t('fundCapClamp', capNumber(room()))}</p>}</Show>
             </form>
             </Show>
           }
@@ -1253,6 +1268,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
                     <p class="hint">
                       {t('obSendOnChain')}<Show when={address()?.network}>{` (${address()!.network})`}</Show>{t('obAddressValid')}</p>
                   </Show>
+                  <Show when={mostToSend()}>{(most) => <p class="hint" data-fund-cap-onchain>{t('fundCapOnchain', capNumber(most()))}</p>}</Show>
                 </Match>
                 <Match when={addressError()}>
                   <div data-deposit-error><SoftError message={addressError()!} summary={t('obNoDepositAddress')} /></div>

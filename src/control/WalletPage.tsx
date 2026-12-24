@@ -661,7 +661,8 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
     const a = address();
     if (!a) return null;
     const typed = amount().trim() === '' ? null : msat();
-    return typed === null && amount().trim() !== '' ? null : bitcoinUri(a.address, typed);
+    // Under the cap the QR asks for at most what is left, as an invoice does.
+    return typed === null && amount().trim() !== '' ? null : bitcoinUri(a.address, typed === null ? null : capInvoiceMsat(typed, props.gate));
   };
 
   return (
@@ -694,7 +695,7 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
               }
             >
               {(a) => (
-                <div class="wallet-request" data-receive-address={a().address}>
+                <div class="wallet-request" data-receive-address={a().address} data-receive-uri={uri() ?? ''}>
                   <Show when={uri()}>{(u) => <QR value={u()} label={t('receiveAddressQR')} />}</Show>
                   <code class="address">{a().address}</code>
                   <div class="row wallet-request-actions">
@@ -704,8 +705,9 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
                     {t('receiveBitcoinOnly', a().network ? t('receiveNetwork', a().network!) : '')}
                   </p>
                   <Show when={props.gate.capSats !== null && props.gate.heldSats !== null}>
-                    <p class="hint" data-fund-cap-onchain>{t('fundCapOnchain', capNumber(Math.max(0, props.gate.capSats! - props.gate.heldSats!)))}</p>
+                    <p class="hint" data-fund-cap-onchain>{t('fundCapOnchain', capNumber(Math.floor(props.gate.roomMsat! / 1000)))}</p>
                   </Show>
+                  <Show when={clamped()}>{(room) => <p class="hint" role="status" data-fund-cap-clamp>{t('fundCapClamp', capNumber(room()))}</p>}</Show>
                 </div>
               )}
             </Show>

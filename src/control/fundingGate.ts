@@ -65,6 +65,7 @@ export function wordsSaved(nodeId: string | null | undefined): boolean {
 export function assumeWordsSavedForTests(on: boolean): void {
   assumeSavedForTests = on;
   sessionMarks.clear();
+  setDeposits({});
   setRevision((r) => r + 1);
 }
 
@@ -104,6 +105,22 @@ export function openInvoiceMsat(now = Date.now()): number {
     .reduce((sum, a) => sum + known(a.msat), 0);
 }
 
+// A deposit that was started and is not all seen yet: what it may still bring in, per box, in msat.
+// Noted from the box's own answer each time a guarded call reads or starts one.
+const [deposits, setDeposits] = createSignal<Record<string, number>>({});
+
+/** Keep what the box said about its deposit: money on its way, as an open invoice is. Anything else notes nothing. */
+function noteDeposit(nodeId: string | null | undefined, fund: unknown): void {
+  const id = norm(nodeId);
+  if (!id || (fund !== null && (typeof fund !== 'object' || !('funding_amount_sats_received' in fund)))) return;
+  const f = fund as { funded?: boolean; funding_amount_sats_required?: number | null; funding_amount_sats_received?: number } | null;
+  const msat = !f || f.funded ? 0 : Math.max(0, known(f.funding_amount_sats_required) - known(f.funding_amount_sats_received)) * 1000;
+  if ((deposits()[id] ?? 0) !== msat) setDeposits({ ...deposits(), [id]: msat });
+}
+
+/** What a deposit started for this box may still bring in, in msat. Reactive. */
+export const depositOnWayMsat = (nodeId: string | null | undefined): number => deposits()[norm(nodeId)] ?? 0;
+
 export type FundingGate = {
   /** The box this gate is for; the words button records against it. */
   nodeId: string;
@@ -122,6 +139,10 @@ export type FundingGate = {
    * already taken off; under one sat is no room). `full` is read from this same number.
    */
   roomMsat: number | null;
+  /** What a deposit that was started may still bring in, in msat: it takes room as open invoices do. */
+  depositMsat: number;
+  /** Full only because of that deposit: its own panel keeps its address and its progress. */
+  depositFull: boolean;
 };
 
 /** `exempt`: sample data, or a box elsewhere with test money. Never where the money may be real. */
@@ -131,10 +152,12 @@ export function fundingGate(
   exempt = false,
   cap: number | null = betaCapSats(),
   pendingMsat: number = cap === null ? 0 : openInvoiceMsat(),
+  depositMsat: number = cap === null ? 0 : depositOnWayMsat(nodeId),
 ): FundingGate {
   const held = heldSats(wallet);
-  const roomMsat = cap === null ? null
-    : held === null ? 0 : Math.floor(Math.max(0, (cap - held) * 1000 - known(pendingMsat)) / 1000) * 1000;
+  const room = (onWayMsat: number) => (cap === null ? null
+    : held === null ? 0 : Math.floor(Math.max(0, (cap - held) * 1000 - onWayMsat) / 1000) * 1000);
+  const roomMsat = room(known(pendingMsat) + known(depositMsat));
   const full = roomMsat !== null && roomMsat === 0;
   return {
     nodeId: norm(nodeId),
@@ -144,7 +167,16 @@ export function fundingGate(
     full,
     openFull: full && held !== null && held < cap!,
     roomMsat,
+    depositMsat: known(depositMsat),
+    depositFull: full && room(known(pendingMsat))! > 0,
   };
+}
+
+/** The amount a deposit may ask for, in sats: the typed one, or less under the cap. Zero means none. */
+export function capDepositSats(sats: number, gate: Pick<FundingGate, 'capSats' | 'roomMsat'>): number {
+  if (gate.capSats === null || gate.roomMsat === null) return sats;
+  const room = Math.floor(gate.roomMsat / 1000);
+  return sats > 0 && sats <= room ? sats : Math.max(0, room);
 }
 
 /** The amount an invoice may ask for: the typed one, or less under the cap. Zero means none. */
@@ -178,8 +210,9 @@ const fundingMethods = new Set<keyof Source>(['fundingAddress', 'fundStart', 'sp
 
 /**
  * Refuses the funding calls behind both guards, whichever screen asks. The
- * balance is read fresh for each call while a cap is on; an invoice amount is
- * lowered to what is left under the cap.
+ * balance and a deposit under way are read fresh for each call while a cap is
+ * on; an invoice amount and a deposit amount are lowered to what is left under
+ * the cap.
  */
 export function fundingSource(
   get: () => Source,
@@ -195,16 +228,27 @@ export function fundingSource(
       return async (...args: unknown[]) => {
         const { nodeId, exempt } = scope();
         if (at !== undefined && mainnetBuild() && wordsSaved(nodeId)) args[at] = true;
-        if (!fundingMethods.has(key)) return Reflect.apply(get()[key] as (...a: unknown[]) => unknown, get(), args);
+        // What the box says about a deposit is kept as it passes: started here, or read by the deposit panel.
+        const call = async () => {
+          const result = await Reflect.apply(get()[key] as (...a: unknown[]) => unknown, get(), args);
+          if (key === 'fundState' || key === 'fundStart') noteDeposit(nodeId, result);
+          return result;
+        };
+        if (!fundingMethods.has(key)) return call();
         if (!exempt && !wordsSaved(nodeId)) throw { code: WORDS_NOT_SAVED, message: t('fundWordsFirst') };
         const limit = cap();
         if (limit !== null) {
-          const gate = fundingGate(nodeId, await get().wallet().catch(() => null), true, limit);
+          // A deposit under way is asked of the box, not of this page's memory. No answer keeps what was last said.
+          const [wallet, deposit] = await Promise.all([get().wallet().catch(() => null),
+            Promise.resolve().then(() => get().fundState(mainnetBuild() && wordsSaved(nodeId) ? true : undefined)).catch(() => undefined)]);
+          if (deposit !== undefined) noteDeposit(nodeId, deposit);
+          const gate = fundingGate(nodeId, wallet, true, limit);
           if (gate.heldSats === null) throw { code: BETA_CAP_UNREAD, message: t('fundCapUnread') };
-          if (gate.full) throw { code: BETA_CAP_REACHED, message: t(gate.openFull ? 'fundCapOpen' : 'fundCapReached') };
+          if (gate.full) throw { code: BETA_CAP_REACHED, message: t(gate.depositFull ? 'fundCapDeposit' : gate.openFull ? 'fundCapOpen' : 'fundCapReached') };
           if (key === 'invoiceCreate') args[0] = capInvoiceMsat(Number(args[0]), gate);
+          if (key === 'fundStart') args[0] = capDepositSats(Number(args[0]), gate);
         }
-        return Reflect.apply(get()[key] as (...a: unknown[]) => unknown, get(), args);
+        return call();
       };
     },
   });
