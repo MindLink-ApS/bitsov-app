@@ -29,17 +29,18 @@ export function holdBehind(root: HTMLElement, onClose: () => void) {
 export function Sheet(props: { title: string; onClose: () => void; children: JSX.Element }) {
   const heading = createUniqueId();
   let root!: HTMLDivElement;
-  let close!: HTMLButtonElement;
+  let title!: HTMLHeadingElement;
   const opener = document.activeElement as HTMLElement | null;
-  onMount(() => { close.focus(); holdBehind(root, () => props.onClose()); });
+  // The heading, not a button: a focused button would wear a ring nobody asked for, and the name is read first.
+  onMount(() => { title.focus(); holdBehind(root, () => props.onClose()); });
   onCleanup(() => queueMicrotask(() => { if (opener?.isConnected) opener.focus(); }));
   return <Portal>
     <div ref={root} class="info-scrim sheet-scrim" role="dialog" aria-modal="true" aria-labelledby={heading} data-sheet
       onClick={(e) => { if (e.target === e.currentTarget) props.onClose(); }}>
       <div class="info-modal sheet">
         <header class="sheet-head">
-          <h2 id={heading}>{props.title}</h2>
-          <button ref={close} type="button" class="sheet-close" data-sheet-close aria-label={t('uiClose')} onClick={() => props.onClose()}>
+          <h2 id={heading} ref={title} tabindex={-1}>{props.title}</h2>
+          <button type="button" class="sheet-close" data-sheet-close aria-label={t('uiClose')} onClick={() => props.onClose()}>
             <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 5l14 14M19 5L5 19" /></svg>
           </button>
         </header>

@@ -2440,6 +2440,7 @@ html[data-theme='light'] :is(.chat-avatar, .cc[data-phone-in-chat='true'] .track
 .sheet-close { position: relative; display: grid; place-items: center; flex: none; width: 44px; height: 44px; margin-right: -7px; padding: 0; border: 0; background: none; color: var(--muted); cursor: pointer; }
 .sheet-close::before { content: ''; position: absolute; inset: 7px; border-radius: 50%; background: var(--line); }
 .sheet-close svg { position: relative; }
+.sheet-head h2:focus { outline: none; }
 .info-modal.sheet p { margin: 0; }
 .info-modal .sheet-rows > :is(details, button.link) { border: 0; border-top: 1px solid var(--line); }
 .info-modal .sheet-rows > button.link, .info-modal .sheet-rows summary { display: flex; width: 100%; max-width: none; align-items: center; justify-content: space-between; min-height: 48px; padding: 10px 0; color: var(--ink); font-size: inherit; text-align: left; text-decoration: none; list-style: none; cursor: pointer; }
@@ -2448,6 +2449,8 @@ html[data-theme='light'] :is(.chat-avatar, .cc[data-phone-in-chat='true'] .track
 .sheet-rows details[open] summary::after { transform: rotate(135deg); }
 .sheet-rows details p { padding-bottom: 12px; }
 html:is([data-platform='ios'], [data-platform='android']) .sheet-scrim { place-items: end center; padding: 0; z-index: 65; }
+/* The test line is never dimmed. */
+html[data-regtest-note]:is([data-platform='ios'], [data-platform='android']) .sheet-scrim { top: calc(var(--visible-top, 0px) + var(--regtest-note-h, 0px)); }
 html:is([data-platform='ios'], [data-platform='android']) .info-modal.sheet {
   width: 100%; max-width: 640px; border-width: 1px 0 0; border-radius: 20px 20px 0 0;
   padding: var(--s-3) max(var(--s-5), var(--safe-area-right)) max(var(--s-5), var(--safe-area-bottom)) max(var(--s-5), var(--safe-area-left));
