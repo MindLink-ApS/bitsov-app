@@ -13,7 +13,8 @@ const type = (values: string[]) => document.querySelectorAll<HTMLInputElement>('
 const typed = () => [...document.querySelectorAll<HTMLInputElement>('[data-backup-word]')].map(i => i.value);
 const SHOW = 'Nobody can see my screen. Show the words';
 const shown = () => document.querySelector('.recovery-phrase') !== null;
-const press = async (text: string) => { [...document.querySelectorAll('button')].find(b => b.textContent === text)!.click(); await tick(); };
+/** Cancel on the words and their check asks first; a test that is not about that answers yes. */
+const press = async (text: string) => { [...document.querySelectorAll('button')].find(b => b.textContent === text)!.click(); if (text === 'Cancel setup') document.querySelector<HTMLButtonElement>('[data-cancel-yes]')?.click(); await tick(); };
 /** Presses a button; a test that is not about the page before the words goes past it. */
 const click = async (text: string) => {
   // The three words are asked for before the confirm goes on; a test that is not about them types any.
@@ -33,7 +34,7 @@ it('shows once, removes phrase before asking for three words and clears inputs o
   expect(document.body.textContent).toContain('abandon');
   // At backup, before the words are written down: what the phrase brings back, and what waits for channels.
   expect(document.querySelector('[data-phrase-brings-back]')?.textContent).toBe('Your phrase brings back your account and your wallet. Money in open payment channels needs a helper to run the recovery. That takes days.');
-  await click('I wrote it down');
+  await click('I wrote it down. Clear the words from the screen');
   expect(document.body.textContent).not.toContain('abandon');
   expect([...document.querySelectorAll('label')].map(l => l.textContent)).toEqual(['Word 1', 'Word 5', 'Word 10']);
   const inputs = [...document.querySelectorAll('input')];
@@ -51,7 +52,7 @@ it('clears phrase on failed cancel but does not claim cancellation', async () =>
 });
 it('a lost finalize is reconciled explicitly, never automatically retried', async () => {
   const api = mount({ finalize: vi.fn(async () => { throw 'Outcome unknown; check the node'; }) });
-  await click('Create identity'); await click('I wrote it down');
+  await click('Create identity'); await click('I wrote it down. Clear the words from the screen');
   await click('Confirm with Touch ID');
   expect(api.finalize).toHaveBeenCalledTimes(1);
   expect(document.body.textContent).toContain('Outcome unknown');
@@ -192,7 +193,7 @@ it('shows the time left on the phrase and word-check steps, capped at 30 minutes
   await click('Create identity');
   expect(timeLeft()).toBe('You have 30 minutes to finish this step.');
   expect(document.querySelector('[data-setup-time-left]')!.getAttribute('role')).toBe('timer');
-  await click('I wrote it down');
+  await click('I wrote it down. Clear the words from the screen');
   expect(timeLeft()).toBe('You have 30 minutes to finish this step.');
   await click('Confirm with Touch ID');
   expect(timeLeft()).toBeNull();
@@ -237,7 +238,7 @@ it('says it is an unsigned development build only when the private Keychain is n
 it('while the confirmed words are being saved, it says the box is being set up, never "not confirmed"', async () => {
   let finish!: () => void;
   mount({ finalize: vi.fn(() => new Promise<void>(r => { finish = r; })) });
-  await click('Create identity'); await click('I wrote it down');
+  await click('Create identity'); await click('I wrote it down. Clear the words from the screen');
   await click('Confirm with Touch ID');
   expect(document.querySelector('[data-owner-finishing]')?.textContent).toBe(enCopy.obLocalSetupFinishing);
   expect(document.querySelector('[data-owner-finishing]')?.getAttribute('role')).toBe('status');
@@ -248,7 +249,7 @@ it('while the confirmed words are being saved, it says the box is being set up, 
 });
 it('a finalize that fails still ends on "not confirmed" with the check button', async () => {
   mount({ finalize: vi.fn(async () => { throw 'Outcome unknown; check the node'; }) });
-  await click('Create identity'); await click('I wrote it down');
+  await click('Create identity'); await click('I wrote it down. Clear the words from the screen');
   await click('Confirm with Touch ID');
   expect(document.querySelector('[data-owner-finishing]')).toBeNull();
   expect(document.body.textContent).toContain(enCopy.obLocalSetupUncertain);
@@ -269,7 +270,7 @@ it('a long wait for the box: a spinner, words that change, no counter, and the n
     dispose = render(() => <LocalOwnerCeremony api={api} onComplete={() => {}} boxCommitted={committed()} />, document.body);
     const step = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); };
     const press = async (text: string) => { [...document.querySelectorAll('button')].find(b => b.textContent === text)!.click(); await step(0); };
-    await press('Create identity'); showWords(document.body); await step(0); await press('I wrote it down');
+    await press('Create identity'); showWords(document.body); await step(0); await press('I wrote it down. Clear the words from the screen');
     type(['abandon', 'above', 'abuse']);
     await press('Confirm with Touch ID');
     const line = () => document.querySelector('[data-owner-finishing]')?.textContent;
@@ -301,7 +302,7 @@ it('a long wait for the box: a spinner, words that change, no counter, and the n
 it('the setup limit running out while the box is being set up does not say to make new words', async () => {
   let finish!: (e: unknown) => void;
   const api = mount({ create: vi.fn(async () => ({ ...pending(), expires_at: Date.now() / 1000 + 0.05 })), finalize: vi.fn(() => new Promise<void>((_, no) => { finish = no; })) });
-  await click('Create identity'); await click('I wrote it down');
+  await click('Create identity'); await click('I wrote it down. Clear the words from the screen');
   type(['abandon', 'above', 'abuse']);
   await click('Confirm with Touch ID');
   expect(api.finalize).toHaveBeenCalledTimes(1);
@@ -325,12 +326,12 @@ it('numbers the words, and asks for them by the same numbers', async () => {
   mount();
   await click('Create identity');
   expect([...document.querySelectorAll('.recovery-phrase li')].map(li => li.textContent)).toEqual(phrase.split(' ').map((word, i) => `${i + 1}. ${word}`));
-  await click('I wrote it down');
+  await click('I wrote it down. Clear the words from the screen');
   expect(document.querySelector('.recovery-phrase')).toBeNull();
 });
 it('a missing word is named by its number, and nothing is sent', async () => {
   const api = mount();
-  await click('Create identity'); await click('I wrote it down');
+  await click('Create identity'); await click('I wrote it down. Clear the words from the screen');
   type(['abandon', ' ', '']);
   document.querySelector<HTMLButtonElement>('[data-backup-confirm]')!.click(); await tick();
   expect(alerts()).toEqual(['Word 5 is missing.', 'Word 10 is missing.']);
@@ -343,7 +344,7 @@ it.each([
   let refuse = true;
   const failed = vi.fn(), complete = vi.fn();
   const api = mount({ finalize: vi.fn(async () => { if (refuse) { refuse = false; throw refusal; } }) }, { onFinishFailed: failed, onComplete: complete } as object);
-  await click('Create identity'); await click('I wrote it down');
+  await click('Create identity'); await click('I wrote it down. Clear the words from the screen');
   type(['abandun', 'above', 'abuze']);
   await click('Confirm with Touch ID'); await tick();
   expect(alerts()).toEqual(said);
@@ -359,7 +360,7 @@ it.each([
 });
 it('a phrase the box no longer holds says so and starts again, with nothing left of it', async () => {
   mount({ finalize: vi.fn(async () => { throw 'Local owner setup refused (HTTP 410, ceremony_lost). No completion is confirmed. Check the node or cancel this attempt before starting again.'; }) });
-  await click('Create identity'); await click('I wrote it down');
+  await click('Create identity'); await click('I wrote it down. Clear the words from the screen');
   await click('Confirm with Touch ID'); await tick();
   expect(alerts()).toEqual([enCopy.obPhraseGone]);
   expect(document.querySelector('[data-setup-time-left]')).toBeNull();
@@ -416,7 +417,7 @@ describe('the words and a screen others may see', () => {
     expect(shown()).toBe(false);
     noWordsBut('about');
     expect(document.querySelector('h1')!.textContent).toBe('Your words are covered');
-    expect([...document.querySelectorAll('button')].some(b => b.textContent === 'I wrote it down')).toBe(false);
+    expect([...document.querySelectorAll('button')].some(b => b.textContent === 'I wrote it down. Clear the words from the screen')).toBe(false);
     await press(SHOW);
     expect([...document.querySelectorAll('.recovery-phrase li')].map(li => li.textContent)[0]).toBe('1. abandon');
   });
@@ -429,7 +430,7 @@ describe('the words and a screen others may see', () => {
     expect(shown()).toBe(false);
   });
   it('the check asks about the screen without a button, and is never covered while they type', async () => {
-    mount(); await click('Create identity'); await click('I wrote it down');
+    mount(); await click('Create identity'); await click('I wrote it down. Clear the words from the screen');
     expect(document.querySelector('[data-screen-seen]')!.textContent).toBe('Can anyone see your screen? Stop screen sharing and recording first.');
     type(['abandon', 'above', '']);
     window.dispatchEvent(new Event('blur')); await tick();
@@ -439,7 +440,7 @@ describe('the words and a screen others may see', () => {
   it('a double click on "Show the words" does not go past them', async () => {
     mount(); await press('Create identity');
     [...document.querySelectorAll('button')].find(b => b.textContent === SHOW)!.click();
-    const wrote = [...document.querySelectorAll('button')].find(b => b.textContent === 'I wrote it down')!;
+    const wrote = [...document.querySelectorAll('button')].find(b => b.textContent === 'I wrote it down. Clear the words from the screen')!;
     wrote.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 })); await tick();
     expect(shown()).toBe(true);
   });
@@ -455,7 +456,7 @@ describe('a paper that does not fit', () => {
   const wayOut = () => document.querySelector('[data-paper-wrong]')?.textContent ?? null;
   it('the way out is said after the second failed check, and is what the button does', async () => {
     const api = mount({ finalize: vi.fn(async () => { throw WRONG; }) });
-    await click('Create identity'); await click('I wrote it down');
+    await click('Create identity'); await click('I wrote it down. Clear the words from the screen');
     await click('Confirm with Touch ID'); await tick();
     expect(wayOut()).toBeNull();
     await click('Confirm with Touch ID'); await tick();
@@ -464,7 +465,7 @@ describe('a paper that does not fit', () => {
     expect(api.cancel).toHaveBeenCalledWith('c'.repeat(32));
     await press('Create identity');
     expect(api.create).toHaveBeenCalledTimes(2);
-    await reveal(); await click('I wrote it down');
+    await reveal(); await click('I wrote it down. Clear the words from the screen');
     expect(wayOut()).toBeNull();
   });
   it('in Danish it names the button as it stands', () => {
@@ -473,7 +474,7 @@ describe('a paper that does not fit', () => {
   it('is not said when the box no longer holds the phrase, or when the outcome is not known', async () => {
     const answers = [WRONG, 'Local owner setup refused (HTTP 410, ceremony_lost). No completion is confirmed.'];
     mount({ finalize: vi.fn(async () => { throw answers.shift() ?? 'Outcome unknown'; }) });
-    await click('Create identity'); await click('I wrote it down');
+    await click('Create identity'); await click('I wrote it down. Clear the words from the screen');
     await click('Confirm with Touch ID'); await tick();
     await click('Confirm with Touch ID'); await tick();
     expect(wayOut()).toBeNull();

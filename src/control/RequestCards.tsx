@@ -40,6 +40,8 @@ export function RequestCard(props: {
   cannotPay?: boolean;
   /** Why this box cannot pay it from here; default: it cannot pay requests yet. */
   cannotWhy?: string;
+  /** This box takes each request once, also after a payment that failed for good. */
+  onceOnly?: boolean;
   /** A payment of it with no answer holds back every other request at this box (its one-payment approval). */
   holdsOthers?: boolean;
   onPay: (bolt11: string) => void;
@@ -47,11 +49,16 @@ export function RequestCard(props: {
   const hash = () => props.inv.payment_hash;
   const state = () => payerState({
     settled: props.records?.settled(hash()) ?? null, record: props.records?.record(hash()), tried: props.records?.tried(hash()) ?? false,
-    unknown: props.records?.unknown?.(hash()) ?? false, paying: props.records?.paying?.(hash()) ?? false,
+    unknown: props.records?.unknown?.(hash()) ?? false, paying: props.records?.paying?.(hash()) ?? false, onceOnly: props.onceOnly,
     // By the box's clock from its last read, where it gave one; else this computer's.
     session: props.session?.status, expired: props.inv.expires_at_ms <= (props.records?.boxNow?.(props.now) ?? props.now),
   });
   const paidAt = () => props.records?.settled(hash())?.at ?? (props.session?.status === 'settled' ? props.session.at : null);
+  /** What it cost, from the box's own record: the amount and the fee really paid. Without a fee there, nothing. */
+  const cost = () => {
+    const paid = props.records?.settled(hash());
+    return paid?.fee === undefined ? '' : ` ${amount(paid.msat ?? props.inv.amount_msat, 'up')}. ${tr('extraNetworkFee', amount(paid.fee, 'up'))}`;
+  };
   const purpose = () => (props.inv.description === null ? null : cleanPurpose(props.inv.description));
   const [asking, setAsking] = createSignal(false);
   const ask = async () => {
@@ -65,6 +72,14 @@ export function RequestCard(props: {
     await ask();
     if (state() === 'payable' && !props.blocked) props.onPay(props.inv.bolt11);
   };
+  /** No proof either way: the most that may have left, as reviewed and never passed by the box, then what the box does now. */
+  const mostLeft = (then?: string) => {
+    const line = () => {
+      const most = props.records?.mostLeft?.(hash()) ?? null;
+      return [most === null ? null : tr('payMayHaveLeft', amount(most, 'up')), then].filter(Boolean).join(' ');
+    };
+    return <Show when={line()}>{(l) => <span class="hint" data-request-most>{l()}</span>}</Show>;
+  };
   return (
     <div class="request-card" data-request-card data-request-msat={props.inv.amount_msat} data-request-status={state()}>
       <span class="kind">{tr('chatPaymentRequestFrom')} {props.name}</span>
@@ -75,11 +90,15 @@ export function RequestCard(props: {
       </Show>
       {props.payee}
       <Switch>
-        <Match when={state() === 'settled'}><span class="request-paid" role="status" data-request-paid>{paidWhen(paidAt(), props.now)}</span></Match>
-        <Match when={state() === 'unknown'}><span class="request-paid" role="status" data-request-unknown>{tr('payUnknownFinal')}</span></Match>
+        <Match when={state() === 'settled'}><span class="request-paid" role="status" data-request-paid>{paidWhen(paidAt(), props.now)}{cost()}</span></Match>
+        <Match when={state() === 'unknown'}>
+          <span class="request-paid" role="status" data-request-unknown>{tr('payUnknownFinal')}</span>
+          {mostLeft(tr('payBoxStoppedWaiting'))}
+        </Match>
         <Match when={state() === 'paying'}><span class="hint" role="status" data-request-paying>{tr('chatRequestPaying')}</span></Match>
         <Match when={state() === 'unresolved'}>
           <span class="request-paid" role="status" data-request-unresolved>{tr('chatPaymentNotResolved')}</span>
+          {mostLeft()}
           <Show when={props.holdsOthers && props.records?.tried(hash())}>
             <span class="hint" data-request-held>{heldText(props.inv.amount_msat, heldWhen(props.records?.heldFrom?.(hash()), props.inv.expires_at_ms, props.records?.boxOffset?.() ?? null), true)}</span>
           </Show>
@@ -87,6 +106,7 @@ export function RequestCard(props: {
         </Match>
         <Match when={state() === 'untold'}>
           <span class="request-paid" role="status" data-request-untold>{tr('chatPaymentCannotTell', props.name)}</span>
+          {mostLeft()}
           <Show when={props.holdsOthers && props.records?.tried(hash())}>
             <span class="hint" data-request-held>{heldText(props.inv.amount_msat, heldWhen(props.records?.heldFrom?.(hash()), props.inv.expires_at_ms, props.records?.boxOffset?.() ?? null), true)}</span>
           </Show>
@@ -94,6 +114,7 @@ export function RequestCard(props: {
         </Match>
         <Match when={state() === 'checking'}><span class="hint" role="status" data-request-checking>{tr('chatRequestChecking')}</span></Match>
         <Match when={state() === 'expired'}><span class="hint" data-request-expired>{tr('chatRequestExpiredAskAgain', props.name)}</span></Match>
+        <Match when={state() === 'used'}><span class="request-paid" role="status" data-request-used>{tr('chatRequestUsedAskNew', props.name)}</span></Match>
         <Match when={state() === 'unread'}>
           <span class="hint" role="status" data-request-unread>{tr('chatRequestBoxDidNotAnswer')}</span>
           <button type="button" class="soft" data-request-ask disabled={asking()} onClick={() => void ask()}>{tr('chatRequestAskAgain')}</button>

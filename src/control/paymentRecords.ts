@@ -24,14 +24,17 @@ const READ_MAX = 50;
 const KEEP = 300;
 const KEY = 'bitsov.payment-records.v1';
 
-export type Settled = { direction: 'sent' | 'received'; msat: number | null; at: number | null };
+/** `fee`: the routing fee really paid; absent when the box gave none. */
+export type Settled = { direction: 'sent' | 'received'; msat: number | null; at: number | null; fee?: number };
+const feeOf = (fee: unknown): { fee?: number } => (Number.isSafeInteger(fee) && (fee as number) >= 0 ? { fee: fee as number } : {});
 /**
  * One try to pay a request. `before`: what the box's record last said of it before
  * the try (`at`: that failure's own time), so a failure written since can be told
  * from an older one. Absent when it was not known. `shared`: another attempt at the
  * same request was open meanwhile, so a failure at the box may be that one's.
+ * `most`: the most it can cost, fee included, as reviewed: the box never pays more.
  */
-type Attempt = { at: number; boxAt?: number; shared?: true; before?: { state: 'none' | 'failed'; at: number | null }; msat?: number; exp?: number; from?: number };
+type Attempt = { at: number; boxAt?: number; shared?: true; before?: { state: 'none' | 'failed'; at: number | null }; msat?: number; most?: number; exp?: number; from?: number };
 /**
  * `tried`: this device's attempts, by attempt id, that may have paid. `closed`: expired, and not paid when last read.
  * `unknown`: the box's final word was "unknown": never offered again as unpaid, until the box says it settled.
@@ -50,7 +53,7 @@ function load(): Record<string, Book> {
       const book = empty();
       if (isObject(saved.settled)) for (const [hash, s] of Object.entries(saved.settled)) {
         if (isObject(s) && (s.direction === 'sent' || s.direction === 'received')) {
-          book.settled[hash] = { direction: s.direction, msat: typeof s.msat === 'number' ? s.msat : null, at: typeof s.at === 'number' ? s.at : null };
+          book.settled[hash] = { direction: s.direction, msat: typeof s.msat === 'number' ? s.msat : null, at: typeof s.at === 'number' ? s.at : null, ...feeOf(s.fee) };
         }
       }
       if (isObject(saved.closed)) for (const [hash, at] of Object.entries(saved.closed)) if (typeof at === 'number') book.closed[hash] = at;
@@ -58,7 +61,7 @@ function load(): Record<string, Book> {
       if (isObject(saved.tried)) for (const [hash, attempts] of Object.entries(saved.tried)) {
         if (!isObject(attempts)) continue;
         for (const [id, a] of Object.entries(attempts)) {
-          if (isObject(a) && typeof a.at === 'number') (book.tried[hash] ??= {})[id] = { at: a.at, ...(typeof a.boxAt === 'number' ? { boxAt: a.boxAt } : {}), ...(a.shared === true ? { shared: true as const } : {}), ...(isObject(a.before) && (a.before.state === 'none' || a.before.state === 'failed') ? { before: { state: a.before.state, at: typeof a.before.at === 'number' ? a.before.at : null } } : {}), ...(typeof a.msat === 'number' ? { msat: a.msat } : {}), ...(typeof a.exp === 'number' ? { exp: a.exp } : {}), ...(typeof a.from === 'number' ? { from: a.from } : {}) };
+          if (isObject(a) && typeof a.at === 'number') (book.tried[hash] ??= {})[id] = { at: a.at, ...(typeof a.boxAt === 'number' ? { boxAt: a.boxAt } : {}), ...(a.shared === true ? { shared: true as const } : {}), ...(isObject(a.before) && (a.before.state === 'none' || a.before.state === 'failed') ? { before: { state: a.before.state, at: typeof a.before.at === 'number' ? a.before.at : null } } : {}), ...(typeof a.msat === 'number' ? { msat: a.msat } : {}), ...(typeof a.most === 'number' ? { most: a.most } : {}), ...(typeof a.exp === 'number' ? { exp: a.exp } : {}), ...(typeof a.from === 'number' ? { from: a.from } : {}) };
         }
       }
       out[box] = book;
@@ -137,13 +140,13 @@ const boxOffsets = new Map<string, number>();
  * silence: the box writes its record just after the payment has left, so a box
  * stopped in between has no record of a payment it did send.
  */
-export function startAttempt(box: string, hash: string, id: string = crypto.randomUUID(), info?: { msat: number; expiresAtMs: number }): string {
+export function startAttempt(box: string, hash: string, id: string = crypto.randomUUID(), info?: { msat: number; expiresAtMs: number; mostMsat?: number }): string {
   const before = seen.get(seenKey(box, hash));
   change(box, (b) => {
     const attempts = (b.tried[hash] ??= {});
     // When the box's clock is known, the start in its time: its failures are dated by it.
     const offset = boxOffsets.get(box.toLowerCase());
-    attempts[id] = { at: Date.now(), ...(offset !== undefined ? { boxAt: Date.now() + offset } : {}), ...(before ? { before } : {}), ...(info ? { msat: info.msat, exp: info.expiresAtMs } : {}) };
+    attempts[id] = { at: Date.now(), ...(offset !== undefined ? { boxAt: Date.now() + offset } : {}), ...(before ? { before } : {}), ...(info ? { msat: info.msat, exp: info.expiresAtMs, ...(info.mostMsat !== undefined ? { most: info.mostMsat } : {}) } : {}) };
     if (Object.keys(attempts).length > 1) for (const a of Object.values(attempts)) a.shared = true;
     delete b.closed[hash];
   });
@@ -294,6 +297,8 @@ export type PaymentRecords = {
   boxOffset?: () => number | null;
   /** The box's own word on from when an attempt here at this request can end as unknown (its clock, ms). */
   heldFrom?: (hash: string) => number | null;
+  /** The most an attempt here at this request can have cost, fee included; null when not kept. */
+  mostLeft?: (hash: string) => number | null;
 };
 
 export function createPaymentRecords(opts: {
@@ -316,7 +321,7 @@ export function createPaymentRecords(opts: {
   /** Settled as kept, or as the box just said: the device keeps only the newest, and an older one is no less paid. */
   const settledOf = (hash: string): Settled | null => {
     const read = records()[hash];
-    return book().settled[hash] ?? (read?.state === 'settled' && read.direction !== null ? { direction: read.direction, msat: read.amount_msat, at: read.at_ms } : null);
+    return book().settled[hash] ?? (read?.state === 'settled' && read.direction !== null ? { direction: read.direction, msat: read.amount_msat, at: read.at_ms, ...feeOf(read.fee_paid_msat) } : null);
   };
   /** Newest first: what is on screen is answered first. */
   const open = () => opts.requests().filter((r) => !settledOf(r.hash) && !book().closed[r.hash]).reverse();
@@ -355,7 +360,7 @@ export function createPaymentRecords(opts: {
     }
     if (settled.length || closed.length || failed.length) change(box, (b) => {
       for (const r of failed) if (failedSince(b.tried[r.hash], got[r.hash])) delete b.tried[r.hash];
-      for (const r of settled) { b.settled[r.payment_hash] = { direction: r.direction!, msat: r.amount_msat, at: r.at_ms }; delete b.tried[r.payment_hash]; }
+      for (const r of settled) { b.settled[r.payment_hash] = { direction: r.direction!, msat: r.amount_msat, at: r.at_ms, ...feeOf(r.fee_paid_msat) }; delete b.tried[r.payment_hash]; }
       // "Failed" may be an earlier attempt's: it closes nothing while one is not answered for.
       for (const r of closed) if (!b.tried[r.hash]) b.closed[r.hash] = now;
     });
@@ -411,6 +416,11 @@ export function createPaymentRecords(opts: {
     window.removeEventListener('focus', back);
   });
 
+  /** The highest of one figure over this device's attempts at a request. */
+  const highest = (hash: string, of: (a: Attempt) => number | undefined): number | null => {
+    const known = Object.values(book().tried[hash] ?? {}).map(of).filter((n): n is number => typeof n === 'number');
+    return known.length ? Math.max(...known) : null;
+  };
   return {
     settled: settledOf,
     tried: (hash) => book().tried[hash] !== undefined,
@@ -421,14 +431,12 @@ export function createPaymentRecords(opts: {
     refresh,
     boxNow: (now) => now + (offset() ?? 0),
     boxOffset: () => offset(),
-    heldFrom: (hash) => {
-      const from = Object.values(book().tried[hash] ?? {}).map((a) => a.from).filter((f): f is number => typeof f === 'number');
-      return from.length ? Math.max(...from) : null;
-    },
+    heldFrom: (hash) => highest(hash, (a) => a.from),
+    mostLeft: (hash) => highest(hash, (a) => a.most),
   };
 }
 
-export type PayerState = 'settled' | 'unknown' | 'paying' | 'unresolved' | 'untold' | 'checking' | 'expired' | 'unread' | 'payable';
+export type PayerState = 'settled' | 'unknown' | 'paying' | 'unresolved' | 'untold' | 'checking' | 'expired' | 'used' | 'unread' | 'payable';
 /**
  * What the card of a request someone sent the owner may say and offer.
  * `session`: the box's reply to a payment made here since the app started.
@@ -436,10 +444,12 @@ export type PayerState = 'settled' | 'unknown' | 'paying' | 'unresolved' | 'unto
  * Pay is not offered.
  * `untold`: tried, expired, and the box has no word of how it ended.
  * Pay is offered only when the box has no payment for it, or one that failed
- * for good; a session that may not read payments (`hidden`) keeps the box's own
+ * for good. `onceOnly`: a box that takes each request once, also after such a failure (`used`;
+ * its 409 `payment_invoice_used`): there a new request is asked for, never this one again.
+ * A session that may not read payments (`hidden`) keeps the box's own
  * refusal of a second payment as its guard.
  */
-export function payerState(o: { settled: Settled | null; record: PaymentRecord | undefined; tried: boolean; session: string | undefined; expired: boolean; unknown?: boolean; paying?: boolean }): PayerState {
+export function payerState(o: { settled: Settled | null; record: PaymentRecord | undefined; tried: boolean; session: string | undefined; expired: boolean; unknown?: boolean; paying?: boolean; onceOnly?: boolean }): PayerState {
   const sent = o.record?.direction === 'sent' ? o.record.state : null;
   if (o.settled?.direction === 'sent' || sent === 'settled' || o.session === 'settled') return 'settled';
   // The box's final "unknown": no Pay, whatever the wallet says or does not say.
@@ -453,5 +463,6 @@ export function payerState(o: { settled: Settled | null; record: PaymentRecord |
   }
   if (o.record === undefined) return 'checking';
   if (o.expired) return 'expired';
+  if (o.onceOnly && sent === 'failed') return 'used';
   return o.record.state === 'unread' ? 'unread' : 'payable';
 }

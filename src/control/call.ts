@@ -497,6 +497,8 @@ export type CallDeps = {
   grant?: () => NodeGrantSummary | null;
   /** This box's call limit in minutes, once seen on one of its holds; null while unknown. */
   callLimitMinutes?: () => number | null;
+  /** The most minutes this box lets one call last in all, renewals included; null when not known. */
+  callMostMinutes?: () => number | null;
   /** Whether the callee is a direct channel peer (the node then pins no routing fee); null when the app cannot tell. */
   directChannel?: (peer: string, q: CallQuote) => boolean | null;
   /**
@@ -1622,6 +1624,7 @@ export function createCallEngine(deps: CallDeps) {
       peer, callId, agreedBlockMsat, reservationMaxMsat, pays, renewMinutes, deps: deps.minutes!, now: deps.now,
       // The box's own call limit: the most one press to go on may add.
       boxMinutes: () => deps.callLimitMinutes?.() ?? null,
+      boxMostMinutes: () => deps.callMostMinutes?.() ?? null,
       // Only the owner's own tap on a priced Ring button arms this, for the call that tap placed.
       confirmWithinAgreed: pays && byRing,
       onChange: (m) => { if (view.callId === callId) set({ minutes: m }); },

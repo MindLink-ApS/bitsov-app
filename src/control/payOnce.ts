@@ -11,7 +11,10 @@
  * Everywhere else (a phone, a remote pairing, another owner device) payments
  * keep today's path.
  */
+import { t as tr } from '../i18n';
+import { amount } from './format';
 import { OWNER_DEVICE_APPROVAL } from './ownerApproval';
+import type { SpendBoundsView } from './types';
 
 export const PAY_INVOICE_CAPABILITY = 'owner_device_approval_pay_invoice_v1';
 
@@ -51,3 +54,20 @@ export const PAY_REFUSAL_REASONS = [
  */
 const UNSIGNED_ON_ONE_APPROVAL = new Set(['device_cancelled', 'device_unavailable', 'device_biometry', 'device_invalid', 'device_key', 'approval_forbidden']);
 export const unsignedOnOneApproval = (code: string): boolean => UNSIGNED_ON_ONE_APPROVAL.has(code);
+
+/**
+ * A payment the box refused by one of its limits, with that limit's figure. The refusal's `reason`
+ * names the limit, never how much it is; the box reports that beside the budget. Null for any other
+ * reason, and where the box did not report its figures just now: then the host's plain sentence stays.
+ */
+export function limitRefusalText(reason: string | undefined, bounds: SpendBoundsView | undefined): string | null {
+  if (!bounds?.reported || bounds.old) return null;
+  const most = (msat: number) => amount(msat, 'down');
+  switch (reason) {
+    case 'payment_limit_per_payment': return tr('payLimitPerPayment', most(bounds.per_payment_max_msat));
+    case 'payment_limit_10_minutes': return tr('payLimitTenMinutes', most(bounds.max_msat_per_10_minutes));
+    case 'payment_limit_daily': return tr('payLimitDay', most(bounds.daily_max_msat));
+    case 'payment_limit_weekly': return tr('payLimitWeek', most(bounds.weekly_max_msat));
+    default: return null;
+  }
+}

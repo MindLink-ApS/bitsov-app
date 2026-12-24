@@ -9,8 +9,11 @@
 .setup-page > [data-touch-id-offer] { display: contents; }
 .setup-page > p, .setup-page [data-touch-id-offer] > p { margin: 0; max-width: none; font-size: var(--t-sm); color: var(--muted); }
 .setup-page > [role='status'] { font-size: var(--t-md); }
-.setup-page > .err-note, .setup-page .word-fields .err-note { margin: 0; color: var(--err); font-size: var(--t-sm); }
+.setup-page > .err-note, .setup-page [data-touch-id-offer] > .err-note, .setup-page .word-fields .err-note { margin: 0; color: var(--err); font-size: var(--t-sm); }
 .setup-page button.primary { min-height: 44px; }
+/* The question before a setup is dropped: its two answers stay together, under it. */
+.setup-page > [data-cancel-ask] { display: flex; flex-direction: column; gap: var(--s-2); }
+.setup-page > [data-cancel-ask] > p { margin: 0; max-width: none; }
 
 /* Twelve or twenty-four words in two columns, read downwards, big enough to copy by hand. */
 .setup-page .recovery-phrase {

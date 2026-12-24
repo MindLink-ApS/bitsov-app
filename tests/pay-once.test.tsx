@@ -293,6 +293,37 @@ describe('paying a request on the box’s own Mac', () => {
     for (const cmd of ['approval_request', 'weekly_budget_self_approve']) expect(host.used(cmd)).toHaveLength(0);
   });
 
+  // The refusal says which limit (its reason); how much that limit is, the box reports beside the budget.
+  it.each([
+    ['en', 'payment_limit_per_payment', 'One payment on your box may cost at most 6 010 sats, the fee included. Nothing was paid.'],
+    ['en', 'payment_limit_10_minutes', 'At most 12 100 sats may leave your box within ten minutes. Try again later. Nothing was paid.'],
+    ['en', 'payment_limit_daily', 'At most 12 500 sats may leave your box in 24 hours. Messages and payments count together. Nothing was paid.'],
+    ['en', 'payment_limit_weekly', 'At most 25 000 sats may leave your box in seven days. Messages and payments count together. Nothing was paid.'],
+    ['da', 'payment_limit_per_payment', 'En betaling på din boks må højst koste 6 010 sats, gebyret medregnet. Intet blev betalt.'],
+    ['da', 'payment_limit_daily', 'Der må højst gå 12 500 sats ud af din boks på 24 timer. Beskeder og betalinger tæller sammen. Intet blev betalt.'],
+  ] as const)('a refusal by a limit names the box’s own figure for it (%s, %s)', async (lang, reason, words) => {
+    setLanguagePref(lang);
+    const bounds = { per_payment_max_msat: 6_010_000, daily_max_msat: 12_500_000, weekly_max_msat: 25_000_000, max_msat_per_10_minutes: 12_100_000 };
+    for (const [kept, said] of [[{ ...bounds, reported: true }, true], [{ ...bounds, reported: false }, false], [{ ...bounds, reported: true, old: true }, false], [undefined, false]] as const) {
+      stubHost({ localOwner: true, caps: CAPS }, {
+        budget_status: () => ({ ...budget(), spend_bounds: kept }),
+        payment_pay_once: () => { throw { code: 'pay_refused', reason, message: 'This is more than one payment may cost on your box. Nothing was paid.' }; },
+      });
+      await openWalletSend();
+      type('[data-send-to]', INVOICE);
+      await vi.waitFor(() => expect($<HTMLButtonElement>('[data-send-review]')!.disabled).toBe(false));
+      click('[data-send-review]');
+      await vi.waitFor(() => expect($('[data-wallet-confirm]')).not.toBeNull());
+      click('[data-wallet-confirm]');
+      await vi.waitFor(() => expect($('[data-send-result="failed"]')).not.toBeNull());
+      const shown = text('[data-send-result="failed"]').replace(/\u202f|\u00a0/g, ' ');
+      if (said) expect(shown).toContain(words);
+      // No figure the box did not just give: the plain sentence stays.
+      else expect(shown).toContain(lang === 'da' ? 'Det er mere, end én betaling må koste på din boks.' : 'This is more than one payment may cost on your box.');
+      dispose?.(); dispose = undefined; mount.remove();
+    }
+  });
+
   it('the box’s own per-payment bound still stops it before anything is pressed', async () => {
     const host = stubHost({ localOwner: true, caps: CAPS }, { budget_status: () => ({ ...usedUp(), spend_bounds: { ...BOUNDS, per_payment_max_msat: 5_000 } }) });
     await openWalletSend();

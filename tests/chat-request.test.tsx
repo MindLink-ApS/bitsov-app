@@ -1024,7 +1024,7 @@ describe('a request in chat', () => {
   // the page when that ends it: the card turns and messages go again, with no press on Check.
   it.each([
     ['settled', { ok: true, value: 'Paid: the box settled this payment.' }, 'settled'],
-    ['failed', { ok: true, value: 'Not paid: the box says this payment failed.' }, 'payable'],
+    ['failed', { ok: true, value: 'Not paid: the box says this payment failed.' }, 'used'],
     ['unknown', { ok: false, error: { code: 'payment_unknown_final', message: 'Your box can’t tell whether the payment went through. Ask the recipient before you pay again.' } }, 'unknown'],
   ] as const)('the host’s own check ends an open payment (%s): the card turns, and the next message goes without a press', async (_, said, shown) => {
     const bolt11 = invoice({ purpose: 'tacos' });
@@ -1064,7 +1064,7 @@ describe('a request in chat', () => {
     // The draft is kept for when the payment has ended.
     expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('and one more');
     // The host's own check: the box's record decides; the host let go of its record.
-    box = shown === 'settled' ? 'settled' : shown === 'payable' ? 'failed' : 'open';
+    box = shown === 'settled' ? 'settled' : shown === 'used' ? 'failed' : 'open';
     settledByHost = true;
     host.emitSettled(said);
     await vi.waitFor(() => expect($('[data-message="in-1"] [data-request-card]')!.getAttribute('data-request-status')).toBe(shown));
@@ -1089,7 +1089,7 @@ describe('a request in chat', () => {
   });
   it.each([
     ['settled', 'settled' as const, null, 'settled'],
-    ['failed', 'failed' as const, null, 'payable'],
+    ['failed', 'failed' as const, null, 'used'],
     ['unknown', 'none' as const, null, 'unresolved'],
     ['still open', 'open' as const, 'rec-1', 'unresolved'],
   ])('ended before the page listened (%s): after a restart the card follows the box and the host, with no press', async (_, after, held, shown) => {

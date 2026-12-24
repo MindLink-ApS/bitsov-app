@@ -10,6 +10,17 @@ pub fn pinned_node_tag(script: &str) -> Option<&str> {
 /// Whether a box of this tag loads a `[spend]` section. Boxes before
 /// v0.3.0-rc28 refuse any unknown config key, so their config must not have it.
 pub fn box_takes_spend_keys(tag: &str) -> bool {
+    box_at_least_rc(tag, 28)
+}
+
+/// Whether a box of this tag takes `[calls] max_renewed_call_minutes`: the box
+/// has it since v0.3.0-rc27, and an older one refuses the unknown key and does not start.
+pub fn box_takes_call_cap(tag: &str) -> bool {
+    box_at_least_rc(tag, 27)
+}
+
+/// `v0.3.0-rc<n>` or later: a later 0.3.0 candidate, 0.3.0 itself, or any later version.
+fn box_at_least_rc(tag: &str, rc: u64) -> bool {
     let Some(version) = tag.strip_prefix('v') else { return false };
     let (core, pre) = match version.split_once('-') {
         Some((core, pre)) => (core, Some(pre)),
@@ -25,6 +36,6 @@ pub fn box_takes_spend_keys(tag: &str) -> bool {
     }
     match pre {
         None => true,
-        Some(pre) => pre.strip_prefix("rc").and_then(|n| n.parse::<u64>().ok()).is_some_and(|n| n >= 28),
+        Some(pre) => pre.strip_prefix("rc").and_then(|n| n.parse::<u64>().ok()).is_some_and(|n| n >= rc),
     }
 }

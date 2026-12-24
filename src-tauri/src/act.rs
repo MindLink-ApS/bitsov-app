@@ -1612,6 +1612,10 @@ pub struct PaymentRecord {
     /// ms: a request expires by it, not by this computer's. Absent when not given.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub box_now_ms: Option<u64>,
+    /// `sent` and `settled`: the routing fee really paid, as the box's wallet
+    /// recorded it. Absent when the box gives none; never the allowance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fee_paid_msat: Option<u64>,
 }
 
 /// `GET /payments?limit=100`, newest first: the node's maximum. A record missing
@@ -1622,7 +1626,7 @@ pub const PAYMENT_RECORDS_MAX: usize = 50;
 
 impl PaymentRecord {
     pub fn without(payment_hash: &str, state: &'static str) -> Self {
-        Self { payment_hash: payment_hash.to_string(), direction: None, state, amount_msat: None, at_ms: None, box_now_ms: None }
+        Self { payment_hash: payment_hash.to_string(), direction: None, state, amount_msat: None, at_ms: None, box_now_ms: None, fee_paid_msat: None }
     }
 }
 
@@ -1638,6 +1642,11 @@ pub struct PaymentRow {
     /// Unix seconds, on the list only.
     #[serde(default)]
     timestamp: Option<u64>,
+    /// The routing fee: `fee_msat` on the list, `fee_paid_msat` for one payment.
+    #[serde(default)]
+    fee_msat: Option<u64>,
+    #[serde(default)]
+    fee_paid_msat: Option<u64>,
 }
 
 impl PaymentRow {
@@ -1661,6 +1670,7 @@ impl PaymentRow {
             amount_msat: self.amount_msat,
             at_ms: matches!(state, "settled" | "failed").then(|| self.timestamp.filter(|t| *t > 0).and_then(|t| t.checked_mul(1000))).flatten(),
             box_now_ms: None,
+            fee_paid_msat: self.fee_paid_msat.or(self.fee_msat).filter(|_| direction == "sent" && state == "settled"),
         }
     }
 }

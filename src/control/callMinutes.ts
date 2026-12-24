@@ -95,33 +95,34 @@ const CALL_MAX_MINUTES = 240;
  * price plus routing fee, never past the 4-hour ceiling or the most the owner
  * agreed to hold (`agreedMaxMsat`). Zero: the call stops at this hold.
  */
-export function renewalMinutes(hold: CallReservation, renewMinutes: number | null, agreedMaxMsat: number | null): number {
+export function renewalMinutes(hold: CallReservation, renewMinutes: number | null, agreedMaxMsat: number | null, boxMost: number | null = null): number {
   if (renewMinutes === null || agreedMaxMsat === null || !Number.isSafeInteger(renewMinutes) || renewMinutes <= 0) return 0;
   const minute = hold.per_block_msat + hold.per_block_fee_msat;
   if (!Number.isSafeInteger(minute) || minute <= 0 || !Number.isSafeInteger(hold.reserved_msat)) return 0;
   const room = Math.floor(Math.max(0, agreedMaxMsat - hold.reserved_msat) / minute);
-  return Math.max(0, Math.min(renewMinutes, CALL_MAX_MINUTES - hold.max_call_minutes, room));
+  return Math.max(0, Math.min(renewMinutes, minutesLeftToGoOn(hold, boxMost), room));
 }
 
 /**
  * The minutes one press to go on adds (beta: no renewal agreed before Ring): the first stretch's
- * minutes again, never past the 4-hour ceiling. The press is a consent of its own for them, at the
+ * minutes again, never past the most one call may last. The press is a consent of its own for them, at the
  * hold's pinned per-minute price plus routing fee: it is not held within the most agreed before Ring.
  */
-export function pressMinutes(hold: CallReservation, perAsk: number | null): number {
+export function pressMinutes(hold: CallReservation, perAsk: number | null, boxMost: number | null = null): number {
   if (perAsk === null || !Number.isSafeInteger(perAsk) || perAsk <= 0) return 0;
   const minute = hold.per_block_msat + hold.per_block_fee_msat;
   if (!Number.isSafeInteger(minute) || minute <= 0) return 0;
-  return Math.max(0, Math.min(perAsk, minutesLeftToGoOn(hold)));
+  return Math.max(0, Math.min(perAsk, minutesLeftToGoOn(hold, boxMost)));
 }
 
 /**
  * How many more minutes any press could still add to this call: up to the most minutes one
- * call may last (240). A box may stop sooner (`[calls] max_renewed_call_minutes`, 120 by
- * default), but it does not say so before it refuses, so that is said only from its refusal.
+ * call may last: 240, or `boxMost`, sooner, on the box this app set up (its `[calls]
+ * max_renewed_call_minutes`, 60). Any other box may stop sooner too, but does not say so
+ * before it refuses, so that is said only from its refusal.
  */
-export function minutesLeftToGoOn(hold: CallReservation): number {
-  return Math.max(0, CALL_MAX_MINUTES - hold.max_call_minutes);
+export function minutesLeftToGoOn(hold: CallReservation, boxMost: number | null = null): number {
+  return Math.max(0, Math.min(CALL_MAX_MINUTES, boxMost ?? CALL_MAX_MINUTES) - hold.max_call_minutes);
 }
 
 /** What one press asks the box for: its own limit per ask when known, else the first hold's minutes. */
@@ -264,6 +265,8 @@ export type MinutesView = {
    * the box refuses a renewal of more. Null when not known (then the first hold's minutes).
    */
   boxMinutes?: number | null;
+  /** The most minutes this box lets one call last in all, renewals included; null when not known. */
+  boxMostMinutes?: number | null;
   /** The press to go on is with the host. */
   goingOn?: boolean;
   /**
@@ -344,6 +347,8 @@ export function createCallMinutes(opts: {
   renewMinutes?: number | null;
   /** The box's call limit now (see `MinutesView.boxMinutes`), read when a status comes in. */
   boxMinutes?: () => number | null;
+  /** The most minutes this box lets one call last in all (see `MinutesView.boxMostMinutes`). */
+  boxMostMinutes?: () => number | null;
   /** Outgoing: pay the blocks. Incoming: only watch the node end the call (the caller pays). */
   pays: boolean;
   deps: MinutesDeps;
@@ -362,13 +367,12 @@ export function createCallMinutes(opts: {
   confirmWithinAgreed?: boolean;
 }): CallMinutes {
   const { peer, callId, deps, now } = opts;
-  const boxLimit = (): number | null => {
-    const n = opts.boxMinutes?.() ?? null;
-    return n !== null && Number.isSafeInteger(n) && n > 0 ? n : null;
-  };
+  const whole = (n: number | null | undefined): number | null => (n != null && Number.isSafeInteger(n) && n > 0 ? n : null);
+  const boxLimit = () => whole(opts.boxMinutes?.());
+  const boxMost = () => whole(opts.boxMostMinutes?.());
   let view: MinutesView = {
     agreedBlockMsat: opts.agreedBlockMsat, reservationMaxMsat: opts.reservationMaxMsat, renews: (opts.renewMinutes ?? 0) > 0, renewMinutes: (opts.renewMinutes ?? 0) > 0 ? opts.renewMinutes! : null,
-    boxMinutes: boxLimit(),
+    boxMinutes: boxLimit(), boxMostMinutes: boxMost(),
     reservation: null, confirmed: false, confirming: false, autoConfirming: false, holdError: null,
     paidUntilMs: null, paidUntilBlocks: 0, blocks: 0, receiptsMsat: 0, paying: false, lostMinute: false, undeliveredMinute: false, undeliveredPendingId: null, stop: null, settled: false, final: false,
   };
@@ -405,7 +409,7 @@ export function createCallMinutes(opts: {
       paidUntilMs: status.paid_until_ms ?? view.paidUntilMs,
       paidUntilBlocks: status.paid_until_ms != null ? status.next_block_seq : view.paidUntilBlocks,
       blocks: Math.max(view.blocks, status.next_block_seq),
-      boxMinutes: boxLimit(),
+      boxMinutes: boxLimit(), boxMostMinutes: boxMost(),
     });
     takeHostRaise(status);
     confirmWithinAgreed();
@@ -620,7 +624,7 @@ export function createCallMinutes(opts: {
     // Taken before the wait: the status poll may replace the reservation meanwhile.
     const hold = view.reservation;
     // Exactly what the button shows: what the box can add now, never a fixed figure.
-    const minutes = hold ? pressMinutes(hold, pressAsk(view)) : 0;
+    const minutes = hold ? pressMinutes(hold, pressAsk(view), view.boxMostMinutes) : 0;
     if (!deps.goOn || !payable() || !view.confirmed || view.goingOn || !hold || minutes <= 0) return;
     const heldBefore = hold.max_call_minutes;
     const stretchMsat = minutes * (hold.per_block_msat + hold.per_block_fee_msat);

@@ -495,8 +495,13 @@ fn product_bootstrap_config_byte_identical() {
     let config = dir.path().join("konsensus.toml");
     local_owner::write_bootstrap_config_with_hub(&config, "signet", None).unwrap();
     let root = std::fs::canonicalize(dir.path()).unwrap();
-    let expected = include_str!("bootstrap-product.toml").replace("NODE_DIRECTORY", root.to_str().unwrap());
-    assert_eq!(std::fs::read_to_string(config).unwrap(), expected);
+    let product = include_str!("bootstrap-product.toml").replace("NODE_DIRECTORY", root.to_str().unwrap());
+    // The one line an older bundled box would refuse is left out for it.
+    let expected = if local_owner::call_cap_for_this_build() { product.clone() } else { product.replace("max_renewed_call_minutes = 60\n", "") };
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), expected);
+    std::fs::remove_file(&config).unwrap();
+    local_owner::write_bootstrap_config_full(&config, "signet", None, false, true).unwrap();
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), product);
 }
 
 const TEST_HUB: local_owner::BuildStarterHub = local_owner::BuildStarterHub {
@@ -942,13 +947,15 @@ fn spend_keys_follow_the_pinned_box_version() {
     for (tag, takes) in [("v0.3.0-rc25", false), ("v0.3.0-rc27", false), ("v0.3.0-rc28", true), ("v0.3.0-rc31", true),
         ("v0.3.0", true), ("v0.3.1", true), ("v0.4.0-rc1", true), ("v0.2.9", false), ("v0.3.0-beta28", false), ("", false), ("rc28", false)] {
         assert_eq!(box_takes_spend_keys(tag), takes, "{tag}");
+        // The call limit's key came one candidate earlier.
+        assert_eq!(crate::box_version::box_takes_call_cap(tag), takes || tag == "v0.3.0-rc27", "{tag}");
     }
     let dir = tempfile::tempdir().unwrap();
     let read = |p: &std::path::Path| -> toml::Value { toml::from_str(&std::fs::read_to_string(p).unwrap()).unwrap() };
     for network in ["signet", "bitcoin"] {
         let (with, without) = (dir.path().join(format!("{network}-with.toml")), dir.path().join(format!("{network}-without.toml")));
-        local_owner::write_bootstrap_config_full(&with, network, None, true).unwrap();
-        local_owner::write_bootstrap_config_full(&without, network, None, false).unwrap();
+        local_owner::write_bootstrap_config_full(&with, network, None, true, false).unwrap();
+        local_owner::write_bootstrap_config_full(&without, network, None, false, false).unwrap();
         assert!(read(&without).get("spend").is_none(), "{network}");
         let text = std::fs::read_to_string(&with).unwrap();
         // Never the mainnet switch: real money needs the owner's own act at the box.

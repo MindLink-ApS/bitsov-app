@@ -3,6 +3,16 @@ import { markText, textMark } from '../textMark';
 import { HOST_COPY_MONEY_DA } from './hostMoneyCopy';
 
 /** The host's refusal for a contact the box has not let in (app.rs `confirm_first_contact`). */
+/** The host's refusals while a saved paid message holds: pressing Send again cannot help. */
+export const HOST_HOLDS: readonly string[] = [
+  'A paid message to this contact has not been delivered yet. Stop retrying it first, or wait: your box may still deliver it by itself. This was not sent. Nothing was paid.',
+  'A paid message that has not been delivered yet holds payments, room messages and files until it is delivered or you stop retrying it. This was not sent. Nothing was paid.',
+  "A saved record of a paid message on this Mac cannot be read, so nothing new is sent or paid. The record is kept; ask for help before you change anything in the app's data folder. This was not sent. Nothing was paid.",
+  "Saved records of paid messages on this Mac are missing or more than can be kept, so nothing new is sent or paid. Ask for help before you change anything in the app's data folder. This was not sent. Nothing was paid.",
+  "A paid message saved on this Mac belongs to another box, so nothing new is sent or paid from this Mac. Its money is in that box's book, not this one's. You can still read and receive messages here. Ask for help to end it. This was not sent. Nothing was paid.",
+];
+/** The host's word that the box delivered a paid, undelivered message by itself. */
+export const HOST_DELIVERED_BY_BOX = 'Delivered: your box delivered the paid message by itself. It was paid once; nothing was paid or sent again.';
 export const HOST_APPROVE_CONTACT_FIRST = 'Approve this contact at your node first. Nothing was sent.';
 
 /**
@@ -77,6 +87,12 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['This Mac is not the box’s only owner device, so it cannot approve its own weekly budget.', 'Denne Mac er ikke boksens eneste ejerenhed og kan derfor ikke godkende sit eget ugebudget.'],
   ['Payments were stopped, or your box or its connection changed, before this payment left. Nothing was paid.', 'Betalinger blev stoppet, eller din boks eller forbindelsen til den skiftede, før betalingen gik af sted. Intet blev betalt.'],
   ['Delivered: your box delivered the paid message by itself. It was paid once; nothing was paid or sent again.', 'Leveret: din boks leverede den betalte besked af sig selv. Den blev betalt én gang; intet blev betalt eller sendt igen.'],
+  ['A paid message to this contact has not been delivered yet. Stop retrying it first, or wait: your box may still deliver it by itself. This was not sent. Nothing was paid.', 'En betalt besked til denne kontakt er ikke leveret endnu. Stop med at prøve først, eller vent: din boks kan stadig levere den af sig selv. Dette blev ikke sendt. Intet blev betalt.'],
+  ['A paid message that has not been delivered yet holds payments, room messages and files until it is delivered or you stop retrying it. This was not sent. Nothing was paid.', 'En betalt besked, der ikke er leveret endnu, holder betalinger, rumbeskeder og filer tilbage, indtil den er leveret, eller du stopper med at prøve. Dette blev ikke sendt. Intet blev betalt.'],
+  ["A saved record of a paid message on this Mac cannot be read, so nothing new is sent or paid. The record is kept; ask for help before you change anything in the app's data folder. This was not sent. Nothing was paid.", 'En gemt registrering af en betalt besked på denne Mac kan ikke læses, så intet nyt bliver sendt eller betalt. Registreringen er gemt; spørg om hjælp, før du ændrer noget i appens datamappe. Dette blev ikke sendt. Intet blev betalt.'],
+  ["Saved records of paid messages on this Mac are missing or more than can be kept, so nothing new is sent or paid. Ask for help before you change anything in the app's data folder. This was not sent. Nothing was paid.", 'Gemte registreringer af betalte beskeder på denne Mac mangler eller er flere, end der kan gemmes, så intet nyt bliver sendt eller betalt. Spørg om hjælp, før du ændrer noget i appens datamappe. Dette blev ikke sendt. Intet blev betalt.'],
+  ["A paid message saved on this Mac belongs to another box, so nothing new is sent or paid from this Mac. Its money is in that box's book, not this one's. You can still read and receive messages here. Ask for help to end it. This was not sent. Nothing was paid.", 'En betalt besked gemt på denne Mac hører til en anden boks, så intet nyt bliver sendt eller betalt fra denne Mac. Dens penge står i den boks regnskab, ikke i denne. Du kan stadig læse og modtage beskeder her. Spørg om hjælp til at afslutte den. Dette blev ikke sendt. Intet blev betalt.'],
+  ['That record is not open here. Nothing was changed.', 'Den registrering er ikke åben her. Intet blev ændret.'],
   ['An earlier payment from this Mac has no final result yet, so nothing new is sent or paid until your box knows how it ended. This was not sent. Nothing was paid.', 'En tidligere betaling fra denne Mac har ikke noget endeligt resultat endnu, så intet nyt bliver sendt eller betalt, før din boks ved, hvordan den endte. Dette blev ikke sendt. Intet blev betalt.'],
   ['This Mac is not your box’s only owner device, so it can’t pay a request on its own. Nothing was paid.', 'Denne Mac er ikke din boks’ eneste ejerenhed, så den kan ikke betale en anmodning alene. Intet blev betalt.'],
   ['Approvals from your devices are paused after a device change. Nothing was approved.', 'Godkendelser fra dine enheder er sat på pause efter en ændring af enheder. Intet blev godkendt.'],

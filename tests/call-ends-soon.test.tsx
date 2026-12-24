@@ -273,6 +273,25 @@ describe('what the press offers, from the box', () => {
     expect($('[data-call-go-on-cap]')!.textContent).toBe(lang === 'da' ? 'Opkaldet kan ikke forlænges mere. Det slutter til den aftalte tid.' : 'This call cannot go on any longer. It ends at its agreed time.');
   });
 
+  // This app's own box ends a call at 60 minutes in all: the last stretch is said before the
+  // press, and a press the box would refuse is never offered.
+  it('a box known to end a call at 60 minutes offers up to 60 and nothing past it', () => {
+    vi.setSystemTime(ANSWERED + 38 * MIN);
+    const [view, setView] = createSignal(live(minutesAt(38 * MIN, { boxMinutes: 10, boxMostMinutes: 60 }, 40)));
+    card(view, vi.fn());
+    expect($('[data-call-go-on-press]')!.getAttribute('data-call-go-on-minutes')).toBe('10');
+    expect($('[data-call-go-on-last]')).toBeNull();
+    // 55 held: only the 5 the box still takes.
+    vi.setSystemTime(ANSWERED + 53 * MIN);
+    setView(live(minutesAt(53 * MIN, { boxMinutes: 10, boxMostMinutes: 60 }, 55)));
+    expect($('[data-call-go-on-press]')!.getAttribute('data-call-go-on-minutes')).toBe('5');
+    expect($('[data-call-go-on-last]')).not.toBeNull();
+    vi.setSystemTime(ANSWERED + 58 * MIN);
+    setView(live(minutesAt(58 * MIN, { boxMinutes: 10, boxMostMinutes: 60 }, 60)));
+    expect($('[data-call-go-on-press]')).toBeNull();
+    expect($('[data-call-go-on-cap]')).not.toBeNull();
+  });
+
   it('a box that stops sooner than 240 minutes says so only in its refusal, and the press is not offered again', () => {
     vi.setSystemTime(ANSWERED + 18 * MIN);
     card(() => live(minutesAt(18 * MIN, { boxMinutes: 10, goOnAnswer: 'refused', goOnRefusal: { code: 'call_total_cap', message: 'x' } })), vi.fn());

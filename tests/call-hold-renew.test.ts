@@ -135,4 +135,10 @@ describe('the minutes a renewal adds, as the host works them out', () => {
   ])('%s', (_name, h, renew, most, adds) => {
     expect(renewalMinutes(h, renew, most)).toBe(adds);
   });
+  it('capped by the most the box lets one call last, when it is known', () => {
+    const most = 240 * (BLOCK + FEE);
+    expect(renewalMinutes(hold(50), 60, most, 60)).toBe(10);
+    expect(renewalMinutes(hold(60), 60, most, 60)).toBe(0);
+    expect(renewalMinutes(hold(200), 60, most, null)).toBe(40);
+  });
 });
