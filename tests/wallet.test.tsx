@@ -430,7 +430,7 @@ describe('the Wallet page', () => {
       expect(title('p:h3')).toBe(WORDS.en.unknown.keysend);
     });
 
-    it('Check pending result reads the book too, and moves the row', async () => {
+    it('Press Check now reads the book too, and moves the row', async () => {
       const host = stubHost({
         payment_outcome: () => ({ status: 'settled' }),
         budget_status: () => ({ ...budget(), unsettled_msat: 1_250_000 }),
@@ -1095,7 +1095,7 @@ describe('the Wallet page', () => {
     await vi.waitFor(() => expect($('[data-wallet-confirm]')).not.toBeNull());
     click('[data-wallet-confirm]');
     await vi.waitFor(() => expect(host.used('payment_pay')).toHaveLength(1));
-    await vi.waitFor(() => expect(text('[data-send-hold]')).toBe('The last payment’s result is not known yet. Check pending result before you pay again.'));
+    await vi.waitFor(() => expect(text('[data-send-hold]')).toBe('The last payment’s result is not known yet. Press Check now before you pay again.'));
     type('[data-send-to]', INVOICE);
     await new Promise((r) => setTimeout(r, 50));
     expect($<HTMLButtonElement>('[data-send-review]')!.disabled).toBe(true);

@@ -900,10 +900,10 @@ describe('acting from the track', () => {
     const card = $('[data-artifact="failed"]')!;
     expect(card.querySelector('.kind')!.textContent).toBe('Not sure this message was sent');
     expect(card.querySelector('[data-failed-text]')!.textContent).toBe('my words');
-    expect(card.querySelector('[data-failed-check]')!.textContent).toBe('Check the pending result before sending it again.');
+    expect(card.querySelector('[data-failed-check]')!.textContent).toBe('Press Check now before sending it again.');
     const check = card.querySelector<HTMLButtonElement>('[data-spend-reconcile]')!;
-    expect(check.textContent!.trim()).toBe('Check pending result');
-    expect([...card.querySelectorAll('button')].map((b) => b.textContent!.trim())).toEqual(['Check pending result']);
+    expect(check.textContent!.trim()).toBe('Check now');
+    expect([...card.querySelectorAll('button')].map((b) => b.textContent!.trim())).toEqual(['Check now']);
     expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
     check.click();
     await waitFor(() => expect(host.used('spend_reconcile')).toHaveLength(1));
@@ -933,7 +933,7 @@ describe('acting from the track', () => {
     submit();
     await waitFor(() => expect($('[data-artifact="failed"]')).not.toBeNull());
     expect($('[data-artifact="failed"] .kind')!.textContent).toBe('Ikke sikkert, at beskeden blev sendt');
-    expect($('[data-artifact="failed"] [data-failed-check]')!.textContent).toBe('Tjek det ventende resultat, før du sender den igen.');
+    expect($('[data-artifact="failed"] [data-failed-check]')!.textContent).toBe('Tryk Tjek nu, før du sender den igen.');
   });
 
   it('da: the held spend line names this app', async () => {
@@ -1202,7 +1202,7 @@ describe('acting from the track', () => {
   });
 
   // An open payment result holds Pay, as it holds messages and files: a second press never reaches the host.
-  const HOLD = { en: 'The last payment’s result is not known yet. Check pending result before you pay again.', da: 'Resultatet af den sidste betaling kendes ikke endnu. Tjek det ventende resultat, før du betaler igen.' } as const;
+  const HOLD = { en: 'The last payment’s result is not known yet. Press Check now before you pay again.', da: 'Resultatet af den sidste betaling kendes ikke endnu. Tryk Tjek nu, før du betaler igen.' } as const;
   const payOnce = async (invoice = 'lntb10n1abc') => {
     type('[data-pay-invoice]', invoice);
     await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));

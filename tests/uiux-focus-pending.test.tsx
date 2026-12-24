@@ -178,7 +178,7 @@ it('AI Composer options reports its collapsed and expanded state', async () => {
   expect(toggle.getAttribute('aria-expanded')).toBe('false');
 });
 
-it.each(['none', 'spend', 'unsettled'] as const)('Check pending result is shown only for pending work (%s)', async (pending) => {
+it.each(['none', 'spend', 'unsettled'] as const)('Press Check now is shown only for pending work (%s)', async (pending) => {
   const source = sampleSource({ firstLiveMs: 1e9 });
   if (pending === 'spend') {
     const spend = await source.spendStatus();

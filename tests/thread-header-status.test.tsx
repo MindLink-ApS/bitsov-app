@@ -183,7 +183,7 @@ it('keeps the pending-result check under the input while anything is pending', a
   source.budgetStatus = async () => ({ ...budget, unsettled_msat: 2000 });
   await open(source);
   await vi.waitFor(() => expect($('[data-composer] [data-spend-reconcile]')).not.toBeNull());
-  expect(visibleUnderComposer()).toContain('Check pending result');
+  expect(visibleUnderComposer()).toContain('Check now');
   await vi.waitFor(() => expect(chip()).toBe('3 sats'));
 });
 

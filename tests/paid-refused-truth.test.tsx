@@ -85,7 +85,7 @@ describe('the composer’s paid line after a refused send', () => {
   });
 
   it('no reliable amount stays unknown: failed_paid carries none, and a zero or missing figure proves nothing', () => {
-    const unknown = 'paid amount unknown · check pending result';
+    const unknown = 'paid amount unknown · press Check now';
     expect(paidLineAfterRefusal({ code: 'failed_paid' })).toBe(unknown);
     expect(paidLineAfterRefusal({ code: 'payment_settled_undelivered' })).toBe(unknown);
     expect(paidLineAfterRefusal({ code: 'payment_settled_undelivered', undelivered: { paid_msat: 0 } })).toBe(unknown);

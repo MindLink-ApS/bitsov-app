@@ -5196,7 +5196,7 @@ function Conversation(props: {
   /** We have a budget line for them: we paid them before. The only contact status said in an empty chat. */
   // The name the lines about prices use: the name you gave the contact, else a plain "New contact".
   const moneyWho = () => (props.track.kind === 'peer' ? peerPlainName(props.track.id) : props.name);
-  // Why the composer offers "Check pending result": cards here whose payment
+  // Why the composer offers "Check now": cards here whose payment
   // result is open, an approval waiting, or amounts the node still holds as
   // unsettled. The host's check reads only the app's own pending record, so it
   // can answer "No pending spend" while any of these still stands.
@@ -7592,7 +7592,7 @@ export function failureHeading(code: ActionError['code'], notSent: string, unsur
 
 /**
  * A send whose money is not settled either way, named on its card. Never "not sent".
- * These lines name no button: the bar that holds "Check pending result" is not drawn while the
+ * These lines name no button: the bar that holds "Check now" is not drawn while the
  * budget is being checked or for a send that costs nothing, so a line pointing at it could point at nothing.
  */
 const FAILURE_LABEL: Partial<Record<ActionError['code'], string>> = {

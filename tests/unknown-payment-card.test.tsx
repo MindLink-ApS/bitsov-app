@@ -68,7 +68,7 @@ it.each([
   }
   expect(find('[data-composer] [data-spend-reconcile]')).toBeNull();
   expect(find('[data-failed-text]')?.textContent).toBe('Keep these words.');
-  expect(cardCheck()?.textContent).toBe('Check pending result');
+  expect(cardCheck()?.textContent).toBe('Check now');
   expect(source.spendReconcile).not.toHaveBeenCalled();
   cardCheck()!.click();
   cardCheck()!.click();
@@ -114,7 +114,7 @@ it.each(['spend_unknown', 'not_dispatched', 'undelivered_pending'])('a card chec
 it.each(['dispatching', 'unknown', 'paid', 'paid_undelivered'] as const)('a restored %s card carries the check its text names', async state => {
   const source = await open({ free: true, restored: [operation(state)] });
   const card = find('[data-artifact="restored"]')!;
-  expect(card.textContent).toContain('Check pending result');
+  expect(card.textContent).toContain('Check now');
   const check = card.querySelector<HTMLButtonElement>('[data-spend-reconcile]');
   expect(check).not.toBeNull();
   check!.click();

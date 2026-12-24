@@ -473,7 +473,7 @@ describe('round 4: the queue outlives any composer', () => {
     await vi.waitFor(() => expect(unsent().map((u) => u.getAttribute('data-unsent'))).toEqual(['held']));
     // A reopened composer is still held by the unknown result.
     await press('third');
-    await vi.waitFor(() => expect($('[data-composer-note]')?.textContent).toContain('Check pending result'));
+    await vi.waitFor(() => expect($('[data-composer-note]')?.textContent).toContain('Check now'));
     expect(source.send).toHaveBeenCalledTimes(1);
   });
 
@@ -487,7 +487,7 @@ describe('round 4: the queue outlives any composer', () => {
     await vi.waitFor(() => expect($('[data-send-live]')?.textContent).toBe('Message payment result unknown.'));
     type('to Kim');
     $<HTMLButtonElement>('[data-send]')!.click();
-    await vi.waitFor(() => expect($('[data-composer-note]')?.textContent).toContain('Check pending result'));
+    await vi.waitFor(() => expect($('[data-composer-note]')?.textContent).toContain('Check now'));
     expect(area().value).toBe('to Kim');
     expect(source.send).toHaveBeenCalledTimes(1);
   });

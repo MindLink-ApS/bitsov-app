@@ -1024,7 +1024,7 @@ describe('meetings in the shell', () => {
     stubHost({ call_signal: () => { throw 'connection lost'; } });
     await inviteRobin();
     await vi.waitFor(() => expect($('[data-meeting-paid]')?.getAttribute('data-meeting-paid')).toBe('unknown'));
-    expect(text('[data-meeting-paid]')).toBe('No payment for this meeting is confirmed. One signal’s result is not known yet (up to 15 sats in all if it went through): check pending result. Media is not billed.');
+    expect(text('[data-meeting-paid]')).toBe('No payment for this meeting is confirmed. One signal’s result is not known yet (up to 15 sats in all if it went through): press Check now. Media is not billed.');
   });
 
   it('a dropped leg reads "Reconnecting…" on its tile, and "Live" again when it comes back', async () => {

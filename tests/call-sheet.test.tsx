@@ -787,7 +787,7 @@ describe('the call sheet in the app', () => {
     await hangupWithCost(minutes, { paidMsat: 0, paidFloorMsat: 0 });
     const line = $('[data-call-paid]');
     expect(line?.getAttribute('data-call-paid')).toBe('unknown');
-    expect(line?.textContent).toBe('Not sure yet what this call cost: a minute’s payment result is not known yet. Check the pending result before you call again.');
+    expect(line?.textContent).toBe('Not sure yet what this call cost: a minute’s payment result is not known yet. Press Check now before you call again.');
     expect($('[data-call-paid="nothing"]')).toBeNull();
   });
 
@@ -796,7 +796,7 @@ describe('the call sheet in the app', () => {
     await hangupWithCost(minutes, { paidMsat: 16_000, paidFloorMsat: 10_999 });
     const line = $('[data-call-paid]');
     expect(line?.getAttribute('data-call-paid')).toBe('unknown');
-    expect(line?.textContent).toBe(`Not sure yet what this call cost: at least ${amount(10_999, 'down')} was paid, and a minute’s payment result is not known yet. Check the pending result before you call again.`);
+    expect(line?.textContent).toBe(`Not sure yet what this call cost: at least ${amount(10_999, 'down')} was paid, and a minute’s payment result is not known yet. Press Check now before you call again.`);
     expect(amount(10_999, 'down')).not.toBe(amount(10_999, 'up'));
     expect(line?.textContent).not.toContain(amount(16_000, 'up'));
     expect(line?.textContent).not.toMatch(/up to/i);
@@ -807,7 +807,7 @@ describe('the call sheet in the app', () => {
     await hangupWithCost(UNDELIVERED, { paidMsat: 0, paidFloorMsat: 0 });
     const line = $('[data-call-paid]');
     expect(line?.getAttribute('data-call-paid')).toBe('undelivered');
-    expect(line?.textContent).toBe('A minute of this call was paid, but it isn’t confirmed that it reached them. Check the pending result before you call again.');
+    expect(line?.textContent).toBe('A minute of this call was paid, but it isn’t confirmed that it reached them. Press Check now before you call again.');
     expect(line?.textContent).not.toMatch(/not known/);
     expect(line?.textContent).not.toMatch(/did not reach/);
     expect($('[data-call-paid="nothing"]')).toBeNull();
@@ -815,39 +815,39 @@ describe('the call sheet in the app', () => {
 
   it('only an undelivered minute: the floor adds that minute’s settled price, rounded down', async () => {
     await hangupWithCost(UNDELIVERED, { paidMsat: 16_000, paidFloorMsat: 10_000 }, { undeliveredPaidMsat: 5_999 });
-    expect($('[data-call-paid="undelivered"]')?.textContent).toBe(`This call paid at least ${amount(15_999, 'down')}. A minute was paid, but it isn’t confirmed that it reached them. Check the pending result before you call again.`);
+    expect($('[data-call-paid="undelivered"]')?.textContent).toBe(`This call paid at least ${amount(15_999, 'down')}. A minute was paid, but it isn’t confirmed that it reached them. Press Check now before you call again.`);
   });
 
   it('only an undelivered minute with no reported price: its ceiling stays out of the floor', async () => {
     await hangupWithCost(UNDELIVERED, { paidMsat: 31_000, paidFloorMsat: 10_000 });
-    expect($('[data-call-paid="undelivered"]')?.textContent).toBe(`This call paid at least ${amount(10_000, 'down')}. A minute was paid, but it isn’t confirmed that it reached them. Check the pending result before you call again.`);
+    expect($('[data-call-paid="undelivered"]')?.textContent).toBe(`This call paid at least ${amount(10_000, 'down')}. A minute was paid, but it isn’t confirmed that it reached them. Press Check now before you call again.`);
   });
 
   it('an undelivered minute and one still being paid: the more cautious line wins, with the settled price in its floor', async () => {
     await hangupWithCost({ paying: true, remaining_msat: 0, undeliveredMinute: true }, { paidMsat: 16_000, paidFloorMsat: 10_000 }, { undeliveredPaidMsat: 5_000 });
     const line = $('[data-call-paid]');
     expect(line?.getAttribute('data-call-paid')).toBe('unknown');
-    expect(line?.textContent).toBe(`Not sure yet what this call cost: at least ${amount(15_000, 'down')} was paid, and a minute’s payment result is not known yet. Check the pending result before you call again.`);
+    expect(line?.textContent).toBe(`Not sure yet what this call cost: at least ${amount(15_000, 'down')} was paid, and a minute’s payment result is not known yet. Press Check now before you call again.`);
   });
 
   it('in Danish an undelivered minute reads as D7 wrote it', async () => {
     setLanguagePref('da');
     try {
       await hangupWithCost(UNDELIVERED, { paidMsat: 0, paidFloorMsat: 0 });
-      expect($('[data-call-paid]')?.textContent).toBe('Et minut af opkaldet blev betalt, men det er ikke bekræftet, at det nåede frem. Tjek det ventende resultat, før du ringer igen.');
+      expect($('[data-call-paid]')?.textContent).toBe('Et minut af opkaldet blev betalt, men det er ikke bekræftet, at det nåede frem. Tryk Tjek nu, før du ringer igen.');
     } finally { setLanguagePref('system'); }
   });
 
   it('a paid signal without a receipt price says no floor at all, not its ceiling as "at least"', async () => {
     await hangupWithCost({ paying: false, remaining_msat: 0, lostMinute: true, clearHold: true }, { paidMsat: 15_000, paidFloorMsat: undefined });
-    expect($('[data-call-paid]')?.textContent).toBe('Not sure yet what this call cost: a minute’s payment result is not known yet. Check the pending result before you call again.');
+    expect($('[data-call-paid]')?.textContent).toBe('Not sure yet what this call cost: a minute’s payment result is not known yet. Press Check now before you call again.');
   });
 
   it('in Danish the unknown cost reads as D7 wrote it', async () => {
     setLanguagePref('da');
     try {
       await hangupWithCost({ paying: false, remaining_msat: 0, lostMinute: true, clearHold: true }, { paidMsat: 16_000, paidFloorMsat: 10_000 });
-      expect($('[data-call-paid]')?.textContent).toBe(`Det vides endnu ikke, hvad opkaldet kostede: mindst ${amount(10_000, 'down')} blev betalt, og resultatet af en minutbetaling kendes ikke endnu. Tjek det ventende resultat, før du ringer igen.`);
+      expect($('[data-call-paid]')?.textContent).toBe(`Det vides endnu ikke, hvad opkaldet kostede: mindst ${amount(10_000, 'down')} blev betalt, og resultatet af en minutbetaling kendes ikke endnu. Tryk Tjek nu, før du ringer igen.`);
     } finally { setLanguagePref('system'); }
   });
 

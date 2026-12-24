@@ -24,7 +24,7 @@ for (const phone of [false, true]) {
           await expect(composer.locator('[data-budget-stale]')).toBeVisible();
         }
         await expect(composer.locator('[data-spend-reconcile]')).toHaveCount(0);
-        const check = card.getByRole('button', { name: lang === 'da' ? 'Kontrollér afventende resultat' : 'Check pending result', exact: true });
+        const check = card.getByRole('button', { name: lang === 'da' ? 'Tjek nu' : 'Check now', exact: true });
         await expect(check).toBeVisible();
         await expect(check).toBeEnabled();
         const bounds = await check.boundingBox();

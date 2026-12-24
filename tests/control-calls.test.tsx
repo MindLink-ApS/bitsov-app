@@ -1930,7 +1930,7 @@ describe('H2: what the host says about ending, said honestly', () => {
     expect(closeOutcome({ ok: true, value: view('unpaid') })).toEqual({ status: 'closed', message: null });
     expect(closeOutcome(err('call_not_found'))).toEqual({ status: 'closed', message: null });
     for (const unknown of [closeOutcome({ ok: true, value: view('unknown') }), closeOutcome({ ok: true, value: view('dispatching') }), closeOutcome(err('spend_unknown')), closeOutcome(err('payment_unknown'))]) {
-      expect(unknown).toEqual({ status: 'unknown', message: 'Ending the call: the result is not known yet. Check pending result before calling them again.' });
+      expect(unknown).toEqual({ status: 'unknown', message: 'Ending the call: the result is not known yet. Press Check now before calling them again.' });
     }
     expect(closeOutcome(err('price_changed'))).toMatchObject({ status: 'refused', message: expect.stringContaining('Nothing was paid') });
     expect(closeOutcome(err('price_cap_exceeded')).status).toBe('refused');
@@ -2086,7 +2086,7 @@ describe('H2: what the host says about ending, said honestly', () => {
     await e.place(A, 'audio', QUOTE);
     await e.endStuck();
     expect(endCall).not.toHaveBeenCalled();
-    expect(last().close).toEqual({ status: 'refused', message: 'Couldn’t find the earlier call to end. Check pending result.' });
+    expect(last().close).toEqual({ status: 'refused', message: 'Couldn’t find the earlier call to end. Press Check now.' });
   });
 });
 
@@ -2424,7 +2424,7 @@ describe('calls in the shell', () => {
     expect($('[data-call-pay-status="unknown"]')).toBeNull();
     expect($<HTMLButtonElement>('[data-call-pay]')!.disabled).toBe(true);
     // The card says why, and the way out is on it, with nothing counted as unsettled.
-    expect(text('[data-in-call-pay]')).toContain('Check pending result before paying');
+    expect(text('[data-in-call-pay]')).toContain('Press Check now before paying');
     expect($('[data-in-call-pay] [data-spend-reconcile]')).not.toBeNull();
     expect(host.used('payment_keysend')).toHaveLength(1);
   });
@@ -2577,7 +2577,7 @@ describe('calls in the shell', () => {
     await vi.waitFor(() => expect(finish).toBeDefined());
     $<HTMLButtonElement>('[data-call-hangup]')!.click();
     await vi.waitFor(() => expect(host.used('op_end_call')).toHaveLength(1));
-    await vi.waitFor(() => expect(text('[data-call-close]')).toMatch(/unknown|pending/i));
+    await vi.waitFor(() => expect(text('[data-call-close]')).toMatch(/not known yet/i));
     expect(FakePc.made[0].closed).toBe(true);
     expect($('[data-call-panel="ended"]')).not.toBeNull();
     expect($('[data-call-again]')).toBeNull();
@@ -3169,7 +3169,7 @@ describe('calls in the shell', () => {
       await vi.waitFor(() => expect($('[data-call-panel="ended"]')).not.toBeNull());
       await vi.waitFor(() => expect($('[data-call-paid]')?.getAttribute('data-call-paid')).toBe('settled'));
       expect(text('[data-call-paid]')).toMatch(/^This call paid up to 15 sats:/);
-      expect(text('[data-call-paid]')).not.toMatch(/not known|check pending result/);
+      expect(text('[data-call-paid]')).not.toMatch(/not known|press Check now/);
       expect($<HTMLButtonElement>('[data-call-dismiss]')!.disabled).toBe(false);
     },
   );
@@ -3197,7 +3197,7 @@ describe('calls in the shell', () => {
     await vi.waitFor(() => expect($('[data-call-panel="ringing"]')).not.toBeNull());
     $<HTMLButtonElement>('[data-call-hangup]')!.click();
     await vi.waitFor(() => expect($('[data-call-paid]')?.getAttribute('data-call-paid')).toBe('unknown'));
-    expect(text('[data-call-paid]')).toMatch(/^This call paid up to 15 sats\. One signal’s result is not known yet \(up to \d+ sats in all if it went through\): check pending result\. Media was not billed\.$/);
+    expect(text('[data-call-paid]')).toMatch(/^This call paid up to 15 sats\. One signal’s result is not known yet \(up to \d+ sats in all if it went through\): press Check now\. Media was not billed\.$/);
     expect(text('[data-call-paid]')).not.toMatch(/direct/);
   });
 
@@ -4441,7 +4441,7 @@ describe('calls in the shell', () => {
     expect($('[data-call-end-stuck]')).toBeNull();
   });
 
-  it('H2: an end the host could not confirm says "check pending result"; a refused one offers to try again', async () => {
+  it('H2: an end the host could not confirm says "press Check now"; a refused one offers to try again', async () => {
     let reply: () => unknown = () => { throw { code: 'spend_unknown', message: 'Outcome unknown.' }; };
     const host = stubHost({ op_end_call: () => reply() });
     await openShell();
@@ -4450,7 +4450,7 @@ describe('calls in the shell', () => {
     await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
     $<HTMLButtonElement>('[data-call-hangup]')!.click();
     await vi.waitFor(() => expect($('[data-call-close="unknown"]')).not.toBeNull());
-    expect(text('[data-call-close]')).toContain('Check pending result');
+    expect(text('[data-call-close]')).toContain('Check now');
     expect($('[data-call-close-retry]')).toBeNull();
     $<HTMLButtonElement>('[data-call-dismiss]')!.click();
     reply = () => { throw { code: 'price_changed', message: 'Price changed.' }; };

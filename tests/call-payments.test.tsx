@@ -806,7 +806,7 @@ describe('paying the minutes of one outgoing call', () => {
     s.minutes.start();
     await vi.advanceTimersByTimeAsync(0);
     expect(s.stops.map((x) => x.code)).toEqual(['payment_unknown']);
-    expect(s.stops[0].message).toContain('Check the pending result');
+    expect(s.stops[0].message).toContain('Check now');
     await vi.advanceTimersByTimeAsync(120_000);
     expect(s.deps.pay).toHaveBeenCalledTimes(1);
   });
@@ -4429,7 +4429,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     await vi.waitFor(() => expect(host.used('spend_reconcile')).toHaveLength(1));
     const actions = () => mount.querySelectorAll<HTMLButtonElement>('[data-call-panel="ended"] [data-spend-reconcile]');
     expect(actions()).toHaveLength(1);
-    expect(actions()[0].textContent).toBe('Check pending result');
+    expect(actions()[0].textContent).toBe('Check now');
     settled = true;
     actions()[0].click();
     await vi.waitFor(() => expect($('[data-call-lost-minute]')).toBeNull());
@@ -4675,7 +4675,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     await peerHangsUpOnALostMinute(() => { throw STILL_UNKNOWN; });
     await vi.waitFor(() => expect($('[data-call-lost-minute]')).not.toBeNull());
     expect($('[data-call-lost-minute]')!.textContent).toBe('Resultatet af opkaldets sidste minut kendes ikke endnu, så andre betalinger venter, til det er kontrolleret.');
-    expect($('[data-call-panel="ended"] [data-spend-reconcile]')!.textContent).toBe('Kontrollér afventende resultat');
+    expect($('[data-call-panel="ended"] [data-spend-reconcile]')!.textContent).toBe('Tjek nu');
   });
 
   it('a minute in flight when the owner hangs up: End answers for it, and the card adds no check of its own', async () => {

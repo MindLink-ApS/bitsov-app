@@ -44,7 +44,7 @@ async function open(outcome: () => 'settled' | 'open' | 'unknown', box?: (own: R
   return source;
 }
 const row = () => loggedActivity().find((a) => a.pendingId === 'h1');
-// Opening the wallet runs the same outcome check as Check pending result; then back to the chat.
+// Opening the wallet runs the same outcome check as Press Check now; then back to the chat.
 const check = async (source: ReturnType<typeof sampleSource>, calls: number) => {
   await vi.waitFor(() => expect(find<HTMLButtonElement>('[data-profile]')?.disabled).toBe(false));
   find<HTMLButtonElement>('[data-profile]')!.click();
@@ -113,7 +113,7 @@ it('an open card shows the still mark, says not known, carries the check, and ne
   expect(card.textContent).toContain('◷');
   expect(card.textContent).toContain(UNKNOWN);
   expect(card.textContent).not.toMatch(/checking/i);
-  expect(cardCheck()?.textContent).toContain('Check pending result');
+  expect(cardCheck()?.textContent).toContain('Check now');
   expect(find('[data-artifact="payment"]')!.textContent).not.toMatch(/You sent|Paid/);
   expect(find('[data-pay-settled]')).toBeNull();
 });

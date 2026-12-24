@@ -2271,7 +2271,7 @@ describe('invisible payments in the composer and the context panel', () => {
 
     it.each([
       ['paused', budgetView({ paused: true }), 'The app pays nothing now: payments are paused.'],
-      ['ledger_full', open([], { ledger_full: true }), 'The app pays nothing now: too many sends have no result yet. Check the pending results first.'],
+      ['ledger_full', open([], { ledger_full: true }), 'The app pays nothing now: too many sends have no result yet. Press Check now first.'],
     ] as const)('%s: words, no figure', async (why, view, words) => {
       stubHost(view as BudgetView);
       await openShell();
