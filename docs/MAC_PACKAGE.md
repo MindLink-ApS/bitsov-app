@@ -100,7 +100,14 @@ its own, its own Keychain names, and an image named `BitSov_Mainnet_Beta_…`.
   `--remote-only` are refused with it. There is no release path for it yet.
 - `VITE_BETA_FUNDING_CAP_SATS` is the most a box may hold as the app counts it.
   The app then makes no more addresses or invoices. An address already given out
-  still takes any amount.
+  still takes any amount. A deposit is held to the room that is left by the page
+  and by the host, which reads the same build setting
+  (`src-tauri/src/funding_cap.rs`); invoices and addresses are held by the page.
+- The ceiling and the spend limits are this app's own. The box does not hold
+  them: another BitSov paired with the same box, or the box's own terminal, is
+  not held by them.
+- It listens on a loopback port of its own, never on the address a box listens
+  at, so it can be open beside another BitSov.
 - Its spend limits are three numbers at the top of `src-tauri/src/mainnet_limits.rs`
   and nowhere else.
 
