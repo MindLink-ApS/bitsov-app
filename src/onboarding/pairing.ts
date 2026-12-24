@@ -56,10 +56,16 @@ export type NodeStatus = {
   /** Host has inspected the saved descriptor; null means startup is unresolved. */
   phone_setup?: boolean | null;
   /** `pending`: a new box is in use and not confirmed, the old one is kept. `compare`: it waits for the person
-   * here to compare `box_switch_code`. `undone`: the old one is in use again. */
-  box_switch?: 'pending' | 'compare' | 'undone' | null;
-  box_switch_code?: string | null;
-  /** The box of the completed pairing on disk, whether or not it answers; null when there is none. */
+   * here to compare its code. `refused`: they said no. `undone`: the old one is in use again. */
+  box_switch?: 'pending' | 'compare' | 'refused' | 'undone' | null;
+  /** The short code to compare with the box now, on a switch or in a first pairing. */
+  box_compare?: string | null;
+  /** The four words of a switch this device has not confirmed yet. */
+  box_switch_words?: string | null;
+  /** A payment without a final result is open here, for the box in use. */
+  open_payment?: boolean;
+  /** The box of the completed pairing on disk, whether or not it answers; null when there is none, absent
+   * while that is not known. */
   saved_box?: { code: string; name: string | null } | null;
   connection_error?: ConnectionError | null;
   locked?: boolean;

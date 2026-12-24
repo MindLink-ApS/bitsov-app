@@ -502,6 +502,8 @@ pub enum JoinView {
         second_device: bool,
         words: [&'static str; 4],
         expires_at: i64,
+        /// The box says it is approved there; only the yes on this device is missing.
+        approved: bool,
     },
     Done { second_device: bool },
 }
@@ -520,7 +522,11 @@ impl Joining {
             second_device: self.second_device,
             words: self.words,
             expires_at: expiry_deadline(self.expires_at),
+            approved: false,
         }
+    }
+    fn approved(&self) -> JoinView {
+        match self.view() { JoinView::Waiting { second_device, words, expires_at, .. } => JoinView::Waiting { second_device, words, expires_at, approved: true }, other => other }
     }
 }
 
@@ -674,13 +680,18 @@ pub async fn complete_second_join(state: &NodeState) -> Result<(), ActionError> 
     settle_switch(state, &dir).map_err(|_| invalid("Device approved. Reconnect to finish setup."))?;
     let node = state.node_id.lock().unwrap().clone().ok_or_else(|| refusal(403))?;
     home_unlock::remember_binding(state, &node).map_err(|_| invalid("Device approved. Reconnect to finish setup."))?;
+    own_open_records(state, &node).and_then(|()| end_second_ticket(state, &dir)).map_err(|_| invalid("Device approved. Reconnect to finish setup."))
+}
+
+/// The pairing no longer waits for anybody: from here on it is the completed one of this app.
+pub fn end_second_ticket(state: &NodeState, dir: &Path) -> Result<(), String> {
     {
         let mut descriptor = state.remote_descriptor.lock().unwrap();
-        let descriptor = descriptor.as_mut().ok_or_else(|| refusal(403))?;
-        remote_access::clear_enrollment_commitment(&dir, descriptor)
-            .map_err(|_| invalid("Device approved. Reconnect to finish setup."))?;
+        let descriptor = descriptor.as_mut().ok_or("Missing box descriptor.")?;
+        remote_access::clear_enrollment_commitment(&link_dir(state, dir), descriptor).map_err(|e| e.to_string())?;
     }
     state.second_join_complete.store(true, Ordering::SeqCst);
+    note_saved_box(state, dir);
     Ok(())
 }
 
@@ -688,7 +699,24 @@ pub async fn join(state: &NodeState, input: JoinInput) -> Result<JoinView, Actio
     join_on_platform(state, input, std::env::consts::OS).await
 }
 
+/// "They differ" and Cancel, wherever they are pressed, are the person's no: taken before this waits
+/// for whatever is completing the join.
+fn say_no(state: &NodeState, input: &JoinInput) {
+    if matches!(input, JoinInput::Cancel) && state.box_switching.load(Ordering::SeqCst) {
+        state.box_switch_say.lock().unwrap().refused = true;
+    }
+}
+
 pub(super) async fn join_on_platform(state: &NodeState, input: JoinInput, platform: &str) -> Result<JoinView, ActionError> {
+    say_no(state, &input);
+    let view = join_step(state, input, platform).await;
+    if let Ok(JoinView::Waiting { second_device: true, words, .. }) = &view {
+        state.box_switch_say.lock().unwrap().words = Some(words.join(" "));
+    }
+    view
+}
+
+async fn join_step(state: &NodeState, input: JoinInput, platform: &str) -> Result<JoinView, ActionError> {
     let _connection = state.remote_recovery.lock().await;
     let mut setup = state.add_device.lock().await;
     if !state.remote_mode.load(Ordering::SeqCst) {
@@ -709,7 +737,7 @@ pub(super) async fn join_on_platform(state: &NodeState, input: JoinInput, platfo
         // The box says yes. Before the person here has too, the words stay; without words, the code is compared.
         if second_completion_pending(state) && !switch_agreed(state) {
             return Ok(match &setup.join {
-                Some(join) => join.view(),
+                Some(join) => join.approved(),
                 None => { ask_comparison(state); JoinView::Idle { second_device: true } }
             });
         }

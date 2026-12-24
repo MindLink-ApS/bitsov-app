@@ -2556,6 +2556,9 @@ pub async fn authenticate_pinned_transport_and_save_record(
             _ => descriptor,
         }
     } else { descriptor };
+    // Rights for a four-word code before anybody compared words: the link stays one that waits, until the
+    // person here has compared the box's code. Only an owner_ ticket may be the older read-scoped ceremony.
+    let unproven = descriptor.code.as_deref().map_or(descriptor.enrollment_commitment.is_some(), |code| code.starts_with("second_"));
     let current = Mutex::new(descriptor);
     let retire = || -> Result<(), RemoteError> {
         let mut current = current.lock().unwrap();
@@ -2601,7 +2604,7 @@ pub async fn authenticate_pinned_transport_and_save_record(
         }
         // An owner_ ticket may be the legacy read-scoped ceremony. Only an
         // authenticated provisional response selects SAS v2.
-        if !scopes.is_empty() { descriptor.enrollment_commitment = None; persist_at(&path, &descriptor)?; }
+        if !scopes.is_empty() && !unproven { descriptor.enrollment_commitment = None; persist_at(&path, &descriptor)?; }
         pairing::save_remote_record(pairing_store, key, client_id, scopes).map_err(|e| RemoteError::Local(e.to_string()))?;
         return Ok(descriptor);
     }

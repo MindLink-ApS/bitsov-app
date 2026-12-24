@@ -112,7 +112,11 @@ it.each(['iPhone', 'Android'])('%s resumes a saved second-device enrollment with
     if (cmd === 'remote_access_connect') imports++;
     throw new Error('unavailable');
   } });
-  dispose = render(() => <App />, document.body); await tick();
+  dispose = render(() => <App />, document.body); await settle();
+  expect(document.querySelector('[data-phone-onboarding="words"]')).not.toBeNull();
+  // Offered on the page, and never taken without a tap.
+  expect(document.querySelector('[data-phone-incoming] button')).not.toBeNull();
+  await vi.advanceTimersByTimeAsync(3000); await settle();
   expect(document.querySelector('[data-phone-onboarding="words"]')).not.toBeNull();
   expect(imports).toBe(0);
   expect(document.querySelector('[data-pairing-link-banner]')).toBeNull();

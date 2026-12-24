@@ -290,7 +290,9 @@ type Props = {
   /** A phone pairs another box in its own full-page flow, kept by the app above this shell. */
   onPairAnother?: () => void;
   /** The host's word on a switch to another box (`box_switch`). */
-  boxSwitch?: 'pending' | 'compare' | 'undone' | null;
+  boxSwitch?: 'pending' | 'compare' | 'refused' | 'undone' | null;
+  /** The host's word that a payment without a final result is open here. */
+  openPayment?: boolean;
   retryAfterSecs?: number | null;
   offline?: JSX.Element;
   onReconnect?: () => Promise<void>;
@@ -4333,11 +4335,12 @@ export function ControlCenter(props: Props) {
               phone={isMobilePlatform()}
               onPhoneFlow={props.onPairAnother}
               undone={() => props.boxSwitch === 'undone'}
+              openPayment={() => props.openPayment === true}
             /> : undefined} stuck={pill().stuck ? (props.boxStopped ? 'stopped' : props.remote ? 'remote' : 'local') : null} onQuit={() => source.appQuit()} boxEnd={props.boxEnd} onStartBox={startBox} overview={overview()} link={link()} peers={peers()} peersKnown={peersLoaded() && !errors.peers} now={now()} error={props.error ?? errors.overview ?? errors.peers} waiting={waiting.overview} onReconnect={async () => { await reconnect(); await loadOverview(); await loadPeers(); }} />
           </Match>
           <Match when={tab() === 'devices'}>
             {/* The host offers Add a device only to a remote node (add_device::supported checks remote mode). */}
-            <AddDevice api={input => afterDeviceChange(source.addDevice(input))} mobile={isMobilePlatform()} local={props.remote !== true} />
+            <AddDevice api={input => afterDeviceChange(source.addDevice(input))} mobile={isMobilePlatform()} local={props.remote !== true} code={props.remote === true && ownId() ? shortId(ownId()) : null} />
             <DeviceApprovals device={actions.device()} remote={props.remote === true} mobile={isMobilePlatform()} showRegistered
               joinDevice={input => afterDeviceChange(source.joinDevice(input))}
               onRegister={async () => setDevice(await source.deviceKeyRegister())}

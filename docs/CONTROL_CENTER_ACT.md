@@ -56,6 +56,9 @@ record is synced to disk, under an OS file lock. It contains a node ID, request
 hash, ceiling and any returned node receipt ID, **not** the body, plaintext,
 invoice, preimage, token, key or spending approval. The lock prevents concurrent
 dispatch; crashes release the OS lock but leave the ambiguity record intact.
+The record belongs to one box. When the app signs in to another one, it waits unchanged in
+`app-spend/other-boxes/<hash of the node ID>/` and comes back when that box is used again; until
+then the same invoice is refused.
 Transport loss, interrupted/malformed replies and non-authentication HTTP errors
 retain that record and appear as **Outcome unknown / pending**, not "not sent".
 This deliberately includes 4xx handler errors: some compose paths can pay before

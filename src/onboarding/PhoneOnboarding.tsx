@@ -1,4 +1,4 @@
-import { language, systemLanguage } from '../i18n';
+import { language, systemLanguage, t } from '../i18n';
 import { batch, createEffect, createMemo, createSignal, createUniqueId, For, on, onCleanup, onMount, Show, untrack } from 'solid-js';
 
 import { appPlatform, type AppPlatform } from '../platform';
@@ -32,10 +32,14 @@ export type PhoneOnboardingProps = {
   /** The new box is in use but not confirmed: `keepOld` goes back to the one before. */
   switched?: () => boolean;
   keepOld?: () => Promise<{ kept: boolean }>;
-  /** What the host says of the switch, and the new box's code it waits to have compared. */
+  /** What the host says of the switch, and the box's code it waits to have compared, here or in a first pairing. */
   hostSwitch?: () => NodeStatus['box_switch'];
   switchCode?: () => string | null | undefined;
   confirmBox?: (seen: string) => Promise<void>;
+  /** Opened for a new pairing while no box is saved: nothing goes on by itself, and it can be left. */
+  fresh?: () => boolean;
+  /** A payment of the box in use has no final result yet. */
+  openPayment?: () => boolean;
   /** This phone has a completed pairing: another link is a switch, asked about in its own flow. */
   savedBox?: () => boolean; onSwitchTo?: (link: string) => void;
   /** The box in use, by its label and short code: what a new one is compared with. */
@@ -121,13 +125,14 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
   let pendingLink = '', compared = false;
   // A link whose box could not be reached: its code is not used up, so "Try again" can send it again.
   let unusedLink = '';
-  const unused = new Set<Failure>(['unreachable', 'tailscale', 'local_network', 'busy']);
+  const unused = new Set<Failure>(['unreachable', 'tailscale', 'local_network', 'busy', 'biometry_cancelled']);
   // A connect was sent to the host in this attempt. From then on only the host knows which box is in use.
   let sent = false;
   const [asking, setAsking] = createSignal(false);
   const [inUse, setInUse] = createSignal<'old' | 'new' | 'unknown'>('old');
   const [wordsYes, setWordsYes] = createSignal(false);
-  let resumeSaved = !untrack(replacing);
+  const fresh = () => props.fresh?.() === true;
+  let resumeSaved = !untrack(() => replacing() || fresh());
   let resume: 'camera' | 'connection' | undefined;
   let previousHostError: ConnectionError | null | undefined;
   let previousPairingFailure: string | undefined;
@@ -248,10 +253,10 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
   };
   const confirmComparison = async () => {
     if (!alive || busy() || screen() !== 'fingerprint') return;
-    if (switched()) {
+    if (asked()) {
       const turn = generation;
       setBusy(true);
-      try { await props.confirmBox!(comparing()!); if (alive && turn === generation) setScreen('connecting'); }
+      try { await props.confirmBox!(asked()!); compared = true; if (alive && turn === generation) setScreen('connecting'); }
       catch (e) { if (alive && turn === generation) fail(e); }
       finally { if (alive && turn === generation) setBusy(false); }
       return;
@@ -401,7 +406,12 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
     void retireAttempt();
     setError(undefined); setScreen('start');
   };
-  const cancelFlow = () => { if (switched()) void run(reset); else if (replacing()) { leave(); props.onKeepBox?.(); } else leave(); };
+  const cancelFlow = () => {
+    if (switched()) void run(reset);
+    // Also while the new box is being reached: the host lets it go at once.
+    else if (replacing() && sent) void stopSwitch().then(old => { if (old) { leave(); props.onKeepBox?.(); } });
+    else { const start = screen() === 'start'; leave(); if (replacing() || (fresh() && start)) props.onKeepBox?.(); }
+  };
   const cancelScanner = () => {
     if (cancellingScan()) return;
     setCancellingScan(true);
@@ -427,16 +437,18 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
     } else if (['mismatch', 'claim_mismatch', 'unsupported'].includes(kind ?? '')) await reset();
     else await retry();
   };
+  /** The code the host waits to have compared here. */
+  const asked = () => props.switchCode?.() || null;
   /** The host has confirmed the new box. Whatever this page showed last, that is what is so now. */
   const settled = () => switched() && (props.hostSwitch?.() ?? null) === null && props.status().ready;
   createEffect(() => {
     if (!settled() || asking() || !['connecting', 'words', 'fingerprint', 'error'].includes(screen())) return;
     batch(() => { setWaiting(undefined); setError(undefined); setToast(''); setScreen('done'); });
   });
-  const comparing = () => preview()?.node_id_fingerprint ?? props.switchCode?.() ?? (replacing() || switched() ? null : props.status().node_id);
+  const comparing = () => asked() ?? preview()?.node_id_fingerprint ?? (replacing() || switched() ? null : props.status().node_id);
   // The new box gave access without four words, or says it is locked: its code is compared here first.
   createEffect(() => {
-    if (!switched() || props.hostSwitch?.() !== 'compare' || asking() || busy() || !['connecting', 'words', 'error'].includes(screen())) return;
+    if (!asked() || replacing() || asking() || busy() || !['connecting', 'words', 'error', switched() ? '' : 'start'].includes(screen())) return;
     batch(() => { setWaiting(undefined); setError(undefined); setToast(''); setScreen('fingerprint'); });
   });
   createEffect(() => {
@@ -470,14 +482,26 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
     onCleanup(() => window.clearTimeout(timer));
   }));
   // A page or another app can open a link at any moment, so it waits for a tap, and never ends what is under way.
-  const useIncoming = () => { const link = props.incoming?.link; if (!link) return; props.onConsumeLink?.(); void connect(link); };
+  const useIncoming = async () => {
+    const link = props.incoming?.link;
+    if (!link) return;
+    // The tap also ends what this page was in the middle of. A box that is already in use stays.
+    if (screen() !== 'start') {
+      if (replacing() || switched()) { if (!(await stopSwitch())) return; }
+      else { newFlow(); await retireAttempt(); }
+      if (!alive) return;
+      leave();
+    }
+    props.onConsumeLink?.();
+    await connect(link);
+  };
   createEffect(() => {
     const incoming = props.incoming;
-    if (incoming?.reviewed && !busy() && !waiting() && !joinStarted && screen() === 'start') useIncoming();
+    if (incoming?.reviewed && !busy() && !waiting() && !joinStarted && screen() === 'start') void useIncoming();
   });
   onMount(() => {
     const timer = window.setInterval(() => {
-      if (screen() === 'words' && waiting() && waiting()!.expires_at <= Date.now()/1000) fail({ kind: 'approval_expired' });
+      if (screen() === 'words' && waiting() && !waiting()!.approved && waiting()!.expires_at <= Date.now()/1000) fail({ kind: 'approval_expired' });
       else void progressJoin();
     }, 1500);
     const foreground = () => {
@@ -531,9 +555,9 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
       case 'scanner': return [t.scanning, t.scanLine];
       case 'replace': return sameBox() ? [t.switchSame, t.switchSameLine] : [t.switchTitle, t.switchLine];
       case 'connecting': return [t.connecting, t.connectingLine];
-      case 'words': return !switched() ? [t.words, t.wordsLine] : wordsYes() ? [t.wordsYes, t.wordsYesLine] : [t.words, t.wordsHere];
+      case 'words': return !switched() ? [t.words, t.wordsLine] : waiting()?.approved && !wordsYes() ? [t.wordsApproved, t.wordsApprovedLine] : wordsYes() ? [t.wordsYes, t.wordsYesLine] : [t.words, t.wordsHere];
       case 'already': return switched() ? [t.already, t.alreadyLine] : [t.alreadyAdded, t.alreadyAddedLine];
-      case 'fingerprint': return [t.legacy, t.legacyLine];
+      case 'fingerprint': return asked() ? [t.codeAsk, t.codeAskLine] : [t.legacy, t.legacyLine];
       case 'done': return [t.done, t.doneLine];
       case 'error': return errorCopy();
       default: return [replacing() ? t.switchStart : t.start, t.startLine];
@@ -542,7 +566,7 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
   // Focus is the sole announcement path for the face. Track error changes too:
   // another failure can change the recovery instruction without changing screen.
   const focusKey = createMemo(() => JSON.stringify([
-    screen(), wordsYes(), ...(screen() === 'error' ? [error()?.kind, error()?.detail, ...face().slice(0, 2)] : []),
+    screen(), wordsYes(), !!waiting()?.approved, ...(screen() === 'error' ? [error()?.kind, error()?.detail, ...face().slice(0, 2)] : []),
   ]));
   let focusQueued = false;
   createEffect(on(focusKey, () => {
@@ -557,6 +581,11 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
       heading.focus();
     });
   }));
+  /** A link opened outside this page: in view on every page of the flow, away from the main button. */
+  const openedLink = () => <Show when={props.incoming && !props.incoming.reviewed}><div class="phone-opened" data-phone-incoming>
+    <p class="phone-hint">{c().linkOpened}</p>
+    <button type="button" class="phone-secondary" disabled={asking()} onClick={() => void useIncoming()}>{c().linkUse}</button>
+  </div></Show>;
   return <main class="phone-onboarding" data-phone-onboarding={screen()} lang={c() === phoneCopy.da ? 'da' : 'en'}>
     <ol class="phone-progress" aria-label={c().progress}><For each={[c().stepScan, c().stepCompare, c().stepDone]}>{(label, i) => {
       const reached = () => i() === 0 || i() === 1 && ['words', 'fingerprint', 'done', 'already'].includes(screen()) || i() === 2 && ['done', 'already'].includes(screen());
@@ -575,6 +604,7 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
           <dt>{c().switchNow}</dt><dd><bdi>{props.currentBox?.().name}</bdi><code>{props.currentBox?.().code ?? '—'}</code></dd>
           <dt>{c().switchNew}</dt><dd><bdi>{preview()?.hosted_by}</bdi><code>{preview()?.node_id_fingerprint}</code></dd>
         </dl></Show>
+        <Show when={!sameBox() && props.openPayment?.()}><p class="phone-line" data-switch-open-payment>{t('obSwitchOpenPayment')}</p></Show>
         <PrimaryAction disabledReason={busy() ? c().working : undefined} onClick={() => void confirmReplace()}>{sameBox() ? c().switchSameYes : c().switchYes}</PrimaryAction>
         <button type="button" class="phone-secondary" data-phone-keep disabled={busy()} onClick={cancelFlow}>{c().switchNo}</button>
       </Show>
@@ -582,10 +612,7 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
         <PrimaryAction disabledReason={!comparing() || busy() ? c().working : undefined} onClick={() => void confirmComparison()}>{c().match}</PrimaryAction>
         <button type="button" class="quiet" disabled={busy()} onClick={() => void run(reset)}>{c().mismatch}</button>
       </Show>
-      <Show when={screen() === 'start' && props.incoming && !props.incoming.reviewed}><div class="phone-opened" data-phone-incoming>
-        <p class="phone-hint">{c().linkOpened}</p>
-        <button type="button" class="phone-secondary" disabled={busy()} onClick={useIncoming}>{c().linkUse}</button>
-      </div></Show>
+      <Show when={screen() === 'start'}>{openedLink()}</Show>
       <Show when={screen() === 'start' || screen() === 'scanner'}><PrimaryAction disabledReason={busy() ? c().working : !props.scan ? c().unavailable : undefined} onClick={() => void scan()}>{c().scan}</PrimaryAction></Show>
       <Show when={screen() === 'connecting'}><p class="phone-waiting" role="status"><DelayedSpinner class="phone-spinner" decorative />{c().working}</p>
         {/* Connecting opens this app's protected pairing key; say why before iOS asks. */}
@@ -609,7 +636,7 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
       {/* Cancel is in plain view on every wait and stale screen, never folded away. */}
       <Show when={screen() === 'scanner'}><button type="button" class="quiet" data-phone-cancel disabled={cancellingScan()} onClick={cancelScanner}>{c().cancel}</button></Show>
       {/* Cancelling drops a saved box too, so it asks the same one question first. */}
-      <Show when={!confirmForget() && ['connecting', 'words', 'fingerprint'].includes(screen())}><button type="button" class="quiet" data-phone-cancel disabled={busy()} onClick={() => { if (replacing() || switched()) cancelFlow(); else if (savedBox()) askForget(); else void run(reset); }}>{c().cancel}</button></Show>
+      <Show when={!confirmForget() && ['connecting', 'words', 'fingerprint'].includes(screen())}><button type="button" class="quiet" data-phone-cancel disabled={asking() || (busy() && !replacing())} onClick={() => { if (replacing() || switched()) cancelFlow(); else if (savedBox()) askForget(); else void run(reset); }}>{c().cancel}</button></Show>
       <Show when={rescanScreen() || ((replacing() || switched()) && screen() === 'error')}><button type="button" class="quiet" data-phone-cancel disabled={busy()} onClick={cancelFlow}>{c().cancel}</button></Show>
       {/* Paste is the second first-class way in: one tap reads the clipboard (iOS asks to allow it). */}
       <Show when={screen() === 'start' || screen() === 'scanner'}>
@@ -630,7 +657,8 @@ export function PhoneOnboarding(props: PhoneOnboardingProps) {
         <label>{c().manualPaste}<input ref={pasteInput} aria-label={c().link} type="password" autocomplete="off" autocapitalize="none" spellcheck={false} /></label>
         <button type="submit" class="phone-secondary" disabled={busy()}>{c().useLink}</button>
       </form></Show>
-      <Show when={replacing() && screen() === 'start'}><button type="button" class="quiet" data-phone-cancel disabled={busy()} onClick={cancelFlow}>{c().cancel}</button></Show>
+      <Show when={(replacing() || fresh()) && screen() === 'start'}><button type="button" class="quiet" data-phone-cancel disabled={busy()} onClick={cancelFlow}>{c().cancel}</button></Show>
+      <Show when={!['start', 'scanner', 'already'].includes(screen())}>{openedLink()}</Show>
     </section>
     {/* Someone helping her over the phone is the common way in: one tap from the screens where she
         needs it, not folded inside Other options. */}

@@ -458,7 +458,30 @@ function AppScreen() {
     return answer;
   };
   // A switch that is under way always has its page, also after the page was loaded again.
-  createEffect(() => { if (onPhone && switchBox() === null && (boxSwitch() === 'pending' || boxSwitch() === 'compare')) setSwitchBox('moved'); });
+  createEffect(() => { if (onPhone && (switchBox() === null || switchBox() === 'fresh') && (boxSwitch() === 'pending' || boxSwitch() === 'compare')) setSwitchBox('moved'); });
+  // A first pairing that waits for its comparison, found after a start: its page comes by itself.
+  const compareNow = createMemo(() => !!status().box_compare);
+  createEffect(() => { if (onPhone && compareNow() && switchBox() === null && phoneSetup() !== null && !phoneFlow()) setSwitchBox('fresh'); });
+  const goBack = async () => {
+    if (goingBack()) return;
+    setGoingBack(true);
+    try {
+      // No box before this one: a no leaves the one nobody compared.
+      if (boxSwitch() === null) { await source().remoteAccessForget(); await poll(); return; }
+      setTooLate(!(await keepOld()).kept); setSwitchBox(null);
+    } catch { /* The line and its button stay. */ } finally { setGoingBack(false); }
+  };
+  // A no said in the join itself ("Words differ"): the host settles nothing more, and the old box comes back.
+  createEffect(() => { if (boxSwitch() === 'refused' && switchBox() === null) void untrack(goBack); });
+  /** On a computer: what the person compares with the new box before it replaces the old one. */
+  const toCompare = createMemo(() => onPhone ? null : status().box_switch_words ?? status().box_compare ?? null);
+  const [sayingYes, setSayingYes] = createSignal(false);
+  const sayYes = async () => {
+    const seen = toCompare();
+    if (!seen || sayingYes()) return;
+    setSayingYes(true);
+    try { await source().remoteAccessConfirmBox(seen); } catch { /* The question stays. */ } finally { await poll(); setSayingYes(false); }
+  };
   const [tooLate, setTooLate] = createSignal(false);
   const [goingBack, setGoingBack] = createSignal(false);
   // Said once, until it is closed or another switch begins.
@@ -477,7 +500,7 @@ function AppScreen() {
       queueMicrotask(() => document.querySelector<HTMLElement>('[data-pair-another-open]')?.focus());
     }}
     switched={() => switchBox() === 'moved'} keepOld={keepOld}
-    hostSwitch={boxSwitch} switchCode={() => status().box_switch_code}
+    hostSwitch={boxSwitch} switchCode={() => status().box_compare} fresh={() => switchBox() === 'fresh'} openPayment={() => status().open_payment === true}
     confirmBox={async seen => { try { await source().remoteAccessConfirmBox(seen); } finally { await poll(); } }}
     savedBox={() => switchBox() === null && !!status().saved_box}
     onSwitchTo={link => { setQueuedPairing({ link, reviewed: true }); setSwitchBox('asking'); }}
@@ -676,14 +699,15 @@ function AppScreen() {
     </Show>
     <div class="pairing-link-layer" classList={{ reviewing: switchShown(), switching: switchShown() }}>
     <Show when={switchBox() !== null}><div class="phone-flow-host" data-switch-box hidden={!switchShown()}>{phoneOnboarding()}</div></Show>
-    <Show when={!switchShown() && (boxSwitch() !== null ? boxSwitch() !== 'undone' || !undoneRead() : tooLate())}>
+    <Show when={!switchShown() && ((!onPhone && toCompare() !== null) || boxSwitch() !== null ? boxSwitch() !== 'undone' || !undoneRead() : tooLate())}>
       <aside class="panel pairing-link-banner" data-box-switch={boxSwitch() ?? 'settled'} role="status">
-        <p>{t(boxSwitch() === null ? 'obSwitchTooLate' : boxSwitch() === 'undone' ? 'obSwitchUndone' : 'obSwitchPending')}</p>
-        <Show when={boxSwitch() === 'pending' || boxSwitch() === 'compare'} fallback={<button type="button" class="quiet" data-box-switch-read onClick={() => { setUndoneRead(true); setTooLate(false); }}>{t('obClose')}</button>}>
-          <button type="button" class="quiet" data-box-switch-back disabled={goingBack()} onClick={async () => {
-            setGoingBack(true);
-            try { setTooLate(!(await keepOld()).kept); setSwitchBox(null); } catch { /* The line and its button stay. */ } finally { setGoingBack(false); }
-          }}>{t('obSwitchBack')}</button>
+        <Show when={toCompare()} fallback={<p>{t(boxSwitch() === null ? 'obSwitchTooLate' : boxSwitch() === 'undone' ? 'obSwitchUndone' : 'obSwitchPending')}</p>}>{seen => <>
+          <p>{t(status().box_switch_words ? 'obSwitchWordsAsk' : 'obSwitchCodeAsk')}</p>
+          <p><strong data-box-switch-seen>{seen()}</strong></p>
+          <button type="button" class="primary" data-box-switch-yes disabled={sayingYes() || goingBack()} onClick={() => void sayYes()}>{t('match')}</button>
+        </>}</Show>
+        <Show when={toCompare() || (boxSwitch() !== 'undone' && boxSwitch() !== null)} fallback={<button type="button" class="quiet" data-box-switch-read onClick={() => { setUndoneRead(true); setTooLate(false); }}>{t('obClose')}</button>}>
+          <button type="button" class="quiet" data-box-switch-back disabled={goingBack()} onClick={() => void goBack()}>{t(toCompare() ? 'mismatch' : 'obSwitchBack')}</button>
         </Show>
       </aside>
     </Show>
@@ -733,7 +757,7 @@ function AppScreen() {
     <Show
       when={trustAck()}
       fallback={
-        <ControlCenter localApproval={pairing().state === 'fallback'} spendScoped={pairing().scopes.includes('spend')} remote={pairing().remote} localOwner={status().local_owner === true && !pairing().remote} phone={onPhone} retryAfterSecs={status().retry_after_secs} onReconnect={retryPairing} source={source()} active={false} ready={status().ready} boxStopped={status().box_stopped === true} boxStartedHere={status().box_started_here} boxEnd={status().box_end} onStartBox={startBoxAgain} error={status().error} pillStatus={pillStatus()} ownId={status().node_id} firstRun={firstRun} boxSwitch={boxSwitch()} onPairAnother={onPhone ? openPhoneFlow : undefined} />
+        <ControlCenter localApproval={pairing().state === 'fallback'} spendScoped={pairing().scopes.includes('spend')} remote={pairing().remote} localOwner={status().local_owner === true && !pairing().remote} phone={onPhone} retryAfterSecs={status().retry_after_secs} onReconnect={retryPairing} source={source()} active={false} ready={status().ready} boxStopped={status().box_stopped === true} boxStartedHere={status().box_started_here} boxEnd={status().box_end} onStartBox={startBoxAgain} error={status().error} pillStatus={pillStatus()} ownId={status().node_id} firstRun={firstRun} boxSwitch={boxSwitch()} openPayment={status().open_payment} onPairAnother={onPhone ? openPhoneFlow : undefined} />
       }
     >
       <ControlCenter
@@ -743,6 +767,7 @@ function AppScreen() {
         phone={onPhone}
         hostedBy={pairing().hosted_by ?? null}
         boxSwitch={boxSwitch()}
+        openPayment={status().open_payment}
         onPairAnother={onPhone ? openPhoneFlow : undefined}
         offline={offlineScreen()}
         retryAfterSecs={status().retry_after_secs}

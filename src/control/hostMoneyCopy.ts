@@ -79,6 +79,8 @@ export const HOST_COPY_MONEY_DA: readonly (readonly [string, string])[] = [
   ['That is above your approved daily total of {}. Raise the total first.', 'Det er over dit godkendte daglige beløb på {0}. Hæv beløbet først.'],
   ['A budget of {} does not cover this message ({}).', 'Et budget på {0} dækker ikke denne besked ({1}).'],
   ['An action is still running.', 'En handling er stadig i gang.'],
+  ['This invoice may already be paid by another box you used on this device. Connect to that box again to see how it ended. Nothing was paid now.', 'Fakturaen er måske allerede betalt af en anden boks, du har brugt på denne enhed. Forbind til den boks igen for at se, hvordan det endte. Intet blev betalt nu.'],
+  ['Two open records of one box. Nothing was changed.', 'Der er to åbne registreringer for én boks. Intet blev ændret.'],
   ['Check the previous action first.', 'Tjek den forrige handling først.'],
   ['Invalid operation id in the spend journal.', 'Ugyldigt handlings-id i betalingsloggen.'],
   ['Missing operation record.', 'Handlingens post mangler.'],

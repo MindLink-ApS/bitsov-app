@@ -18,6 +18,8 @@ export function PairAnotherNode(props: {
   phone?: boolean;
   /** A phone goes on in its own pairing flow, which asks before it switches. */
   onPhoneFlow?: () => void;
+  /** A payment of the box in use has no final result yet. */
+  openPayment?: () => boolean;
   /** A switch ended before the new box was confirmed: the old one is in use again. */
   undone?: () => boolean;
 }) {
@@ -90,6 +92,7 @@ export function PairAnotherNode(props: {
           <p><bdi data-pair-another-current>{currentLabel()}</bdi>{' '}{t('obSwitchStops')}</p>
           <p>{t('obSwitchNew')}{' '}<bdi>{asked().view.endpoint}</bdi>{t('obSwitchFingerprint')}{' '}<bdi>{asked().view.node_id_fingerprint}</bdi>.</p>
           <p>{t('obSwitchStays')}</p>
+          <Show when={props.openPayment?.()}><p data-switch-open-payment>{t('obSwitchOpenPayment')}</p></Show>
           <p class="hint">{t('obSwitchNothingYet')}</p>
           <div class="form-actions">
             <button type="button" class="primary" data-pair-another-confirm-yes onClick={() => answer(true)}>{t('switchYes')}</button>

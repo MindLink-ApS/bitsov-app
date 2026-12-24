@@ -260,6 +260,7 @@ async fn the_words_approved_and_the_new_access_answered_settle_the_switch() {
     confirm_box_at(&boxes.state(), boxes.path(), "one two three four").await.unwrap();
     assert_eq!(boxes.saved(), old_pair(), "a yes without the approval is not enough either");
     add_device::complete_second_join(&boxes.state()).await.unwrap();
+    assert_eq!(boxes.state().status_snapshot().saved_box.flatten().map(|saved| saved.code), Some(code(NEW)), "known at once");
     assert_eq!(boxes.saved(), new_pair());
     assert_eq!(boxes.state().status_snapshot().box_switch, None);
     assert_eq!(*boxes.left.0.lock().unwrap(), [node(OLD)]);
@@ -435,8 +436,8 @@ async fn a_box_that_gives_access_at_once_waits_for_the_comparison() {
         drop(boxes.state().remote_recovery.lock().await);
         assert_eq!(boxes.saved(), old_pair(), "already_paired={knows_this_app}");
         let status = boxes.state().status_snapshot();
-        assert_eq!((status.ready, status.box_switch_code), (false, Some(code(NEW))));
-        assert_eq!(status.saved_box.map(|saved| saved.code), Some(code(OLD)));
+        assert_eq!((status.ready, status.box_compare), (false, Some(code(NEW))));
+        assert_eq!(status.saved_box.flatten().map(|saved| saved.code), Some(code(OLD)));
         assert!(boxes.state().token.lock().unwrap().is_none(), "nothing is sent with its access meanwhile");
         // Asking again, as the page and the status poll do, settles nothing.
         status_poll(&boxes.state()).await;
@@ -543,6 +544,41 @@ async fn an_earlier_registration_never_stands_for_a_new_pairing() {
     boxes.close().await;
 }
 
+// A computer registered at its own box saves a four-word link for the next start: the words still come.
+#[tokio::test]
+async fn a_saved_link_does_not_inherit_the_registration_of_another_box() {
+    let mut boxes = Boxes::paired(true).await;
+    remote_access_forget_at(&boxes.state(), boxes.path()).await.unwrap();
+    boxes.close().await;
+    device::save_record(&boxes.store(), &registered()).unwrap();
+    remote_access_import_at(boxes.app.handle(), &boxes.state(), boxes.path(), &boxes.next).await.unwrap();
+    // A phone connects at once instead of at the next start.
+    if cfg!(not(feature = "mobile")) { boxes.restart().await; }
+    until("the new box is provisional", || { let now = boxes.state().status_snapshot(); now.ready && now.node_id == Some(node(NEW)) }).await;
+    assert!(!device::load_record(&boxes.store()).unwrap().registered);
+    boxes.close().await;
+}
+
+// The yes to the words comes first, then the approval: the page knows the new box at once, in both kinds of pairing.
+#[tokio::test]
+async fn the_box_is_known_as_soon_as_its_words_are_approved() {
+    for first in [true, false] {
+        let boxes = Boxes::paired(true).await;
+        if first { remote_access_forget_at(&boxes.state(), boxes.path()).await.unwrap(); }
+        boxes.switch().await.unwrap();
+        until("the new box shows its words", || boxes.state().status_snapshot().ready).await;
+        drop(boxes.state().remote_recovery.lock().await);
+        // As the join leaves it once the four words are on the page.
+        boxes.state().box_switch_say.lock().unwrap().words = Some("one two three four".into());
+        if !first { confirm_box_at(&boxes.state(), boxes.path(), "one two three four").await.unwrap(); }
+        boxes.new.provisional.store(false, Ordering::SeqCst);
+        add_device::complete_second_join(&boxes.state()).await.unwrap();
+        assert_eq!(boxes.state().status_snapshot().saved_box.flatten().map(|saved| saved.code), Some(code(NEW)), "first={first}");
+        assert_eq!(boxes.saved(), new_pair());
+        boxes.close().await;
+    }
+}
+
 // Back at a box that still lists this device's key: it is registered there, by the box's own word.
 #[tokio::test]
 async fn a_box_that_still_lists_this_key_is_believed() {
@@ -600,10 +636,247 @@ async fn the_saved_box_is_known_while_it_does_not_answer() {
     tokio::time::sleep(Duration::from_millis(20)).await;
     boxes.close().await;
     boxes.app = app_with_pins(boxes.left.clone());
-    assert_eq!(boxes.state().status_snapshot().saved_box, None);
+    assert_eq!(boxes.state().status_snapshot().saved_box, None, "not read yet");
     let _ = tokio::time::timeout(Duration::from_millis(300), connect_remote_at(&boxes.state(), boxes.path(), true)).await;
     let status = boxes.state().status_snapshot();
-    assert_eq!((status.node_id, status.saved_box), (None, Some(SavedBox { code: code(OLD), name: None })));
+    assert_eq!((status.node_id, status.saved_box), (None, Some(Some(SavedBox { code: code(OLD), name: None }))));
     remote_access_forget_at(&boxes.state(), boxes.path()).await.unwrap();
-    assert_eq!(boxes.state().status_snapshot().saved_box, None);
+    assert_eq!(boxes.state().status_snapshot().saved_box, Some(None), "read, and there is none");
+}
+
+// ---- the same rule on every device and in every pairing ----
+
+// A computer shows the code of the link in its form. For four words that is no comparison of words.
+#[tokio::test]
+async fn a_code_shown_with_a_four_word_link_is_no_yes_to_its_words() {
+    for at_once in [true, false] {
+        let boxes = Boxes::paired(true).await;
+        boxes.new.provisional.store(!at_once, Ordering::SeqCst);
+        connect_box_at(boxes.app.handle(), &boxes.state(), boxes.path(), &boxes.next, Some(&code(NEW))).await.unwrap();
+        if at_once { until("the code is to be compared", || boxes.step() == Some("compare")).await; }
+        else {
+            until("the new box shows its words", || boxes.state().status_snapshot().ready).await;
+            boxes.new.provisional.store(false, Ordering::SeqCst);
+            assert!(add_device::complete_second_join(&boxes.state()).await.is_err());
+        }
+        drop(boxes.state().remote_recovery.lock().await);
+        assert_eq!(boxes.saved(), old_pair(), "at_once={at_once}");
+        boxes.close().await;
+    }
+}
+
+// "Words differ - Cancel" in the join itself, on any device: from there on nothing settles.
+#[tokio::test]
+async fn cancel_in_the_join_is_a_no_to_the_switch() {
+    let boxes = Boxes::paired(true).await;
+    boxes.switch().await.unwrap();
+    until("the new box shows its words", || boxes.state().status_snapshot().ready).await;
+    drop(boxes.state().remote_recovery.lock().await);
+    boxes.yes(NEW).await.unwrap();
+    // The answer to the cancel does not matter: the box may not even have the request.
+    let _ = add_device::join(&boxes.state(), add_device::JoinInput::Cancel).await;
+    assert_eq!(boxes.step(), Some("refused"));
+    boxes.new.provisional.store(false, Ordering::SeqCst);
+    assert!(add_device::complete_second_join(&boxes.state()).await.is_err());
+    assert_eq!(boxes.saved(), old_pair());
+    assert_eq!(end_box_switch(boxes.app.handle(), &boxes.state(), boxes.path()).await, KeptBox { kept: true });
+    boxes.in_use(OLD).await;
+    boxes.close().await;
+}
+
+// No box is saved. A four-word code answered with access is compared too, also after a restart, and a no leaves nothing.
+#[tokio::test]
+async fn a_first_pairing_without_words_is_compared() {
+    for yes in [true, false] {
+        let mut boxes = Boxes::paired(true).await;
+        boxes.new.provisional.store(false, Ordering::SeqCst);
+        remote_access_forget_at(&boxes.state(), boxes.path()).await.unwrap();
+        boxes.switch().await.unwrap();
+        until("the code is to be compared", || boxes.state().status_snapshot().box_compare == Some(code(NEW))).await;
+        assert!(!boxes.state().status_snapshot().ready);
+        boxes.restart().await;
+        until("it still is after a restart", || boxes.state().status_snapshot().box_compare == Some(code(NEW))).await;
+        let status = boxes.state().status_snapshot();
+        assert_eq!((status.ready, status.phone_setup, status.saved_box, status.box_switch), (false, Some(true), Some(None), None));
+        if yes {
+            boxes.yes(NEW).await.unwrap();
+            boxes.in_use(NEW).await;
+            assert_eq!(boxes.saved(), new_pair());
+            assert_eq!(boxes.state().status_snapshot().box_compare, None);
+            assert_eq!(boxes.state().status_snapshot().saved_box.flatten().map(|saved| saved.code), Some(code(NEW)));
+        } else {
+            remote_access_forget_at(&boxes.state(), boxes.path()).await.unwrap();
+            assert!(boxes.state().remote_proxy.lock().unwrap().is_none(), "left now, not at the next start");
+            assert_eq!(boxes.state().status_snapshot().box_compare, None);
+            assert!(remote_access::load_persisted(boxes.path()).unwrap().is_none());
+        }
+        boxes.close().await;
+    }
+}
+
+// ---- open payments belong to one box ----
+
+fn spend(boxes: &Boxes) -> PathBuf { boxes.path().join("app-spend") }
+fn message(to: &str) -> serde_json::Value { serde_json::json!({"recipient": to, "is_room": false, "kind": 1}) }
+/// A payment whose answer never came, and a paid message that was not delivered.
+fn open_payments(dir: &Path, node: &str) -> (String, String) {
+    let journal = Journal::open(dir).unwrap();
+    let mut parked = journal.begin(node, "/messages/compose", &message(&"ab".repeat(32)), 1000).unwrap();
+    parked.undelivered = Some(serde_json::from_value(serde_json::json!({"peer": "ab".repeat(32), "retry": false, "in_flight": false, "paid_msat": 1000})).unwrap());
+    journal.park(&parked).unwrap();
+    let slot = journal.begin(node, "/messages/compose", &message(&"cd".repeat(32)), 1000).unwrap();
+    (slot.id, parked.id)
+}
+fn open_ids(dir: &Path, node: &str) -> (Option<String>, Vec<String>) {
+    (spend_journal::read_pending(dir).unwrap().map(|p| p.id), spend_journal::read_parked(dir, Some(node)).unwrap().records.into_iter().map(|p| p.id).collect())
+}
+fn may_send(dir: &Path, node: &str) -> bool { // begins one and takes it back
+    let journal = Journal::open(dir).unwrap();
+    journal.begin(node, "/messages/compose", &message(&"ef".repeat(32)), 1000).map(|_| journal.clear().unwrap()).is_ok()
+}
+
+#[tokio::test]
+async fn an_open_payment_of_the_old_box_waits_for_it_and_does_not_hold_the_new_one() {
+    let boxes = Boxes::paired(false).await;
+    let dir = spend(&boxes);
+    assert!(!boxes.state().status_snapshot().open_payment);
+    let (slot, parked) = open_payments(&dir, &node(OLD));
+    assert!(boxes.state().status_snapshot().open_payment, "the question can say so");
+    let before = std::fs::read(dir.join("spend-pending.json")).unwrap();
+    boxes.switch().await.unwrap();
+    boxes.in_use(NEW).await;
+    assert_eq!(open_ids(&dir, &node(NEW)), (None, vec![]));
+    assert!(!boxes.state().status_snapshot().open_payment);
+    assert!(may_send(&dir, &node(NEW)), "the new box can pay");
+    assert!(spend_journal::waits_for(&dir, &node(OLD)));
+    assert!(!may_send(&dir, &node(OLD)), "not for the old box before they are back");
+    // Paired with the old box again: it is there, as it was, and holds.
+    let journal = Journal::open(&dir).unwrap();
+    journal.keep_for(&node(OLD)).unwrap();
+    drop(journal);
+    assert_eq!(open_ids(&dir, &node(OLD)), (Some(slot), vec![parked]));
+    assert_eq!(std::fs::read(dir.join("spend-pending.json")).unwrap(), before);
+    assert!(!may_send(&dir, &node(OLD)), "never paid again by a new send");
+    assert!(!spend_journal::waits_for(&dir, &node(OLD)));
+    boxes.close().await;
+}
+
+// The outcome at the old box is not known. The same invoice is not paid once more by the new one.
+#[test]
+fn an_invoice_open_at_the_old_box_is_not_paid_by_the_new_one() {
+    let invoice = act::TEST_INVOICE_1000;
+    let hash = act::invoice_amount(invoice).unwrap().payment_hash;
+    for how in ["approval", "request id", "neither"] {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path().join("app-spend");
+        let journal = Journal::open(&dir).unwrap();
+        let body = serde_json::json!({"bolt11": invoice, "max_routing_fee_msat": 5000});
+        let mut old = journal.begin(&node(OLD), "/payments/pay", &body, 6000).unwrap();
+        match how {
+            "approval" => { old.target = Some(spend_journal::Target::Payment { hash: hash.clone() }); old.request_hash = "x".into(); }
+            "request id" => { old.direct = Some(spend_journal::DirectRequest { request_id: "r".into(), path: "/payments/pay".into(), body: body.clone() }); old.request_hash = "x".into(); }
+            _ => {}
+        }
+        journal.save(&old).unwrap();
+        journal.keep_for(&node(NEW)).unwrap();
+        let error = journal.begin(&node(NEW), "/payments/pay", &body, 6000).unwrap_err();
+        assert_eq!(error.message, spend_journal::HELD_AT_OTHER_BOX, "{how}");
+        assert!(spend_journal::read_pending(&dir).unwrap().is_none(), "{how}: nothing begun");
+        drop(journal);
+        assert!(may_send(&dir, &node(NEW)), "{how}: everything else goes");
+    }
+}
+
+#[tokio::test]
+async fn a_no_leaves_the_open_payment_where_it_is() {
+    let boxes = Boxes::paired(true).await;
+    let dir = spend(&boxes);
+    open_payments(&dir, &node(OLD));
+    let before = files(&dir);
+    boxes.switch().await.unwrap();
+    until("the new box shows its words", || boxes.state().status_snapshot().ready).await;
+    end_box_switch(boxes.app.handle(), &boxes.state(), boxes.path()).await;
+    boxes.in_use(OLD).await;
+    assert_eq!(files(&dir), before);
+    boxes.close().await;
+}
+
+// Stopped between any two records, in both directions: until it is finished nobody can pay, and the
+// next sign-in finishes it with every record in its place.
+#[test]
+fn a_stop_while_open_payments_change_place_never_frees_a_payment() {
+    let (a, b) = (node(OLD), node(NEW));
+    for stop in ["aside_parked", "aside_slot", "back_parked", "back_slot"] {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path().join("app-spend");
+        let (slot, parked) = open_payments(&dir, &a);
+        let keep = |node: &str, stop: Option<&'static str>| {
+            spend_journal::STOP_AT.with(|s| s.set(stop));
+            let kept = Journal::open(&dir).unwrap().keep_for(node);
+            spend_journal::STOP_AT.with(|s| s.set(None));
+            kept
+        };
+        let aside = stop.starts_with("aside");
+        if !aside { keep(&b, None).unwrap(); }
+        let (to, other) = if aside { (&b, &a) } else { (&a, &b) };
+        assert!(keep(to, Some(stop)).is_err(), "{stop}");
+        assert!(spend_journal::needs_own_records(&dir, to) || (aside && stop == "aside_slot"), "{stop}: known to be unfinished");
+        if !aside { assert!(spend_journal::waits_for(&dir, to), "{stop}: the sign-in to its box does not go on without them"); }
+        // The other box may be the one signed in to next.
+        keep(other, None).unwrap();
+        keep(to, None).unwrap();
+        keep(&a, None).unwrap();
+        assert_eq!(open_ids(&dir, &a), (Some(slot), vec![parked]), "{stop}");
+        assert!(!may_send(&dir, &a), "{stop}");
+    }
+}
+
+#[test]
+fn a_record_without_a_payment_is_dropped_and_an_unreadable_one_holds() {
+    let folder = tempfile::tempdir().unwrap();
+    let dir = folder.path().join("app-spend");
+    let journal = Journal::open(&dir).unwrap();
+    let mut free = journal.begin(&node(OLD), "/messages/compose", &message(&"cd".repeat(32)), 1000).unwrap();
+    free.resumable = true;
+    journal.save(&free).unwrap();
+    assert!(!spend_journal::has_open_payment(&dir));
+    journal.keep_for(&node(NEW)).unwrap();
+    assert!(!dir.join("spend-pending.json").exists() && !spend_journal::waits_for(&dir, &node(OLD)));
+    // The same beside a parked one: that comes back alone, with the mark that holds an older app.
+    let (_, parked) = { drop(journal); open_payments(&dir, &node(OLD)) };
+    let journal = Journal::open(&dir).unwrap();
+    let mut free = journal.pending().unwrap().unwrap();
+    free.resumable = true;
+    journal.save(&free).unwrap();
+    journal.keep_for(&node(NEW)).unwrap();
+    journal.keep_for(&node(OLD)).unwrap();
+    assert_eq!(open_ids(&dir, &node(OLD)), (None, vec![parked]));
+    assert!(dir.join("spend-pending.json").exists());
+    journal.keep_for(&node(NEW)).unwrap();
+    std::fs::write(dir.join("spend-pending.json"), b"broken").unwrap();
+    assert!(journal.keep_for(&node(NEW)).is_err());
+    drop(journal);
+    assert!(spend_journal::needs_own_records(&dir, &node(NEW)) && spend_journal::has_open_payment(&dir));
+    assert_eq!(std::fs::read(dir.join("spend-pending.json")).unwrap(), b"broken");
+}
+
+// This box's own record cannot come back: the sign-in stops there, and nothing is paid without it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_box_is_not_used_without_its_own_open_payment() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut boxes = Boxes::paired(false).await;
+    let dir = spend(&boxes);
+    let (slot, _) = open_payments(&dir, &node(OLD));
+    Journal::open(&dir).unwrap().keep_for(&node(NEW)).unwrap();
+    boxes.close().await;
+    let others = dir.join("other-boxes");
+    std::fs::set_permissions(&others, std::fs::Permissions::from_mode(0o000)).unwrap();
+    boxes.restart().await;
+    assert!(!boxes.state().status_snapshot().ready);
+    std::fs::set_permissions(&others, std::fs::Permissions::from_mode(0o700)).unwrap();
+    boxes.restart().await;
+    boxes.in_use(OLD).await;
+    assert_eq!(open_ids(&dir, &node(OLD)).0, Some(slot));
+    boxes.close().await;
 }

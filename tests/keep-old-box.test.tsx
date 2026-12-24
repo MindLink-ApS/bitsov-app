@@ -28,25 +28,25 @@ const h1 = () => document.querySelector('[data-phone-face] h1')?.textContent;
 const still = () => document.querySelector('[data-phone-still-old]')?.textContent;
 
 /** The host's side of a switch: the old box is what it keeps until the four words are approved. */
-async function host(agent: string, box_switch: 'pending' | 'compare' | 'undone' | null = null, scanned = 'bbbbbbbb…bbbbbbbb') {
+async function host(agent: string, box_switch: 'pending' | 'compare' | 'refused' | 'undone' | null = null, scanned = 'bbbbbbbb…bbbbbbbb') {
   vi.useFakeTimers();
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(agent);
   setLanguagePref('da');
-  const box = { settled: false, agreed: false, instant: false, compareNow: false, down: false, saved: { code: 'aaaaaaaa…aaaaaaaa', name: 'Stuen' } as { code: string; name: string | null } | null, noDeviceKey: false, keepFails: false, registered: false, id: box_switch === 'pending' ? NEW : OLD, box_switch, approved: false, ready: true, refuse: null as ConnectionError | null, error: null as ConnectionError | null, refused: false, lockNew: false, hold: null as Promise<void> | null, inbox: null as string | null };
+  const box = { settled: false, agreed: false, instant: false, words: null as string | null, openPayment: false, firstCompare: false, noWords: false, down: false, saved: { code: 'aaaaaaaa…aaaaaaaa', name: 'Stuen' } as { code: string; name: string | null } | null, noDeviceKey: false, keepFails: false, registered: false, id: box_switch === 'pending' ? NEW : OLD, box_switch, approved: false, ready: true, refuse: null as ConnectionError | null, error: null as ConnectionError | null, refused: false, lockNew: false, hold: null as Promise<void> | null, inbox: null as string | null };
   const calls: [string, any][] = [];
   const settle = () => { box.settled = true; box.box_switch = null; box.saved = { code: 'bbbbbbbb…bbbbbbbb', name: 'Kontoret' }; };
   const invoke = async (cmd: string, args?: any) => {
     calls.push([cmd, args]);
-    if (cmd === 'node_status') { const locked = box.lockNew && box.id === NEW; return { phone_setup: false, ready: box.ready && !locked && !box.down && box.box_switch !== 'compare', locked, typed_unlock_supported: false, unlock_state: 'no-password', node_id: box.down ? null : box.id, saved_box: box.saved, box_switch_code: box.box_switch ? 'bbbbbbbb…bbbbbbbb' : null, error: null, returning: true, box_switch: box.box_switch, connection_error: box.error }; }
+    if (cmd === 'node_status') { const locked = box.lockNew && box.id === NEW; return { phone_setup: false, ready: box.ready && !locked && !box.down && box.box_switch !== 'compare', locked, typed_unlock_supported: false, unlock_state: 'no-password', node_id: box.down ? null : box.id, saved_box: box.saved, box_compare: box.firstCompare || box.box_switch === 'compare' ? 'bbbbbbbb…bbbbbbbb' : null, box_switch_words: box.words, open_payment: box.openPayment, error: null, returning: true, box_switch: box.box_switch, connection_error: box.error }; }
     if (cmd === 'pairing_status') return { ...INITIAL_PAIRING, remote: true, state: box.refused ? 'failed' : 'paired', reason: box.refused ? 'no' : null, refused: box.refused, scopes: ['read'], hosted_by: 'Stuen', trust_acknowledged_node_id: OLD };
     if (cmd === 'pairing_link_take') { const link = box.inbox; box.inbox = null; return link; }
     if (cmd === 'remote_access_preview') return { first_run: false, second_device: true, endpoint: 'new-box:443', node_id_fingerprint: scanned, hosted_by: 'Kontoret' };
-    if (cmd === 'remote_access_connect') { if (box.refuse) throw box.refuse; if (box.hold) await box.hold; box.id = NEW; box.agreed = !!args.compared; box.box_switch = box.instant && !box.agreed ? 'compare' : box.instant ? null : 'pending'; if (box.instant && box.agreed) settle(); return { restart_required: false, endpoint: 'x', node_id_fingerprint: 'y' }; }
+    if (cmd === 'remote_access_connect') { if (box.refuse) throw box.refuse; if (box.hold) await box.hold; box.id = NEW; box.agreed = !!args.compared; if (!box.saved) { box.firstCompare = box.instant; box.id = NEW; return { restart_required: false, endpoint: 'x', node_id_fingerprint: 'y' }; } box.box_switch = box.instant && !box.agreed ? 'compare' : box.instant ? null : 'pending'; if (box.instant && box.agreed) settle(); return { restart_required: false, endpoint: 'x', node_id_fingerprint: 'y' }; }
     if (cmd === 'remote_access_confirm_box') {
       if (!['en to tre fire', 'bbbbbbbb…bbbbbbbb'].includes(args.seen)) throw 'not compared';
-      box.agreed = true; if (box.box_switch === 'compare' || box.approved) settle(); return;
+      box.agreed = true; box.words = null; if (box.firstCompare) { box.firstCompare = false; box.noWords = true; settle(); return; } if (box.box_switch === 'compare' || box.approved) settle(); return;
     }
-    if (cmd === 'remote_access_forget') { box.saved = null; return; }
+    if (cmd === 'remote_access_forget') { box.saved = null; box.firstCompare = false; return; }
     if (cmd === 'remote_access_keep_old') {
       if (box.keepFails) throw 'no answer';
       if (box.settled) return { kept: false };
@@ -54,8 +54,9 @@ async function host(agent: string, box_switch: 'pending' | 'compare' | 'undone' 
     }
     if (cmd === 'device_key_status') return { available: !box.noDeviceKey, delegation_supported: true, second_device: true, state: 'none' };
     if (cmd === 'join_device') {
+      if (box.noWords) return { state: 'idle', second_device: false };
       if (box.approved && box.agreed) { settle(); return { state: 'done', second_device: true }; }
-      return args.input.action === 'status' || args.input.action === 'cancel' ? { state: 'idle', second_device: true } : { state: 'waiting', second_device: true, words: ['en', 'to', 'tre', 'fire'], expires_at: Date.now() / 1000 + 300 };
+      return args.input.action === 'status' || args.input.action === 'cancel' ? { state: 'idle', second_device: true } : { state: 'waiting', second_device: true, words: ['en', 'to', 'tre', 'fire'], expires_at: Date.now() / 1000 + 300, approved: box.approved };
     }
     throw new Error('unavailable');
   };
@@ -288,6 +289,7 @@ describe('the person on this phone decides, and the page says only what the host
     button('Annuller')!.click(); await tick(); await wait(1500);
     expect(screen()).toBe('start');
     expect(count('remote_access_preview')).toBe(previews);
+    expect(document.querySelectorAll('[data-phone-incoming]').length).toBe(1);
     button('Brug det link')!.click(); await tick();
     expect(screen()).toBe('replace');
     expect(calls.filter(([c]) => c === 'remote_access_preview').pop()![1]).toEqual({ link: 'bitsov://pair/from-a-page' });
@@ -317,7 +319,139 @@ describe('the person on this phone decides, and the page says only what the host
   });
 });
 
+describe('the second round', () => {
+  const openFlow = async () => {
+    document.querySelector<HTMLButtonElement>('[data-tab="node"]')!.click(); await tick();
+    document.querySelector<HTMLButtonElement>('[data-pair-another-open]')!.click(); await tick();
+  };
+
+  it('a payment without an answer is named before the switch, on the phone and on a computer', async () => {
+    const line = 'En betaling på den gamle boks har ikke noget endeligt svar endnu. Den bliver hos den boks og sendes aldrig igen herfra.';
+    for (const open of [true, false]) {
+      const { box } = await host(IPHONE);
+      box.openPayment = open; await wait(1500);
+      scanner.scan.mockResolvedValue({ content: 'bitsov://pair/new' });
+      await openFlow(); button('Scan koden med kameraet')!.click(); await tick();
+      expect(screen()).toBe('replace');
+      expect(document.querySelector('[data-switch-open-payment]')?.textContent).toBe(open ? line : undefined);
+      dispose?.(); document.body.innerHTML = '';
+      const root = document.createElement('div'); document.body.append(root);
+      dispose = render(() => <PairAnotherNode currentNodeId={() => OLD} onPreview={async () => ({ endpoint: 'x:1', node_id_fingerprint: 'y' }) as never} onReplace={async () => ({}) as never} openPayment={() => open} />, root);
+      document.querySelector<HTMLButtonElement>('[data-pair-another-open]')!.click(); await tick();
+      const field = root.querySelector<HTMLInputElement>('#pair-another-link')!;
+      field.value = 'bitsov://pair/new'; field.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      const form = root.querySelector<HTMLFormElement>('form[data-remote-access]')!;
+      form.requestSubmit(); await tick(); form.requestSubmit(); await tick();
+      expect(root.querySelector('[data-pair-another-confirm]')).not.toBeNull();
+      expect(document.querySelector('[data-switch-open-payment]')?.textContent).toBe(open ? line : undefined);
+      dispose?.(); document.body.innerHTML = '';
+    }
+  });
+
+  it('with no box saved, a four-word code answered with access is compared here', async () => {
+    for (const yes of [true, false]) {
+      const { box, calls, count } = await host(IPHONE);
+      box.saved = null; box.instant = true; await wait(1500);
+      scanner.scan.mockResolvedValue({ content: 'bitsov://pair/new' });
+      await openFlow(); button('Scan koden med kameraet')!.click(); await tick(); await wait(1500);
+      expect(screen()).toBe('fingerprint');
+      expect(h1()).toBe('Er det boksens kode på computeren?');
+      expect(document.querySelector('.phone-fingerprint')?.textContent).toBe('bbbbbbbb…bbbbbbbb');
+      button(yes ? 'De er ens' : 'De er ikke ens')!.click(); await tick(); await wait(1500);
+      expect(calls.filter(([c]) => c === 'remote_access_confirm_box').map(([, a]) => a)).toEqual(yes ? [{ seen: 'bbbbbbbb…bbbbbbbb' }] : []);
+      expect(count('remote_access_forget')).toBe(yes ? 0 : 1);
+      expect(screen()).toBe(yes ? 'done' : 'start');
+      dispose?.(); document.body.innerHTML = '';
+    }
+  });
+
+  it('a first pairing that waits for its comparison is found again after a start', async () => {
+    const { box } = await host(IPHONE);
+    box.saved = null; box.firstCompare = true; box.id = NEW; await wait(1500);
+    expect(screen()).toBe('fingerprint');
+    button('De er ens')!.click(); await tick(); await wait(1500);
+    expect(screen()).toBe('done');
+  });
+
+  it('a flow opened as a first pairing turns into a switch when the host says it is one', async () => {
+    const { box } = await host(IPHONE);
+    box.saved = null; await wait(1500);
+    await openFlow();
+    box.box_switch = 'compare'; await wait(1500);
+    expect(document.querySelector('[data-switch-box]')).not.toBeNull();
+    // Both ways out now belong to a switch: nothing is forgotten.
+    expect(document.querySelector('[data-phone-forget]')).toBeNull();
+  });
+
+  it('a link opened while a box does not answer is there to tap, and the tap starts it', async () => {
+    const { box, calls, count } = await host(IPHONE);
+    box.refuse = { kind: 'unreachable', detail: '' };
+    await scanAndSay();
+    expect(h1()).toBe('Kan ikke nå din boks');
+    box.inbox = 'bitsov://pair/from-camera'; await wait(1500);
+    expect(h1(), 'nothing ends without a tap').toBe('Kan ikke nå din boks');
+    button('Brug det link')!.click(); await tick();
+    expect(screen()).toBe('replace');
+    expect(calls.filter(([c]) => c === 'remote_access_preview').pop()![1]).toEqual({ link: 'bitsov://pair/from-camera' });
+    expect(document.querySelector('[data-phone-incoming]')).toBeNull();
+    expect(count('remote_access_forget')).toBe(0);
+  });
+
+  it('Cancel works while the new box is being reached', async () => {
+    const { box, count } = await host(IPHONE);
+    let answer!: () => void;
+    box.hold = new Promise<void>(resolve => { answer = resolve; });
+    await scanAndSay(); await wait(2000);
+    expect(screen()).toBe('connecting');
+    button('Annuller')!.click(); await tick();
+    expect(count('remote_access_keep_old')).toBeGreaterThan(0);
+    answer(); await tick(); await wait(1500);
+    expect([box.id, document.querySelector('[data-switch-box]')]).toEqual([OLD, null]);
+  });
+
+  it('an approval that came first is said on the words, and does not run out', async () => {
+    const { box } = await host(IPHONE);
+    await scanAndSay(); await wait(3000);
+    expect(h1()).not.toBe('Godkendt på computeren');
+    box.approved = true; await wait(3000);
+    expect(h1()).toBe('Godkendt på computeren');
+    await wait(6 * 60_000);
+    expect(screen()).toBe('words');
+    button('De er ens')!.click(); await tick(); await wait(1500);
+    expect(screen()).toBe('done');
+  });
+});
+
 describe('after a start, and on a Mac', () => {
+  it.each([['words', 'en to tre fire', 'pending'], ['code', 'bbbbbbbb…bbbbbbbb', 'compare']] as const)('a Mac asks for a yes to the %s before the old box is replaced', async (what, seen, step) => {
+    for (const yes of [true, false]) {
+      const { box, calls, count } = await host(MAC, step);
+      if (what === 'words') box.words = seen;
+      await wait(1500);
+      expect(document.querySelector('[data-box-switch-seen]')?.textContent).toBe(seen);
+      button(yes ? 'De er ens' : 'De er ikke ens')!.click(); await tick(); await wait(1500);
+      expect(calls.filter(([c]) => c === 'remote_access_confirm_box').map(([, a]) => a)).toEqual(yes ? [{ seen }] : []);
+      expect(count('remote_access_keep_old')).toBe(yes ? 0 : 1);
+      if (!yes) expect(document.querySelector('[data-box-switch="undone"]')).not.toBeNull();
+      dispose?.(); document.body.innerHTML = '';
+    }
+  });
+
+  it('a no said in the join itself brings the old box back on a Mac', async () => {
+    const { box, count } = await host(MAC, 'pending');
+    box.box_switch = 'refused'; await wait(1500); await tick();
+    expect(count('remote_access_keep_old')).toBe(1);
+  });
+
+  it('on a Mac with no box before, a no to the code leaves the new one', async () => {
+    const { box, count } = await host(MAC);
+    box.saved = null; box.firstCompare = true; await wait(1500);
+    expect(document.querySelector('[data-box-switch-seen]')?.textContent).toBe('bbbbbbbb…bbbbbbbb');
+    button('De er ikke ens')!.click(); await tick(); await wait(1500);
+    expect([count('remote_access_forget'), count('remote_access_keep_old')]).toEqual([1, 0]);
+    expect(document.querySelector('[data-box-switch-seen]')).toBeNull();
+  });
+
   it('a Mac whose way back came too late is told so', async () => {
     const { box } = await host(MAC, 'pending');
     box.settled = true;

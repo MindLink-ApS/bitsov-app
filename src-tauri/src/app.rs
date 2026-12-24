@@ -420,7 +420,7 @@ struct NodeState {
     /// Pins of the new box, kept apart until it is confirmed.
     box_switch_pins: Mutex<Option<Arc<bitsov_app::home_node::HeldPins>>>,
     /// The completed pairing on disk, for the page: known also while its box does not answer.
-    saved_box: Mutex<Option<SavedBox>>,
+    saved_box: Mutex<Option<Option<SavedBox>>>,
     /// Counts each time the person chose the old box: a new one still being reached is let go.
     box_switch_ended: tokio::sync::watch::Sender<u64>,
     /// Serialize link edits and registering a new connect generation. Never held
@@ -1138,8 +1138,7 @@ impl NodeState {
     }
 
     fn switch_step(&self) -> &'static str {
-        let say = self.box_switch_say.lock().unwrap();
-        if say.compare || (self.home_locked.load(Ordering::SeqCst) && !say.agreed) { "compare" } else { "pending" }
+        if self.box_switch_say.lock().unwrap().refused { "refused" } else if compare_code(self).is_some() { "compare" } else { "pending" }
     }
 
     fn status_snapshot(&self) -> Status {
@@ -1176,7 +1175,9 @@ impl NodeState {
             phone_setup: *self.phone_setup.lock().unwrap(),
             box_switch: if self.box_switching.load(Ordering::SeqCst) { Some(self.switch_step()) }
                 else { self.box_switch_undone.load(Ordering::SeqCst).then_some("undone") },
-            box_switch_code: self.box_switching.load(Ordering::SeqCst).then(|| self.box_switch_say.lock().unwrap().next.clone()).flatten(),
+            box_compare: compare_code(self),
+            box_switch_words: if self.box_switching.load(Ordering::SeqCst) && !switch_agreed(self) { self.box_switch_say.lock().unwrap().words.clone() } else { None },
+            open_payment: app_files_dir(self).is_some_and(|dir| spend_journal::has_open_payment(&dir.join("app-spend"))),
             saved_box: self.saved_box.lock().unwrap().clone(),
             typed_unlock_supported: cfg!(any(target_os = "android", all(target_os = "macos", desktop, not(feature = "mobile")))),
             unlock_state,
@@ -1184,7 +1185,7 @@ impl NodeState {
             attempts_left: *self.home_attempts_left.lock().unwrap(),
             remember_offer: home_unlock::remember_available(self),
             // No password is asked for a box whose code was not compared.
-            locked: self.home_locked.load(Ordering::SeqCst) && switch_agreed(self),
+            locked: self.home_locked.load(Ordering::SeqCst) && box_compared(self),
             local_owner,
             owner_warning,
             owner_no_touch_id,
@@ -1391,6 +1392,8 @@ impl NodeState {
 struct SwitchSay {
     /// The new box's short code.
     next: Option<String>,
+    /// The four words this device has shown for it.
+    words: Option<String>,
     agreed: bool,
     refused: bool,
     compare: bool,
@@ -1408,12 +1411,18 @@ struct KeptBox { kept: bool }
 struct Status {
     phone_setup: Option<bool>,
     /// `pending`: a new box is in use and not confirmed. `compare`: it waits for the person here to
-    /// compare its code. `undone`: the switch ended, the old box is in use.
+    /// compare its code. `refused`: the person here said no, and the old box is to be used again. `undone`: the switch ended, the old box is in use.
     box_switch: Option<&'static str>,
-    /// The short code to compare in `compare`.
-    box_switch_code: Option<String>,
-    /// The box of the completed pairing on disk, whether or not it answers.
-    saved_box: Option<SavedBox>,
+    /// The box of the completed pairing on disk, whether or not it answers. Null: there is none.
+    /// Absent: not read yet, which is not the same.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved_box: Option<Option<SavedBox>>,
+    /// The short code this device waits to have compared, on a switch or a first pairing.
+    box_compare: Option<String>,
+    /// The four words of a switch that this device has not confirmed yet.
+    box_switch_words: Option<String>,
+    /// A payment without a final result is open in this app, for the box in use.
+    open_payment: bool,
     typed_unlock_supported: bool,
     unlock_state: &'static str,
     pending_device: Option<device::DeviceView>,
@@ -2873,6 +2882,8 @@ async fn attach_remote_with(
         return set_error(state, error.to_string());
     }
     state.second_join_complete.store(false, Ordering::SeqCst);
+    // A link that was never used is a new pairing, also one saved for this start by a computer with a box of its own.
+    if descriptor.has_code() { fresh_registration(state, &app_data_dir.join(PAIRING_STORE_DIR)); }
     state.remote_retry.set_endpoint(descriptor.endpoint());
     let held = if state.box_switching.load(Ordering::SeqCst) { state.box_switch_pins.lock().unwrap().clone() } else { None };
     let descriptor = descriptor.with_pin_store(held.map_or_else(|| state.remote_pins.clone(), |held| held));
@@ -3251,9 +3262,13 @@ async fn finish_auth(state: &NodeState, data_dir: &Path) {
             if *authority != network_epoch { return; }
             // The pinned box answered with the new credential. It replaces the old one only when the person
             // here has compared its code; a four-word pairing also waits for its approval
-            // (`complete_second_join`), and nothing is saved for the box before that.
-            if state.box_switching.load(Ordering::SeqCst) && !add_device::has_second_ticket(state) {
-                let settled = if switch_agreed(state) { settle_switch(state, data_dir) } else { ask_comparison(state); Err(NOT_COMPARED.into()) };
+            // (`complete_second_join`), and nothing is saved for the box before that. Rights for a
+            // four-word code without any words are never taken as they come, not in a first pairing either.
+            let no_words = add_device::has_second_ticket(state) && state.box_switch_say.lock().unwrap().words.is_none();
+            if no_words || (state.box_switching.load(Ordering::SeqCst) && !add_device::has_second_ticket(state)) {
+                let agreed = state.box_switch_say.lock().unwrap().agreed;
+                let settled = if !agreed { ask_comparison(state); Err(NOT_COMPARED.into()) }
+                    else { settle_switch(state, data_dir).and_then(|()| if no_words { add_device::end_second_ticket(state, data_dir) } else { Ok(()) }) };
                 if let Err(error) = settled {
                     *state.token.lock().unwrap() = None;
                     *state.auth.lock().unwrap() = AuthMode::Unauthenticated;
@@ -3269,6 +3284,15 @@ async fn finish_auth(state: &NodeState, data_dir: &Path) {
                 *state.ready.lock().unwrap() = false;
                 return set_error(state, error);
             }
+            // The open payments of this box, and of no other, are what holds a new one.
+            if !state.box_switching.load(Ordering::SeqCst) {
+                if let Err(error) = own_open_records(state, &node_id) {
+                    *state.token.lock().unwrap() = None;
+                    *state.auth.lock().unwrap() = AuthMode::Unauthenticated;
+                    *state.ready.lock().unwrap() = false;
+                    return set_error(state, error);
+                }
+            }
             *state.home_unlock_state.lock().unwrap() = "ready";
             *state.home_attempts_left.lock().unwrap() = None;
             state.home_locked.store(false, Ordering::SeqCst);
@@ -3279,7 +3303,7 @@ async fn finish_auth(state: &NodeState, data_dir: &Path) {
             });
             if !signed_in { return; }
             }
-            if state.remote_mode.load(Ordering::SeqCst) && state.saved_box.lock().unwrap().is_none() { note_saved_box(state, data_dir); }
+            if state.remote_mode.load(Ordering::SeqCst) && !matches!(*state.saved_box.lock().unwrap(), Some(Some(_))) { note_saved_box(state, data_dir); }
             #[cfg(all(desktop, not(feature = "mobile")))]
             if state.owner.active.load(Ordering::SeqCst) {
                 let warning = match local_owner::verify_device(state).await {
@@ -3764,7 +3788,8 @@ async fn refresh_paired(state: &NodeState) -> Result<(), String> {
     *state.auth.lock().unwrap() = AuthMode::Paired(session);
     drop(known);
     let node = state.node_id.lock().unwrap().clone();
-    if let Some(node) = node { home_unlock::remember_binding(state, &node)?; }
+    // Nothing is saved for a box that is not confirmed.
+    if let Some(node) = node.filter(|_| !state.box_switching.load(Ordering::SeqCst)) { home_unlock::remember_binding(state, &node)?; }
     Ok(())
 }
 
@@ -4823,15 +4848,16 @@ const NOT_COMPARED: &str = "The new box is not confirmed on this device yet. Com
 
 async fn confirm_box_at(state: &NodeState, dir: &Path, seen: &str) -> Result<(), String> {
     let words = state.add_device.lock().await.second_words();
+    let code = next_code(state);
     {
         let mut say = state.box_switch_say.lock().unwrap();
-        if !state.box_switching.load(Ordering::SeqCst) || say.refused
-            || !(say.next.as_deref() == Some(seen) || words.as_deref() == Some(seen)) { return Err(NOT_COMPARED.into()); }
+        let asked = state.box_switching.load(Ordering::SeqCst) || say.compare || state.home_locked.load(Ordering::SeqCst);
+        if !asked || say.refused || !(code.as_deref() == Some(seen) || words.as_deref() == Some(seen) || say.words.as_deref() == Some(seen)) { return Err(NOT_COMPARED.into()); }
         say.agreed = true;
         say.compare = false;
     }
     // A box that gave access at once waited only for this; four words still wait for the computer.
-    if !add_device::has_second_ticket(state) { connect_remote_at(state, dir, true).await?; }
+    if !add_device::is_second_join(state) { connect_remote_at(state, dir, true).await?; }
     Ok(())
 }
 
@@ -4840,8 +4866,46 @@ fn switch_agreed(state: &NodeState) -> bool {
     !state.box_switching.load(Ordering::SeqCst) || state.box_switch_say.lock().unwrap().agreed
 }
 
+/// Whether the box in use may be trusted with a password here: its code was compared, or it is the
+/// completed pairing. A first pairing that still waits is neither.
+fn box_compared(state: &NodeState) -> bool {
+    let agreed = state.box_switch_say.lock().unwrap().agreed;
+    agreed || !(state.box_switching.load(Ordering::SeqCst) || add_device::has_second_ticket(state))
+}
+
+/// The short code of the box that is not confirmed yet.
+fn next_code(state: &NodeState) -> Option<String> {
+    let known = state.box_switch_say.lock().unwrap().next.clone();
+    known.or_else(|| state.expected_remote_node_id.lock().unwrap().as_ref().filter(|id| id.len() == 64).map(|id| remote_access::node_id_fingerprint(id)))
+}
+
+/// That code, while the person here is asked to compare it.
+fn compare_code(state: &NodeState) -> Option<String> {
+    let compare = state.box_switch_say.lock().unwrap().compare;
+    let asked = compare || (state.home_locked.load(Ordering::SeqCst) && !box_compared(state));
+    asked.then(|| next_code(state)).flatten()
+}
+
+/// An open payment belongs to one box. Signed in to `node_id`, its own are here and the others' wait in
+/// their place. An error only when this box's own could not be brought back: without them a payment that
+/// may have been made could be made again.
+fn own_open_records(state: &NodeState, node_id: &str) -> Result<(), String> {
+    let Some(dir) = app_files_dir(state).map(|dir| dir.join("app-spend")) else { return Ok(()) };
+    if !spend_journal::needs_own_records(&dir, node_id) { return Ok(()); }
+    let kept = match state.money.try_lock() {
+        Ok(_money) => Journal::open(&dir).and_then(|journal| journal.keep_for(node_id)).map_err(|error| error.message),
+        Err(_) => Err("An action is still running.".into()),
+    };
+    match kept {
+        Err(error) if spend_journal::waits_for(&dir, node_id) => Err(error),
+        // Another box's record that could not be moved holds everything, as it did.
+        Err(error) => { eprintln!("[spend] {error}"); Ok(()) }
+        Ok(()) => Ok(()),
+    }
+}
+
 fn not_before_comparison(state: &NodeState) -> Result<(), String> {
-    if switch_agreed(state) { Ok(()) } else { Err(NOT_COMPARED.into()) }
+    if box_compared(state) { Ok(()) } else { Err(NOT_COMPARED.into()) }
 }
 
 fn ask_comparison(state: &NodeState) { state.box_switch_say.lock().unwrap().compare = true; }
@@ -4849,8 +4913,8 @@ fn ask_comparison(state: &NodeState) { state.box_switch_say.lock().unwrap().comp
 /// What the page is told of the completed pairing on disk. An unreadable one leaves what is known.
 fn note_saved_box(state: &NodeState, app_data_dir: &Path) {
     let Ok(link) = remote_access::load_persisted(app_data_dir) else { return };
-    *state.saved_box.lock().unwrap() = link.filter(|link| link.is_established() && !link.node_id().is_empty())
-        .map(|link| SavedBox { code: remote_access::node_id_fingerprint(link.node_id()), name: link.hosted_by().map(str::to_owned) });
+    *state.saved_box.lock().unwrap() = Some(link.filter(|link| link.is_established() && !link.node_id().is_empty())
+        .map(|link| SavedBox { code: remote_access::node_id_fingerprint(link.node_id()), name: link.hosted_by().map(str::to_owned) }));
 }
 
 /// End a switch that is not confirmed: the old box, whose pairing was kept, is in use again.
@@ -5043,7 +5107,8 @@ async fn connect_box_at<R: tauri::Runtime>(
     // On a new box that was never confirmed: back to the old one first.
     keep_old_box(app, state, dir).await;
     *state.box_switch_say.lock().unwrap() = SwitchSay {
-        agreed: compared == Some(preview.node_id_fingerprint.as_str()),
+        // With four words the comparison comes later, and only its own yes counts.
+        agreed: !preview.second_device && compared == Some(preview.node_id_fingerprint.as_str()),
         next: Some(preview.node_id_fingerprint.clone()),
         ..SwitchSay::default()
     };
@@ -5342,9 +5407,12 @@ async fn remote_access_forget_at(state: &NodeState, app_data_dir: &Path) -> Resu
     state.remote_connect_generation.send_modify(|generation| *generation = generation.wrapping_add(1));
     let _recovery = state.remote_recovery.lock().await;
     undo_switch(state, app_data_dir);
+    // A box nobody has compared is left now, not at the next start.
+    if compare_code(state).is_some() { leave_box(state, &mut *state.add_device.lock().await, true).await; }
+    *state.box_switch_say.lock().unwrap() = SwitchSay::default();
     remote_access::forget_persisted(app_data_dir).map_err(|error| error.to_string())?;
     state.box_switch_undone.store(false, Ordering::SeqCst);
-    *state.saved_box.lock().unwrap() = None;
+    *state.saved_box.lock().unwrap() = Some(None);
     // The next pairing is a new one: this device is registered nowhere until its box says so.
     fresh_registration(state, &app_data_dir.join(PAIRING_STORE_DIR));
     state.budget_after_pairing.store(false, Ordering::SeqCst);

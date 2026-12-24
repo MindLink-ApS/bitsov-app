@@ -32,7 +32,9 @@ joining-device “They match” action.
 A device that switches from one box to another does have it. The old pairing is replaced only
 after a yes on this device to what it was shown (`remote_access_confirm_box` with the four words
 or the new box's short code), besides the approval at the box. A box that gives access without
-words is compared by its code (`box_switch: "compare"`). `remote_access_keep_old` is the no: it is
+words is compared by its code (`box_compare` in `node_status`), in a first pairing too: there the no is
+`remote_access_forget`. The code shown when a four-word link is entered never counts as the yes, and
+`cancel` during a switch is a no (`box_switch: "refused"`). `remote_access_keep_old` is the no: it is
 final from the moment it is given, and answers which box is in use.
 
 `DeviceView.second_device` exposes the selected flow to existing screens.

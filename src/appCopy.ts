@@ -15,7 +15,7 @@ export const appEn = {
   obClaimMismatch: "The words could not be verified. Check the claim code with your box’s owner. Cancel the pending setup before trying again.",
   obDeviceSetupHelp: "Device setup could not finish. Ask your box’s owner for help, then try again.",
 
-  obTicketWhere: "On the new device, open BitSov and scan or paste this ticket. On a computer, choose “A box at home” first. It works once and expires in five minutes.",
+  obTicketWhere: "On the new device, open BitSov and scan or paste this ticket. On a computer, choose “A box at home” first. It works once.",
   obMacOnlyHint: isMacOS() ? "Only this Mac can use it. A phone needs a box that stays on." : "Only this computer can use it. A phone needs a box that stays on.",
   obMacAwakeShort: isMacOS() ? "Keep this Mac awake to receive." : "Keep this computer awake to receive.",
   obComputerAtHome: "A box at home",
@@ -1422,7 +1422,7 @@ export const appDa: Record<keyof typeof appEn, string> = {
   obClaimMismatch: "Ordene kunne ikke bekræftes. Kontrollér ejerskabskoden med boksens ejer. Annullér den igangværende opsætning, før du prøver igen.",
   obDeviceSetupHelp: "Enheden kunne ikke sættes op. Bed boksens ejer om hjælp, og prøv igen.",
 
-  obTicketWhere: "Åbn BitSov på den nye enhed, og scan eller indsæt dette parringslink. På en computer vælger du først “En boks derhjemme”. Det kan bruges én gang og udløber efter fem minutter.",
+  obTicketWhere: "Åbn BitSov på den nye enhed, og scan eller indsæt dette parringslink. På en computer vælger du først “En boks derhjemme”. Det kan bruges én gang.",
   obMacOnlyHint: isMacOS() ? "Kun denne Mac kan bruge den. En telefon skal bruge en boks, der altid er tændt." : "Kun denne computer kan bruge den. En telefon skal bruge en boks, der altid er tændt.",
   obMacAwakeShort: isMacOS() ? "Hold denne Mac vågen for at modtage." : "Hold denne computer vågen for at modtage.",
   obComputerAtHome: "En boks derhjemme",

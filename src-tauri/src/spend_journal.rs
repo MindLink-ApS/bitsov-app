@@ -321,6 +321,8 @@ pub fn unknown(detail: impl std::fmt::Display) -> ActionError {
 
 /// Paid, booked, undelivered records that hold only their own contact, in `parked/`.
 const PARKED: &str = "parked";
+/// Open records of the boxes this app is not signed in to, one folder for each.
+const OTHER_BOXES: &str = "other-boxes";
 /// At most this many; one more stays in the slot and holds everything, as before.
 pub const MAX_PARKED: usize = 6;
 const SENTINEL: &str = "parked-v2:";
@@ -425,6 +427,9 @@ fn sentinel_count(p: &Pending) -> Option<usize> {
 pub fn fence_for(dir: &Path, node_id: &str, path: &str, body: &serde_json::Value) -> Result<(), ActionError> {
     let parked = read_parked(dir, Some(node_id))?;
     if parked.hold_all { return Err(ActionError::new("not_dispatched", parked.held(node_id))); }
+    // This box's own open records are not back yet: what they hold is not known here.
+    if waits_for(dir, node_id) { return Err(ActionError::new("not_dispatched", HELD_MISSING)); }
+    not_at_another_box(dir, path, body)?;
     if parked.records.is_empty() { return Ok(()); }
     let to = (path == "/messages/compose" && body["is_room"].as_bool() != Some(true))
         .then(|| body["recipient"].as_str().and_then(|r| crate::control::node_id(r).ok())).flatten();
@@ -434,6 +439,70 @@ pub fn fence_for(dir: &Path, node_id: &str, path: &str, body: &serde_json::Value
         Some(_) => Ok(()),
         None => Err(ActionError::new("not_dispatched", HELD_BY_UNDELIVERED)),
     }
+}
+
+/// Where the open records of one box wait while another is in use. Laid out as the journal folder.
+fn own_place(dir: &Path, node_id: &str) -> PathBuf {
+    dir.join(OTHER_BOXES).join(blake3::hash(node_id.as_bytes()).to_hex().as_str())
+}
+
+/// Whether open records of this box still wait in their own place. An unreadable place counts.
+pub fn waits_for(dir: &Path, node_id: &str) -> bool {
+    !crate::pairing::key::nothing_at(&own_place(dir, node_id))
+}
+
+/// Whether another box's open records are here, or this box's are elsewhere.
+pub fn needs_own_records(dir: &Path, node_id: &str) -> bool {
+    waits_for(dir, node_id)
+        || read_slot(dir).map_or(true, |slot| slot.is_some_and(|p| p.node_id != node_id))
+        || read_parked(dir, Some(node_id)).map_or(true, |parked| parked.records.iter().any(|p| p.node_id != node_id))
+}
+
+/// Whether a payment without a final result is open here.
+pub fn has_open_payment(dir: &Path) -> bool {
+    read_pending(dir).map_or(true, |p| p.is_some_and(|p| !p.resumable))
+        || parked_names(dir).map_or(true, |names| !names.is_empty())
+}
+
+/// Refused because this very invoice is in an open payment of another box.
+pub const HELD_AT_OTHER_BOX: &str = "This invoice may already be paid by another box you used on this device. Connect to that box again to see how it ended. Nothing was paid now.";
+
+/// An invoice is paid by one box only: not here while the outcome at another box is open.
+fn not_at_another_box(dir: &Path, path: &str, body: &serde_json::Value) -> Result<(), ActionError> {
+    let Some(bolt11) = body["bolt11"].as_str().filter(|_| path == "/payments/pay") else { return Ok(()) };
+    let hash = crate::act::invoice_amount(bolt11).ok().map(|invoice| invoice.payment_hash);
+    let request = blake3::hash(format!("{path}\n{body}").as_bytes()).to_hex().to_string();
+    for place in read_entries(dir, &dir.join(OTHER_BOXES))?.into_iter().filter(|e| !e.file_name().to_string_lossy().starts_with('.')) {
+        let Some(open) = read_slot(&place.path())? else { continue };
+        let same = open.request_hash == request
+            || open.direct.as_ref().and_then(|d| d.body["bolt11"].as_str()).is_some_and(|other| other.eq_ignore_ascii_case(bolt11))
+            || matches!((&open.target, &hash), (Some(Target::Payment { hash: other }), Some(hash)) if other.eq_ignore_ascii_case(hash));
+        if same { return Err(ActionError::new("not_dispatched", HELD_AT_OTHER_BOX)); }
+    }
+    Ok(())
+}
+
+/// A private folder below the journal folder, made level by level.
+fn private_place(place: &Path, root: &Path) -> Result<(), ActionError> {
+    let mut levels: Vec<&Path> = place.ancestors().take_while(|level| *level != root).collect();
+    levels.reverse();
+    for level in levels {
+        #[cfg(windows)]
+        crate::private_fs::ensure_dir(level).map_err(|_| storage_refused())?;
+        #[cfg(not(windows))]
+        crate::pairing::key::restrict_dir(level).map_err(unknown)?;
+    }
+    Ok(())
+}
+
+/// One record file to another folder of the journal, whole or not at all.
+fn move_record(from: &Path, to: &Path) -> Result<(), ActionError> {
+    std::fs::rename(from, to).map_err(unknown)?;
+    #[cfg(unix)]
+    for folder in [to.parent(), from.parent()].into_iter().flatten() {
+        File::open(folder).and_then(|f| f.sync_all()).map_err(unknown)?;
+    }
+    Ok(())
 }
 
 /// Read the atomic journal snapshot for accounting evidence. Spending and
@@ -743,6 +812,55 @@ impl Journal {
         stop_at("parked_slot")?;
         if file { remove_durably(&copy)?; }
         stop_at("parked_ended")
+    }
+
+    /// The open records here become those of `node_id`, the box the app has just signed in to. Another
+    /// box's go to that box's own place, as they are: never ended, never sent again, and back when that
+    /// box is in use again. One that holds no payment is dropped, as a new action here would replace it.
+    ///
+    /// The parked ones move first and the slot last, both ways. Until the slot has moved it holds
+    /// everything, so a stop in between refuses, and the next sign-in goes on from there. What cannot
+    /// be read stays and holds.
+    pub fn keep_for(&self, node_id: &str) -> Result<(), ActionError> {
+        let slot = self.dir.join("spend-pending.json");
+        for name in parked_names(&self.dir)? {
+            let copy = self.dir.join(PARKED).join(&name);
+            let Some(p) = read_file(&self.dir, &copy).ok().and_then(|b| serde_json::from_slice::<Pending>(&b).ok()) else { continue };
+            if p.node_id == node_id { continue; }
+            let place = own_place(&self.dir, &p.node_id).join(PARKED);
+            private_place(&place, &self.dir)?;
+            move_record(&copy, &place.join(&name))?;
+            stop_at("aside_parked")?;
+        }
+        if let Some(p) = read_slot(&self.dir)?.filter(|p| p.node_id != node_id) {
+            if p.resumable && p.accounting_msat.is_none() && p.paid.is_none() && p.undelivered.is_none() && p.evidence_reservation_msat.is_none() {
+                self.remove_slot()?;
+            } else {
+                let place = own_place(&self.dir, &p.node_id);
+                private_place(&place, &self.dir)?;
+                // Never over another open record of that box.
+                if !absent(&place.join("spend-pending.json")) { return Err(unknown("Two open records of one box. Nothing was changed.")); }
+                move_record(&slot, &place.join("spend-pending.json"))?;
+            }
+            stop_at("aside_slot")?;
+        }
+        let place = own_place(&self.dir, node_id);
+        if !absent(&place) {
+            for name in parked_names(&place)? {
+                private_place(&self.dir.join(PARKED), &self.dir)?;
+                move_record(&place.join(PARKED).join(&name), &self.dir.join(PARKED).join(&name))?;
+                stop_at("back_parked")?;
+            }
+            if !absent(&place.join("spend-pending.json")) {
+                if !absent(&slot) { return Err(unknown("Two open records of one box. Nothing was changed.")); }
+                move_record(&place.join("spend-pending.json"), &slot)?;
+                stop_at("back_slot")?;
+            }
+            std::fs::remove_dir_all(&place).map_err(unknown)?;
+        }
+        // Parked records are never without the mark that holds an older app.
+        if absent(&slot) { self.free_slot()?; }
+        Ok(())
     }
 
     /// Whether the parked copy of `id` is still there.

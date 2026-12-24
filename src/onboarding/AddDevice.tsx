@@ -12,7 +12,7 @@ export type AddInput = {action:'status'|'mint'|'poll'|'cancel'} | {action:'appro
 export type PendingDevice = {op_id:string; name:string; words:string[]; expires_at:number; can_approve?:boolean};
 export type AddView = {state:'unsupported'} | {state:'ready'; owner:boolean; second_device?:boolean} | {state:'ticket'; second_device?:boolean; uri:string; expires_at:number; pending:PendingDevice[]; used?:boolean} | {state:'done'|'rejected'};
 export type JoinInput = {action:'status'|'poll'|'cancel'} | {action:'start'; claim_code:string} | {action:'start_second'};
-export type JoinView = {state:'idle'|'done'; second_device?:boolean} | {state:'waiting'; second_device?:boolean; words:string[]; expires_at:number};
+export type JoinView = {state:'idle'|'done'; second_device?:boolean} | {state:'waiting'; second_device?:boolean; words:string[]; expires_at:number; /** The box says yes; only this device's yes is missing. */ approved?:boolean};
 function errorText(error: unknown): string {
   const message = typeof error === 'string' ? error
     : error && typeof error === 'object' && 'message' in error && typeof error.message === 'string' ? error.message
@@ -31,7 +31,7 @@ function errorText(error: unknown): string {
  * node). The host never offers Add a device then, and that is said as it is:
  * a node only this Mac can use, not a missing update.
  */
-export function AddDevice(props: { api:(input:AddInput)=>Promise<AddView>; mobile?:boolean; local?:boolean }) {
+export function AddDevice(props: { api:(input:AddInput)=>Promise<AddView>; mobile?:boolean; local?:boolean; /** The box's short code, for a device that asks to compare it. */ code?:string | null }) {
   const [view, setView] = createSignal<AddView>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
@@ -122,6 +122,7 @@ export function AddDevice(props: { api:(input:AddInput)=>Promise<AddView>; mobil
           <Show when={p.can_approve === false}><p class="hint">{t('obApproveQrDevice')}</p></Show>
           <Show when={!ticket()!.second_device}><p class="hint">{t('obCancelBothDevices')}</p></Show>
         </div>}</For>
+        <Show when={props.code}><p data-box-code>{t('obBoxCode')}{' '}<code>{props.code}</code></p></Show>
         <button class="quiet" disabled={busy()} onClick={() => void run({action:'cancel'})}>{t('obCloseTicket')}</button>
       </></Match>
       <Match when={view()?.state === 'rejected'}><p role="status">{t('obNothingAdded')}</p></Match>

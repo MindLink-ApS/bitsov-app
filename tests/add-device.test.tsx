@@ -46,6 +46,11 @@ it('shows the QR, polls for SAS and never approves without an explicit tap', asy
   expect(root.textContent).toContain('Device added');
   expect(root.textContent).not.toContain('bitsov://pair');
 });
+it('shows the box code beside the ticket, for a device that asks to compare it', async () => {
+  const root = mount(() => <AddDevice code="aaaaaaaa…aaaaaaaa" api={async input => input.action === 'status' ? {state:'ready', owner:true} : {state:'ticket', second_device:true, uri:'bitsov://pair/test', expires_at:Date.now()/1000+300, pending:[]}} />);
+  await flush(); await click(root, 'Add a device');
+  expect(root.querySelector('[data-box-code]')!.textContent).toBe('Box code: aaaaaaaa…aaaaaaaa');
+});
 it('removes expired QR authority while retaining comparison for a ticket already consumed', async () => {
   vi.useFakeTimers();
   const root = mount(() => <AddDevice api={async input => input.action === 'status' ? {state:'ready',owner:true} : {state:'ticket',uri:'bitsov://pair/expired',expires_at:Date.now()/1000-1,pending:[]}} />);
