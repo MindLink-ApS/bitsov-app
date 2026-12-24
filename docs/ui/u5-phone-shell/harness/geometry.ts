@@ -2,7 +2,7 @@
 // content is reachable; horizontal overflow and clipped text are failures.
 export function geometry(scene: string, lang: string) {
   const root = document.documentElement;
-  const selectors = '[data-node-offline] button, [data-call-repairs] button, [data-soft-summary], [data-soft-reconnect], .phone-tabs button, .phone-status .node-pill, .phone-chat-list .track-link, .phone-page button, .phone-chat-list h1, .phone-page h1, .sats, .money-text, .money, [data-send-price], .cost, .wallet-totals, .wallet-total, .wallet-row-amount, .split-amount, .owner-approval-terms, .owner-sheet-terms, .first-spend-sheet p, .first-spend-sheet h2, .first-spend-sheet button, .first-spend-sheet input, .owner-approval-sheet button, .wallet-page button, [data-first-spend-keyboard-summary], [data-first-spend-keyboard-summary] > *, .approval';
+  const selectors = '[data-node-offline] button, [data-call-repairs] button, [data-soft-summary], [data-soft-reconnect], .phone-tabs button, .phone-link, .phone-chat-list .chat-row, .phone-page button, .phone-chat-list h1, .phone-page h1, .sats, .money-text, .money, [data-send-price], .cost, .wallet-totals, .wallet-total, .wallet-row-amount, .split-amount, .owner-approval-terms, .owner-sheet-terms, .first-spend-sheet p, .first-spend-sheet h2, .first-spend-sheet button, .first-spend-sheet input, .owner-approval-sheet button, .wallet-page button, [data-first-spend-keyboard-summary], [data-first-spend-keyboard-summary] > *, .approval';
   const elements = [...document.querySelectorAll<HTMLElement>(selectors)].filter(el =>
     el.getClientRects().length && !el.closest('[inert], [hidden], [aria-hidden="true"]') && getComputedStyle(el).visibility !== 'hidden');
   const measured = elements.map(el => {

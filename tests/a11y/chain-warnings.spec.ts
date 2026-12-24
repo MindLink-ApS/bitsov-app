@@ -34,7 +34,8 @@ for (const language of ['en', 'da'] as const) {
         : 'Din boks kan ikke se Bitcoin-kæden lige nu; intet blev betalt; prøv igen senere.');
       await expect(page.locator('[data-composer] textarea')).toHaveValue('hello');
       await expect(page.locator('[data-money-notice]')).toHaveCount(0);
-      await page.locator(phone ? '[data-phone-status] .node-pill' : '.rail .node-pill').click();
+      if (phone) { await page.locator('.track-head .context-toggle').click(); await page.locator('[data-tab="node"]').click(); }
+      else await page.locator('.rail .node-pill').click();
       const notice = page.locator('[data-chain-notice]:visible');
       await expect(notice).toHaveCount(1);
       // Settled colours: the settings sheet slides in, and axe reads blended greys mid-transition.
