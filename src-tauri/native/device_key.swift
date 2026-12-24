@@ -442,7 +442,8 @@ private func statusForPairingError(_ error: Error, sealing: Bool) -> Int32 {
 private func passwordNode(_ service: String) -> String? {
     // Strip only for node validation/AAD. Every Keychain query keeps the full
     // service, including wrapped-envelope and old biometric-item fallbacks.
-    let profiles = ["tech.mindlink.bitsov.remotetest.", "tech.mindlink.bitsov.beta."]
+    // Every profile that names its own items (src-tauri/src/profile.rs `keychain_service`).
+    let profiles = ["tech.mindlink.bitsov.remotetest.", "tech.mindlink.bitsov.beta.", "tech.mindlink.bitsov.mainnetbeta."]
     let profile = profiles.first { service.hasPrefix($0) }
     let service = profile.map { String(service.dropFirst($0.count)) } ?? service
     let prefix = "bitsov.node."

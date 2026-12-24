@@ -354,6 +354,30 @@ mod tests {
         assert_eq!(Profile::from(AppProfile::for_identifier("tech.mindlink.bitsov")), product);
     }
 
+    /// The Mac's Keychain bridge reads the profile out of a password item's name before it wraps
+    /// or reads it, and refuses a name it does not know. Every namespace this file gives must be
+    /// in the bridge's list and in the bridge's own test.
+    #[test]
+    fn the_mac_bridge_knows_every_namespace_this_file_gives() {
+        let identifiers: Vec<&str> = include_str!("profile.rs").lines()
+            .filter_map(|line| line.split_once("_IDENTIFIER: &str = \"")).map(|(_, rest)| rest.split('"').next().unwrap()).collect();
+        assert!(identifiers.len() >= 3, "{identifiers:?}");
+        let listed = |source: &'static str, starts: &str| source.lines().find(|line| line.trim_start().starts_with(starts)).expect("a list of profiles");
+        let bridge = listed(include_str!("../native/device_key.swift"), "let profiles = [");
+        let bridge_test = listed(include_str!("../native/tests/password_services.swift"), "let profiles = [");
+        let mut namespaces = std::collections::BTreeSet::new();
+        for identifier in identifiers {
+            for feature in [false, true] {
+                let named = Profile::for_build(identifier, false, feature).keychain_service("x");
+                let Some(namespace) = named.strip_suffix('x').filter(|n| !n.is_empty()) else { continue };
+                assert!(bridge.contains(&format!("\"{namespace}\"")), "the bridge refuses every password saved under {namespace}");
+                assert!(bridge_test.contains(&format!("\"{namespace}\"")), "the bridge's test leaves out {namespace}");
+                namespaces.insert(namespace.to_owned());
+            }
+        }
+        assert_eq!(namespaces.len(), 3, "{namespaces:?}");
+    }
+
     #[test]
     fn mainnet_beta_storage_has_its_own_namespace() {
         let service = "bitsov.node.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.seed-password";
