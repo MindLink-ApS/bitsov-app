@@ -9,7 +9,7 @@ import { meetState, type MeetFacts } from '../src/control/meetState';
 import { messagePrice } from '../src/control/sendPath';
 import type { PriceQuote } from '../src/control/types';
 
-const quoteCost = (quote: PriceQuote) => messagePrice({ quote, doorWanted: false, door: null, doorRefused: () => false, name: 'Anna' }).msat;
+const quoteCost = (quote: PriceQuote) => messagePrice({ quote, session: true, doorWanted: false, door: null, doorRefused: () => false, name: 'Anna' }).msat;
 import {
   petnameClash,
   petnameOf,

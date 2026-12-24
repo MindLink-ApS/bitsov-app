@@ -11,7 +11,7 @@
 
 import { t } from '../i18n';
 import { hostText, UPGRADE_FOR_ALL_IN } from './hostCopy';
-import type { Reach } from './offlineWords';
+import { recipientOffline, type Reach } from './offlineWords';
 import { budgetStand, costToSend, firstContactSend, grantPaymentMax, quoteProblemMessage, type BudgetStand } from './state';
 import type { BudgetView, FirstContactQuote, PriceQuote } from './types';
 
@@ -79,29 +79,6 @@ export function liveGrantLeft(i: GrantInput): number | null {
 /** A door quote as last read for one contact: the quote, or null with why (a failed read, or none given). */
 export type DoorRead = { quote: FirstContactQuote | null; error?: unknown };
 
-/** How long before its end a held door quote is read again, so a refresh can fail while it still holds. */
-export const DOOR_REFRESH_BEFORE_MS = 15_000;
-
-/**
- * Reads a contact's door quote on each `tick`: one read at a time, only while none is held or the one held
- * is near its end; a quote replaces whatever was held, and a failure never replaces a quote still valid.
- */
-export function doorQuoteReader(
-  read: (peer: string) => Promise<FirstContactQuote | null>,
-  get: () => DoorRead | null, set: (d: DoorRead) => void, now: () => number,
-): (peer: string) => void {
-  let busy = false;
-  const valid = (q: FirstContactQuote | null | undefined, margin = 0) => !!q && q.expires_at * 1000 - margin > now();
-  return (peer) => {
-    if (busy || valid(get()?.quote, DOOR_REFRESH_BEFORE_MS)) return;
-    busy = true;
-    void read(peer).then(
-      (quote) => { set({ quote }); },
-      (error) => { if (!valid(get()?.quote)) set({ quote: null, error }); },
-    ).finally(() => { busy = false; });
-  };
-}
-
 /** Whether a message or file goes through the budget (see the module note). False without a budget read. */
 export function sendsViaBudget(b: BudgetView | null, windowOpen: boolean, touchGrantLive: boolean): boolean {
   if (!b) return false;
@@ -156,9 +133,9 @@ export function gatedPay(deviceMaySpend: boolean, path: SendPath): { approved: b
  * Whether a message to this contact is a first contact, priced by their door quote (admission, message
  * and fee ceiling): while the budget decides, exactly when it has no line for them; else when they were
  * never written to. A re-admission is one; a resumed admission is not (its cap is already set).
- * `known`: the box holds a session with them and their plain price is read (`plainPriced`). Then it is
- * none, also where this app has no line for them yet (a new phone, an accepted invite never written to):
- * the box takes the plain price, and says so before paying if their box wants an entry fee after all.
+ * `known`: the box holds a session with them. Then it is none, also where this app has no line for them yet
+ * (a new phone, an accepted invite never written to) or their plain price is not in yet (it is waited for;
+ * their door's total would be refused): the box takes the plain price, and says so before paying if their box wants an entry fee after all.
  */
 export function firstContactWanted(b: BudgetView | null, target: string, room: boolean, readmit: boolean, resume: boolean, neverWritten: boolean, known = false): boolean {
   if (room || resume) return false;
@@ -170,9 +147,6 @@ export function firstContactWanted(b: BudgetView | null, target: string, room: b
   return neverWritten;
 }
 
-/** A plain price that is there to go by; one still being read is waited for, never replaced by a door quote. */
-export const plainPriced = (q: { peer_msat: number | null; peer_stale: boolean } | null | undefined): boolean => !q || (q.peer_msat !== null && !q.peer_stale);
-
 /**
  * A first contact's door quote read that gives no figure, in Send's own words (the composer and the page
  * after an accept both say this): the read failed, their box gave none, or its total is not a price.
@@ -183,25 +157,27 @@ export function doorQuoteProblem(d: { quote: FirstContactQuote | null; error?: u
   return null;
 }
 
-/** Why there is no figure. `reading`: not answered yet. `unread`: the app has no words of its own for the reason. */
-export type PriceProblem = { text: string; reading?: true; unread?: true };
-/** One message's price: a figure, or why there is none; never both. `expiresAtMs`: the end of the door quote it stands on. */
-export type MessagePrice = { msat: number; problem: null; expiresAtMs?: number } | { msat: null; problem: PriceProblem; expiresAtMs?: undefined };
+/** Why there is no figure. `reading`: not answered yet. `unread`: the app has no words of its own for the reason. `retry`: asking again may bring it. */
+export type PriceProblem = { text: string; reading?: true; unread?: true; retry?: true };
+/** One message's price: a figure, or why there is none; never both. */
+export type MessagePrice = { msat: number; problem: null } | { msat: null; problem: PriceProblem };
 
 /** Whether their price could be read at all. Until it could, no figure counts, their door's least of all. */
 export function priceReadProblem(quote: PriceQuote | null, error: { error: unknown } | undefined, name: string, reach?: Reach): PriceProblem | null {
+  // Someone who is offline is asked again when they are back, not on a clock.
+  const words = (text: string, why: unknown): PriceProblem => ({ text, ...(recipientOffline(why) ? {} : { retry: true as const }) });
   if (error) {
     const known = quoteProblemMessage(error.error, name, reach);
-    return known ? { text: known } : { text: t('caPriceUnavailableCouldNotReadPeerPrice'), unread: true };
+    return known ? words(known, error.error) : { text: t('caPriceUnavailableCouldNotReadPeerPrice'), unread: true, retry: true };
   }
   if (!quote) return { text: t('uiPriceLoading'), reading: true };
   const reason = quote.send_unavailable;
   if (!reason) return null;
   const known = quoteProblemMessage(reason, name, reach);
-  if (known) return { text: known };
+  if (known) return words(known, reason);
   // A fixed host line with its own Danish row (`hostCopy`): the app's words, not the host's.
   if (reason === UPGRADE_FOR_ALL_IN) return { text: t('uiPriceUnavailable', hostText(UPGRADE_FOR_ALL_IN)) };
-  return { text: t('caPriceCannotBeReadNow'), unread: true };
+  return { text: t('caPriceCannotBeReadNow'), unread: true, retry: true };
 }
 
 /**
@@ -212,6 +188,8 @@ export function priceReadProblem(quote: PriceQuote | null, error: { error: unkno
  */
 export function messagePrice(i: {
   quote: PriceQuote | null; error?: { error: unknown };
+  /** The box holds a session with them: their plain price is the one that counts, and one not in yet is waited for. */
+  session: boolean;
   doorWanted: boolean;
   /** Their door as last read; null: not asked. */
   door: (DoorRead & { loading?: boolean }) | null;
@@ -227,9 +205,10 @@ export function messagePrice(i: {
     const problem = doorQuoteProblem(i.door, i.name, i.reach);
     if (problem !== null) return no({ text: problem });
     const total = i.door.quote!.total_msat;
-    return i.doorRefused(total) ? no({ text: t('uiFirstContactRefusedAtThisTotal') }) : { msat: total, problem: null, expiresAtMs: i.door.quote!.expires_at * 1000 };
+    return i.doorRefused(total) ? no({ text: t('uiFirstContactRefusedAtThisTotal') }) : { msat: total, problem: null };
   }
   const q = i.quote!;
+  if (i.session && (q.peer_msat === null || q.peer_stale)) return no({ text: t('meetWaitPrice'), retry: true });
   if (q.peer_msat === null) return no({ text: t('uiPriceUnavailablePeerHasNotSharedAPrice') });
   if (!Number.isSafeInteger(q.peer_msat) || q.peer_msat < 0) return no({ text: t('uiPriceUnavailableInvalidPeerPrice') });
   if (q.peer_stale) return no({ text: t('uiPriceUnavailablePeerPriceIsStale') });

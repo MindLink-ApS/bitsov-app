@@ -115,7 +115,7 @@ import { ownMacOff, OWN_MAC_OFF_LINES, type OwnMacOff } from './ownMacOff';
 import { callAsks as callAsksFor } from './callAsks';
 import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, rememberUsable, sameBox, settleCard, spendNow, updatePayment, type LoggedActivity, type SpendNow } from './wallet';
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
-import { bookRemaining, doorQuoteProblem, doorQuoteReader, firstContactWanted, gatedPay, liveGrantLeft, messagePrice, messageSendPath, plainPriced, priceReadProblem, sendsViaBudget, type MessagePrice } from './sendPath';
+import { bookRemaining, doorQuoteProblem, firstContactWanted, gatedPay, liveGrantLeft, messagePrice, messageSendPath, priceReadProblem, sendsViaBudget, type MessagePrice } from './sendPath';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
 import { answerCost, callCost, callErrorLine, callPerPaymentMax, CALL_ANSWER, CALL_OFFER, createCallEngine, RECOVERY_CLOSING, type RingSetup, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
 import { CallReportCopy } from './CallReportCopy';
@@ -489,7 +489,8 @@ export type Actions = {
   ownerRequest: (peer: string, cap: number, budget: number) => Promise<Outcome<OwnerContactApproval | null>>;
   ownerStatus: (id: string, recipient?: string, maxMsat?: number) => Promise<Outcome<OwnerContactApproval>>;
   /** Our node already holds an E2EE session with this contact: it admitted them, so a new client needs no first-contact approval. */
-  knownAtNode?: (peer: string) => boolean;
+  /** Undefined: no contact, so only the price read of their chat says it (`PriceQuote.session`). */
+  knownAtNode?: (peer: string) => boolean | undefined;
   /** Owner approval v1 (requester side): ask for an approval on the owner's other device, and read it back. */
   approvalRequest: (request: ApprovalRequest) => Promise<Outcome<ApprovalView>>;
   approvalStatus: (opId: string) => Promise<Outcome<ApprovalView>>;
@@ -847,21 +848,21 @@ export function ControlCenter(props: Props) {
   /** Why the price read failed, as it came: the words are worked out when they are shown. */
   const [quoteError, setQuoteError] = createSignal<{ error: unknown } | undefined>();
   let quoteRead = 0;
-  const loadPrice = async (t: TrackRef) => {
+  /** `quiet`: asked again by itself. What is shown stays until an answer replaces it, and a failure changes nothing. */
+  const loadPrice = async (t: TrackRef, quiet = false) => {
     if (!track() || trackKey(track()!) !== trackKey(t)) return;
     const read = ++quoteRead;
     const asked = askNow();
-    setQuote(null);
-    setQuoteError(undefined);
+    if (!quiet) { setQuote(null); setQuoteError(undefined); }
     try {
       const q = await source.priceQuote((t as { id: string }).id);
       // An answer for a chat that was left, or for an older read, is old news: nothing is taken from it.
       if (read !== quoteRead || !track() || trackKey(track()!) !== trackKey(t)) return;
       if (recipientOffline(q.send_unavailable)) sawOffline(t, asked);
-      setQuote(q);
+      batch(() => { setQuoteError(undefined); setQuote(q); });
     } catch (error) {
       if (read !== quoteRead || !track() || trackKey(track()!) !== trackKey(t)) return;
-      setQuoteError({ error });
+      if (!quiet) setQuoteError({ error });
       if (recipientOffline(error)) sawOffline(t, asked);
     }
   };
@@ -1086,8 +1087,8 @@ export function ControlCenter(props: Props) {
   createEffect(on(deviceStatusKey, () => setDeviceApprovalRefused(false), { defer: true }));
   const missedCalls = createMissedCalls(ownId);
   const peerById = createMemo(() => new Map(peers().map((p) => [p.node_id.toLowerCase(), p])));
-  /** The box holds a session with this contact now. */
-  const knownAtNode = (peer: string) => peerById().get(peer.toLowerCase())?.session === true;
+  /** Whether the box holds a session with this contact now; undefined for someone who is no contact. */
+  const knownAtNode = (peer: string): boolean | undefined => { const p = peerById().get(peer.toLowerCase()); return p && p.session === true; };
   const caps = createMemo(() => organismCaps(overview()), undefined, { equals: (a, b) => a.energy === b.energy && a.membrane === b.membrane });
   /** First contacts at the door this session (never added to peers), newest first. */
   const knocks = createMemo(() => {
@@ -4011,12 +4012,10 @@ export function ControlCenter(props: Props) {
                       approved: roomCanSpend() && sendGate() === null,
                       // The way Send would pay one message to them, and what is left that way (`messageSendPath`);
                       // a phone that cannot spend is refused whatever the way.
-                      // A first contact is priced by their door quote, as Send decides it (`firstContactWanted`).
-                      firstContact: (peer: string, priced: boolean) => firstContactWanted(budget(), peer, false, false, false, true, priced && knownAtNode(peer)),
                       pay: (peer: string, cost: number | null) => gatedPay(sendGate(peer) === null, messageSendPath({
                         budget: budget(), target: peer, room: false, costMsat: cost, nowMs: Math.max(now(), Date.now()),
                         budgetStale: grantUnknown() || (budget() !== null && (!budgetConfirmed() || !!errors.budgetPoll)),
-                        spendPending: spend()?.state === 'pending', noEnvelopeFor: noEnvelopeFor(), readmit: false, message: true, session: knownAtNode(peer),
+                        spendPending: spend()?.state === 'pending', noEnvelopeFor: noEnvelopeFor(), readmit: false, message: true, session: knownAtNode(peer) === true,
                         windowOpen: spendLine(spend(), now()).open,
                         touchable: device()?.state === 'registered' && !deviceApprovalRefused(),
                       })),
@@ -4163,7 +4162,7 @@ export function ControlCenter(props: Props) {
                     nameOf={nameOf}
                     quote={quote()}
                     quoteError={quoteError()}
-                    refreshPrice={() => void loadPrice(t())}
+                    refreshPrice={(quiet) => void loadPrice(t(), quiet)}
                     roomQuote={roomQuote()}
                     filePrice={filePrice()}
                     spend={spend()}
@@ -5118,7 +5117,7 @@ function Conversation(props: {
   nameOf: (id: string) => string;
   quote: PriceQuote | null;
   quoteError?: { error: unknown };
-  refreshPrice: () => void;
+  refreshPrice: (quiet?: boolean) => void;
   roomQuote: RoomQuote | null;
   filePrice: PaymentQuote | null;
   spend: SpendView | null;
@@ -8413,7 +8412,7 @@ function Composer(props: {
   cost: ReturnType<typeof costToSend>;
   quote: PriceQuote | null;
   quoteError?: { error: unknown };
-  refreshPrice: () => void;
+  refreshPrice: (quiet?: boolean) => void;
   roomQuote: RoomQuote | null;
   filePrice: PaymentQuote | null;
   firstContact: boolean;
@@ -9081,7 +9080,7 @@ function Composer(props: {
     props.actions.weeklyNeeded?.() !== true && props.actions.weeklyBox?.() !== true &&
     touchable() && !budget()?.paused && props.spend?.state !== 'pending' && liveGrantRemaining() === null &&
     // A higher door total after a refusal is never sent on the old approval: a fresh Touch ID.
-    (refusedFor(target()) !== null || !(line().open || ((mode() === 'message' || mode() === 'file') && budget()?.autopay.state === 'open')) ||
+    ((doorWanted() && refusedFor(target()) !== null) || !(line().open || ((mode() === 'message' || mode() === 'file') && budget()?.autopay.state === 'open')) ||
       props.actions.noEnvelopeFor()?.toLowerCase() === target().toLowerCase() ||
       !!budget()?.node_grant?.envelopes && (budget()!.node_grant!.envelopes![target().toLowerCase()] ?? 0) <= Math.max(props.now, Date.now()));
   /**
@@ -9101,7 +9100,7 @@ function Composer(props: {
   const [askInviteCopied, setAskInviteCopied] = createSignal<'ok' | 'fail' | null>(null);
   const readmit = () => !room() && readmitFor() === target();
   /** The box holds a session with this contact: a message to them is no first contact there. */
-  const session = () => !room() && props.actions.knownAtNode?.(target()) === true;
+  const session = () => !room() && (props.actions.knownAtNode?.(target()) ?? props.quote?.session) === true;
   // Genome quoted_readmission_v1: after a reconnect or restart the contact
   // asks for admission again and the node kept their signed quote. The
   // owner sees it here, inside the all-in cost, and sends
@@ -9116,8 +9115,8 @@ function Composer(props: {
   // has no line for this peer, whatever the thread holds: inbound history
   // does not open their door for us (merge-gate finding 7). Otherwise, when
   // we have never sent to them. (A cost-free stand: `shown` depends on this.)
-  // A contact the box holds a session with is none, once their plain price is read.
-  const doorWanted = () => firstContactWanted(budget(), target(), room(), readmit(), !!props.admissionResume, props.firstContact, session() && plainPriced(props.quote));
+  // Someone the box holds a session with is none, whether or not their plain price is in yet.
+  const doorWanted = () => firstContactWanted(budget(), target(), room(), readmit(), !!props.admissionResume, props.firstContact, session());
   // Build flag VITE_TOUCH_SEND_FIRST (default off): first-message Touch ID on
   // a node whose confirmed overview names relation_envelope_id_v1, before any
   // grant exists yet.
@@ -9304,7 +9303,8 @@ function Composer(props: {
    * Checked again right before a message is dispatched, not only at the press:
    * a message queued behind a send that was refused must not go out at a cap
    * their node already refused. Never dispatched, never dialled: it comes back
-   * unsent. (A file's cap includes the file price, so a refusal never blocks it.)
+   * unsent. Only for a send priced by their door: the refused total says nothing about the plain price.
+   * (A file's cap includes the file price, so a refusal never blocks it.)
    */
   /** `lifted`: the refusal this very press took a "Try again" pass for (its sequence number). */
   const refusedAtSend = (peer: string, cap: number, lifted: number | null = null): ActionError | null => {
@@ -9337,7 +9337,7 @@ function Composer(props: {
   const reachNow = () => (room() ? undefined : props.actions.reach?.(target()));
   /** One message's price to this contact, by the one decision the page after an accept uses too. */
   const peerPrice = (): MessagePrice => messagePrice({
-    quote: props.quote, error: props.quoteError, doorWanted: doorWanted(), door: door()?.peer === target() ? door() : null, name: moneyWho(), reach: reachNow(),
+    quote: props.quote, error: props.quoteError, session: session(), doorWanted: doorWanted(), door: door()?.peer === target() ? door() : null, name: moneyWho(), reach: reachNow(),
     doorRefused: (total) => { const refused = refusedFor(target()); return refused !== null && total <= refused && !passFitsHere(target(), total); },
   });
   /** Only for a refusal shown as the generic line: the host's own words, folded behind ⓘ. */
@@ -9464,6 +9464,15 @@ function Composer(props: {
   createEffect(on(targetConnected, (connected) => {
     if (connected && [props.quoteError?.error, props.quote?.send_unavailable, door()?.error].some(recipientOffline)) retryPrice();
   }, { defer: true }));
+
+  // A price that is not in, or could not be read, is asked for again by itself while the chat is open (as the page after
+  // an accept does): asking pays nothing. A little over the 10 s in which their box answers one price request.
+  const askPriceAgain = createMemo(() => !room() && !cardPriced() && !props.moneyBlocked && peerPrice().problem?.retry === true);
+  createEffect(on(askPriceAgain, (again) => {
+    if (!again) return;
+    const timer = setInterval(() => { if (document.visibilityState !== 'hidden') props.refreshPrice(true); }, 12_000);
+    onCleanup(() => clearInterval(timer));
+  }));
 
   /** What this mode costs, shown before the button is pressed. */
   /** What one message costs here, whatever the current mode (Send in chat uses it too). */
@@ -10179,7 +10188,7 @@ function Composer(props: {
     // A budget read known to be stale proves nothing, for either kind.
     if (props.budgetStale) return p.kind === 'touch' ? TOUCH_AGAIN() : p.kind === 'budget' ? BUDGET_AGAIN() : tr('uiSpendingNeedsApprovingAgainPressSendToAsk');
     // Only at the price it was approved at (null: the price is being read again, so it is not confirmed).
-    if (messageShown().msat === null) return priceProblem() ?? PRICE_MOVED();
+    if (messageShown().msat === null) return priceReading() ? tr('uiTheMessagePriceIsNotReadyYetNothing') : priceProblem() ?? PRICE_MOVED();
     if (messageShown().msat !== p.msat) return PRICE_MOVED();
     if (p.kind === 'touch') return touchLive(p) ? null : TOUCH_AGAIN();
     if (p.kind === 'budget') return !budgetLive(p, budget(), Date.now()) ? LAPSED() : !takes(standFor(p)) ? BUDGET_SHORT() : null;
@@ -10350,9 +10359,9 @@ function Composer(props: {
       // it runs, and is checked again after it: leaving the chat or a replaced
       // approval meanwhile stops it here, before anything is sent or paid.
       // Checked again after the dial: a refusal another press stored meanwhile counts too.
-      const unreachable = (submittedMode === 'message' ? refusedAtSend(submittedPeer, cap, passed) : null)
+      const unreachable = (submittedMode === 'message' && submittedDoor ? refusedAtSend(submittedPeer, cap, passed) : null)
         ?? await dialFirst(submittedTrack, atPress.card, atPress.dial)
-        ?? (submittedMode === 'message' ? refusedAtSend(submittedPeer, cap, passed) : null);
+        ?? (submittedMode === 'message' && submittedDoor ? refusedAtSend(submittedPeer, cap, passed) : null);
       const unbound = submittedMode === 'message' && bubble && pressed ? stillBound(pressed) : null;
       if (unbound) { queue.withdraw(submittedTrack, bubble!, submittedText, unbound); return; }
       // The dial failed, so send never runs and never replaces the bubble: take it away
@@ -10427,7 +10436,7 @@ function Composer(props: {
       // A contact our node already admitted (it holds their session) is no first
       // contact at the node: no owner approval, only this app's own contact budget.
       // A re-admission still asks, and the node still refuses anything unapproved.
-      const admitted = first !== undefined && !room() && !readmit() && props.actions.knownAtNode?.(submittedPeer) === true;
+      const admitted = first !== undefined && !room() && !readmit() && session();
       // Capability-gated, not remote-gated, on purpose: the node's local router
       // mounts request + status, so a pairing on this Mac may ask too (approving
       // is remote-only and happens on another owner device).
@@ -10607,7 +10616,7 @@ function Composer(props: {
         let firstMsat: number | undefined;
         // A reply can need it too: on a price_open box, answering someone who wrote first can
         // cost their entry fee (the box refused it as a first contact, `readmit`). Same approval.
-        const selfPlain = !room() && pressDoor && (readmit() || props.actions.knownAtNode?.(peer) !== true)
+        const selfPlain = !room() && pressDoor && (readmit() || !session())
           && props.actions.ownerDeviceApproval?.() === true && props.actions.firstContactSelfOffered?.() === true
           && props.actions.firstContactSelfLikely?.() === true && props.actions.firstContactSelfApprove !== undefined;
         if (selfPlain) {
@@ -10673,7 +10682,8 @@ function Composer(props: {
           if (pressed) await followUp(pressed);
           // As in the budget path: dial, then check the approval again, then send.
           // Checked again after the dial: a refusal another press stored meanwhile counts too.
-          const unreachable = refusedAtSend(peer, cap, passed) ?? await dialFirst(t, atPress.card, atPress.dial) ?? refusedAtSend(peer, cap, passed);
+          const refusedNow = () => (pressDoor ? refusedAtSend(peer, cap, passed) : null);
+          const unreachable = refusedNow() ?? await dialFirst(t, atPress.card, atPress.dial) ?? refusedNow();
           const unbound = pressed ? stillBound(pressed) : null;
           if (unbound) { queue.withdraw(t, bubble, text, unbound); return; }
           // As in the budget path: a failed dial never reaches send, which would take the bubble away.
@@ -11778,7 +11788,7 @@ function Composer(props: {
               room={room()}
               target={target()}
               priceMsat={shown().msat}
-              door={gatedFirst() ? null : doorQuote()}
+              door={gatedFirst() || !doorWanted() ? null : doorQuote()}
               firstDefault={firstDefault()}
               error={props.budgetError ?? props.approvalError}
               now={props.now}
@@ -12764,7 +12774,7 @@ function NewTrack(props: {
   /** An invite was accepted: read the contacts again. */
   onAccepted: () => void;
   /** Most this box can send in one payment now (msat), null when unknown; and whether the owner approved an amount for messages. */
-  payNow: () => { funds: number | null; approved: boolean; firstContact?: (peer: string, priced: boolean) => boolean; pay?: (peer: string, cost: number | null) => { approved: boolean; left: number | null } };
+  payNow: () => { funds: number | null; approved: boolean; pay?: (peer: string, cost: number | null) => { approved: boolean; left: number | null } };
   /** Open the conversation with this person. */
   onWrite: (id: string) => void;
   source: Source;
@@ -13674,22 +13684,16 @@ function NewTrack(props: {
   const waiting = () => props.spend?.state === 'pending' || props.spend?.state === 'unavailable';
   const inviterConnected = () => { const r = redeemed(); return !!r && props.peersKnown && props.connectedNow(r.inviter); };
   // Their price, read once the secure session is up (a read: it pays and sends nothing), every 10 s while it is up.
-  // The plain price, and for a first contact their door quote: the figure is Send's (`meetMessageCost`).
   const [meetRead, setMeetRead] = createSignal<{ quote: PriceQuote | null; error?: { error: unknown } }>({ quote: null });
-  // Their door quote as last read: null until the first answer; a failed read or no quote keeps its reason.
-  const [meetDoor, setMeetDoor] = createSignal<{ quote: FirstContactQuote | null; error?: unknown } | null>(null);
-  const meetDoorWanted = (peer: string) => props.payNow().firstContact?.(peer, plainPriced(meetRead().quote)) ?? false;
   /** The message box's own decision (`messagePrice`) on what this page has read. */
   const meetDecided = (peer: string): MessagePrice => messagePrice({
-    ...meetRead(), doorWanted: meetDoorWanted(peer), door: meetDoor() ?? { quote: null, loading: true },
-    doorRefused: (total) => { const refused = props.actions.doorRefusedFor(peer); return refused !== null && total <= refused; },
+    // Read only once the box holds a session with them: their plain price is the one that counts, never their door's.
+    ...meetRead(), session: true, doorWanted: false, door: null, doorRefused: () => false,
     name: peerPlainName(peer), reach: props.actions.reach?.(peer),
   });
   const meetCost = (): number | null => {
     const r = redeemed();
-    const p = r ? meetDecided(r.inviter) : null;
-    // Send reads an expired door quote again at the press; here nothing is pressed, so it promises nothing until it is read.
-    return !p || (p.expiresAtMs !== undefined && p.expiresAtMs <= props.now) ? null : p.msat;
+    return r ? meetDecided(r.inviter).msat : null;
   };
   /** Why there is no figure, in Send's words; with what to do where Send has none of its own. Null while it is read. */
   const meetPriceProblem = (peer: string): string | null => {
@@ -13700,26 +13704,11 @@ function NewTrack(props: {
   const sessionUp = createMemo(() => (inviterConnected() && redeemedPeer()?.session === true ? redeemed()!.inviter : null));
   createEffect(on(sessionUp, (id) => {
     setMeetRead({ quote: null });
-    setMeetDoor(null);
     if (!id) return;
     let live = true;
     // Asked again while the page is open: a stale price is no price, and a price can change.
-    // A first contact's door quote too, while none is held or the one held is near its end (their box answers
-    // one such request per 10 s; asking approves and pays nothing): one read at a time, and a failed read
-    // never replaces a quote still valid (`doorQuoteReader`).
-    const door = doorQuoteReader((peer) => props.actions.doorQuote(peer), () => untrack(meetDoor),
-      (d) => { if (live) setMeetDoor(d); }, () => Date.now());
-    const read = () => {
-      // Only where their door's figure would count: never while their price itself is unread.
-      const ask = () => { if (untrack(() => meetDoorWanted(id) && !meetRead().error && !meetRead().quote?.send_unavailable)) door(id); };
-      void props.source.priceQuote(id).then((quote) => {
-        if (!live) return;
-        const before = untrack(() => meetDoorWanted(id));
-        setMeetRead({ quote });
-        if (untrack(() => meetDoorWanted(id)) !== before) ask();
-      }, (error) => { if (live && untrack(meetRead).quote === null) setMeetRead({ quote: null, error: { error } }); });
-      ask();
-    };
+    const read = () => void props.source.priceQuote(id).then((quote) => { if (live) setMeetRead({ quote }); },
+      (error) => { if (live && untrack(meetRead).quote === null) setMeetRead({ quote: null, error: { error } }); });
     const timer = setInterval(read, 10_000);
     onCleanup(() => { live = false; clearInterval(timer); });
     read();

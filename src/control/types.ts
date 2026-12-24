@@ -62,6 +62,8 @@ export type RoomCopy = { recipient: string; id: string; payment_amount_msat: num
 export type PriceQuote = {
   /** Host refuses to promise an all-in message cap on an older node. */
   send_unavailable?: string | null;
+  /** Whether the box holds a session with this peer, a contact or not. Absent: not known (an older host, or it could not be read). */
+  session?: boolean;
   max_routing_fee_msat?: number;
   kind: number;
   own_msat: number;

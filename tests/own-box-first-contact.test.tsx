@@ -438,8 +438,8 @@ it('own box, a CALL the box refuses "at your node": the step that works, in Dani
   setLanguagePref('en');
 });
 
-it.each([true, false])('own box, a contact the box already holds a session with (never written to: %s): the plain price, one press, no approval', async (neverWritten) => {
-  const source = setup(LOCAL, neverWritten, true, undefined, budget, (s) => {
+it('own box, a contact the box already holds a session with, never written to: the plain price, one press, no approval', async () => {
+  const source = setup(LOCAL, true, true, undefined, budget, (s) => {
     const peers = s.peers.bind(s);
     s.peers = async () => (await peers()).map((p) => (p.node_id.toLowerCase() === A ? { ...p, session: true } : p));
     s.priceQuote = async () => ({ kind: 0, own_msat: 1000, peer_msat: 1000, peer_age_secs: 30, max_routing_fee_msat: 5000, peer_stale: false });

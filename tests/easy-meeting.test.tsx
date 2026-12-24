@@ -693,11 +693,18 @@ describe('the one who accepts', () => {
     await vi.waitFor(() => expect(text('[data-redeemed-next]')).toBe(WAITS), { timeout: 4000 });
   });
 
-  it.each([['none was shared', { peer_msat: null, peer_age_secs: null }], ['it is stale', { peer_stale: true }]])('their price: %s → their door is asked, and its figure is gone by', async (_name, no) => {
-    const asked = await priced(async () => ({ ...FINE, ...no }), async () => ({ recipient: ANNA, admission_msat: 0, message_msat: 1000, max_routing_fee_msat: 1000, total_msat: 2000, expires_at: Math.floor(Date.now() / 1000) + 600 }));
+  it.each([['none was shared', { peer_msat: null, peer_age_secs: null }], ['it is stale', { peer_stale: true }]])('their price: %s → waited for, never their door in its place, and taken when it comes', async (_name, no) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let works = false;
+    const asked = await priced(async () => (works ? FINE : { ...FINE, ...no }), async () => ({ recipient: ANNA, admission_msat: 0, message_msat: 1000, max_routing_fee_msat: 1000, total_msat: 2000, expires_at: Math.floor(Date.now() / 1000) + 600 }));
+    await vi.waitFor(() => expect(text('[data-redeemed-next]')).toBe(WAITS), { timeout: 4000 });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(asked.door).toBe(0);
+    works = true;
+    await vi.advanceTimersByTimeAsync(11_000);
     await vi.waitFor(() => expect(text('[data-redeemed-next]')).toBe('You can write now.'), { timeout: 4000 });
-    expect(asked.door).toBeGreaterThan(0);
-  });
+    expect(asked.door).toBe(0);
+  }, 20_000);
 });
 
 it('in Danish: no id words, no phone words, on either side', async () => {
