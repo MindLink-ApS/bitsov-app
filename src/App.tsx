@@ -8,6 +8,7 @@ import { RegtestTestBuildNote } from './onboarding/RegtestTestBuildNote';
 import { appPlatform, deviceWord, isMobilePlatform } from './platform';
 import { pollWatchBatch, statusWatchSamples, watchPoller, type WatchSamples, type WatchUpdates } from './control/watches';
 import type { AssistantId } from './control/assistants';
+import { createChatDrafts } from './control/chatDrafts';
 import { LockedNode, RememberUnlock } from './onboarding/LockedNode';
 import { RemoteOwnerCeremony } from './onboarding/RemoteOwnerCeremony';
 import { ScreenSeen } from './onboarding/wordsCover';
@@ -79,6 +80,8 @@ function AppScreen() {
   const [pairingBusy, setPairingBusy] = createSignal(false);
   const activityBlocked = usePairingBlocked();
   const pairingBlocked = () => pairingRequest() !== null || activityBlocked();
+  // Typed and unsent text, in memory only, above the shell: a locked box in between loses none.
+  const drafts = createChatDrafts();
   const closePairing = () => { if (!pairingBusy()) setPairingRequest(null); };
   const reviewPairing = () => {
     if (pairingBlocked()) return;
@@ -720,6 +723,7 @@ function AppScreen() {
         error={status().error}
         pillStatus={pillStatus()}
         ownId={status().node_id}
+        drafts={drafts}
         firstRun={firstRun}
         fund={(guarded, blocked, gate) => <Fund source={guarded} moneyBlocked={blocked} ready={live} gate={gate} />}
       />
