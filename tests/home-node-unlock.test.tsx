@@ -141,7 +141,6 @@ it('keeps the offer after a cancelled biometric check and closes on Not now', as
 });
 
 it.each(['Android', 'Mac'])('on %s, unlocks with a typed password and asks to remember it after the node unlocks', async (platform) => {
-  rememberedDevice();
   const mobile = platform === 'Android';
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(mobile ? 'Mozilla/5.0 (Linux; Android 15)' : 'Mozilla/5.0 (Macintosh)');
   let locked = true;
@@ -156,8 +155,8 @@ it.each(['Android', 'Mac'])('on %s, unlocks with a typed password and asks to re
   }});
   const mount = document.createElement('div'); document.body.appendChild(mount);
   dispose = render(() => <App />, mount);
-  await vi.waitFor(() => expect(buttonNamed(mount, mobile ? 'Unlock with fingerprint or face' : 'Unlock with Touch ID')).toBeDefined());
-  buttonNamed(mount, 'Type your box password instead')!.click();
+  // Nothing remembered here yet: the password form is open at once.
+  await vi.waitFor(() => expect(mount.querySelector('#node-unlock-password')).not.toBeNull());
   typePassword(mount, 'correct horse');
   buttonNamed(mount, 'Unlock with password')!.click();
   await vi.waitFor(() => expect(mount.querySelector('[data-node-locked]')).toBeNull());
@@ -169,6 +168,65 @@ it.each(['Android', 'Mac'])('on %s, unlocks with a typed password and asks to re
   const remembered = calls.filter(([cmd]) => cmd === 'node_unlock_remember').map(([, args]) => args);
   expect(remembered).toEqual([{ remember: true }]);
   expect(JSON.stringify(remembered)).not.toContain('correct horse');
+});
+
+/** A locked box whose host offers to remember after every typed unlock, as the real host does. `touchId`: what a biometric unlock comes to. */
+const lockedBox = (touchId: (box: { tries: number }) => Promise<void>) => {
+  const box = { locked: true, tries: 5 };
+  const calls: string[] = [];
+  vi.stubGlobal('__TAURI_INTERNALS__', { invoke: (cmd: string) => {
+    calls.push(cmd);
+    if (cmd === 'node_status') return Promise.resolve({ ready: !box.locked, node_id: 'ab'.repeat(32), error: null, locked: box.locked, typed_unlock_supported: true, attempts_left: box.locked ? box.tries : null, remember_offer: !box.locked });
+    if (cmd === 'pairing_status') return Promise.resolve({ state: 'paired', remote: true, scopes: ['read'], bootstrap: null });
+    if (cmd === 'node_unlock') return touchId(box);
+    if (cmd === 'node_unlock_password') { box.locked = false; return Promise.resolve(); }
+    if (cmd === 'node_unlock_remember') return Promise.resolve();
+    return Promise.reject('unavailable');
+  }});
+  const mount = document.createElement('div'); document.body.appendChild(mount);
+  dispose = render(() => <App />, mount);
+  const typedUnlock = async () => {
+    typePassword(mount, 'correct horse');
+    buttonNamed(mount, 'Unlock with password')!.click();
+    await vi.waitFor(() => expect(mount.querySelector('[data-node-locked]')).toBeNull());
+  };
+  return { mount, calls, typedUnlock };
+};
+
+it.each(['Android', 'Mac'])('on %s, a device that already holds the password is not asked after a typed unlock: a no there would leave it saved', async (platform) => {
+  rememberedDevice();
+  const mobile = platform === 'Android';
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(mobile ? 'Mozilla/5.0 (Linux; Android 15)' : 'Mozilla/5.0 (Macintosh)');
+  const { mount, calls, typedUnlock } = lockedBox(async () => {});
+  await vi.waitFor(() => expect(buttonNamed(mount, mobile ? 'Unlock with fingerprint or face' : 'Unlock with Touch ID')).toBeDefined());
+  buttonNamed(mount, 'Type your box password instead')!.click();
+  await typedUnlock();
+  expect(mount.querySelector('[data-remember-unlock]')).toBeNull();
+  expect(calls).not.toContain('node_unlock_remember');
+  expect(localStorage.getItem(REMEMBERED)).toBe('1');
+});
+
+it('a Touch ID the person cancelled is no word about the saved password: still not asked after the typed unlock', async () => {
+  rememberedDevice();
+  const { mount, typedUnlock } = lockedBox(() => Promise.reject('Touch ID was cancelled.'));
+  await vi.waitFor(() => expect(buttonNamed(mount, 'Unlock with Touch ID')).toBeDefined());
+  buttonNamed(mount, 'Unlock with Touch ID')!.click();
+  await vi.waitFor(() => expect(mount.querySelector('#node-unlock-password')).not.toBeNull());
+  expect(localStorage.getItem(REMEMBERED)).toBe('1');
+  await typedUnlock();
+  expect(mount.querySelector('[data-remember-unlock]')).toBeNull();
+});
+
+it('a saved password the box counted a try against no longer counts as remembered, and the typed unlock asks again', async () => {
+  rememberedDevice();
+  const { mount, typedUnlock } = lockedBox((box) => { box.tries--; return Promise.reject('Your box refused the unlock.'); });
+  await vi.waitFor(() => expect(buttonNamed(mount, 'Unlock with Touch ID')).toBeDefined());
+  buttonNamed(mount, 'Unlock with Touch ID')!.click();
+  await vi.waitFor(() => expect(mount.querySelector('#node-unlock-password')).not.toBeNull());
+  expect(localStorage.getItem(REMEMBERED)).toBeNull();
+  expect(mount.querySelector('[data-unlock-saved-path]')).not.toBeNull();
+  await typedUnlock();
+  expect(buttonNamed(mount, 'Use Touch ID')).toBeDefined();
 });
 
 it.each(['saved', 'cancelled'])('keeps Remember mounted across a status poll while a save is pending and then %s', async (outcome) => {

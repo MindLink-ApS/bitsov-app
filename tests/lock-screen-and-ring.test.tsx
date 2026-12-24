@@ -40,7 +40,7 @@ describe('after unlocking', () => {
   it.each([
     ['da', 'Siger du ja, gemmes din adgangskode på denne Mac, beskyttet af Touch ID.'],
     ['en', 'If you say yes, your password is saved on this Mac, protected by Touch ID.'],
-  ] as const)('before the answer nothing is saved, and the line says so as an offer (%s)', (language, line) => {
+  ] as const)('the line is an offer, and no answer is given before the person gives one (%s)', (language, line) => {
     setLanguagePref(language);
     const choices: boolean[] = [];
     show(() => <RememberUnlock platform="desktop" onChoose={async c => { choices.push(c); }} onDone={() => {}} />);

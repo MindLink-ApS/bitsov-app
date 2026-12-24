@@ -73,12 +73,16 @@ export function LockedNode(props: {
   const unlock = async () => {
     if (busy()) return;
     setBusy(true); setError(null);
+    const triesBefore = props.attemptsLeft;
     try {
       await props.onUnlock();
       // A biometric unlock that worked used a remembered password.
       setUnlockRemembered(true);
     }
     catch (e) {
+      // The box counted a try: what this device had saved did not open it. It no longer counts as
+      // remembered, so the typed unlock that follows asks again. A cancelled prompt costs no try and changes nothing.
+      if (triesBefore != null && props.attemptsLeft != null && props.attemptsLeft < triesBefore) { setUnlockRemembered(false); setRemembered(false); }
       setError(typeof e === 'string' ? e : t('obUnlockFailed', isMobilePlatform(platformFor(props)) ? t('obBiometricsAre') : t('obTouchIdIs')));
       if (canType()) setTyping(true);
     }
