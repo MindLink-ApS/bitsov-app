@@ -24,7 +24,7 @@ for (const lang of ['en', 'da']) {
     await page.locator('[data-settings-close]').click();
     await page.locator('[data-you-row="box"]').click();
     await page.locator('[data-you-row="devices"]').click();
-    await expect(page.locator('.phone-bar h1')).toHaveText(lang === 'da' ? 'Enheder' : 'Devices');
+    await expect(page.locator('.phone-bar h1')).toHaveText(lang === 'da' ? 'Tilføj en enhed' : 'Add a device');
     await page.locator('[data-ios-back="settings-page"]').click();
     await page.locator('[data-settings-close]').click();
     const bounds = await tabs.boundingBox();

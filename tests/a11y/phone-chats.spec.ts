@@ -23,7 +23,7 @@ for (const h of handsets) for (const text of [17, 40]) {
 
     // The test line: thin, and nothing lies over it.
     const note = page.locator('[data-regtest-test-build]');
-    expect((await note.boundingBox())!.height).toBeLessThanOrEqual(h.top + 28);
+    expect((await note.boundingBox())!.height).toBeLessThanOrEqual(h.top + (text === 17 ? 28 : 50));
     for (const x of [0.1, 0.5, 0.9]) {
       expect(await page.evaluate(([px, py]) => !!document.elementFromPoint(px, py)?.closest('[data-regtest-test-build]'), [h.width * x, h.top + 10] as const)).toBe(true);
     }
@@ -49,7 +49,7 @@ for (const h of handsets) for (const text of [17, 40]) {
       await page.locator(`[data-phone-tab="${tab}"]`).click();
       await expect(page.locator('.phone-title [data-phone-link-state]:visible')).toHaveText('Boksen svarer ikke');
       expect(await insideWidth(page)).toEqual([]);
-      expect((await page.locator('[data-regtest-test-build]').boundingBox())!.height).toBeLessThanOrEqual(h.top + 28);
+      expect((await page.locator('[data-regtest-test-build]').boundingBox())!.height).toBeLessThanOrEqual(h.top + (text === 17 ? 28 : 50));
     }
   });
 }

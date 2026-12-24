@@ -56,7 +56,7 @@ it('says under the name that the box is away, with Retry behind it, and never th
   vi.useFakeTimers();
   const { setLive, retry } = await mount(); await chat();
   setLive(false); await vi.advanceTimersByTimeAsync(1000);
-  expect($('.track-head [data-phone-link-state]')?.textContent).toBe('Connecting…');
+  expect($('.track-head [data-phone-link-state]')?.textContent).toBe('Connecting to your box…');
   await vi.advanceTimersByTimeAsync(30_000);
   $('.track-head [data-phone-link]')!.click(); await settle();
   $('[data-sheet] [data-offline-retry]')!.click(); await settle();
@@ -222,4 +222,14 @@ it('removes the connection only after a question that says where the money is', 
   expect($('[data-sheet]')).toBeNull();
   expect($('[data-remove-box-done]')?.textContent).toContain('Your money is still on your box');
   expect($('[data-you-row="remove"]')).toBeNull();
+});
+
+it('while the box is on its way back the bar speaks of the box, never of the person', async () => {
+  for (const [lang, words] of [['en', 'Connecting to your box…'], ['da', 'Forbinder til din boks…']] as const) {
+    setLanguagePref(lang);
+    const { setLive } = await mount(); await chat();
+    setLive(false); await settle();
+    expect($('.track-head [data-phone-link-state]')?.textContent).toBe(words);
+    dispose?.(); dispose = undefined; document.body.innerHTML = '';
+  }
 });

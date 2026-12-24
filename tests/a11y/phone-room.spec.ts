@@ -77,6 +77,26 @@ for (const h of handsets) for (const text of [17, 40]) {
 }
 
 for (const theme of ['dark', 'light']) {
+  test(`${theme}: the test money line can be read, and grows with the text`, async ({ page }) => {
+    const seen: number[] = [];
+    for (const text of [17, 40]) {
+      await start(page, handsets[1], { theme, text });
+      const line = page.locator('[data-regtest-test-build]');
+      const { size, contrast, cut } = await line.evaluate((el) => {
+        // Painted on a canvas, since a mixed colour is not written as plain numbers.
+        const px = (c: string) => { const x = document.createElement('canvas').getContext('2d')!; x.fillStyle = c; x.fillRect(0, 0, 1, 1); return [...x.getImageData(0, 0, 1, 1).data].slice(0, 3); };
+        const light = (c: string) => { const [r, g, b] = px(c).map((v) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+        const span = el.querySelector('span')!;
+        const [a, b] = [light(getComputedStyle(span).color), light(getComputedStyle(span).backgroundColor)].sort((x, y) => y - x);
+        return { size: parseFloat(getComputedStyle(span).fontSize), contrast: (a + 0.05) / (b + 0.05), cut: span.scrollWidth > span.clientWidth || span.scrollHeight > span.clientHeight + 1 };
+      });
+      expect(contrast).toBeGreaterThan(4.5); expect(contrast).toBeLessThan(21); expect(cut).toBe(false);
+      seen.push(size);
+      expect(await insideWidth(page)).toEqual([]);
+    }
+    expect(seen[1] / seen[0]).toBeGreaterThanOrEqual(2);
+  });
+
   test(`${theme}: the time in a bubble can be read`, async ({ page }) => {
     await start(page, handsets[0], { theme, query: '&thread=1' });
     await room(page);
