@@ -253,7 +253,7 @@ describe('the shell with node-routed audio on (M6 build profile)', () => {
     const detail = $<HTMLDetailsElement>('[data-call-reservation-detail]')!;
     expect(detail.open).toBe(false);
     // Nothing of the old paragraph is lost: it is behind Details, with the same amount.
-    expect(detail.querySelector('p')!.textContent).toContain(`a hold of at most ${amount} (4 hours, the most a node allows)`);
+    expect(detail.querySelector('p')!.textContent).toContain(`a hold of at most ${amount} (4 hours, the most a box allows)`);
     expect(detail.querySelector('p')!.textContent).toContain('nothing is paid');
     try {
       setLanguagePref('da');

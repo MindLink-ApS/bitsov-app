@@ -3344,6 +3344,92 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect(line).not.toContain('so this call costs at most');
   });
 
+  describe('a call that ends at 60 minutes in all, where the app cannot set the box', () => {
+    // As the host gives it for real bitcoin: sixty minutes and the closing hangup, and sixty in all.
+    const HOUR: CallQuote = { ...QUOTE, reservation_max_msat: 60 * (BLOCK + FEE) + 6_000 };
+    const hourBox = (limit: number, budget?: () => unknown) => stubHost({ quote: () => HOUR, ...(budget ? { budget } : {}),
+      replies: { node_overview: () => ({ node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0,
+        lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(),
+        capabilities: ['call_hold_renew_v1'], max_call_minutes: limit, max_renewed_call_minutes: 60 }) } });
+    const card = async () => {
+      await openShell();
+      $<HTMLButtonElement>('[data-call="audio"]')!.click();
+      await vi.waitFor(() => expect($('[data-call-minute-price], [data-call-never]')).not.toBeNull());
+      return $('[data-call-confirm-box]')!.textContent!;
+    };
+    const agreed = async (host: ReturnType<typeof stubHost>) => {
+      $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+      await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
+      return (host.used('call_signal')[0].args as { minutes?: unknown }).minutes;
+    };
+
+    it.each([['en', 'At most 921 sats for 60 minutes.'], ['da', 'Højst 921 sats for 60 minutter.']] as const)('a box that holds the whole hour: one figure, no renewal agreed (%s)', async (lang, said) => {
+      const host = hourBox(60);
+      setLanguagePref(lang);
+      const text = await card();
+      expect(text).toContain(said);
+      expect(text).not.toMatch(/4 hours|4 timer|2 hours|2 timer/);
+      expect($('[data-call-box-first]')).toBeNull();
+      expect(await agreed(host)).toEqual({ block_msat: BLOCK, block_max_routing_fee_msat: FEE, max_hold_msat: 906_000 });
+    });
+
+    it('a box that holds ten minutes at a time: the call goes on, to one hour and no further', async () => {
+      const host = hourBox(10);
+      const text = await card();
+      expect(text).toContain('for the whole call (up to 1 hour)');
+      expect(text).toContain('Your box sets money aside 10 minutes at a time');
+      expect(text).toContain('(1 hour, the most a call may last here)');
+      expect(text).not.toMatch(/4 hours|2 hours/);
+      expect(await agreed(host)).toEqual({ block_msat: BLOCK, block_max_routing_fee_msat: FEE, max_hold_msat: 906_000, renew_minutes: 10 });
+    });
+
+    it.each([['en', 'Your box sets aside 90 minutes for each call, and here a call is at most 60 minutes.'], ['da', 'Din boks sætter 90 minutter til side til hvert opkald, og her er et opkald højst 60 minutter.']] as const)('a box that holds more than the hour: said before Ring, and there is no Ring (%s)', async (lang, said) => {
+      const host = hourBox(90);
+      setLanguagePref(lang);
+      expect(await card()).toContain(said);
+      expect($('[data-call-confirm="audio"]')).toBeNull();
+      expect(host.used('call_signal')).toHaveLength(0);
+    });
+
+    const book = (over: object, grant: object = {}) => () => ({
+      paused: false, waiting_for_owner: false, ceiling_msat: 2_500_000, max_daily_msat: 2_500_000, spent_msat: 0, unsettled_msat: 0,
+      preset: 'careful', presets: [{ id: 'careful', contact_msat: 50_000, room_msat: 100_000, ceiling_msat: 500_000 }],
+      rows: [], autopay: { state: 'off', open_until_ms: null, ceiling_msat: null, basis: null }, window_ms: 600_000,
+      node_grant: { expires_at_ms: Date.now() + 86_400_000, budget_msat: 2_500_000, remaining_msat: 2_500_000, per_call_max_msat: 2_500_000, recipient_left_msat_by_recipient: {}, ...grant },
+      ...over,
+    });
+
+    it.each([
+      ['en', 'You have not paid Robin before, so a call cannot start yet. Send a message first. Nothing was paid.'],
+      ['da', 'Du har ikke betalt Robin før, så et opkald kan ikke begynde endnu. Send en besked først. Intet blev betalt.'],
+    ] as const)('a contact with no budget at all in an open budget approval: said before Ring, not refused after it (%s)', async (lang, said) => {
+      const host = hourBox(60, book({ autopay: { state: 'open', open_until_ms: Date.now() + 600_000, ceiling_msat: 2_500_000, basis: 'node_grant' } }));
+      setLanguagePref(lang);
+      expect(await card()).toContain(said);
+      expect($('[data-call-confirm="audio"]')).toBeNull();
+      expect(host.used('call_signal')).toHaveLength(0);
+    });
+
+    it('a contact the box has no approval for, where each contact has its own: Ring asks the approval, and never rings first', async () => {
+      const host = hourBox(60, book({}, { envelopes: { ['c'.repeat(64)]: Date.now() + 9e6 }, call_per_payment_max_msat: null }));
+      await card();
+      expect($('[data-call-contact-approve]')).not.toBeNull();
+      $<HTMLButtonElement>('[data-call-confirm="audio"]')!.click();
+      await vi.waitFor(() => expect($('[data-call-approval-most]')?.getAttribute('data-call-approval-most')).toBe('921000'));
+      expect(host.used('call_signal')).toHaveLength(0);
+    });
+
+    it.each([
+      ['en', 'The app’s daily limit for Robin leaves 93 sats; the call stops there.'],
+      ['da', 'Appens døgngrænse for Robin har 93 sats tilbage; opkaldet slutter, når de er brugt.'],
+    ] as const)('the app’s own limit for a contact is less than the call: the card says the call ends there (%s)', async (lang, said) => {
+      hourBox(60, book({ rows: [{ target: A, room: false, limit_msat: 100_000, spent_msat: 7_000, unsettled_msat: 0, accounted_msat: 7_000 }] }));
+      setLanguagePref(lang);
+      expect(await card()).toContain(said);
+      expect($('[data-call-confirm="audio"]')).not.toBeNull();
+    });
+  });
+
   it.each([
     ['a phone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X)', true],
     ['a computer', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', false],
@@ -3536,7 +3622,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     expect($('[data-call-reservation-max]')?.textContent).toBe(`Your node sets aside at most ${amount(240 * (BLOCK + FEE), 'up')} for the minutes and gives back what is not used. If it would need more, it does not ring and nothing is paid. You confirm before the first minute is paid.`);
     // The full rules, word for word, one tap away behind Details.
     expect($<HTMLDetailsElement>('[data-call-reservation-detail]')!.open).toBe(false);
-    expect($('[data-call-reservation-detail] p')?.textContent).toBe(`When it rings, your node holds the minutes under its own call limit. The call goes out with your limits: this per-minute price and a hold of at most ${amount(240 * (BLOCK + FEE), 'up')} (4 hours, the most a node allows). If their live price or the hold would be higher, your node does not ring them and nothing is paid. You see the exact hold and confirm it before the first minute is paid.`);
+    expect($('[data-call-reservation-detail] p')?.textContent).toBe(`When it rings, your node holds the minutes under its own call limit. The call goes out with your limits: this per-minute price and a hold of at most ${amount(240 * (BLOCK + FEE), 'up')} (4 hours, the most a box allows). If their live price or the hold would be higher, your node does not ring them and nothing is paid. You see the exact hold and confirm it before the first minute is paid.`);
     expect(host.used('call_signal')).toHaveLength(0);
     $<HTMLButtonElement>('[data-call-confirm-cancel]')!.click();
     expect($('[data-call-confirm-box]')).toBeNull();
@@ -3591,7 +3677,7 @@ describe('the shell: consent, running cost, stop states and summary', () => {
     const most = 171_000;
     expect(most).toBe(callHoldMsat(QUOTE, 10));
     expect($('[data-call-approval-most]')!.getAttribute('data-call-approval-most')).toBe(String(most));
-    expect($('[data-call-approval-most]')!.textContent?.trim()).toBe(`The call to Robin costs at most ${amount(most, 'up')}. Approve it once here, then press Ring.`);
+    expect($('[data-call-approval-most]')!.textContent?.trim()).toBe(`The call to Robin costs at most ${amount(most, 'up')}. Approve it once here, then press Ring. Only the budget for Robin changes, to ${amount(most, 'up')}; your other contacts keep what they have.`);
     expect(host.used('call_signal')).toHaveLength(offers);
     expect(host.used('call_block')).toHaveLength(0);
     // The approval, asked for this call: then straight back to the Ring confirm for Robin. Nothing rings by itself.

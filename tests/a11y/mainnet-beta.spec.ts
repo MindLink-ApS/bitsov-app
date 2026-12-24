@@ -58,6 +58,30 @@ for (const [width, height] of [[1280, 800], [900, 650]] as const) for (const the
       await seen(page, `${id}-6-settings`);
     });
 
+    test('a call: sixty minutes, whose budget it is, and what stops it', async ({ page }) => {
+      const card = page.locator('[data-call-confirm-box]');
+      const at = async (call: string) => {
+        await open(page, `net=bitcoin&call=${call}`);
+        await page.locator('[data-call="audio"]').first().click();
+        await expect(card).toBeVisible();
+      };
+      await at('short');
+      await expect(card.locator('[data-call-cost-one="921000"]')).toBeVisible();
+      await expect(card.locator('[data-real-money]')).toBeVisible();
+      await expect(card).not.toContainText(/4 hours|4 timer/);
+      await expect(card.locator('[data-call-confirm="audio"]')).toBeInViewport();
+      await seen(page, `${id}-11-call`);
+      await card.locator('[data-call-confirm="audio"]').click();
+      await expect(page.locator('[data-call-approval-most="921000"]')).toBeInViewport();
+      await seen(page, `${id}-12-call-approve`);
+      for (const why of ['needs', 'long']) {
+        await at(why);
+        await expect(card.locator('[data-call-never]')).toBeInViewport();
+        await expect(card.locator('[data-call-confirm="audio"]')).toHaveCount(0);
+        await seen(page, `${id}-13-call-${why}`);
+      }
+    });
+
     test('nothing that fills or tops the window covers the line', async ({ page }) => {
       await open(page, 'net=bitcoin');
       await expect(page.locator('[data-composer]')).toBeVisible();

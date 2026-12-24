@@ -178,6 +178,7 @@ export const HOST_COPY_MONEY_DA: readonly (readonly [string, string])[] = [
   ['A daily total is between 1 and 100,000 sats.', 'Et dagligt beløb er mellem 1 og 100.000 sats.'],
   ['A daily total is between 1 sat and {} in this app.', 'Et dagligt beløb er mellem 1 sat og {0} i denne app.'],
   ['One payment may cost at most {} in this app. Nothing was sent or paid.', 'Én betaling må højst koste {0} i denne app. Intet blev sendt eller betalt.'],
+  ['Your box sets aside more than {} minutes for one call, and this app’s calls are at most {} minutes. Nothing was sent or paid.', 'Din boks sætter mere end {0} minutter til side til et opkald, og opkald i denne app er højst {1} minutter. Intet blev sendt eller betalt.'],
   ['This app pays at most {} in 24 hours. Nothing was sent or paid.', 'Denne app betaler højst {0} på 24 timer. Intet blev sendt eller betalt.'],
   ['This app pays at most {} in 7 days. Nothing was sent or paid.', 'Denne app betaler højst {0} på 7 dage. Intet blev sendt eller betalt.'],
   ['That model is off on this computer. Nothing was prepared.', 'Den model er slået fra på denne computer. Intet blev gjort klar.'],

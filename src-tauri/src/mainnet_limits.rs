@@ -17,6 +17,9 @@ pub const PER_PAYMENT_MSAT: u64 = 2_500_000;
 pub const DAY_MSAT: u64 = 2_500_000;
 /// A rolling seven days: at most 17,500 sats.
 pub const WEEK_MSAT: u64 = 17_500_000;
+/// One call: at most 60 minutes in all, its renewals included. The app cannot
+/// set a box on another computer, so it holds this itself.
+pub const CALL_MINUTES: u16 = 60;
 
 const _: () = {
     let own = SpendBounds::DEFAULT;

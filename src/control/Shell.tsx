@@ -594,6 +594,12 @@ export type Actions = {
   ringAgainTaken?: () => void;
   /** Our node renews a call's hold as it goes on (`call_hold_renew_v1`): the first hold is not the whole call. */
   callHoldRenew?: () => boolean;
+  /** The most minutes one call may last in all, where the app knows it. */
+  callMostMinutes?: () => number | null;
+  /** Why no call to this contact can start as things are, or null. */
+  ringNever?: (peer: string) => string | null;
+  /** What this app's own daily limit for a contact still lets a call take; null without one. */
+  appLeftFor?: (peer: string) => number | null;
   callView?: () => CallView;
   /** Open the meeting planner with this contact picked. Pays nothing. */
   planMeeting: (peer: string) => void;
@@ -2416,6 +2422,11 @@ export function ControlCenter(props: Props) {
     if (node && minutes !== null) setSeenCallLimit({ node, minutes });
   });
   const callLimitMinutes = () => currentCallLimit(ownId(), overview(), seenCallLimit());
+  /** The most minutes one call may last in all, where the app knows it. */
+  const callMostMinutes = () => overview()?.max_renewed_call_minutes ?? null;
+  /** Whether a call goes on past its first hold by itself: not in the beta, nor where that hold is already all a call may last. */
+  const callRenews = () => !betaSpendLimitsEnabled() && holdRenewal(overview()?.capabilities)
+    && !(callMostMinutes() !== null && (callLimitMinutes() ?? 0) >= callMostMinutes()!);
   // One route reading for the call engine, the Ring gate and the note: true on a known direct channel, false routed, null unknown.
   const callDirect = (peer: string, q: CallQuote) => directChannelTo(peerById().get(peer.toLowerCase()), wallet()?.channels ?? null, q);
   /** The node grant as the call confirm shows it; null when unknown or stale. */
@@ -2433,6 +2444,23 @@ export function ControlCenter(props: Props) {
     spendUnavailable: spend()?.state === 'unavailable',
   }, (key) => tr(key as Parameters<typeof tr>[0]));
   /**
+   * Why no call to this contact can start as things are, or null: the box sets aside more minutes for
+   * one call than a call may last here, or an open budget approval has no budget for this contact at
+   * all (the host then asks for a first message; a call never opens one).
+   */
+  const ringNever = (peer: string): string | null => {
+    if (!nodeRoutedAudio()) return null;
+    const [limit, most, b] = [callLimitMinutes(), callMostMinutes(), budget()];
+    if (limit !== null && most !== null && limit > most) return tr('callBoxTooLong', String(limit), String(most));
+    const row = b?.rows.find((r) => !r.room && r.target.toLowerCase() === peer.toLowerCase());
+    return b && !b.paused && b.autopay.state === 'open' && row?.limit_msat == null ? tr('callNeedsMessageFirst', peerPlainName(peer)) : null;
+  };
+  /** What this app's own rolling-day limit for a contact still lets a call take; null without one. */
+  const appLeftFor = (peer: string): number | null => {
+    const row = budget()?.rows.find((r) => !r.room && r.target.toLowerCase() === peer.toLowerCase());
+    return row?.limit_msat == null ? null : Math.max(0, row.limit_msat - (row.accounted_msat ?? row.spent_msat + (row.unsettled_msat ?? 0)));
+  };
+  /**
    * Why Ring would be refused before anything is reserved, or null. Every way of placing
    * a call (the header's confirm, Call again, a missed call, a banner) goes through
    * `ringCall`, which asks this first: the call at the box's own limit does not fit what
@@ -2440,6 +2468,8 @@ export function ControlCenter(props: Props) {
    * spending window. The confirm shows the same words.
    */
   const ringRefusal = (peer: string, q: CallQuote): string | null => {
+    const never = ringNever(peer);
+    if (never !== null) return never;
     const grant = shownCallGrant();
     const limit = callLimitMinutes();
     const now = Date.now();
@@ -2708,14 +2738,14 @@ export function ControlCenter(props: Props) {
     },
     grant: () => budget()?.node_grant ?? null,
     callLimitMinutes,
-    callMostMinutes: () => overview()?.max_renewed_call_minutes ?? null,
+    callMostMinutes,
     // A direct channel peer only when the node reported their Lightning key and the wallet lists an
     // active channel to it; otherwise unknown, and the pre-Ring check uses the routed hold.
     directChannel: (peer, q) => callDirect(peer, q),
     // Only by the exact names our node and the caller's node advertise; an older node lists neither.
     callContinuity: () => callContinuity(overview()?.capabilities),
     // The beta agrees no renewal before Ring: the call ends at its agreed time unless the owner presses to go on.
-    holdRenew: () => !betaSpendLimitsEnabled() && holdRenewal(overview()?.capabilities),
+    holdRenew: callRenews,
     freeReply: (peer) => freeReplies(overview()?.capabilities, peerById().get(peer.toLowerCase())),
     sendFree: async (peer, kind, plaintext) => {
       const none = noBoxNow(kind);
@@ -3074,7 +3104,10 @@ export function ControlCenter(props: Props) {
     callDirect: (peer, q) => callDirect(peer, q),
     callContinuity: () => callContinuity(overview()?.capabilities),
     // The same answer the call engine goes by (`holdRenew`): no renewals in the beta, so its card never says them.
-    callHoldRenew: () => !betaSpendLimitsEnabled() && holdRenewal(overview()?.capabilities),
+    callHoldRenew: callRenews,
+    callMostMinutes,
+    ringNever,
+    appLeftFor,
     callGrant: shownCallGrant,
     callAsks: () => callAsks(),
     spendBounds: () => budget()?.spend_bounds ?? null,
@@ -5899,7 +5932,14 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
     const r = callReadiness({ grant: props.actions.callGrant?.() ?? null, now: Date.now(), continuity: props.actions.callContinuity?.() === true, limitMinutes: props.actions.callLimitMinutes?.() ?? null });
     return nodeRoutedAudio() && !r.ready && r.reason === 'no_grant' ? props.actions.callAsks?.() ?? null : null;
   };
-  const cannotRing = () => asks()?.live === false;
+  /** Known now, so there is no Ring to press: the reason, said on the card. */
+  const never = () => props.actions.ringNever?.(props.peer) ?? null;
+  const cannotRing = () => asks()?.live === false || never() !== null;
+  /** The app's own limit for this contact ends the call before its time. */
+  const appShort = () => {
+    const [left, f] = [props.actions.appLeftFor?.(props.peer) ?? null, fit()];
+    return left !== null && f !== null && left < f.mostMsat ? left : null;
+  };
   // Offline: the phone icon still answers a press, with why and what to do, instead of doing nothing.
   const offlineOnly = () => props.offline === true && phoneGate() === null && !props.blocked && !props.actions.callActive();
   const [offlineSaid, setOfflineSaid] = createSignal(false);
@@ -6081,9 +6121,11 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
             <Show when={nodeRoutedAudio()}>
               <CallReadyLine asks={asks()} grant={props.actions.callGrant?.() ?? null} continuity={props.actions.callContinuity?.() === true} limitMinutes={props.actions.callLimitMinutes?.() ?? null} />
             </Show>
+            <Show when={priceReady() && never()}>{(w) => <p class="hint" role="status" data-call-never>{w()}</p>}</Show>
             <Show when={priceReady() && !cannotRing() && nodeRoutedAudio() && quote()?.block_msat != null ? quote() : null}>{(q) => <>
-              <MinutesConsent quote={q()} ringMsat={cost()} limitMinutes={props.actions.callLimitMinutes?.() ?? null} renews={props.actions.callHoldRenew?.() === true}
-                oneLine={betaSpendLimitsEnabled() ? fit() : null} more={stunLine} />
+              <MinutesConsent quote={q()} ringMsat={cost()} limitMinutes={props.actions.callLimitMinutes?.() ?? null} renews={props.actions.callHoldRenew?.() === true} mostMinutes={props.actions.callMostMinutes?.() ?? null}
+                oneLine={betaSpendLimitsEnabled() || fit()?.minutes === props.actions.callMostMinutes?.() ? fit() : null} more={stunLine} />
+              <Show when={appShort() !== null}><p class="hint" role="note" data-call-app-limit={appShort()!}>{tr('callAppLimitShort', props.name, fmtAmount(appShort()!, 'down'))}</p></Show>
               <Show when={contactShort() && !waits()}><p class="hint" role="note" data-call-contact-approve>{tr('callContactApproveFirst', props.name)}</p></Show>
             </>}</Show>
             <Show when={waits()} fallback={<Show when={velocity()}><p class="hint" role="status" data-call-velocity>{tr('caCallVelocityBeforeRing')}</p></Show>}>
@@ -6160,16 +6202,19 @@ function videoStatusLine(status: VideoStatus | null | undefined): string | null 
  * shows on its reservation once it rings, for the owner to confirm.
  */
 /** How long the hold lasts, read from the hold itself: the most held divided by one minute's ceiling (price and routing). */
-function holdLength(q: CallQuote): string {
+function holdLength(q: CallQuote, most: number | null = null): string {
   const minute = (q.block_msat ?? 0) + (q.block_max_routing_fee_msat ?? 0);
-  return callLength(minute > 0 ? Math.floor((q.reservation_max_msat ?? 0) / minute) : 0);
+  // Never past the most a call may last: that hold also has room for the closing hangup.
+  return callLength(minute > 0 ? Math.min(Math.floor((q.reservation_max_msat ?? 0) / minute), most ?? Infinity) : 0);
 }
 function callLength(minutes: number): string {
   if (minutes > 0 && minutes % 60 === 0) return minutes === 60 ? tr('callLimitHour') : tr('callLimitHours', String(minutes / 60));
   return tr('callLimitMinutes', String(minutes));
 }
 
-function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; limitMinutes?: number | null; renews?: boolean; oneLine?: { minutes: number; mostMsat: number; parts: CallHoldParts } | null; more?: () => JSX.Element }) {
+function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; limitMinutes?: number | null; mostMinutes?: number | null; renews?: boolean; oneLine?: { minutes: number; mostMsat: number; parts: CallHoldParts } | null; more?: () => JSX.Element }) {
+  /** The most a call may last here, where the host sized the hold to it; a hold for four hours is said as that. */
+  const most = () => ((props.quote.reservation_max_msat ?? 0) < 240 * ((props.quote.block_msat ?? 0) + (props.quote.block_max_routing_fee_msat ?? 0)) ? props.mostMinutes ?? null : null);
   // What a call takes on this box: its call limit's minutes (price and routing) plus the ring.
   // This is what the call's approval is sized to, said as "at most" before Ring.
   // The first hold on this box, one figure with "at most X for N minutes" (`callFit`'s most): the
@@ -6193,7 +6238,7 @@ function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; lim
         <p class="hint" data-call-reservation-max>{tr('uiCallReservationShort', fmtAmount(props.quote.reservation_max_msat!, 'up'))}</p>
         <details class="quiet-detail" data-call-reservation-detail>
           <summary>{tr('uiDetails')}</summary>
-          <p class="hint">{tr('uiCallReservationMax', fmtAmount(props.quote.reservation_max_msat!, 'up'))}</p>
+          <p class="hint">{tr('uiCallReservationMax', fmtAmount(props.quote.reservation_max_msat!, 'up'), most() ? tr('callHoldMostHere', callLength(most()!)) : tr('callHoldMostAny'))}</p>
           {more?.()}
         </details>
       </Show>
@@ -6229,7 +6274,7 @@ function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; lim
             {/* Each minute's quoted routing allowance stays on the visible line: the minute price alone would understate a minute. */}
             {tr('callCostLine', (props.quote.block_max_routing_fee_msat ?? 0) > 0
               ? tr('callCostMinuteFee', fmtAmount(props.quote.block_msat!, 'up'), fmtAmount(props.quote.block_max_routing_fee_msat!, 'up'))
-              : tr('callCostMinute', fmtAmount(props.quote.block_msat!, 'up')), fmtAmount(w(), 'up'), fmtAmount(props.ringMsat!, 'up'), holdLength(props.quote))}
+              : tr('callCostMinute', fmtAmount(props.quote.block_msat!, 'up')), fmtAmount(w(), 'up'), fmtAmount(props.ringMsat!, 'up'), holdLength(props.quote, most()))}
           </p>
           {/* A box that renews the hold lets the call go on past its call limit, up to the most above:
               there the box's figure is only the first hold's, and says so. */}

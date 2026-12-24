@@ -9,11 +9,14 @@ import '../../src/styles.css';
 
 // The mainnet beta on made-up data: nothing here reaches a box, and no words or address are real.
 // scene=shell: the real shell on the sample box, as a box on another computer that reports ?net=.
+// ?call=short: that box holds 60 minutes for a call and has 80 sats left for each contact; =needs: an open
+// budget approval that knows no contact; =long: the box holds 90 minutes.
 // scene=setup | trust: the real app up to the point where a person sets up or connects such a box.
 const params = new URLSearchParams(location.search);
 const lang = params.get('lang') === 'da' ? 'da' : 'en';
 const scene = params.get('scene') ?? 'shell';
 const net = params.get('net');
+const call = params.get('call');
 setLanguagePref(lang);
 document.documentElement.lang = lang;
 document.documentElement.dataset.platform = 'desktop';
@@ -27,14 +30,22 @@ if (scene === 'shell') {
   const overview = source.nodeOverview;
   source.nodeOverview = async () => {
     const { network: _drop, ...rest } = await overview();
-    return net ? { ...rest, network: net } : rest;
+    const box = call ? { ...rest, capabilities: [...(rest.capabilities ?? []), 'call_hold_renew_v1', 'call_continuity_v1'], max_call_minutes: call === 'long' ? 90 : 60, max_renewed_call_minutes: 60 } : rest;
+    return net ? { ...box, network: net } : box;
   };
   // The day and the week as the host gives them in this profile (src-tauri/src/mainnet_limits.rs).
   const budget = source.budgetStatus;
   source.budgetStatus = async () => {
     const b = await budget();
-    return { ...b, max_daily_msat: 2_500_000, ceiling_msat: Math.min(b.ceiling_msat, 2_500_000), presets: b.presets.filter((p) => p.ceiling_msat <= 2_500_000) };
+    const held = { ...b, max_daily_msat: 2_500_000, ceiling_msat: Math.min(b.ceiling_msat, 2_500_000), presets: b.presets.filter((p) => p.ceiling_msat <= 2_500_000) };
+    if (!call) return held;
+    const left = Object.fromEntries((await source.peers()).map((p) => [p.node_id.toLowerCase(), call === 'short' ? 80_000 : 2_500_000]));
+    return { ...held, rows: call === 'needs' ? [] : (await source.peers()).map((p) => ({ target: p.node_id.toLowerCase(), room: false, limit_msat: 100_000, spent_msat: 20_000, unsettled_msat: 0, spent_7d_msat: 20_000 })),
+      autopay: { ...held.autopay, state: call === 'needs' ? 'open' as const : 'off' as const },
+      node_grant: { expires_at_ms: Date.now() + 86_000_000, budget_msat: 2_500_000, remaining_msat: 2_400_000, per_call_max_msat: 2_500_000, recipient_left_msat_by_recipient: left } };
   };
+  if (call) source.callQuote = async () => ({ offer_msat: 10_000, offer_max_routing_fee_msat: 5_000, signal_msat: 1_000, signal_max_routing_fee_msat: 5_000, call_total_msat: 21_000,
+    block_msat: 10_000, block_max_routing_fee_msat: 5_000, reservation_max_msat: 906_000, minutes_payable: true });
   source.fundingAddress = async () => ({ address: 'made-up-address-for-this-picture', network: 'bitcoin', note: null });
   render(() => <>
     <MainnetBetaNote />

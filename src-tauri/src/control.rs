@@ -671,8 +671,9 @@ pub struct NodeOverview {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_call_minutes: Option<u16>,
     /// The most minutes one call may last in all, renewals included, from the
-    /// settings this app started its own box with (the box does not report it).
-    /// Display only. Absent for any other box, and when the settings do not say.
+    /// settings this app started its own box with (the box does not report it),
+    /// or the mainnet beta's own limit, which it holds every call to. Absent
+    /// for any other box, and when the settings do not say.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_renewed_call_minutes: Option<u16>,
     /// This box's own Lightning node key, so a request from this very box is

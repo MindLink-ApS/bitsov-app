@@ -118,7 +118,7 @@ export function pressMinutes(hold: CallReservation, perAsk: number | null, boxMo
 /**
  * How many more minutes any press could still add to this call: up to the most minutes one
  * call may last: 240, or `boxMost`, sooner, on the box this app set up (its `[calls]
- * max_renewed_call_minutes`, 60). Any other box may stop sooner too, but does not say so
+ * max_renewed_call_minutes`, 60) and in the app for real bitcoin (its own 60). Any other box may stop sooner too, but does not say so
  * before it refuses, so that is said only from its refusal.
  */
 export function minutesLeftToGoOn(hold: CallReservation, boxMost: number | null = null): number {

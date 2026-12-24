@@ -4,7 +4,9 @@
  *
  * The node grant's per-contact remainder comes from the host's grant summary
  * (`recipient_left_msat_by_recipient`, lower-case keys; a contact without its
- * own budget is absent). The hold is the node's own call limit
+ * own budget is absent: under an ordinary approval it is bounded by the total
+ * only, and where each contact has its own approval (`envelopes`) it can be
+ * paid nothing without a live one). The hold is the node's own call limit
  * (`max_call_minutes`) × the shown per-minute price and routing allowance,
  * plus the offer and the closing hangup, each with its routing cap. The node
  * reserves that closing allowance inside the hold, so it counts here too. The
@@ -150,6 +152,7 @@ export function callHoldBounds(q: CallQuote | null, callLimitMinutes: number | n
 /** What is left for this contact on a live grant; null when unknown. */
 function contactLeftMsat(grant: NodeGrantSummary | null, peer: string, now: number): number | null {
   if (!grant || grant.expires_at_ms <= now) return null;
+  if (grant.envelopes && !((grant.envelopes[peer.toLowerCase()] ?? 0) > now)) return 0;
   const left = grant.recipient_left_msat_by_recipient?.[peer.toLowerCase()];
   return typeof left === 'number' && Number.isFinite(left) && left >= 0 ? left : null;
 }

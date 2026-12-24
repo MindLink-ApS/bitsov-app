@@ -943,7 +943,7 @@ struct ReadmissionAsk {
     expires_at_ms: u64,
 }
 
-#[derive(Default, Clone, Copy, Debug)]
+#[derive(Default, Clone, Debug)]
 struct Wants {
     window: bool,
     budget: Option<u64>,
@@ -954,6 +954,8 @@ struct Wants {
     /// The largest call hold among those: one payment a window opened inside
     /// a weekly budget must still let through.
     hold: Option<u64>,
+    /// The callee of the latest call asked for, and what it needs from their budget.
+    contact: Option<(String, u64)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -5347,6 +5349,13 @@ fn own_call_most(state: &NodeState) -> Option<u16> {
 #[cfg(not(all(desktop, not(feature = "mobile"))))]
 fn own_call_most(_: &NodeState) -> Option<u16> { None }
 
+/// The most minutes one call may last in all, its renewals included: the
+/// owner's 60 in the mainnet beta, elsewhere the most any node allows (the
+/// box itself may stop sooner).
+fn call_most_minutes(state: &NodeState) -> u16 {
+    if state.mainnet_only { crate::mainnet_limits::CALL_MINUTES } else { control::CALL_MAX_BLOCKS as u16 }
+}
+
 async fn read_node_overview(state: &NodeState) -> Result<control::NodeOverview, String> {
     let status: control::NodeStatusResponse = get_json(state, "/status").await?;
     // An invalid report is unknown, never permission to use a different chain.
@@ -5359,6 +5368,7 @@ async fn read_node_overview(state: &NodeState) -> Result<control::NodeOverview, 
     let own_box = verified_local_node(state);
     overview.custody_mode = control::custody_mode(overview.custody_mode, own_box);
     if own_box { overview.max_renewed_call_minutes = own_call_most(state); }
+    if state.mainnet_only { overview.max_renewed_call_minutes = Some(call_most_minutes(state)); }
     // Only while the node answering is the LDK node that config started.
     if !state.network_restricted && !network_reported && overview.lightning_backend.as_deref() == Some("ldk") {
         overview.network = state.configured_network.lock().unwrap().clone();
@@ -9045,9 +9055,9 @@ async fn do_spend_request(state: &NodeState, budget_msat: Option<u64>, call_peer
     let minimum = hold.and(call_most_msat(state, &quote))
         .ok_or_else(|| ActionError::new("call_price_unknown", "The call price is unavailable. Read it again before requesting a call budget."))?;
     // A contact whose budget on the live approval cannot hold the call: only a
-    // new approval lifts it (the node starts every new window with only the
-    // contact budgets the request names, and this one names none), so the
-    // request is sent even when the approval's total still has room.
+    // new approval lifts it, so the request is sent even when the approval's
+    // total still has room. The new window replaces that approval whole, so
+    // the request names every budget in it (`NodeGrant::kept_budgets`).
     Ok(spend_advance_with_hold(state, Some(Want::Window), None, Some(minimum), hold, Some((peer, minimum))).await?.view)
 }
 
@@ -9178,11 +9188,9 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
             // A call request opens over the held grant only when what is left
             // covers the call minimum, for the whole grant and for the callee's
             // budget on it; a smaller one is never reused. Opening over it would
-            // change nothing and Ring would meet the same step again; a new
-            // approval is a new window, which carries no contact budget the
-            // request does not name (node: `GrantBudget::from_terms`).
+            // change nothing and Ring would meet the same step again.
             Ok(Some(g)) if minimum.is_some_and(|need| g.remaining_msat < need)
-                || contact.is_some_and(|(peer, need)| g.recipient_left(peer).is_some_and(|left| left < need)) => Mode::Paired { spend: false },
+                || contact.is_some_and(|(peer, need)| !g.holds_call(peer, need, now_ms())) => Mode::Paired { spend: false },
             Ok(g) => {
                 held = g;
                 Mode::Paired { spend: true }
@@ -9228,6 +9236,7 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
                 }
                 wants.need = wants.need.max(budget_msat.max(minimum));
                 wants.hold = wants.hold.max(hold);
+                if let Some((peer, msat)) = contact { wants.contact = Some((peer.to_string(), msat)); }
                 match want {
                     Want::Window => wants.window = true,
                     Want::Budget(ceiling) => wants.budget = Some(ceiling),
@@ -9312,7 +9321,7 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
                     },
                 }
             } else if let Some(want) = want {
-                request_id = post_elevation_request(state, want, budget_msat, minimum, hold, generation).await?;
+                request_id = post_elevation_request(state, want, budget_msat, minimum, hold, contact, generation).await?;
             }
         }
     }
@@ -9326,7 +9335,11 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
 /// Ask the node for spend (`POST /pair/elevation-request`) and remember the
 /// pending request when the window's generation is still `generation`.
 /// Returns the node's request id. Never obtains anything by itself.
-async fn post_elevation_request(state: &NodeState, want: Want, budget_msat: Option<u64>, minimum: Option<u64>, hold: Option<u64>, generation: u64) -> Result<Option<String>, ActionError> {
+/// The new window replaces a live one whole: the request then names every
+/// contact budget in that one, and a call's asks for no less in all than what
+/// is left there. A token without `spend` pays from no window, so none is
+/// read; one that has it, and a window that cannot be read: nothing is asked.
+async fn post_elevation_request(state: &NodeState, want: Want, budget_msat: Option<u64>, minimum: Option<u64>, hold: Option<u64>, contact: Option<(&str, u64)>, generation: u64) -> Result<Option<String>, ActionError> {
     // One request at a time, shared with the automatic pairing ask; a request
     // that appeared meanwhile is followed, not repeated (a replacement still asks).
     let _create = state.elevation_create.lock().await;
@@ -9338,24 +9351,29 @@ async fn post_elevation_request(state: &NodeState, want: Want, budget_msat: Opti
         }
     }
     let mut ask = serde_json::json!({ "scopes": ["spend"] });
+    let g1 = node_has_g1(state).await.unwrap_or(false);
+    let spends = matches!(&*state.auth.lock().unwrap(), AuthMode::Paired(s) if s.scopes.iter().any(|x| x == "spend"));
+    let live = if g1 && spends { read_grant(state).await?.filter(|g| g.live(now_ms())) } else { None };
+    let unspent = live.as_ref().map_or(0, |g| g.remaining_msat);
     // A G1 node shows the owner a budget to approve; the owner's
     // flags override it. Older nodes get the pre-G1 body.
     if let Some(amount) = budget_msat {
         ask["budget"] = grant::proposal(amount, grant::MAX_TTL_SECS, &Default::default());
-    } else if node_has_g1(state).await.unwrap_or(false) {
+    } else if g1 {
         // A call asks for exactly its true most, the figure on its card and
-        // in the Touch ID text, never the day's message ceiling above it; an
-        // ordinary window keeps that ceiling as its floor.
+        // in the Touch ID text, never the day's message ceiling above it, or
+        // for what a live window still has where that is more; an ordinary
+        // window keeps that ceiling as its floor.
         let call = hold.and(minimum).filter(|_| matches!(want, Want::Window));
         let proposal = match call {
-            Some(most) => Some(grant::proposal(most, grant::MAX_TTL_SECS, &Default::default())),
+            Some(most) => Some(grant::proposal(most.max(unspent.min(most_a_day(state))), grant::MAX_TTL_SECS, &Default::default())),
             None => budget_proposal(state, want, minimum),
         };
         if let Some(budget) = proposal {
             // Inside a live weekly budget the node opens it by itself, unless
             // a call's hold is more than one payment there may be.
             let amount = budget["budget_msat"].as_u64().unwrap_or(0);
-            ask["budget"] = match weekly_budget::proposal(state, amount, minimum, hold).await {
+            ask["budget"] = match weekly_budget::proposal(state, amount, minimum, hold, unspent).await {
                 Ok(inside) => inside.unwrap_or(budget),
                 // The box's day or week is used: an owner request could not
                 // open more, so none is made. Nothing is left waiting for one.
@@ -9366,6 +9384,13 @@ async fn post_elevation_request(state: &NodeState, want: Want, budget_msat: Opti
                     return Err(short);
                 }
             };
+        }
+    }
+    if let (Some(g), Some(total)) = (&live, ask["budget"]["budget_msat"].as_u64()) {
+        for (key, msat) in g.kept_budgets(contact, now_ms()) {
+            // One the owner's own new budget already names keeps that figure.
+            let named = &mut ask["budget"]["per_recipient_msat"][key];
+            if named.is_null() { *named = msat.min(total).into(); }
         }
     }
     dispatch_elevation_request(state, ask, budget_msat, generation).await
@@ -10502,6 +10527,12 @@ async fn read_call_quote_with_blocks(state: &NodeState, peer: &str) -> Result<co
     let table: Option<control::PeerPrice> = get_json(state, &format!("/pricing/peers/{peer}")).await.ok();
     let mut quote = control::with_call_blocks(quote, table.as_ref());
     quote.minutes_payable = minutes_payable(state);
+    if state.mainnet_only {
+        // Sixty minutes, and the closing hangup the node keeps in the same hold.
+        let closing = quote.signal_msat.saturating_add(quote.signal_max_routing_fee_msat).max(1_000);
+        let most = (quote.block_msat.unwrap_or(0) + quote.block_max_routing_fee_msat) * u64::from(call_most_minutes(state)) + closing;
+        quote.reservation_max_msat = quote.reservation_max_msat.map(|max| max.min(most));
+    }
     Ok(quote)
 }
 
@@ -10590,6 +10621,11 @@ async fn offer_within_consent(
     if restarts_a_call(plaintext) {
         return Err(ActionError::new(CALL_RECOVERY_MINUTES,
             "A reconnect pays its minutes from the call it restarts, so it carries no minutes of its own. Nothing was sent or paid."));
+    }
+    let most = call_most_minutes(state);
+    if own_call_limit(state).is_some_and(|limit| limit > u64::from(most)) {
+        return Err(ActionError::new("not_dispatched", format!(
+            "Your box sets aside more than {most} minutes for one call, and this app’s calls are at most {most} minutes. Nothing was sent or paid.")));
     }
     // The start limit runs from here: the sweep and the price read below count against it.
     let start = new_offer_deadline(state, act::KIND_CALL_OFFER, plaintext, false);
@@ -10753,7 +10789,7 @@ async fn checked_call_hold(state: &NodeState, peer: &str, call_id: &str)
         // The stop count is read under the lock: a pause or stop bumps it before it closes anything.
         let allowed = open && spend_stops(state) == entry.stops;
         entry.settle_press(&hold, allowed, started);
-        if entry.covers(&hold) {
+        if entry.covers(&hold) && hold.max_call_minutes <= call_most_minutes(state) {
             kept.admit(&node_id, &target, call_id);
             let current = kept.find(&node_id, &target, call_id).cloned()
                 .ok_or_else(|| ActionError::new("call_no_consent", NO_CONSENT))?;
@@ -11096,7 +11132,7 @@ fn renewed_total(r: AskedRenewal) -> Option<u64> {
 /// `call_hold_renew_v1`: when the owner agreed before Ring that the call may
 /// go on (`MinutesConsent::renew_minutes`) and at most two of the hold's
 /// minutes are unpaid at minute `seq`, ask the node to renew the hold by
-/// that many minutes (at most 240 in all), at the agreed per-minute price
+/// that many minutes (at most `call_most_minutes` in all), at the agreed per-minute price
 /// and routing allowance at most. Only while the owner's spending is open and
 /// not stopped since the call began, and the node lists the capability. The
 /// renewal moves no money; the node checks it against every limit of the
@@ -11130,7 +11166,7 @@ async fn renew_call_hold(state: &NodeState, status: &serde_json::Value, target: 
     // the owner agreed to hold before Ring.
     let Some(minute) = hold.per_block_msat.checked_add(hold.per_block_fee_msat).filter(|m| *m > 0) else { return not("call_renew_not_applied") };
     let room = if pressed { u64::from(minutes) } else { consent.hold_limit().saturating_sub(hold.reserved_msat) / minute };
-    let add = minutes.min((control::CALL_MAX_BLOCKS as u16).saturating_sub(hold.max_call_minutes))
+    let add = minutes.min(call_most_minutes(state).saturating_sub(hold.max_call_minutes))
         .min(u16::try_from(room).unwrap_or(u16::MAX));
     let stops = consent.stops;
     let allowed = move || spending_open(state) && spend_stops(state) == stops;
@@ -18284,6 +18320,16 @@ mod control_read_tests {
         }
     }
 
+    /// A box elsewhere does not say how long a call may last in all; the app for real bitcoin
+    /// says its own sixty minutes, which it holds every call to.
+    #[tokio::test]
+    async fn the_mainnet_overview_says_a_call_ends_at_sixty_minutes() {
+        let mut node = fake_node();
+        assert_eq!(read_node_overview(&node.state).await.unwrap().max_renewed_call_minutes, None);
+        node.state.mainnet_only = true;
+        assert_eq!(read_node_overview(&node.state).await.unwrap().max_renewed_call_minutes, Some(60));
+    }
+
     #[tokio::test]
     async fn every_read_carries_the_bearer_and_hits_only_get_routes() {
         let node = fake_node();
@@ -24034,6 +24080,50 @@ mod control_act_tests {
         assert_eq!(&shape[..2], [(10, 10), (20, 10)]);
         assert_eq!(call_consent(&node.state, A, CALL_ID).unwrap().confirmed_msat, Some(301_000));
         assert_eq!(do_call_block(&node.state, A, CALL_ID, 30).await.unwrap_err().code, "call_minutes_above_hold");
+    }
+
+    /// The app for real bitcoin cannot set the box, so it holds the owner's 60 minutes itself: a
+    /// renewal stops there, agreed before Ring or pressed, whatever the box would still take.
+    #[tokio::test]
+    async fn the_mainnet_app_takes_no_call_past_sixty_minutes_in_all() {
+        let agreed = control::MinutesConsent { renew_minutes: Some(50), ..MINUTES };
+        let (routes, asked) = RenewingHold { minutes: 50, grant: 9, extra: 0, capability: true, reprice: None }.routes();
+        let mut node = renewing_call_of(routes, agreed, 50).await;
+        node.state.mainnet_only = true;
+        with_book(&node.state, true, |b| { b.set_ceiling(2_000_000); b.set_limit(A, false, 2_000_000) }).unwrap();
+        for seq in 0..60 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {} {}", e.code, e.message));
+        }
+        let shape: Vec<_> = asked.lock().unwrap().iter().map(|b| (b["from_minutes"].as_u64().unwrap(), b["add_minutes"].as_u64().unwrap())).collect();
+        assert_eq!(shape, [(50, 10)], "one renewal, to sixty minutes and no further");
+        assert_eq!(do_call_block(&node.state, A, CALL_ID, 60).await.unwrap_err().code, "call_minutes_above_hold");
+        assert_eq!(minutes_sent(&node), 60);
+
+        let first = 60 * 10_000 + 1_000;
+        let (routes, asked) = RenewingHold { minutes: 60, grant: 9, extra: 0, capability: true, reprice: None }.routes();
+        let mut node = renewing_call_of(routes, control::MinutesConsent { renew_minutes: None, max_hold_msat: first, ..MINUTES }, 60).await;
+        node.state.mainnet_only = true;
+        with_book(&node.state, true, |b| { b.set_ceiling(2_000_000); b.set_limit(A, false, 2_000_000) }).unwrap();
+        for seq in 0..58 { do_call_block(&node.state, A, CALL_ID, seq).await.unwrap(); }
+        assert_eq!(do_call_go_on(&node.state, A, CALL_ID, 60).await.unwrap_err().code, "call_renew_past_agreed");
+        assert!(asked.lock().unwrap().is_empty(), "the press asks the box for nothing");
+    }
+
+    /// The quote says sixty minutes and the closing hangup, the overview says sixty, and a box that
+    /// holds more minutes than that for one call is refused before anything is sent.
+    #[tokio::test]
+    async fn the_mainnet_app_promises_sixty_minutes_and_refuses_a_box_that_holds_more() {
+        let (mut node, _dir, _g1) = call_budget_node(Some(10_000));
+        assert_eq!(read_call_quote_with_blocks(&node.state, A).await.unwrap().reservation_max_msat, Some(240 * 15_000));
+        node.state.mainnet_only = true;
+        assert_eq!(read_call_quote_with_blocks(&node.state, A).await.unwrap().reservation_max_msat, Some(60 * 15_000 + 6_000));
+        let own = node.state.node_id.lock().unwrap().clone().unwrap();
+        let consent = control::MinutesConsent { renew_minutes: Some(60), ..MINUTES };
+        *node.state.call_limit_reported.lock().unwrap() = Some((own, 61));
+        let error = offer_within_consent(&node.state, A, OFFER, 15000, consent, Some(SHOWN_HANGUP)).await.unwrap_err();
+        assert_eq!(error.code, "not_dispatched", "{}", error.message);
+        assert!(error.message.contains("60 minutes"), "{}", error.message);
+        assert!(node.posts().is_empty() && call_consent(&node.state, A, CALL_ID).is_none());
     }
 
     /// Spending paused while the renewal waits for its credential: the renewal
@@ -38431,19 +38521,22 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
 
     /// A grant whose total covers the call but whose budget for the callee does
     /// not: the request is sent, never opened over the same grant (that would
-    /// change nothing and Ring would ask the same approval again). Only a new
-    /// window lifts the contact's budget; the request names none.
+    /// change nothing and Ring would ask the same approval again). A new window
+    /// replaces the old one whole, so the request names every budget in it.
     #[tokio::test]
     async fn call_request_asks_again_when_the_contacts_budget_cannot_hold_the_call() {
         let (node, _dir, g1) = call_budget_node_as(Some(10_000), &["read", "receive", "spend"]);
         let mut capped = g1_grant(3600, 25_000_000, 25_000_000);
-        capped["per_recipient_msat"] = serde_json::json!({A: 100_000});
-        capped["used_by_recipient"] = serde_json::json!({A: 40_000});
+        capped["per_recipient_msat"] = serde_json::json!({A: 100_000, C: 500_000, D: 30_000});
+        capped["used_by_recipient"] = serde_json::json!({A: 40_000, C: 100_000, D: 30_000});
         *g1.grant.lock().unwrap() = capped.clone();
         let view = do_spend_request(&node.state, None, Some(A)).await.unwrap();
         assert_eq!(view.state, act::SpendState::Pending, "no window opened over the contact's short budget");
+        // The callee gets the call's most. What is left in all, and for each other friend, is as before;
+        // one with nothing left still has nothing (the box takes no zero).
         assert_eq!(node.posts(), vec![("/pair/elevation-request".into(), serde_json::json!({
-            "scopes": ["spend"], "budget": {"budget_msat": 3_621_000, "ttl_secs": 86_400},
+            "scopes": ["spend"], "budget": {"budget_msat": 25_000_000, "ttl_secs": 86_400,
+                "per_recipient_msat": {A: 3_621_000, C: 400_000, D: 1}},
         }))]);
         assert_eq!(*g1.grant.lock().unwrap(), capped);
 
@@ -38455,6 +38548,71 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let view = do_spend_request(&node.state, None, Some(A)).await.unwrap();
         assert_eq!(view.state, act::SpendState::Open);
         assert!(node.posts().is_empty());
+    }
+
+    /// Contacts approved one by one (`recipients_only`): one without an approval that is live now pays
+    /// nothing, so the call asks for one and never opens over that grant.
+    #[tokio::test]
+    async fn call_request_asks_when_the_contact_has_no_live_approval_of_its_own() {
+        let now = now_unix() as i64;
+        for (row, ends) in [(None, None), (Some(9_000_000), Some(now - 5))] {
+            let (node, _dir, g1) = call_budget_node_as(Some(10_000), &["read", "receive", "spend"]);
+            let mut relation = g1_grant(3600, 25_000_000, 25_000_000);
+            relation["recipients_only"] = true.into();
+            relation["per_recipient_msat"] = serde_json::json!({C: 500_000, D: 700_000});
+            relation["recipient_expires_at"] = serde_json::json!({C: now + 3_000, D: now - 5});
+            if let (Some(row), Some(ends)) = (row, ends) {
+                relation["per_recipient_msat"][A] = row.into();
+                relation["recipient_expires_at"][A] = ends.into();
+            }
+            *g1.grant.lock().unwrap() = relation;
+            let view = do_spend_request(&node.state, None, Some(A)).await.unwrap();
+            assert_eq!(view.state, act::SpendState::Pending, "{row:?}");
+            assert_eq!(node.posts()[0].1["budget"]["per_recipient_msat"], serde_json::json!({A: 3_621_000, C: 500_000, D: 1}), "an approval that ended is not given back");
+        }
+    }
+
+    /// Inside a weekly budget the open window already counts whole against the day, so the day looks
+    /// used up. The box gives back what that window did not spend when a new one takes its place: the
+    /// request is made, names every budget, and is asked again the same way after the weekly approval.
+    #[tokio::test]
+    async fn a_lift_inside_a_weekly_budget_keeps_what_everybody_else_has_left() {
+        for late in [false, true] {
+            let calls = call_routes(Some(10_000));
+            let weekly = Arc::new(AtomicBool::new(!late));
+            let on = weekly.clone();
+            let now = now_unix() as i64;
+            let first: Routes = Arc::new(move |m, p, b| {
+                if p == format!("/pricing/peers/{A}/call") || p == "/payments/price/401" { return calls(m, p, b); }
+                let v = match p {
+                    "/status" => serde_json::json!({"lightning_backend": "mock", "api_capabilities": ["paid_send_caps_v1",
+                        "room_terminal_outcomes_v1", "spend_budget_grant_v1", "owner_device_approval_v1", weekly_budget::CAPABILITY]}),
+                    r if r == format!("/pricing/peers/{A}") => serde_json::json!({"peer_id": A, "prices": {"kind:404": 10_000}, "age_secs": 1, "stale": false}),
+                    "/pair/grant" => {
+                        let mut grant = g1_grant(3600, 2_500_000, 2_400_000);
+                        grant["per_recipient_msat"] = serde_json::json!({A: 100_000, C: 500_000});
+                        grant["used_by_recipient"] = serde_json::json!({A: 100_000});
+                        let allowance = serde_json::json!({"daily_msat": 2_500_000, "per_call_max_msat": 700_000, "until": now + 7 * 86_400,
+                            "set_by": "device:k1", "set_at": now - 60, "remaining_msat": 0, "weekly_msat": 17_500_000, "weekly_remaining_msat": 15_000_000});
+                        serde_json::json!({"grant": grant, "allowance": if on.load(Ordering::SeqCst) { allowance } else { serde_json::Value::Null }})
+                    }
+                    "/pair/elevation/ab12" if m == "DELETE" => serde_json::json!({"status": "cancelled"}),
+                    _ => return (0, String::new()),
+                };
+                (200, v.to_string())
+            });
+            let (node, _dir, _g1) = g1_node_with(&["read", "receive", "spend"], Some(first));
+            *node.state.call_limit_reported.lock().unwrap() = node.state.node_id.lock().unwrap().clone().map(|n| (n, 10));
+            do_spend_request(&node.state, None, Some(A)).await.unwrap();
+            if late {
+                weekly.store(true, Ordering::SeqCst);
+                node.seen.lock().unwrap().clear();
+                weekly_budget::open(&node.state).await.unwrap();
+            }
+            let (_, asked) = node.posts().into_iter().find(|(p, _)| p == "/pair/elevation-request").expect("asked");
+            assert_eq!(asked["budget"], serde_json::json!({"budget_msat": 2_400_000, "ttl_secs": 86_400, "per_call_max_msat": 700_000,
+                "per_recipient_msat": {A: 171_000, C: 500_000}}), "late {late}");
+        }
     }
 
     #[tokio::test]
