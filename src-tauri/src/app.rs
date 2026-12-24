@@ -1180,6 +1180,7 @@ impl NodeState {
             network_refusal: *self.network_refusal.lock().unwrap(),
             regtest_test_build: crate::network_policy::REGTEST_TEST_BUILD,
             mainnet_beta: self.mainnet_only,
+            remote_only: self.remote_only,
             retry_after_secs,
             returning: *self.returning.lock().unwrap(),
             link_unreadable: self.link_unreadable.load(Ordering::SeqCst),
@@ -1393,6 +1394,8 @@ struct Status {
     regtest_test_build: bool,
     /// The mainnet beta profile: the app shows that it uses real bitcoin.
     mainnet_beta: bool,
+    /// This app runs no box on this computer: it only connects to one elsewhere.
+    remote_only: bool,
     retry_after_secs: Option<u64>,
     /// Somebody has a box behind this app; `None` while startup has not looked yet.
     returning: Option<bool>,
@@ -4967,15 +4970,27 @@ fn spawn_remote_connect<R: tauri::Runtime>(app: &AppHandle<R>, app_data_dir: &Pa
     });
 }
 
+/// An app that runs no box on this computer has only its link to the box, and nothing here to
+/// use instead. The page asks before it removes that link and passes the answer; without it
+/// nothing is forgotten. An app with its own box keeps "use this Mac instead" as it was.
+fn forget_asked(state: &NodeState, confirmed: Option<bool>) -> Result<(), String> {
+    if state.remote_only && confirmed != Some(true) {
+        return Err("First say that you want to remove the connection to your box. Nothing was removed.".into());
+    }
+    Ok(())
+}
+
 /// Forget the saved remote link for the next startup. Do not switch a live
 /// connection (or its trust boundary) in place.
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 async fn remote_access_forget(
     window: WebviewWindow<impl tauri::Runtime>,
     app: AppHandle<impl tauri::Runtime>,
+    confirmed: Option<bool>,
 ) -> Result<(), String> {
     reject_sealed_window(&window)?;
     drop(window);
+    forget_asked(&app.state::<NodeState>(), confirmed)?;
     let app_data_dir = app
         .path()
         .app_data_dir()
@@ -38664,6 +38679,49 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         }
     }
 
+    /// One command of the page, asked as the page asks it, on a state that is handed over whole.
+    fn ipc_of<H>(state: NodeState, context: tauri::Context<tauri::test::MockRuntime>, handler: H)
+        -> (tauri::App<tauri::test::MockRuntime>, impl Fn(&str, serde_json::Value) -> Result<serde_json::Value, serde_json::Value>)
+    where H: Fn(tauri::ipc::Invoke<tauri::test::MockRuntime>) -> bool + Send + Sync + 'static {
+        let app = tauri::test::mock_builder().manage(state).invoke_handler(handler).build(context).unwrap();
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+        let origin = if cfg!(windows) { format!("{}://tauri.localhost", "http") } else { "tauri://localhost".into() };
+        let ask = move |cmd: &str, body: serde_json::Value| tauri::test::get_ipc_response(&window, tauri::webview::InvokeRequest {
+            cmd: cmd.into(), callback: tauri::ipc::CallbackFn(0), error: tauri::ipc::CallbackFn(1), url: origin.parse().unwrap(),
+            body: tauri::ipc::InvokeBody::Json(body), headers: Default::default(), invoke_key: tauri::test::INVOKE_KEY.into(),
+        }).map(|r| r.deserialize::<serde_json::Value>().unwrap());
+        (app, ask)
+    }
+
+    /// An app that runs no box on this computer forgets its box only after the person was asked
+    /// and said yes: the host itself refuses the bare call, and the saved link stays. An app with
+    /// its own box here keeps "use this Mac instead", which needs no such word.
+    #[test]
+    fn an_app_that_runs_no_box_forgets_its_box_only_after_the_ask() {
+        for remote_only in [true, false] {
+            let data = tempfile::tempdir().unwrap();
+            let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+            context.config_mut().identifier = data.path().to_string_lossy().into_owned();
+            let mut state = NodeState::for_api(bitsov_app::remote_access::test_ports::DEAD_API_BASE);
+            state.remote_only = remote_only;
+            let (app, ask) = ipc_of(state, context, tauri::generate_handler![super::remote_access_forget]);
+            let dir = app.path().app_data_dir().unwrap();
+            remote_access::import_pairing_link(&dir, &super::remote_connect_tests::ticket("127.0.0.1:9".into(), false)).unwrap();
+            let saved = || remote_access::load_persisted(&dir).unwrap().is_some();
+            assert!(saved());
+            let bare = ask("remote_access_forget", serde_json::json!({}));
+            assert_eq!(bare.as_ref().is_err_and(|e| e.to_string().contains("Nothing was removed")), remote_only, "{bare:?}");
+            assert_eq!(saved(), remote_only, "without the ask nothing is forgotten");
+            if remote_only {
+                for not_yes in [serde_json::json!({"confirmed": false}), serde_json::json!({"confirmed": null})] {
+                    assert!(ask("remote_access_forget", not_yes).is_err());
+                    assert!(saved());
+                }
+                ask("remote_access_forget", serde_json::json!({"confirmed": true})).expect("asked and answered yes");
+                assert!(!saved());
+            }
+        }
+    }
     #[test]
     fn call_budget_proposal_command_covers_one_reservation() {
         let (node, _dir, _g1) = call_budget_node(Some(10_000));

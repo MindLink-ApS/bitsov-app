@@ -337,7 +337,7 @@ function AppScreen() {
   // An app that runs no box on this computer: a fact of the build, kept from the first read that
   // says it. Every shell is given it, the open one too; one status read that leaves it out changes nothing.
   const [runsNoBox, setRunsNoBox] = createSignal(false);
-  const hostSaysNoBox = createMemo(() => status().mainnet_beta === true || status().regtest_test_build === true);
+  const hostSaysNoBox = createMemo(() => status().remote_only === true || status().mainnet_beta === true || status().regtest_test_build === true);
   createEffect(() => { if (hostSaysNoBox()) setRunsNoBox(true); });
   const remoteOnly = () => runsNoBox() || mainnetBuild();
   let alive = true;

@@ -64,6 +64,8 @@ export type NodeStatus = {
   regtest_test_build?: boolean;
   /** The mainnet beta build: it uses real bitcoin and accepts only a mainnet box. */
   mainnet_beta?: boolean;
+  /** This app runs no box on this computer: it only connects to one elsewhere. */
+  remote_only?: boolean;
   retry_after_secs?: number | null;
   /** Somebody has a box behind this app. Null while startup has not looked yet; absent from an older host. */
   returning?: boolean | null;
