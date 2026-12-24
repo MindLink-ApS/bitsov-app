@@ -15,15 +15,17 @@ for (const lang of ['en', 'da']) {
     await expect(page.locator('[data-phone-list]')).toBeVisible();
     await page.locator('[data-phone-tab="wallet"]').click();
     await expect(page.locator('[data-wallet-page]')).toBeVisible();
-    await expect(page.locator('[data-phone-status]')).toBeVisible();
+    await expect(page.locator('[data-wallet-page] .phone-title h1')).toBeVisible();
     await page.locator('[data-phone-add-sats]').click();
     await expect(page.locator('[data-wallet-receive]')).toBeVisible();
     await page.locator('[data-phone-tab="you"]').click();
-    await page.locator('[data-phone-share]').click();
-    await expect(page.locator('[data-tab="frontdoor"]')).toHaveAttribute('aria-selected', 'true');
+    await page.locator('[data-you-row="code"]').click();
+    await expect(page.locator('.phone-bar h1')).toHaveText(lang === 'da' ? 'Din kode' : 'Your code');
     await page.locator('[data-settings-close]').click();
-    await page.locator('[data-phone-devices]').click();
-    await expect(page.locator('[data-tab="devices"]')).toHaveAttribute('aria-selected', 'true');
+    await page.locator('[data-you-row="box"]').click();
+    await page.locator('[data-you-row="devices"]').click();
+    await expect(page.locator('.phone-bar h1')).toHaveText(lang === 'da' ? 'Tilføj en enhed' : 'Add a device');
+    await page.locator('[data-ios-back="settings-page"]').click();
     await page.locator('[data-settings-close]').click();
     const bounds = await tabs.boundingBox();
     expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(852);
@@ -164,7 +166,7 @@ for (const lang of ['en', 'da']) {
       expect(closed).toMatchObject({ overflows: true, scrolled: true, fitsControl: true });
       expect(closed.streamH).toBeGreaterThan(0);
       // R2/R3: the bar's controls, at their real size, inside the visual viewport and on top.
-      for (const sel of ['[data-composer-plus]', '[data-emoji]', '[data-composer-bar] textarea']) {
+      for (const sel of ['[data-composer-plus]', '[data-voice-record]', '[data-composer-bar] textarea']) {
         await scrollTo(sel);
         expect(whole(await probe(sel)), sel).toBe(true);
       }
@@ -192,14 +194,16 @@ for (const lang of ['en', 'da']) {
       }
 
       // R5: emoji picker over the bar, the last emoji in reach, Escape returns to the draft.
-      await tap('[data-emoji]');
+      // On a phone it opens from the + menu, and stands over the bar.
+      await tap('[data-composer-plus]');
+      await page.locator('[data-composer-menu] [data-emoji]').evaluate((el: HTMLElement) => el.click());
       await expect(page.locator('[data-emoji-picker]')).toBeVisible();
       const withPicker = await composer();
       expect({ overflowY: withPicker.overflowY === 'visible' ? 'visible' : 'scrolls', overflows: withPicker.overflows, scrolled: withPicker.scrolled })
         .toEqual({ overflowY: 'scrolls', overflows: true, scrolled: true });
       const over = await page.evaluate(() => {
         const p = document.querySelector('[data-emoji-picker]')!.getBoundingClientRect();
-        const b = document.querySelector('[data-emoji]')!.getBoundingClientRect();
+        const b = document.querySelector('[data-composer-plus]')!.getBoundingClientRect();
         return p.bottom <= b.top + 1 && p.height > 0;
       });
       expect(over, 'the picker opens over the bar').toBe(true);
@@ -211,8 +215,8 @@ for (const lang of ['en', 'da']) {
         await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
       }
       expect(whole(await probe('[data-emoji-section]:last-child [data-emoji-pick]:last-child')), 'the last emoji is reachable').toBe(true);
-      await scrollTo('[data-emoji]');
-      expect(whole(await probe('[data-emoji]')), 'the emoji button is still reachable').toBe(true);
+      await scrollTo('[data-composer-plus]');
+      expect(whole(await probe('[data-composer-plus]')), 'the + is still reachable').toBe(true);
       await page.keyboard.press('Escape');
       await expect(page.locator('[data-emoji-picker]')).toHaveCount(0);
       await expect(page.locator('[data-composer] textarea')).toBeFocused();
@@ -251,10 +255,10 @@ for (const lang of ['en', 'da']) {
     });
     expect(top).toBe(true);
   });
-  test(`${lang}: AX5 Allow stays visible while the keyboard hides phone tabs`, async ({ page }) => {
+  test(`${lang}: AX5 Allow stays visible over the keyboard, in a chat with no tabs`, async ({ page }) => {
     await page.goto(`${preview}?scene=first-spend&lang=${lang}`);
     const tabs = page.locator('[data-phone-tabs]');
-    await expect(tabs).toBeVisible();
+    await expect(tabs).toBeHidden();
     await expect(page.locator('[data-first-spend-sheet]')).toBeVisible();
     await page.addStyleTag({ content: 'html[data-platform="ios"] { font-size: 53px; }' });
     await page.locator('.first-spend-options summary').click();
@@ -275,7 +279,7 @@ for (const lang of ['en', 'da']) {
       delete (window.visualViewport as any).height;
       window.visualViewport!.dispatchEvent(new Event('resize'));
     });
-    await expect(tabs).toBeVisible();
+    await expect(tabs).toBeHidden();
   });
 }
 for (const lang of ['en', 'da']) {
@@ -285,7 +289,7 @@ for (const lang of ['en', 'da']) {
       await page.goto(`${preview}?scene=list&lang=${lang}`);
       await page.locator('[data-phone-tabs]').waitFor();
       if (size === 'ax5') await page.evaluate(() => document.documentElement.style.fontSize = '53px');
-      await page.locator('[data-track="add"]').first().evaluate((el: HTMLElement) => el.click());
+      await page.locator('[data-track="new"]').first().evaluate((el: HTMLElement) => el.click());
       await page.locator('[data-open-cards]').evaluate((el: HTMLElement) => el.click());
       const panel = page.locator('[data-panel="discover"]');
       await panel.waitFor();
@@ -325,14 +329,15 @@ test('AX5-equivalent text keeps phone labels inside the viewport', async ({ page
   }
 });
 test('keyboard state hides tabs and restores the same route after dismissal', async ({ page }) => {
-  await page.goto(`${preview}?scene=chat`);
-  await expect(page.locator('[data-composer]')).toBeVisible();
+  // A chat has no tabs of its own (Back leads to them), so this looks at the wallet.
+  await page.goto(`${preview}?scene=wallet`);
+  await expect(page.locator('[data-wallet-page]')).toBeVisible();
+  await expect(page.locator('[data-phone-tabs]')).toBeVisible();
   await page.evaluate(() => document.documentElement.dataset.keyboardOpen = 'true');
   await expect(page.locator('[data-phone-tabs]')).toBeHidden();
-  await expect(page.locator('[data-phone-status]')).toBeVisible();
   await page.evaluate(() => document.documentElement.dataset.keyboardOpen = 'false');
   await expect(page.locator('[data-phone-tabs]')).toBeVisible();
-  await expect(page.locator('[data-composer]')).toBeVisible();
+  await expect(page.locator('[data-wallet-page]')).toBeVisible();
 });
 test('starter remains reachable when flagged and blocks swipe Back', async ({ page }) => {
   await page.goto(`${preview}?scene=starter`);
@@ -347,9 +352,12 @@ test('starter remains reachable when flagged and blocks swipe Back', async ({ pa
 
 for (const scene of ['offline', 'repair', 'contacts-error']) {
   test(`${scene}: recovery remains reachable on the landing list`, async ({ page }) => {
+    if (scene === 'offline') await page.clock.install();
     await page.goto(`${preview}?scene=${scene}`);
     await expect(page.locator('[data-phone-list]')).toBeVisible();
-    const selector = scene === 'offline' ? '[data-node-offline] button' : scene === 'repair' ? '[data-call-repairs] button' : '[data-phone-list] [data-soft-reconnect]';
+    // Half a minute without an answer, and the line by the title can be pressed: Retry is behind it.
+    if (scene === 'offline') { await page.clock.runFor(31_000); await page.locator('[data-phone-list] [data-phone-link]').click(); }
+    const selector = scene === 'offline' ? '[data-sheet] [data-offline-retry]' : scene === 'repair' ? '[data-call-repairs] button' : '[data-phone-list] [data-soft-reconnect]';
     const control = page.locator(selector).first();
     await expect(control).toBeVisible();
     await control.scrollIntoViewIfNeeded();
@@ -360,14 +368,15 @@ for (const scene of ['offline', 'repair', 'contacts-error']) {
     }
   });
 }
-test('landscape iPhone retains tabs and tapping Chats returns to its list', async ({ page }) => {
+test('landscape iPhone gives a chat the whole foot, and Back returns to the list with its tabs', async ({ page }) => {
   await page.setViewportSize({ width: 852, height: 393 });
   await page.goto(`${preview}?scene=chat`);
   await expect(page.locator('[data-composer]')).toBeVisible();
-  await expect(page.locator('[data-phone-tabs]')).toBeVisible();
+  await expect(page.locator('[data-phone-tabs]')).toBeHidden();
   await expect(page.locator('.rail')).toHaveCount(0);
-  await page.locator('[data-phone-tab="chats"]').click();
+  await page.locator('[data-ios-back="thread"]').click();
   await expect(page.locator('[data-phone-list]')).toBeVisible();
+  await expect(page.locator('[data-phone-tabs]')).toBeVisible();
   await page.screenshot({ path: 'docs/ui/u5-phone-shell/webkit-landscape-list.png' });
 });
 test('pending node approval blocks both navigation paths, including attribute transitions', async ({ page }) => {
@@ -428,8 +437,9 @@ for (const lang of ['en', 'da']) {
     test(`${lang} ${width}: the assistant's Forget button keeps its word on one line`, async ({ page }) => {
       await page.setViewportSize({ width, height: 740 });
       await page.goto(`${preview}?scene=list&lang=${lang}`);
-      await page.locator('[data-phone-list] [data-rail-advanced] > summary').click();
-      await page.locator('[data-phone-list] [data-track="assistant:node"]').click();
+      await page.locator('[data-phone-tab="you"]').click();
+      await page.locator('[data-phone-you] [data-rail-advanced] > summary').click();
+      await page.locator('[data-phone-you] [data-track="assistant:node"]').click();
       const forget = page.locator('[data-assistant-forget]');
       await expect(forget).toBeVisible();
       const lines = await forget.evaluate((el) => {
@@ -485,25 +495,28 @@ for (const lang of ['en', 'da'] as const) {
   }
 }
 
-// The chat's nav bar on a phone: a title with no contact button (a room, a card read before its
-// contact row) stays on the first line above the price, and a banner above the chat never sits
-// under the back chevron: the bar comes first, the banner after it.
-test('a bare thread title sits above the price line, not across it', async ({ page }) => {
+// The chat's bar on a phone: a title with no contact button (a room, a card read before its contact
+// row) stays above the line that says the box is away, and a banner above the chat never sits under
+// the back chevron: the bar comes first, the banner after it.
+test('a bare thread title sits above the line about the box, not across it', async ({ page }) => {
   await page.goto(`${preview}?scene=list&lang=en`);
   await page.locator('[data-phone-list] [data-track^="peer:"]').first().click();
-  await expect(page.locator('section.track > .track-head > .thread-meta')).toBeVisible();
-  // As a room or an unloaded contact renders it: the h1 straight in the header.
-  await page.evaluate(() => {
-    const btn = document.querySelector('section.track > .track-head > .track-title-btn')!;
-    btn.replaceWith(btn.querySelector('h1')!);
-  });
+  await expect(page.locator('section.track > .track-head > .phone-link')).toBeAttached();
   const r = await page.evaluate(() => {
-    const h = document.querySelector('section.track > .track-head > h1')!.getBoundingClientRect();
-    const m = document.querySelector('section.track > .track-head > .thread-meta')!.getBoundingClientRect();
-    return { titleBottom: h.bottom, metaTop: m.top, titleH: h.height };
+    const head = document.querySelector('section.track > .track-head')!;
+    // As a room or an unloaded contact renders it: the h1 straight in the header, and no picture.
+    const btn = head.querySelector(':scope > .track-title-btn')!;
+    head.querySelector('.head-avatar')!.remove();
+    btn.replaceWith(btn.querySelector('h1')!);
+    const line = head.querySelector(':scope > .phone-link')!;
+    line.textContent = 'The box is not answering';
+    const h = head.querySelector(':scope > h1')!.getBoundingClientRect(), m = line.getBoundingClientRect(), call = head.querySelector('.call-buttons')?.getBoundingClientRect();
+    return { titleBottom: h.bottom, titleH: h.height, titleLeft: h.left, lineTop: m.top, lineLeft: m.left, lineRight: m.right, callLeft: call?.left ?? window.innerWidth };
   });
   expect(r.titleH).toBeGreaterThan(0);
-  expect(r.titleBottom).toBeLessThanOrEqual(r.metaTop + 0.5);
+  expect(r.titleBottom).toBeLessThanOrEqual(r.lineTop + 0.5);
+  expect(Math.abs(r.titleLeft - r.lineLeft)).toBeLessThanOrEqual(0.5);
+  expect(r.lineRight).toBeLessThanOrEqual(r.callLeft);
 });
 
 test('a banner above the chat never sits under the back chevron', async ({ page }) => {
@@ -533,70 +546,33 @@ test('a banner above the chat never sits under the back chevron', async ({ page 
 });
 
 
-// Tapping the subtitle opens the price panel: each of its lines is really on screen and on top
-// (hit-tested, not only measured), with a touch and with a mouse; closed again, Call takes its own tap.
+// Pressing the line over Send opens what it is made of: each line is really on screen and on top
+// (hit-tested, not only measured), with a touch and with a mouse; closed again, the message box takes its own press.
 for (const touch of [true, false]) {
   test.describe(touch ? 'touch' : 'mouse', () => {
     test.use({ hasTouch: touch, isMobile: touch });
-    test(`the price panel opened from the subtitle is visible and on top (${touch ? 'touch' : 'mouse'})`, async ({ page }) => {
-      await page.goto(`${preview}?scene=list&lang=en`);
+    test(`what a message can cost opens from the line over Send, visible and on top (${touch ? 'touch' : 'mouse'})`, async ({ page }) => {
+      await page.goto(`${preview}?scene=spend-open&lang=en`);
       await page.locator('[data-phone-list] [data-track^="peer:"]').first().click();
-      const summary = page.locator('section.track > .track-head .head-info > summary');
-      await expect(summary).toBeVisible();
-      if (touch) await summary.tap(); else await summary.click();
-      await expect(page.locator('section.track > .track-head .head-info')).toHaveAttribute('open', '');
-      const lines = await page.evaluate(() => {
-        const panel = document.querySelector<HTMLElement>('section.track > .track-head .head-panel')!;
-        return [...panel.querySelectorAll<HTMLElement>('p, dt, dd')].filter((e) => e.getBoundingClientRect().height > 0).map((e) => {
-          const r = e.getBoundingClientRect();
-          const x = r.left + Math.min(r.width / 2, 20), y = r.top + r.height / 2;
-          const top = document.elementFromPoint(x, y);
-          return { text: e.textContent, inView: y > 0 && y < window.innerHeight && x > 0 && x < window.innerWidth, onTop: !!top && panel.contains(top) };
-        });
-      });
-      expect(lines.length, 'the panel has lines').toBeGreaterThan(0);
+      await page.locator('[data-composer] textarea').fill('hello');
+      const cost = page.locator('[data-press-cost]');
+      await expect(cost).toBeVisible();
+      if (touch) await cost.tap(); else await cost.click();
+      const sheet = page.locator('[data-sheet]');
+      await expect(sheet).toBeVisible();
+      const lines = await sheet.evaluate((panel) => [...panel.querySelectorAll<HTMLElement>('h2, dt, dd, p')].map((e) => {
+        const r = e.getBoundingClientRect();
+        const x = r.left + Math.min(r.width / 2, 20), y = r.top + r.height / 2;
+        const top = document.elementFromPoint(x, y);
+        return { text: e.textContent, inView: y > 0 && y < window.innerHeight && x > 0 && x < window.innerWidth, onTop: !!top && panel.contains(top) };
+      }));
+      expect(lines.length, 'the sheet has lines').toBeGreaterThan(2);
       for (const l of lines) expect(l, String(l.text)).toMatchObject({ inView: true, onTop: true });
       await page.keyboard.press('Escape');
-      await expect(page.locator('section.track > .track-head .head-info')).not.toHaveAttribute('open', '');
-      const callHit = await page.evaluate(() => {
-        const call = document.querySelector<HTMLElement>('section.track > .track-head .call-buttons button');
-        if (!call) return null;
-        const r = call.getBoundingClientRect();
-        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-        return !!top && call.contains(top);
-      });
-      expect(callHit, 'Call takes its own tap').toBe(true);
+      await expect(sheet).toHaveCount(0);
+      const field = page.locator('[data-composer] textarea');
+      if (touch) await field.tap(); else await field.click();
+      await expect(field).toBeFocused();
     });
   });
 }
-
-// With the new header in a chat, the emoji picker, the message field and Send are all on screen
-// and each takes its own tap (hit-tested, not only measured); a pick lands in the draft.
-test('emoji picker in a chat: picker, message field and Send are all visible and tappable', async ({ page }) => {
-  await page.goto(`${preview}?scene=budget-open&lang=en`);
-  await page.locator('[data-phone-list] [data-track^="peer:"]').first().click();
-  await expect(page.locator('section.track > .track-head > .thread-meta')).toBeVisible();
-  const field = page.locator('[data-composer-bar] textarea');
-  await field.tap();
-  await field.fill('hi');
-  await page.locator('[data-emoji]').tap();
-  await expect(page.locator('[data-emoji-picker]')).toBeVisible();
-  const hits = await page.evaluate(() => {
-    const at = (sel: string) => {
-      const el = document.querySelector<HTMLElement>(sel);
-      if (!el) return { sel, found: false };
-      const r = el.getBoundingClientRect();
-      const x = r.left + r.width / 2, y = r.top + r.height / 2;
-      const top = document.elementFromPoint(x, y);
-      return { sel, found: true, inView: r.width > 0 && r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight && r.left >= 0 && r.right <= window.innerWidth, onTop: !!top && el.contains(top) };
-    };
-    return [at('[data-emoji-picker] [data-emoji-search]'), at('[data-emoji-picker] [data-emoji-pick]'), at('[data-composer-bar] textarea'), at('[data-send]')];
-  });
-  for (const h of hits) expect(h, h.sel).toMatchObject({ found: true, inView: true, onTop: true });
-  // The picker sits below the header, never under it.
-  const clear = await page.evaluate(() => document.querySelector('section.track > .track-head')!.getBoundingClientRect().bottom <= document.querySelector('[data-emoji-picker]')!.getBoundingClientRect().top + 0.5);
-  expect(clear, 'the picker is below the header').toBe(true);
-  const first = await page.locator('[data-emoji-picker] [data-emoji-pick]').first().getAttribute('data-emoji-pick');
-  await page.locator('[data-emoji-picker] [data-emoji-pick]').first().tap();
-  await expect(field).toHaveValue(`hi${first}`);
-});

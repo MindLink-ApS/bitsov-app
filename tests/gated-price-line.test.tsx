@@ -85,10 +85,9 @@ it.each(['en', 'da'] as const)('%s: gated with a fresh quote: one line, the reas
   expect(p.sendPrice).toBe('');
   // The phone's own words stay in sight under the input.
   expect($('[data-composer] [data-send-gate-line]')?.textContent).toBe(GATE[lang]);
-  // The chip is the message part; the total is behind the header's ⓘ, not in sight twice. The full reason is the screen reader's.
+  // A press that cannot be made shows no price: neither in the bar nor over Send. The full reason is the screen reader's.
   expect((onScreen().match(/5 sats/g) ?? []).length).toBe(0);
-  expect(document.querySelector('.track-head [data-head-chip]')?.textContent).toBe('2 sats');
-  expect(document.querySelector('.track-head [data-head-ceiling]')?.textContent).toMatch(/5 sats/);
+  expect($('[data-head-chip], [data-head-ceiling], [data-press-cost]')).toBeNull();
 });
 
 it('gated: the total is the tightest whole-sat ceiling, never "about", while the ungated itemised line keeps its own words', async () => {
@@ -185,10 +184,9 @@ it('gated from the start, daily approval off and no grant: the door quote is sti
   await vi.waitFor(() => expect(reason()).toBe(`${GATE.en} Right now, the first message to ${NAME} costs up to 5 sats.`));
   expect(read).toHaveBeenCalled();
   expect($('[data-first-spend-cost]')).toBeNull();
-  // The chip is the message part; the total is behind the header's ⓘ, not in sight twice. The full reason is the screen reader's.
+  // A press that cannot be made shows no price: neither in the bar nor over Send. The full reason is the screen reader's.
   expect((onScreen().match(/5 sats/g) ?? []).length).toBe(0);
-  expect(document.querySelector('.track-head [data-head-chip]')?.textContent).toBe('2 sats');
-  expect(document.querySelector('.track-head [data-head-ceiling]')?.textContent).toMatch(/5 sats/);
+  expect($('[data-head-chip], [data-head-ceiling], [data-press-cost]')).toBeNull();
 });
 
 // Review probe (#851): an emoji-only first message while gated says its
@@ -203,9 +201,9 @@ it.each(['en', 'da'] as const)('%s: gated, an emoji-only first message: no emoji
   await vi.waitFor(() => expect(reason()?.endsWith(words)).toBe(true));
   await new Promise(r => setTimeout(r, 50));
   expect($('[data-emoji-price]')).toBeNull();
-  // Said once, behind the header's ⓘ; nothing in sight repeats it.
+  // Said once, in the reason a screen reader reads; nothing in sight repeats it.
   expect((onScreen().match(/\b5 sats?\b/g) ?? []).length).toBe(0);
-  expect(document.querySelector('.track-head [data-head-ceiling]')?.textContent).toMatch(/\b5 sats\b/);
+  expect($('[data-head-chip], [data-head-ceiling], [data-press-cost]')).toBeNull();
 });
 
 it('not gated, an emoji-only message keeps its price note', async () => {

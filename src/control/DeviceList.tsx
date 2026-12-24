@@ -11,6 +11,25 @@ const addedOn = (secs: number) =>
 
 type Rows = { rows: PairedDevice[]; all: boolean };
 
+type DeviceReads = { loadPaired: () => Promise<PairedDevice[]>; load: () => Promise<DeviceKeysView>; ownFingerprint: () => string | null; reread?: () => number };
+
+/** The paired devices, or the box's owner devices when that list cannot be read ({@link DeviceList}). */
+export function createDeviceRows(props: DeviceReads) {
+  const [list] = createResource(() => [props.reread?.() ?? 0] as const, async (): Promise<Rows> => {
+    try {
+      return { rows: await props.loadPaired(), all: true };
+    } catch {
+      const view = await props.load();
+      const own = props.ownFingerprint()?.toLowerCase() || null;
+      return {
+        rows: view.device_keys.map((k) => ({ name: k.name ?? '', added_at: k.registered_at, this_device: own !== null && k.fingerprint.toLowerCase() === own })),
+        all: false,
+      };
+    }
+  });
+  return list;
+}
+
 /**
  * Read only: the devices paired to the box (`GET /pair`, through the host's
  * `paired_devices`), by name and the day each was added. An owner device sees
@@ -25,21 +44,9 @@ type Rows = { rows: PairedDevice[]; all: boolean };
  * `reread`: each new value reads the rows and the count again (Settings opened again, or
  * this device enrolled or added one); the last rows stay shown while the new read runs.
  */
-export function DeviceList(props: { loadPaired: () => Promise<PairedDevice[]>; load: () => Promise<DeviceKeysView>; ownFingerprint: () => string | null; kind: DeviceKind; reread?: () => number }) {
-  const turn = () => [props.reread?.() ?? 0] as const;
-  const [keys] = createResource(turn, () => props.load());
-  const [list] = createResource(turn, async (): Promise<Rows> => {
-    try {
-      return { rows: await props.loadPaired(), all: true };
-    } catch {
-      const view = await props.load();
-      const own = props.ownFingerprint()?.toLowerCase() || null;
-      return {
-        rows: view.device_keys.map((k) => ({ name: k.name ?? '', added_at: k.registered_at, this_device: own !== null && k.fingerprint.toLowerCase() === own })),
-        all: false,
-      };
-    }
-  });
+export function DeviceList(props: DeviceReads & { kind: DeviceKind }) {
+  const [keys] = createResource(() => [props.reread?.() ?? 0] as const, () => props.load());
+  const list = createDeviceRows(props);
   // Devices that can approve: only while the box has device approvals on, the same
   // rule first-contact self approval uses (device_approvals 'enabled' + owner_device_count).
   const count = () => {

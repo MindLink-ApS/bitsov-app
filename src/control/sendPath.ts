@@ -61,6 +61,21 @@ export function liveGrantRoom(i: GrantInput): number | null {
   return remaining;
 }
 
+/**
+ * What this device can still use here: the smallest of what the approval and this app's own limits leave, and
+ * never more than there is money for. The box's rolling day and week are no part of it, by the same rule as the
+ * check before a payment (`sendPrecheck`): they leave out what a live approval already holds, so they say what
+ * is left beside it. The same whether this send fits in it or not: too little is said, never hidden.
+ * Null when a part was not read, or there is no live approval: a figure that could be too high is not said.
+ */
+export function leftToUse(i: GrantInput, spendableSats: unknown): number | null {
+  const b = i.budget, grant = liveGrantRoom(i), book = bookRemaining(b, i.target, i.room);
+  if (i.room || !b || grant === null || !book || typeof spendableSats !== 'number') return null;
+  if (b.week_msat !== undefined && b.week_accounted_msat === undefined) return null;
+  const week = b.week_msat === undefined ? Infinity : b.week_msat - b.week_accounted_msat!;
+  return Math.max(0, Math.min(grant, book.total, book.contact ?? Infinity, week, spendableSats * 1000));
+}
+
 /** The current node grant covers this contact and this cost: what is left of it, else null. */
 export function liveGrantLeft(i: GrantInput): number | null {
   const g = i.budget?.node_grant;

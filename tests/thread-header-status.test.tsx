@@ -66,7 +66,8 @@ describe('header chip and status (pure)', () => {
     expect(headStatus({ linkDown: false, connected: true, offline: true })).toBe('offline');
     expect(headStatus({ linkDown: false, connected: false, offline: false })).toBe('offline');
     expect(headStatus({ linkDown: false, connected: true, offline: false })).toBe('online');
-    expect(headStatus({ linkDown: false, connected: undefined, offline: false, loading: true })).toBe('connecting');
+    // A price still being read says nothing of the person.
+    expect(headStatus({ linkDown: false, connected: undefined, offline: false })).toBe('unknown');
   });
 });
 
@@ -241,7 +242,6 @@ it('closes the ⓘ panel on Escape and on a tap outside it, and it opens again',
 describe('a contact whose status is not known', () => {
   it('reads unknown, never offline, when nothing says either way', () => {
     expect(headStatus({ linkDown: false, connected: undefined, offline: false })).toBe('unknown');
-    expect(headStatus({ linkDown: false, connected: undefined, offline: false, loading: false })).toBe('unknown');
     // A refusal as offline still reads offline.
     expect(headStatus({ linkDown: false, connected: undefined, offline: true })).toBe('offline');
   });

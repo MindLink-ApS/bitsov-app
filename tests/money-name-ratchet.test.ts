@@ -126,7 +126,7 @@ describe('money sentences name a contact by the plain name', () => {
   });
 
   it('the composer and the conversation use their own name only where no money is said', () => {
-    const NO_MONEY = [/tr\('uiMessage', props\.name\)/, /tr\('uiChooseAFileFor', props\.name\)/, /const moneyWho = /, /^\s*name=\{props\.name\}$/, /\btitle=\{props\.name\}/];
+    const NO_MONEY = [/tr\('uiMessage', props\.name\)/, /tr\('uiChooseAFileFor', props\.name\)/, /const moneyWho = /, /^\s*name=\{props\.name\}$/, /\btitle=\{(phoneName\(\) \?\? )?props\.name\}/];
     const bad = lines
       .filter((l) => l.file === 'Shell.tsx' && (l.fn === 'Composer' || l.fn === 'Conversation') && /\bprops\.name\b/.test(l.text))
       .filter((l) => !NO_MONEY.some((ok) => ok.test(l.text)))

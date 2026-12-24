@@ -51,6 +51,17 @@ const targetProblems = (page: Page) => page.evaluate(() => {
   const problems: string[] = [];
   for (const el of controls) {
     const r = el.getBoundingClientRect();
+    // The time in a bubble is small to look at, and its target reaches past it: a finger 21 px off its
+    // centre either way must still land on it, or on the bubble, which opens the same.
+    if (el.matches('.bubble-time')) {
+      const x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2;
+      if (!hitAtCentre(el)) continue; // Scrolled out: pass 2 looks at it.
+      for (const [dx, dy] of [[-21, 0], [21, 0], [0, -21], [0, 21]]) {
+        const hit = document.elementFromPoint(x + dx, y + dy);
+        if (!hit || !(el.contains(hit) || el.closest('.bubble')!.contains(hit))) problems.push(`${label(el)} missed at ${dx},${dy}`);
+      }
+      continue;
+    }
     if (r.width < 44 || r.height < 44) problems.push(`${label(el)} ${Math.round(r.width)}x${Math.round(r.height)}`);
   }
   // Pass 1, as laid out: the controls a finger can reach now must not overlap each other.

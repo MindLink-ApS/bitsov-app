@@ -4226,6 +4226,20 @@ describe('calls in the shell', () => {
     expect(FakePc.made[0].closed).toBe(true);
   });
 
+  it('on a phone the same note names the page that is there: You → Privacy', async () => {
+    stubHost();
+    await openShell();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call="audio"]')!.disabled).toBe(false));
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPhone');
+    for (const [lang, place] of [['en', 'You → Privacy'], ['da', 'Dig → Privatliv']] as const) {
+      setLanguagePref(lang);
+      if (!$('[data-call-network-note]')) ring('audio');
+      await vi.waitFor(() => expect(text('[data-call-network-note]')).toContain(place));
+      expect(text('[data-call-network-note]')).not.toMatch(/General|Generelt/);
+    }
+    setLanguagePref('en');
+  });
+
   it('the call pane\'s "no STUN server" note opens Settings → General → Calls', async () => {
     stubHost();
     await openShell();
