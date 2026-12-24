@@ -294,7 +294,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['Network fee would exceed your limit.', 'Netværksgebyret ville overstige din grænse.'],
   ["This device already has a pairing. Reconnect with its saved pairing; a second-device ticket is for a new device.", 'Denne enhed er allerede parret. Forbind igen med den gemte parring; en billet til en ekstra enhed er til en ny enhed.'],
   // Plain-text host errors: setup, repair, front door, assistants.
-  ['BitSov Remote Test is remote pairing only; local nodes are disabled.', 'BitSov Remote Test virker kun med fjernparring; lokale bokse er slået fra.'],
+  ['This BitSov connects only to a box on another computer. It runs no box here.', 'Denne BitSov forbinder kun til en boks på en anden computer. Den kører ingen boks her.'],
   ['Trust acknowledgement requires the current paired node.', 'Accept af tillid kræver den boks, der er parret nu.'],
   ['Initialization repair is only available for the local supervised node.', 'Reparation af opstart findes kun for den lokale boks, appen selv kører.'],
   ['Initialization repair requires your explicit agreement.', 'Reparation af opstart kræver dit udtrykkelige samtykke.'],
@@ -647,7 +647,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['No node-issued receipt ID was returned. Automatic reconciliation is unavailable; inspect the owner node. The app will not retry.', 'Boksen gav intet kvitterings-id. Automatisk afklaring er ikke mulig; undersøg ejerens boks. Appen prøver ikke igen.'],
   ['Only the same message and cap can resume its paid admission.', 'Kun samme besked og loft kan fortsætte den betalte adgang.'],
   ['Only the same message and request can resume its paid admission.', 'Kun samme besked og anmodning kan fortsætte den betalte adgang.'],
-  ['Pair BitSov Remote Test with your remote node to continue.', 'Par BitSov Remote Test med din fjernboks for at fortsætte.'],
+  ['Connect this BitSov to your box on another computer to continue.', 'Forbind denne BitSov til din boks på en anden computer for at fortsætte.'],
   ['Payment evidence has no operation identity. Inspect the owner node.', 'Betalingsbeviset har intet handlings-id. Undersøg ejerens boks.'],
   ['Payment evidence is not a final outcome. Check the pending result; the spending fence stays in place.', 'Betalingsbeviset er ikke et endeligt udfald. Kontrollér det afventende resultat; spærringen for nye betalinger bliver stående.'],
   ['Previous action accounted for. Nothing was dispatched again.', 'Den forrige handling er registreret. Intet blev sendt af sted igen.'],

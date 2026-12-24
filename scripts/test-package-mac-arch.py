@@ -346,7 +346,8 @@ with open(os.environ["TRACE"], "a") as trace:
     trace.write(json.dumps([name, args]) + "\n")
 scenario = os.environ["TEST_SCENARIO"]
 bundle = pathlib.Path(os.environ["CARGO_TARGET_DIR"]) / "x86_64-apple-darwin/release/bundle"
-app = bundle / "macos/BitSov Remote Test.app"
+mainnet = os.environ.get("TEST_PROFILE") == "mainnet"
+app = bundle / ("macos/BitSov Mainnet Beta.app" if mainnet else "macos/BitSov Remote Test.app")
 if name == "uname":
     print(("Linux" if scenario == "linux" else "Darwin") if args == ["-s"] else
           ("arm64" if scenario == "arm-host" else "x86_64"))
@@ -362,7 +363,9 @@ elif name == "npm":
     elif args != ["ci", "--ignore-scripts", "--no-audit", "--no-fund"]:
         assert args == ["run", "tauri", "--", "build", "--bundles", "app", "--no-sign", "--ci",
                         "--target", "x86_64-apple-darwin", "--config",
-                        "src-tauri/tauri.remote-only.conf.json", "--", "--locked"], args
+                        *(["src-tauri/tauri.mainnet-beta.conf.json", "--features", "mainnet-beta"] if mainnet else
+                          ["src-tauri/tauri.remote-only.conf.json"]), "--", "--locked"], args
+        assert os.environ.get("BITSOV_BUILD_NETWORK") == ("mainnet" if mainnet else None), "wrong network flag"
         # Only the dmg folder may stay (an earlier DMG under another name is kept), never this build's own.
         assert not bundle.exists() or sorted(p.name for p in bundle.iterdir()) == ["dmg"], "stale output survived"
         assert sorted(p.name for p in (bundle / "dmg").iterdir()) == ["BitSov_0.0.0_x86_64.dmg"], "stale output survived"
@@ -376,6 +379,10 @@ elif name == "npm":
         (app / "Contents/Resources/da.lproj/InfoPlist.strings").write_text("x")
         plist = {"CFBundleIdentifier": "tech.mindlink.bitsov.remotetest",
                  "CFBundleName": "BitSov Remote Test", "LSMinimumSystemVersion": "11.0"}
+        if mainnet:
+            plist.update(CFBundleIdentifier="tech.mindlink.bitsov.mainnetbeta", CFBundleName="BitSov Mainnet Beta")
+        if scenario == "built-as-test":
+            plist.update(CFBundleIdentifier="tech.mindlink.bitsov.remotetest", CFBundleName="BitSov Remote Test")
         if scenario == "wrong-identifier":
             plist["CFBundleIdentifier"] = "tech.mindlink.bitsov.beta"
         if scenario == "wrong-product":
@@ -446,7 +453,7 @@ else:
 class LocalIntelPackagingTests(unittest.TestCase):
     source_sha = "0123456789abcdef0123456789abcdef01234567"
 
-    def run_local(self, scenario="success", sha=None, package_args=None):
+    def run_local(self, scenario="success", sha=None, package_args=None, env_extra=None):
         with tempfile.TemporaryDirectory(prefix="local intel ") as tmp:
             root = Path(tmp)
             (root / "scripts").mkdir()
@@ -456,7 +463,7 @@ class LocalIntelPackagingTests(unittest.TestCase):
                 self.assertTrue(source.is_file(), f"missing local packaging entry point: {name}")
                 shutil.copy2(source, root / "scripts" / name)
             (root / "src-tauri/src").mkdir(parents=True)
-            for name in ("tauri.conf.json", "tauri.remote-only.conf.json"):
+            for name in ("tauri.conf.json", "tauri.remote-only.conf.json", "tauri.mainnet-beta.conf.json"):
                 shutil.copy2(ROOT / "src-tauri" / name, root / "src-tauri" / name)
             shutil.copy2(ROOT / "src-tauri/src/profile.rs", root / "src-tauri/src/profile.rs")
             if scenario == "wrong-config":
@@ -488,6 +495,12 @@ class LocalIntelPackagingTests(unittest.TestCase):
                        CARGO_TARGET_DIR=str(output), TEST_SCENARIO=scenario,
                        BITSOV_MAC_SIGNING_IDENTITY="-", BITSOV_MAC_NOTARY_PROFILE="",
                        BITSOV_MAC_PROVISION_PROFILE="", BITSOV_USE_EXISTING_SIDECAR="0")
+            for name in ("BITSOV_BUILD_NETWORK", "VITE_BETA_FUNDING_CAP_SATS", "VITE_BETA_SPEND_LIMITS", "VITE_STARTER_BALANCE",
+                         "VITE_STARTER_AUTO", "BITSOV_STARTER_HUB_NODE_ID", "TEST_PROFILE"):
+                env.pop(name, None)
+            env.update(env_extra or {})
+            if scenario == "mainnet-config-is-test":
+                shutil.copy2(root / "src-tauri/tauri.remote-only.conf.json", root / "src-tauri/tauri.mainnet-beta.conf.json")
             command = ["bash", "scripts/build-local-mac-intel.sh"] + ([self.source_sha] if sha is None else sha)
             if package_args is not None:
                 command = ["bash", "scripts/package-mac.sh", "--arch", "x86_64", *package_args]
@@ -563,6 +576,61 @@ class LocalIntelPackagingTests(unittest.TestCase):
         result, _, files = self.run_local("version-fail")
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertNotIn("SHA256SUMS", files)
+
+    MAINNET = {"TEST_PROFILE": "mainnet", "BITSOV_BUILD_NETWORK": "mainnet", "VITE_BETA_FUNDING_CAP_SATS": "50000"}
+
+    def refused_before_build(self, words, **kwargs):
+        result, events, _ = self.run_local(**kwargs)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(words, result.stdout)
+        self.assertFalse(any(e[0] in ("npm", "cargo", "codesign", "hdiutil", "ditto", "gh", "curl") for e in events), events)
+
+    def test_mainnet_beta_is_built_only_as_itself(self):
+        result, events, files = self.run_local(package_args=["--mainnet-beta", "--dmg"], env_extra=self.MAINNET)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("PACKAGE: PASS", result.stdout)
+        # Its image has its own name: never one of a test-money package.
+        made = sorted(name for name in files if name.endswith(".dmg") and name != "BitSov_0.0.0_x86_64.dmg")
+        self.assertEqual(made, ["BitSov_Mainnet_Beta_0.0.1_x86_64.dmg"])
+        self.assertFalse(any(e[0] in ("cargo", "gh", "gpg", "open", "curl") for e in events), "no node and no shim")
+
+    def test_mainnet_beta_needs_its_network_flag_set_by_hand(self):
+        for network in (None, "", "signet", "regtest", "testnet", "bitcoin", "Mainnet"):
+            with self.subTest(network=network):
+                env = dict(self.MAINNET, BITSOV_BUILD_NETWORK=network or "")
+                self.refused_before_build("set BITSOV_BUILD_NETWORK=mainnet by hand", package_args=["--mainnet-beta"], env_extra=env)
+
+    def test_no_test_money_package_is_built_with_the_mainnet_flag(self):
+        for network in ("mainnet", "bitcoin"):
+            for args in ([], ["--dmg"], ["--beta"], ["--beta", "--dmg", "--release"], ["--remote-only"]):
+                with self.subTest(network=network, args=args):
+                    self.refused_before_build("builds only with --mainnet-beta", package_args=args, env_extra={"BITSOV_BUILD_NETWORK": network})
+            self.refused_before_build("builds only with --mainnet-beta", env_extra={"BITSOV_BUILD_NETWORK": network})
+
+    def test_mainnet_beta_refuses_a_mix(self):
+        for args in (["--beta"], ["--remote-only"], ["--dmg", "--release"], ["--use-existing-sidecar"], ["--call-seal"]):
+            with self.subTest(args=args):
+                self.refused_before_build("--mainnet-beta cannot be combined", package_args=["--mainnet-beta", *args], env_extra=self.MAINNET)
+        for name in ("VITE_BETA_SPEND_LIMITS", "VITE_STARTER_BALANCE", "VITE_STARTER_AUTO"):
+            with self.subTest(name=name):
+                self.refused_before_build("it is for test money", package_args=["--mainnet-beta"], env_extra=dict(self.MAINNET, **{name: "1"}))
+        self.refused_before_build("refuses a starter hub", package_args=["--mainnet-beta"],
+                                  env_extra=dict(self.MAINNET, BITSOV_STARTER_HUB_NODE_ID="ab" * 32))
+        self.refused_before_build("Mainnet beta packaging requires its own identifier", scenario="mainnet-config-is-test",
+                                  package_args=["--mainnet-beta"], env_extra=self.MAINNET)
+
+    def test_mainnet_beta_names_the_most_a_box_may_hold(self):
+        for cap in ("", "0", "050", "50k", "-1", "5 0"):
+            with self.subTest(cap=cap):
+                self.refused_before_build("needs VITE_BETA_FUNDING_CAP_SATS", package_args=["--mainnet-beta"],
+                                          env_extra=dict(self.MAINNET, VITE_BETA_FUNDING_CAP_SATS=cap))
+
+    def test_a_finished_mainnet_app_with_the_wrong_name_or_a_node_never_reaches_signing(self):
+        for scenario in ("built-as-test", "wrong-identifier", "wrong-product", "sidecar", "nested-sidecar"):
+            with self.subTest(scenario=scenario):
+                result, events, _ = self.run_local(scenario, package_args=["--mainnet-beta"], env_extra=self.MAINNET)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertFalse(any(e[0] in ("codesign", "hdiutil", "ditto") for e in events))
 
     def test_remote_only_rejects_conflicting_packaging_modes(self):
         for args in (["--remote-only", "--beta"], ["--remote-only", "--use-existing-sidecar"]):

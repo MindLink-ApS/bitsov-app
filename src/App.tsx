@@ -1,4 +1,4 @@
-import { TestMoneyMark } from './control/testMoney';
+import { mainnetBuild, setMainnetBuild, TestMoneyMark } from './control/testMoney';
 import { t } from './i18n';
 import { hostText } from './control/hostCopy';
 import { invoke } from '@tauri-apps/api/core';
@@ -324,7 +324,23 @@ function AppScreen() {
       notePillStatus(failed);
     }
   };
+  // The mainnet beta says so once; a missed status read never takes the mark away.
+  const hostSaysMainnet = createMemo(() => status().mainnet_beta === true);
+  createEffect(() => { if (hostSaysMainnet()) setMainnetBuild(true); });
+  onCleanup(() => setMainnetBuild(false));
   let alive = true;
+  // Set when this app has just set up a box elsewhere: its words were retyped here, so
+  // the record the funding gate reads is true for that box, and only for that one.
+  let pendingRemoteWords = false;
+  const markRemoteWords = () => {
+    if (!alive || !pendingRemoteWords) return;
+    const current = status();
+    if (!pairing().remote || source().mode !== 'node') { pendingRemoteWords = false; return; }
+    if (current.ready && !current.locked && !current.retry_after_secs && !pairing().bootstrap && current.node_id) {
+      pendingRemoteWords = false;
+      markWordsSaved(current.node_id);
+    }
+  };
   let pendingLocalSetupMark = false;
   const markCompletedLocalNode = () => {
     if (!alive || !pendingLocalSetupMark) return;
@@ -375,6 +391,7 @@ function AppScreen() {
       /* keep the last known pairing state; node_status carries host errors */
     }
     markCompletedLocalNode();
+    markRemoteWords();
     // This command reads /pair/device-keys remotely. Once setup is complete,
     // the shell owns its paced refresh; the status poll must not duplicate it.
     if (status().locked || shellOpen() || status().retry_after_secs) return;
@@ -560,7 +577,7 @@ function AppScreen() {
                   />
                 </Show>
               }>
-                <RemoteOwnerCeremony phone={onPhone} onComplete={() => void poll()} />
+                <RemoteOwnerCeremony phone={onPhone} onComplete={() => { pendingRemoteWords = mainnetBuild(); void poll(); }} />
               </Show>
             </Show>
           </Show>
@@ -592,8 +609,8 @@ function AppScreen() {
     <Show when={status().regtest_test_build === true}>
       <RegtestTestBuildNote />
     </Show>
-    <Show when={status().mainnet_beta === true}>
-      <MainnetBetaNote />
+    <Show when={mainnetBuild()}>
+      <MainnetBetaNote refused={status().network_refusal === 'not_mainnet'} />
     </Show>
     <Show when={setupHeld()}>
       <div class="first-run phone-first-run" data-secure-setup-held>
@@ -614,7 +631,7 @@ function AppScreen() {
     </Show>
     <Show when={networkRefused()}>
       <div class="panel" role="alert" data-network-refusal>
-        <p>{t(status().mainnet_beta === true
+        <p>{t(mainnetBuild()
           ? (status().network_refusal === 'not_mainnet' ? 'obMainnetBetaNeedsMainnet' : 'obMainnetBetaUnknown')
           : status().network_refusal === 'local_unavailable' ? 'obBetaLocalUnavailable'
           : status().network_refusal === 'mainnet' ? (pairing().remote ? 'obBetaMainnet' : 'obBetaLocalConfig')
@@ -909,6 +926,7 @@ function IdentityGate(props: {
           <h2>{t('obRemoteTrustTitle')}</h2>
           <p>{t('obRemoteTrustBody')}</p>
           <p>{t('obTrustKeysStay')}</p>
+          <Show when={mainnetBuild()}><p data-words-not-channels>{t('wordsNotChannels')}</p></Show>
         </section>
       </Show>
       </Show>

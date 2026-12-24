@@ -80,6 +80,30 @@ The checker requires `--arch`, including when all paths are supplied. For the
 implicit ARM package, also pass
 `--app src-tauri/target/release/bundle/macos/BitSov.app`.
 
+### The mainnet beta (real bitcoin)
+
+```bash
+BITSOV_BUILD_NETWORK=mainnet VITE_BETA_FUNDING_CAP_SATS=<sats> \
+  bash scripts/package-mac.sh --mainnet-beta
+```
+
+`BitSov Mainnet Beta.app` (`tech.mindlink.bitsov.mainnetbeta`) connects only to a
+box on another computer, and only to one that reports mainnet. It has no node of
+its own, its own Keychain names, and an image named `BitSov_Mainnet_Beta_…`.
+
+- Real bitcoin and test money never mix. The network flag, the `mainnet-beta`
+  feature and the identifier must all say mainnet, or none of them may:
+  `src-tauri/src/build_network.rs` stops any other build, whichever script started
+  it. An unset flag is a refusal, not a default. Every other mode of this script
+  refuses `BITSOV_BUILD_NETWORK=mainnet`.
+- The test-money limits, a starter hub, call sealing, `--release`, `--beta` and
+  `--remote-only` are refused with it. There is no release path for it yet.
+- `VITE_BETA_FUNDING_CAP_SATS` is the most a box may hold as the app counts it.
+  The app then makes no more addresses or invoices. An address already given out
+  still takes any amount.
+- Its spend limits are three numbers at the top of `src-tauri/src/mainnet_limits.rs`
+  and nowhere else.
+
 ### Local Intel remote-only archive build
 
 The local preview uses the existing `tech.mindlink.bitsov.remotetest` identifier

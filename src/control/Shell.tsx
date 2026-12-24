@@ -61,7 +61,7 @@ import { sendPromptReason } from './sendPrompt';
 import { passFits, passFor, refusalBlocks, type DoorPass, type DoorRefusal } from './doorPass';
 import { knockInSendEnabled } from './knockInSend';
 import { isTestNetworkNode } from './testNetwork';
-import { setMoneyNetwork, TestMoneyMark } from './testMoney';
+import { mayBeRealMoney, setMoneyNetwork, TestMoneyMark } from './testMoney';
 import { macAwakeText, pauseHoursText, WeeklyBudgetCard, type WeeklyActions } from './WeeklyBudget';
 import { HubTrustInfo } from './HubTrust';
 import { CopyVersions, VersionRows } from './BuildVersions';
@@ -80,7 +80,7 @@ import { boxCause, boxCauseLine, causeNeedsReopen } from './boxCause';
 import { BoxEndButton, boxEndLine, restarting, startHelps, type BoxEnd } from './boxEnd';
 import { macSaysOffline } from './macOnline';
 import { QuitButton } from './QuitButton';
-import { capNumber, fundingGate, fundingSource, wordsSaved, WORDS_NOT_SAVED, type FundingGate } from './fundingGate';
+import { capNumber, fundingGate, fundingSource, setWordsElsewhere, wordsSaved, WORDS_NOT_SAVED, type FundingGate } from './fundingGate';
 import { WordsFirst } from './FundingGateNote';
 import { batch, createComputed, createEffect, createMemo, createResource, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack } from 'solid-js';
 import { Portal } from 'solid-js/web';
@@ -672,8 +672,11 @@ export function ControlCenter(props: Props) {
     setOverview((old) => old ? { ...old, money_ready: false, readiness: null } : old);
   });
   // A paired device or sample data has no record of the box's recovery-words check:
-  // only the device that ran the setup holds it (fundingGate.ts).
-  const wordsExempt = () => props.remote === true || props.source.mode === 'sample';
+  // only the device that ran the setup holds it (fundingGate.ts). Where the money may
+  // be real, a box elsewhere is held too, and the person says it themselves.
+  const wordsExempt = () => props.source.mode === 'sample' || (props.remote === true && !mayBeRealMoney());
+  createEffect(() => setWordsElsewhere(props.remote === true));
+  onCleanup(() => setWordsElsewhere(false));
   // Every funding call (address, deposit, starter ask, invoice) passes the words and beta-cap guards.
   const source = fundingSource(() => readySource, () => ({ nodeId: ownId(), exempt: wordsExempt() }));
   // The owner's own public box name: a contact's self-chosen name may never pass for it (selfName.ts).
@@ -12281,9 +12284,10 @@ function BudgetBar(props: {
                 fallback={
                   <p class="hint">
                     {tr('uiThisBudgetAlreadyEqualsYourAppAllIn')}{' '}
-                    <button type="button" class="link" data-budget-raise-total disabled={props.actions.moneyBlocked()} onClick={() => void props.actions.approveBudget(Math.min(props.budget.ceiling_msat * 2, props.budget.max_daily_msat), props.budget.preset)}>
+                    {/* Already the most this app allows: nothing to raise it to. */}
+                    <Show when={props.budget.max_daily_msat > props.budget.ceiling_msat}><button type="button" class="link" data-budget-raise-total disabled={props.actions.moneyBlocked()} onClick={() => void props.actions.approveBudget(Math.min(props.budget.ceiling_msat * 2, props.budget.max_daily_msat), props.budget.preset)}>
                       {tr('uiRaiseTheAppAllInLimitTo')} {fmtAmount(Math.min(props.budget.ceiling_msat * 2, props.budget.max_daily_msat), 'up')}
-                    </button>
+                    </button></Show>
                   </p>
                 }
               >

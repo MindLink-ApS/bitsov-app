@@ -1,6 +1,14 @@
 include!("src/build_network.rs");
 include!("src/box_version.rs");
 
+/// The identifier the packaging tool builds with: the one in the settings it
+/// merges in (TAURI_CONFIG), else tauri.conf.json's. `None` outside that tool.
+fn packaged_identifier() -> Option<String> {
+    let read = |text: &str| serde_json::from_str::<serde_json::Value>(text).ok()?["identifier"].as_str().map(str::to_owned);
+    let merged = std::env::var("TAURI_CONFIG").ok().filter(|c| !c.is_empty())?;
+    read(&merged).or_else(|| read(&std::fs::read_to_string("tauri.conf.json").ok()?))
+}
+
 fn main() {
     // Same parent-process rule as vite.config.ts (`n4Flag`): the starter balance
     // is on only in a build for a test network. The value set here is the one
@@ -14,11 +22,20 @@ fn main() {
     let fetch = std::fs::read_to_string("../scripts/fetch-node-sidecar.sh").unwrap_or_default();
     println!("cargo:rustc-env=BITSOV_PINNED_NODE_TAG={}", pinned_node_tag(&fetch).unwrap_or(""));
     let network = std::env::var("BITSOV_BUILD_NETWORK").ok();
-    // A mainnet beta build never carries the test-network onboarding flags.
-    if std::env::var_os("CARGO_FEATURE_MAINNET_BETA").is_some()
-        && test_network_build(network.as_deref())
-    {
-        panic!("feature `mainnet-beta` cannot be built with BITSOV_BUILD_NETWORK=signet or regtest.");
+    // Real bitcoin: the network flag, the `mainnet-beta` feature and the package's
+    // identifier say so together, or none of them does (build_network.rs).
+    println!("cargo:rerun-if-env-changed=TAURI_CONFIG");
+    let identifier = packaged_identifier();
+    if let Err(error) = mainnet_beta_build(MainnetInputs {
+        network: network.as_deref(),
+        feature: std::env::var_os("CARGO_FEATURE_MAINNET_BETA").is_some(),
+        identifier: identifier.as_deref(),
+        release: std::env::var("PROFILE").as_deref() == Ok("release"),
+        phone: std::env::var_os("CARGO_FEATURE_MOBILE").is_some()
+            || matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("ios" | "android")),
+        test_limits: std::env::var("VITE_BETA_SPEND_LIMITS").as_deref() == Ok("1"),
+    }) {
+        panic!("{error}");
     }
     let starter = std::env::var("VITE_STARTER_BALANCE").ok();
     let starter_on = match starter_balance_build(network.as_deref(), starter.as_deref()) {

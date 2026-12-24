@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 const REMOTE_TEST_IDENTIFIER: &str = "tech.mindlink.bitsov.remotetest";
 const BETA_IDENTIFIER: &str = "tech.mindlink.bitsov.beta";
 /// The Mac mainnet beta. Mainnet-only only in a `mainnet-beta` build; see [`Profile`].
-const MAINNET_BETA_IDENTIFIER: &str = "tech.mindlink.bitsov.mainnetbeta";
+pub(crate) const MAINNET_BETA_IDENTIFIER: &str = "tech.mindlink.bitsov.mainnetbeta";
 /// The non-default `mainnet-beta` feature.
 pub(crate) const MAINNET_BETA_BUILD: bool = cfg!(feature = "mainnet-beta");
 /// Phone builds are test-network only until a mainnet decision exists.

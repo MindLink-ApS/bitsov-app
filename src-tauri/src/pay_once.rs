@@ -466,6 +466,10 @@ where
         let node = state.node_id.lock().unwrap().clone();
         node.and_then(|node| NodeBound::now(state, &node, None))
     };
+    // The mainnet beta's own limits, before the box is asked for anything.
+    if state.mainnet_only {
+        with_book(state, false, |book| crate::mainnet_limits::check_alone(book, payment.amount_msat.saturating_add(payment.max_fee_msat), now_ms()))?;
+    }
     let (op_id, message, stated) = prepare(state, client, key_id, payment).await?;
     let path = owner_approval::operation_path(&op_id)?;
     // Named only from what this host checked: the box's statement of the payee

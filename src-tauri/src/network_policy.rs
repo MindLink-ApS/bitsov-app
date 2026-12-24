@@ -16,6 +16,12 @@ compile_error!("feature `mainnet-beta` cannot be combined with `regtest-test`.")
 
 use serde::Serialize;
 
+/// A profile that only connects to a box elsewhere (the remote test and the
+/// mainnet beta) says so without naming either package.
+pub(crate) const REMOTE_ONLY: &str = "This BitSov connects only to a box on another computer. It runs no box here.";
+#[cfg_attr(any(mobile, feature = "mobile"), allow(dead_code))]
+pub(crate) const REMOTE_ONLY_PAIR: &str = "Connect this BitSov to your box on another computer to continue.";
+
 /// True only in a debug build with the non-default `regtest-test` feature.
 pub(crate) const REGTEST_TEST_BUILD: bool = cfg!(all(debug_assertions, feature = "regtest-test"));
 
@@ -68,6 +74,7 @@ impl NetworkRefusal {
     pub(crate) fn message_in(self, mainnet_only: bool) -> &'static str {
         match self {
             Self::Unknown | Self::Other if mainnet_only => "This mainnet build could not confirm a mainnet node.",
+            Self::LocalUnavailable if mainnet_only => REMOTE_ONLY,
             _ => self.message(),
         }
     }
@@ -81,6 +88,14 @@ impl NetworkRefusal {
             Self::NotMainnet => "This mainnet build needs a mainnet node.",
         }
     }
+}
+
+/// The Touch ID text of the mainnet beta: one that says an amount also names the
+/// network, in the same words in Danish and English. Every other text is as it was.
+#[cfg(any(test, target_os = "ios", all(target_os = "macos", not(feature = "mobile"))))]
+pub(crate) fn amounts_name_mainnet(reason: &str, mainnet_only: bool) -> String {
+    let says_amount = [" sat", " msat"].iter().any(|unit| reason.contains(unit));
+    if mainnet_only && says_amount { format!("{reason} · Bitcoin mainnet") } else { reason.to_owned() }
 }
 
 #[cfg(all(desktop, not(feature = "mobile")))]
@@ -138,6 +153,22 @@ mod tests {
         assert_eq!(NetworkRefusal::reported_in(Some(""), true), Err(NetworkRefusal::Unknown));
         assert!(NetworkRefusal::Unknown.message_in(true).contains("mainnet node"));
         assert_eq!(NetworkRefusal::NotMainnet.message_in(true), "This mainnet build needs a mainnet node.");
+        for refusal in [NetworkRefusal::Unknown, NetworkRefusal::Other, NetworkRefusal::LocalUnavailable, NetworkRefusal::NotMainnet] {
+            let said = refusal.message_in(true).to_lowercase();
+            assert!(!said.contains("test") && !said.contains("signet"), "{said}");
+        }
+        for said in [REMOTE_ONLY, REMOTE_ONLY_PAIR] {
+            assert!(!said.to_lowercase().contains("test") && !said.contains("signet"), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_touch_id_text_with_an_amount_names_the_network_only_on_mainnet() {
+        for text in ["Pay 500 sats to 02ab…cd12, at most 505 sats with the fee. This payment only.", "Betal 1 sat til Kim (02ab…cd12), højst 1200 msat med gebyr."] {
+            assert_eq!(amounts_name_mainnet(text, true), format!("{text} · Bitcoin mainnet"));
+            assert_eq!(amounts_name_mainnet(text, false), text);
+        }
+        assert_eq!(amounts_name_mainnet("Unlock your BitSov home node", true), "Unlock your BitSov home node");
     }
 
     #[test]

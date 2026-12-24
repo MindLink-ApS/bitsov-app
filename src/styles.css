@@ -1534,6 +1534,14 @@ html[data-regtest-note]:is([data-platform='ios'], [data-platform='android']) .cc
   top: calc(var(--visible-top, 0px) + var(--regtest-note-h, 0px));
 }
 
+/* Real bitcoin: nothing that fills or tops the window may cover the line that says so. */
+html[data-mainnet-note] :is(.settings-scrim, .context, .settings-modal, .info-scrim, .qr-scan-overlay, .pairing-link-layer.reviewing,
+  .first-spend-scrim, .owner-sheet-scrim, .call-videos[data-call-fullscreen='window']) {
+  top: var(--regtest-note-h, 0px); bottom: 0; height: auto;
+}
+html[data-mainnet-note] :is(header > .money-notice, .pairing-link-banner) { top: calc(var(--regtest-note-h, 0px) + var(--s-2)); }
+html[data-mainnet-note] .waiting-calls { top: calc(var(--regtest-note-h, 0px) + var(--s-3)); }
+
 /* Incoming intents never replace the current screen. */
 .pairing-link-banner {
   position: fixed;
@@ -2513,3 +2521,6 @@ html[data-platform='ios'] .call-confirm {
 .request-card > .test-money-mark, .artifact > .test-money-mark, .wallet-receive > .test-money-mark { align-self: flex-start; }
 .payment-line .test-money-mark { margin: 0 var(--s-1); }
 .test-money-first { max-width: 32ch; }
+/* Real bitcoin: a firm line and full ink, never the dashed grey of test money. */
+.real-money-mark { color: var(--ink); border: 1px solid var(--err); font-weight: 600; }
+.unknown-money-mark { color: var(--ink); border: 1px solid var(--warn); }

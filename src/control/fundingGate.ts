@@ -12,6 +12,10 @@ import { loggedActivity } from './wallet';
  *    that check (write down, then retype three words before the box is
  *    finished); this file keeps a record that it passed, per box. A box set up
  *    before the record existed, or elsewhere, has no record and is held here.
+ *    For a box on another computer this app can know one of two things: that it
+ *    ran that box's setup and the words were retyped then, or only what the
+ *    person says. It asks, and says that it cannot see it. With test money such
+ *    a box is not held at all.
  * 2. Beta cap: a build-time ceiling per box (`VITE_BETA_FUNDING_CAP_SATS`,
  *    off when unset). At or over it, no address or invoice is made; below it,
  *    an invoice never asks for more than what is left. An on-chain address
@@ -36,6 +40,11 @@ export function markWordsSaved(nodeId: string | null | undefined): void {
   try { localStorage.setItem(wordsKey(id), '1'); } catch { /* this session still knows */ }
   setRevision((r) => r + 1);
 }
+
+// The box is on another computer: this app did not see its words, unless it set the box up itself.
+const [elsewhere, setElsewhere] = createSignal(false);
+export const setWordsElsewhere = (on: boolean): void => { setElsewhere(on); };
+export const wordsElsewhere = elsewhere;
 
 /** Whether this device holds the record that the recovery-words check passed for this box. Reactive. */
 export function wordsRecorded(nodeId: string | null | undefined): boolean {
@@ -114,7 +123,7 @@ export type FundingGate = {
   roomMsat: number | null;
 };
 
-/** `exempt`: no words record can exist on this device for the box (a paired device, sample data). */
+/** `exempt`: sample data, or a box elsewhere with test money. Never where the money may be real. */
 export function fundingGate(
   nodeId: string | null | undefined,
   wallet: WalletOverview | null | undefined,

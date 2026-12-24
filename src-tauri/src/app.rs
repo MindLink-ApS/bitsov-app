@@ -997,7 +997,7 @@ impl NodeState {
     #[cfg(all(desktop, not(feature = "mobile")))]
     fn require_local_node(&self) -> Result<(), String> {
         if self.remote_only {
-            return Err("BitSov Remote Test is remote pairing only; local nodes are disabled.".into());
+            return Err(crate::network_policy::REMOTE_ONLY.into());
         }
         Ok(())
     }
@@ -2969,7 +2969,7 @@ async fn bootstrap_node_at(app: &AppHandle<impl tauri::Runtime>, app_data_dir: P
     // A fresh, forgotten or invalid remote pairing must never fall back to a
     // local node, including when dev-node environment overrides are present.
     if state.remote_only {
-        return set_error(&state, "Pair BitSov Remote Test with your remote node to continue.");
+        return set_error(&state, crate::network_policy::REMOTE_ONLY_PAIR);
     }
     if let Err(error) = remote_access::prepare_local_pairing(&app_data_dir, &app_data_dir.join(PAIRING_STORE_DIR)) {
         return startup_storage_refused(&state, error);
@@ -8666,7 +8666,8 @@ async fn read_box_grant_terms(state: &NodeState, bounds: bool) -> BoxTermsRead {
     }
     let now_s = (now_ms() / 1000) as i64;
     let weekly = grant::parse_allowance(&body).ok().flatten().and_then(|a| budget::BoxBudgetView::of(&a, now_s));
-    BoxTermsRead::Read { bounds: reported.filter(|_| bounds), weekly }
+    let reported = reported.filter(|_| bounds).map(|b| if state.mainnet_only { crate::mainnet_limits::narrow_bounds(b) } else { b });
+    BoxTermsRead::Read { bounds: reported, weekly }
 }
 
 /// One read of the box's terms (`GET /pair/grant`). `Failed` (no answer, or an
@@ -8883,7 +8884,7 @@ fn budget_proposal(state: &NodeState, want: Want, minimum: Option<u64>) -> Optio
         Want::Budget(ceiling) => grant::proposal(ceiling, grant::MAX_TTL_SECS, &book.contacts),
         // A whole day, as the node allows: the app's own ten-minute lock
         // (`act::SPEND_WINDOW_MS`) still closes payments here by itself.
-        Want::Window => grant::proposal(book.ceiling_msat.max(minimum.unwrap_or(0)), grant::MAX_TTL_SECS, &Default::default()),
+        Want::Window => grant::proposal(book.ceiling_msat.max(minimum.unwrap_or(0)).min(book.max_daily_msat()), grant::MAX_TTL_SECS, &Default::default()),
     })
 }
 
@@ -8898,7 +8899,7 @@ async fn spend_advance(state: &NodeState, ask: bool) -> Result<act::SpendView, A
 /// still needs the node owner's approval.
 async fn do_spend_request(state: &NodeState, budget_msat: Option<u64>, call_peer: Option<&str>) -> Result<act::SpendView, ActionError> {
     if let Some(amount) = budget_msat {
-        if amount == 0 || amount > budget::MAX_DAILY_MSAT {
+        if amount == 0 || amount > most_a_day(state) {
             return Err(ActionError::invalid("the requested budget must be positive and within the app total limit"));
         }
         if !matches!(&*state.auth.lock().unwrap(), AuthMode::Paired(_)) {
@@ -12456,6 +12457,7 @@ fn sign_stored(key: &DeviceSigningKey, message: &[u8], reason: &str) -> Result<V
 
 #[cfg(all(not(test), any(target_os = "ios", all(target_os = "macos", not(feature = "mobile")))))]
 fn sign_stored_with(key: &DeviceSigningKey, message: &[u8], reason: &str, setup: Option<bool>) -> Result<Vec<u8>, ActionError> {
+    let reason = &crate::network_policy::amounts_name_mainnet(reason, crate::profile::current().is_ok_and(|p| p.mainnet_only()));
     let context = bitsov_ffi::client_keychain::AuthenticationContext::new_for_operation(reason, setup == Some(true))
         .map_err(|e| ActionError::new("device_key", e))?;
     stored_signing_operation(&key.directory,
@@ -13247,7 +13249,8 @@ fn budget_view(state: &NodeState) -> Result<budget::BudgetView, ActionError> {
     let waiting = state.wants.lock().unwrap().budget.is_some() && state.spend.lock().unwrap().view(now).pending.is_some();
     let node_grant = state.node_grant.lock().unwrap().as_ref().filter(|g| g.live(now)).map(grant::GrantSummary::from);
     let kept = kept_bounds(state);
-    let spend_bounds = budget::SpendBoundsView::kept(kept.as_ref().and_then(|k| k.bounds), kept.is_some_and(|k| k.old));
+    let mut spend_bounds = budget::SpendBoundsView::kept(kept.as_ref().and_then(|k| k.bounds), kept.is_some_and(|k| k.old));
+    if state.mainnet_only { spend_bounds.bounds = crate::mainnet_limits::narrow_bounds(spend_bounds.bounds); }
     let box_budget = box_week(state);
     // A record that cannot be read holds, as the journal does: named by an empty id.
     let open_record = match app_files_dir(state).map(|dir| spend_journal::read_pending(&dir.join("app-spend"))) {
@@ -13263,9 +13266,16 @@ fn budget_target(target: &str, room: bool) -> Result<String, ActionError> {
     if room { control::room_id(target) } else { control::node_id(target) }.map_err(ActionError::invalid)
 }
 
+/// The most the app's day may be set to: the mainnet beta's own day there.
+fn most_a_day(state: &NodeState) -> u64 {
+    if state.mainnet_only { crate::mainnet_limits::DAY_MSAT } else { budget::MAX_DAILY_MSAT }
+}
+
 async fn do_budget_approve(state: &NodeState, ceiling_msat: u64, preset: budget::PresetId) -> Result<budget::BudgetView, ActionError> {
-    if !(act::MIN_PAYMENT_MSAT..=budget::MAX_DAILY_MSAT).contains(&ceiling_msat) {
-        return Err(ActionError::invalid("A daily total is between 1 and 100,000 sats."));
+    if !(act::MIN_PAYMENT_MSAT..=most_a_day(state)).contains(&ceiling_msat) {
+        return Err(ActionError::invalid(if state.mainnet_only {
+            format!("A daily total is between 1 sat and {} in this app.", bitsov_app::format::grouped_amount(most_a_day(state)))
+        } else { "A daily total is between 1 and 100,000 sats.".into() }));
     }
     with_book(state, true, |book| {
         if book.paused {
@@ -16176,7 +16186,7 @@ mod remote_test_profile_tests {
         // A missing command would give a spawn error if the profile guard were lost.
         let error = state.spawn_child(&mut std::process::Command::new("/no-such-node"))
             .unwrap_err();
-        assert!(error.contains("remote pairing only"), "{error}");
+        assert_eq!(error, crate::network_policy::REMOTE_ONLY);
         assert!(state.child.lock().unwrap().is_none());
         assert!(state.config.lock().unwrap().is_none());
     }
@@ -32972,23 +32982,33 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     }
 
     #[tokio::test]
-    async fn the_mainnet_profile_starts_lower_and_the_owner_can_still_change_it() {
+    async fn the_mainnet_profile_keeps_its_limits_and_the_owner_can_only_go_lower() {
+        use crate::mainnet_limits::{DAY_MSAT, WEEK_MSAT};
         let signet = fake(AuthMode::Local, happy());
         assert_eq!(budget_now(&signet.state).ceiling_msat, 500_000, "other profiles keep their default");
+        assert_eq!(budget_now(&signet.state).max_daily_msat, budget::MAX_DAILY_MSAT);
+        assert!(do_budget_approve(&signet.state, budget::MAX_DAILY_MSAT, budget::PresetId::Generous).await.is_ok());
         let mut node = fake(AuthMode::Local, happy());
         node.state.mainnet_only = true;
         let s = &node.state;
         let first = budget_now(s);
-        assert_eq!(first.ceiling_msat, budget::MAINNET_DEFAULT_CEILING_MSAT);
-        assert_eq!(first.max_daily_msat, budget::MAX_DAILY_MSAT, "the hard maximum is unchanged");
-        assert_eq!(first.presets.len(), budget::PRESETS.len());
-        // A default, not a limit: the owner raises it, up to the same hard maximum.
-        let raised = do_budget_approve(s, 10_000_000, budget::PresetId::Generous).await.unwrap();
-        assert_eq!((raised.ceiling_msat, raised.preset), (10_000_000, budget::PresetId::Generous));
-        assert_eq!(budget_now(s).ceiling_msat, 10_000_000, "the owner's number is kept");
-        assert_eq!(do_budget_approve(s, budget::MAX_DAILY_MSAT, budget::PresetId::Generous).await.unwrap().ceiling_msat, budget::MAX_DAILY_MSAT);
-        assert!(do_budget_approve(s, budget::MAX_DAILY_MSAT + 1, budget::PresetId::Generous).await.is_err());
+        assert_eq!((first.ceiling_msat, first.max_daily_msat, first.week_msat), (DAY_MSAT, DAY_MSAT, Some(WEEK_MSAT)));
+        for above in [DAY_MSAT + 1, 10_000_000, budget::MAX_DAILY_MSAT] {
+            let refused = do_budget_approve(s, above, budget::PresetId::Generous).await.unwrap_err();
+            assert!(refused.message.contains("2\u{202f}500 sats"), "{}", refused.message);
+            assert!(do_spend_request(s, Some(above), None).await.is_err());
+        }
+        assert_eq!(budget_now(s).ceiling_msat, DAY_MSAT);
         assert_eq!(do_budget_approve(s, 100_000, budget::PresetId::Careful).await.unwrap().ceiling_msat, 100_000);
+        assert_eq!(budget_now(s).ceiling_msat, 100_000, "the owner's lower number is kept");
+        assert_eq!(do_budget_approve(s, DAY_MSAT, budget::PresetId::Careful).await.unwrap().ceiling_msat, DAY_MSAT);
+        // A box whose own settings were raised is shown, and asked, for no more.
+        keep_box_terms(s, BoxTermsRead::Read { bounds: Some(grant::SpendBounds::BETA), weekly: None });
+        let shown = budget_now(s).spend_bounds.bounds;
+        assert_eq!((shown.per_payment_max_msat, shown.daily_max_msat, shown.weekly_max_msat), (2_500_000, DAY_MSAT, WEEK_MSAT));
+        // What the owner is asked for at the box, also for a dear call.
+        let asked = budget_proposal(s, Want::Window, Some(9_000_000)).unwrap();
+        assert_eq!(asked["budget_msat"], DAY_MSAT);
     }
 
     #[tokio::test]

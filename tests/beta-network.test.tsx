@@ -85,8 +85,8 @@ it.each(['en', 'da'] as const)('shows the real-bitcoin note on the mainnet beta 
   setLanguagePref(lang);
   show('none', true, { mainnet_beta: true });
   await vi.waitFor(() => expect(root.querySelector('[data-mainnet-beta]')?.textContent).toBe(
-    lang === 'en' ? 'Mainnet — real bitcoin. Sats sent here are real money and cannot be taken back.'
-      : 'Mainnet — rigtige bitcoin. Sats, der sendes her, er rigtige penge og kan ikke hentes tilbage.'));
+    lang === 'en' ? 'This BitSov is for real bitcoin. The network of your box is not confirmed yet.'
+      : 'Denne BitSov er til rigtige bitcoin. Din boks’ netværk er ikke bekræftet endnu.'));
   expect(root.querySelector('[data-mainnet-beta]')?.getAttribute('role')).toBe('status');
   expect(root.querySelector('[data-regtest-test-build]')).toBeNull();
   expect(root.querySelector('[data-network-refusal]')).toBeNull();

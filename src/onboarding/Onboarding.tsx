@@ -4,6 +4,7 @@ import { deviceWord, isMobilePlatform } from '../platform';
 import type { JoinInput, JoinView } from './AddDevice';
 import { BoxIllustration } from './BoxIllustration';
 import { LocalNodeSwitch } from './LocalNodeSwitch';
+import { mainnetBuild } from '../control/testMoney';
 import { LocalNodeSetup } from './LocalNodeSetup';
 import { DeviceApprovals } from './DeviceApprovals';
 import { SoftError } from '../control/SoftError';
@@ -182,7 +183,8 @@ export function Onboarding(props: {
   );
   const localUnavailable = () => props.status().network_refusal === 'local_unavailable';
   // Nor is a new box here offered beside somebody's link that could not be read.
-  const noLocal = () => localUnavailable() || props.status().link_unreadable === true;
+  // The mainnet beta connects only to a box elsewhere: this Mac is never offered as one.
+  const noLocal = () => mainnetBuild() || localUnavailable() || props.status().link_unreadable === true;
   // This Mac is the default. A home box stays available under Advanced, so the first screen's choice is create or restore.
   // Folded only while This Mac is the choice: a home box already chosen (a pairing link, a saved box) stays in view and in one group.
   const foldHome = () => !phone() && !noLocal() && stage() === 'node' && target() === 'local';

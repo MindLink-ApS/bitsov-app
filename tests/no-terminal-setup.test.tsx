@@ -457,7 +457,8 @@ describe('Touch ID cannot be used at the first start', () => {
 describe('the Mac package sets up its node in the app', () => {
   it('a package with the bundled node is built with the in-app owner setup', () => {
     const script = read('scripts/package-mac.sh');
-    expect(script).toMatch(/if \[ "\$REMOTE_ONLY" != 1 \]; then\n\s+FEATURES\+=\(local-owner-ceremony\)/);
+    expect(script).toMatch(/if \[ "\$NO_NODE" != 1 \]; then\n\s+FEATURES\+=\(local-owner-ceremony\)/);
+    expect(script).toMatch(/NO_NODE=0\nif \[ "\$REMOTE_ONLY" = 1 \] \|\| \[ "\$MAINNET" = 1 \]; then\n\s+NO_NODE=1/);
   });
 
   it('the host runs the setup without a variable typed in a terminal first', () => {

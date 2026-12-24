@@ -617,6 +617,21 @@ async fn a_box_without_the_capability_is_never_asked_and_no_touch_id_is_shown() 
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
 
+/// The mainnet beta's day holds a payment on its own approval too: refused
+/// before the box is asked (none answers here) and before Touch ID.
+#[tokio::test]
+async fn the_mainnet_beta_keeps_its_own_day_before_the_box_is_asked() {
+    for mainnet in [true, false] {
+        let mut state = NodeState::for_api("http://127.0.0.1:9/api/v1");
+        state.mainnet_only = mainnet;
+        *state.token.lock().unwrap() = Some("test-pairing-token".into());
+        let _dir = with_journal(&state);
+        with_book(&state, true, |b| { b.reserve("earlier", "x", false, crate::mainnet_limits::DAY_MSAT, now_ms()); Ok(()) }).unwrap();
+        let err = approve_and_pay(&state, "requester", KEY, &payment(), no_prompt).await.unwrap_err();
+        assert_eq!(err.message.contains("sats in 24 hours. Nothing was sent or paid."), mainnet, "{}: {}", err.code, err.message);
+    }
+}
+
 #[tokio::test]
 async fn a_payment_the_box_could_not_make_is_refused_in_plain_words_before_any_touch_id() {
     let reasons = [

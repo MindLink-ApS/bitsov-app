@@ -332,7 +332,9 @@ where
     live()?;
     keep_box_terms(state, read);
     let BoxTermsRead::Read { bounds, .. } = read else { return Err(box_quiet()) };
-    let asked = asked(crate::budget::beta_spend_limits(), bounds.unwrap_or(grant::SpendBounds::DEFAULT));
+    let bounds = bounds.unwrap_or(grant::SpendBounds::DEFAULT);
+    let bounds = if state.mainnet_only { crate::mainnet_limits::narrow_bounds(bounds) } else { bounds };
+    let asked = asked(crate::budget::beta_spend_limits(), bounds);
     // The requester's own read, then again right before the prompt: any
     // change in between, and nothing is shown or signed.
     let first = owner_approval::status(state, op_id).await;

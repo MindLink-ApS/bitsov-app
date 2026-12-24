@@ -53,11 +53,6 @@ pub const BUDGET_WINDOW_MS: u64 = DAY_MS;
 /// No approval, contact or room budget may exceed 100,000 sats a day.
 pub const MAX_DAILY_MSAT: u64 = 100_000_000;
 
-/// The first daily total a new book starts with in the mainnet beta profile,
-/// where sats are real: 200 sats, below the Careful preset. A default only:
-/// the owner may approve any preset or total up to [`MAX_DAILY_MSAT`].
-pub const MAINNET_DEFAULT_CEILING_MSAT: u64 = 200_000;
-
 /// Build flag `VITE_BETA_SPEND_LIMITS` (exact "1"; off by default), read at
 /// build time like the renderer's (src/control/betaSpendLimits.ts). On, the
 /// limits this app sets up from now on start at the beta figures; a limit
@@ -196,6 +191,10 @@ pub struct Book {
     /// (time, msat). Kept apart, so the ledger and its lookups stay one day.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub week_tally: Vec<(u64, u64)>,
+    /// The mainnet beta's limits (`mainnet_limits.rs`), set each time that
+    /// profile reads the book; None in every other profile. Never saved.
+    #[serde(skip)]
+    pub limits: Option<crate::mainnet_limits::Limits>,
 }
 
 /// One payment's outcome as the book records it, by its ledger id. Display
@@ -232,13 +231,6 @@ impl Book {
         Self::new_for(node_id, beta_spend_limits())
     }
 
-    /// A new book for this profile; `mainnet` starts at the lower default total.
-    pub fn new_in(node_id: &str, mainnet: bool) -> Self {
-        let mut book = Self::new(node_id);
-        if mainnet { book.ceiling_msat = MAINNET_DEFAULT_CEILING_MSAT; }
-        book
-    }
-
     /// A book never saved before. `beta`: start at the beta all-in limit.
     pub fn new_for(node_id: &str, beta: bool) -> Self {
         let p = preset(PresetId::default());
@@ -254,6 +246,7 @@ impl Book {
             accounted_payments: BTreeMap::new(),
             week_msat: beta.then_some(BETA_WEEK_MSAT),
             week_tally: Vec::new(),
+            limits: None,
         }
     }
 
@@ -285,6 +278,11 @@ impl Book {
             }
         }
         None
+    }
+
+    /// The most this app's day may be set to in this profile.
+    pub fn max_daily_msat(&self) -> u64 {
+        self.limits.map_or(MAX_DAILY_MSAT, |l| l.day_msat)
     }
 
     fn map(&self, room: bool) -> &BTreeMap<String, u64> {
@@ -620,6 +618,7 @@ pub fn plan(book: &Book, ask: Ask<'_>) -> Result<Plan, ActionError> {
             "Too many unresolved sends to track another one. Check the pending results first.",
         ));
     }
+    crate::mainnet_limits::check_payment(book.limits, ask.max_msat)?;
     let who = if ask.room { "this room" } else { "this contact" };
     let known = book.limit(ask.target, ask.room);
     if let Some(limit) = known {
@@ -738,8 +737,15 @@ pub fn load(dir: &Path, node_id: &str) -> Result<Book, ActionError> {
     load_in(dir, node_id, false)
 }
 
-/// As [`load`]; a new book starts at this profile's default total.
+/// As [`load`] for this profile: in the mainnet beta a new book starts at that
+/// profile's day, and every book is held to its limits (`mainnet_limits.rs`).
 pub fn load_in(dir: &Path, node_id: &str, mainnet: bool) -> Result<Book, ActionError> {
+    let mut book = read_or_new(dir, node_id, mainnet)?;
+    if mainnet { crate::mainnet_limits::narrow_book(&mut book); }
+    Ok(book)
+}
+
+fn read_or_new(dir: &Path, node_id: &str, mainnet: bool) -> Result<Book, ActionError> {
     let established = established_path(dir, node_id);
     match read_book(&book_path(dir, node_id)) {
         Ok(bytes) => {
@@ -757,7 +763,9 @@ pub fn load_in(dir: &Path, node_id: &str, mainnet: bool) -> Result<Book, ActionE
             if !crate::pairing::key::nothing_at(&established) {
                 return Err(unreadable("it is missing, but this app has saved one before"));
             }
-            Ok(Book::new_in(node_id, mainnet))
+            let mut book = Book::new(node_id);
+            if mainnet { book.ceiling_msat = crate::mainnet_limits::DAY_MSAT; }
+            Ok(book)
         }
         Err(e) => Err(unreadable(e)),
     }
@@ -1034,8 +1042,8 @@ pub fn view(book: &Book, autopay: AutopayView, waiting_for_owner: bool, now_ms: 
         unsettled_msat: rows.iter().map(|r| r.unsettled_msat).sum(),
         accounted_msat: book.spent_total(now_ms),
         fee_unknown: rows.iter().any(|r| r.fee_unknown),
-        rows, presets: PRESETS.to_vec(), window_ms: BUDGET_WINDOW_MS,
-        max_daily_msat: MAX_DAILY_MSAT, node_grant: None,
+        rows, presets: PRESETS.iter().copied().filter(|p| p.ceiling_msat <= book.max_daily_msat()).collect(), window_ms: BUDGET_WINDOW_MS,
+        max_daily_msat: book.max_daily_msat(), node_grant: None,
         ledger_full: book.full(),
         week_msat: book.week_msat,
         week_accounted_msat: book.week_msat.map(|_| book.spent_week(now_ms)),
@@ -1048,36 +1056,6 @@ pub fn view(book: &Book, autopay: AutopayView, waiting_for_owner: bool, now_ms: 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn mainnet_starts_lower_and_stays_changeable() {
-        let signet = Book::new_in("n", false);
-        assert_eq!(signet, Book::new("n"));
-        assert_eq!(signet.ceiling_msat, 500_000, "signet profiles keep the Careful total");
-        let mut mainnet = Book::new_in("n", true);
-        assert_eq!(mainnet.ceiling_msat, 200_000);
-        assert_eq!(mainnet.preset, PresetId::Careful);
-        assert!(MAINNET_DEFAULT_CEILING_MSAT < preset(PresetId::Careful).ceiling_msat);
-        // The default is not a limit: every preset and the hard maximum stay on offer.
-        let shown = view(&mainnet, Autopay::default().view(0), false, 0);
-        assert_eq!(shown.ceiling_msat, 200_000);
-        assert_eq!(shown.presets, PRESETS.to_vec());
-        assert_eq!(shown.max_daily_msat, MAX_DAILY_MSAT);
-        for p in PRESETS {
-            mainnet.set_ceiling(p.ceiling_msat);
-            assert_eq!(mainnet.ceiling_msat, p.ceiling_msat);
-        }
-        mainnet.set_ceiling(MAX_DAILY_MSAT);
-        assert_eq!(mainnet.ceiling_msat, MAX_DAILY_MSAT);
-    }
-
-    #[test]
-    fn a_new_mainnet_book_loads_at_the_mainnet_default() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(load_in(dir.path(), "n", true).unwrap().ceiling_msat, MAINNET_DEFAULT_CEILING_MSAT);
-        assert_eq!(load_in(dir.path(), "n", false).unwrap().ceiling_msat, 500_000);
-        assert_eq!(load(dir.path(), "n").unwrap().ceiling_msat, 500_000);
-    }
 
     /// `payment_outcome` reads one ledger line by its id: settled above 0, not
     /// settled, and everything it cannot vouch for (a proven 0 included).

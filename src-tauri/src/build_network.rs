@@ -11,6 +11,57 @@ pub fn test_network_build(network: Option<&str>) -> bool {
     matches!(network, Some("signet") | Some("regtest"))
 }
 
+/// The identifier of the mainnet beta package (tauri.mainnet-beta.conf.json, profile.rs).
+pub const MAINNET_BETA_ID: &str = "tech.mindlink.bitsov.mainnetbeta";
+
+/// What the build process says about real bitcoin.
+#[derive(Clone, Copy, Debug)]
+pub struct MainnetInputs<'a> {
+    /// BITSOV_BUILD_NETWORK.
+    pub network: Option<&'a str>,
+    /// The `mainnet-beta` feature.
+    pub feature: bool,
+    /// The identifier the package is built with; `None`: not built by the packaging tool.
+    pub identifier: Option<&'a str>,
+    pub release: bool,
+    pub phone: bool,
+    /// VITE_BETA_SPEND_LIMITS=1: the test-money limits.
+    pub test_limits: bool,
+}
+
+/// Whether this is the mainnet beta. The network flag, the feature and the
+/// identifier must all say so, or none of them: any mix stops the build, so a
+/// package for test money can never be made from the mainnet profile, nor the
+/// mainnet one from a test or unset network flag.
+pub fn mainnet_beta_build(i: MainnetInputs<'_>) -> Result<bool, String> {
+    if i.network == Some("bitcoin") {
+        return Err("BITSOV_BUILD_NETWORK=bitcoin is not a build. The mainnet beta names it BITSOV_BUILD_NETWORK=mainnet.".into());
+    }
+    let network = i.network == Some("mainnet");
+    if i.feature && !network {
+        return Err(format!(
+            "The `mainnet-beta` feature needs BITSOV_BUILD_NETWORK=mainnet, not {}. A build for test money never has it.",
+            i.network.filter(|n| !n.is_empty()).unwrap_or("an unset network"),
+        ));
+    }
+    if network && !i.feature {
+        return Err("BITSOV_BUILD_NETWORK=mainnet needs the `mainnet-beta` feature. Every other build is for test money.".into());
+    }
+    match i.identifier {
+        Some(id) if (id == MAINNET_BETA_ID) != i.feature => return Err(format!(
+            "The identifier {id} does not belong to this build. {MAINNET_BETA_ID} and the `mainnet-beta` feature go together, or neither.")),
+        None if i.feature && i.release => return Err(format!(
+            "A mainnet beta release is made by scripts/package-mac.sh --mainnet-beta, with the identifier {MAINNET_BETA_ID}.")),
+        _ => {}
+    }
+    if !i.feature { return Ok(false); }
+    if i.phone { return Err("The mainnet beta is for the Mac only, never a phone.".into()); }
+    if i.test_limits {
+        return Err("VITE_BETA_SPEND_LIMITS=1 is for test money. The mainnet beta has its own limits (src-tauri/src/mainnet_limits.rs).".into());
+    }
+    Ok(true)
+}
+
 /// The host's starter balance switch: `Some(true)` on, `Some(false)` off,
 /// `None` when the build asks for it without a test network (build.rs stops
 /// the build with the same words as vite.config.ts).
@@ -136,6 +187,61 @@ mod tests {
         Some("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"),
         Some("hub.example:9735"),
     ];
+
+    fn mainnet() -> MainnetInputs<'static> {
+        MainnetInputs { network: Some("mainnet"), feature: true, identifier: Some(MAINNET_BETA_ID), release: true, phone: false, test_limits: false }
+    }
+
+    #[test]
+    fn the_mainnet_beta_needs_all_three_to_say_so() {
+        assert_eq!(mainnet_beta_build(mainnet()), Ok(true));
+        assert_eq!(mainnet_beta_build(MainnetInputs { identifier: None, release: false, ..mainnet() }), Ok(true), "tests of the profile");
+        for network in [None, Some(""), Some("signet"), Some("regtest"), Some("testnet"), Some("Mainnet"), Some("mainnet "), Some("bitcoin")] {
+            for identifier in [None, Some(MAINNET_BETA_ID)] {
+                for release in [false, true] {
+                    let error = mainnet_beta_build(MainnetInputs { network, identifier, release, ..mainnet() }).unwrap_err();
+                    assert!(error.contains("BITSOV_BUILD_NETWORK=mainnet"), "{network:?}: {error}");
+                }
+            }
+        }
+        for identifier in ["tech.mindlink.bitsov", "tech.mindlink.bitsov.beta", "tech.mindlink.bitsov.remotetest", "tech.mindlink.bitsov.mainnetbeta.x", ""] {
+            let error = mainnet_beta_build(MainnetInputs { identifier: Some(identifier), ..mainnet() }).unwrap_err();
+            assert!(error.contains("go together"), "{identifier}: {error}");
+        }
+        assert!(mainnet_beta_build(MainnetInputs { identifier: None, ..mainnet() }).unwrap_err().contains("package-mac.sh"));
+        assert!(mainnet_beta_build(MainnetInputs { phone: true, ..mainnet() }).unwrap_err().contains("never a phone"));
+        assert!(mainnet_beta_build(MainnetInputs { test_limits: true, ..mainnet() }).unwrap_err().contains("for test money"));
+    }
+
+    #[test]
+    fn a_test_money_build_can_never_be_made_from_the_mainnet_profile() {
+        let test = MainnetInputs { network: Some("signet"), feature: false, identifier: Some("tech.mindlink.bitsov.beta"), test_limits: true, ..mainnet() };
+        for network in [None, Some(""), Some("signet"), Some("regtest")] {
+            for identifier in [None, Some("tech.mindlink.bitsov"), Some("tech.mindlink.bitsov.beta"), Some("tech.mindlink.bitsov.remotetest")] {
+                for phone in [false, true] {
+                    assert_eq!(mainnet_beta_build(MainnetInputs { network, identifier, phone, ..test }), Ok(false), "{network:?} {identifier:?}");
+                }
+            }
+            assert!(mainnet_beta_build(MainnetInputs { network, identifier: Some(MAINNET_BETA_ID), ..test }).unwrap_err().contains("go together"));
+            assert!(mainnet_beta_build(MainnetInputs { network, feature: true, ..test }).is_err());
+        }
+        for network in ["mainnet", "bitcoin"] {
+            assert!(mainnet_beta_build(MainnetInputs { network: Some(network), ..test }).is_err(), "{network}");
+        }
+    }
+
+    #[test]
+    fn the_package_config_names_the_same_identifier_and_no_node() {
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.mainnet-beta.conf.json")).unwrap();
+        assert_eq!(config["identifier"], MAINNET_BETA_ID);
+        assert_eq!(config["bundle"]["externalBin"], serde_json::json!([]));
+        assert_eq!(MAINNET_BETA_ID, crate::profile::MAINNET_BETA_IDENTIFIER);
+        for word in ["test", "signet"] {
+            assert!(!config.to_string().to_lowercase().contains(word), "{word}");
+        }
+        let build = include_str!("../build.rs");
+        assert!(build.contains("mainnet_beta_build(MainnetInputs {"), "build.rs asks this file");
+    }
 
     #[test]
     fn a_test_network_build_with_the_starter_on_names_its_hub() {

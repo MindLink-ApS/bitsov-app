@@ -1,0 +1,212 @@
+/**
+ * Real bitcoin is marked from the box's own answer, by the same function as test money
+ * (testMoney.tsx `moneyKind`). The build never says "real" by itself: in the mainnet beta it only
+ * means that a box that has not answered is said, and never passed over.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { render } from 'solid-js/web';
+import App from '../src/App';
+import { hostText } from '../src/control/hostCopy';
+import { setLanguagePref } from '../src/i18n';
+import { resetTestMoneyForTests, setMainnetBuild, setMoneyNetwork, TestMoneyMark } from '../src/control/testMoney';
+import { MainnetBetaNote } from '../src/onboarding/RegtestTestBuildNote';
+import { assumeWordsSavedForTests, wordsRecorded } from '../src/control/fundingGate';
+
+const NODE = 'ab'.repeat(32);
+let dispose: (() => void) | undefined;
+let host: HTMLElement;
+beforeEach(() => { resetTestMoneyForTests(); assumeWordsSavedForTests(false); setLanguagePref('en'); localStorage.clear(); host = document.createElement('div'); document.body.append(host); });
+afterEach(() => { dispose?.(); dispose = undefined; host.remove(); vi.unstubAllGlobals(); resetTestMoneyForTests(); assumeWordsSavedForTests(true); setLanguagePref('en'); localStorage.clear(); });
+const $ = <T extends Element = HTMLElement>(sel: string) => host.querySelector<T>(sel);
+
+describe('the mark beside an amount', () => {
+  it.each(['bitcoin', 'mainnet'])('%s: "Real bitcoin" and the network, in both languages and any build', (network) => {
+    setMoneyNetwork(NODE, network);
+    dispose = render(() => <TestMoneyMark />, host);
+    for (const beta of [false, true]) {
+      setMainnetBuild(beta);
+      setLanguagePref('en');
+      expect($('[data-real-money]')?.textContent).toBe('Real bitcoin · mainnet');
+      setLanguagePref('da');
+      expect($('[data-real-money]')?.textContent).toBe('Rigtige bitcoin · mainnet');
+      expect(host.children).toHaveLength(1);
+    }
+  });
+
+  it('the mainnet beta alone never says real: no answer, an unknown name or another box says so', () => {
+    setMainnetBuild(true);
+    dispose = render(() => <TestMoneyMark />, host);
+    for (const [box, network] of [[null, null], [NODE, null], [NODE, ''], [NODE, 'liquid'], [null, 'bitcoin']] as const) {
+      setMoneyNetwork(box, network);
+      expect($('[data-real-money]')).toBeNull();
+      expect($('[data-money-unknown]')?.textContent).toBe('Network not known');
+    }
+    setLanguagePref('da');
+    expect($('[data-money-unknown]')?.textContent).toBe('Netværk ikke kendt');
+    setMoneyNetwork(NODE, 'signet');
+    expect($('[data-test-money]')?.textContent).toBe('Testpenge');
+    expect($('[data-real-money], [data-money-unknown]')).toBeNull();
+  });
+
+  it('elsewhere an unknown network still has no mark', () => {
+    dispose = render(() => <TestMoneyMark />, host);
+    setMoneyNetwork(NODE, null);
+    expect(host.textContent).toBe('');
+  });
+});
+
+describe('the line at the top', () => {
+  it('follows the box, and never says "test money"', () => {
+    setMainnetBuild(true);
+    dispose = render(() => <MainnetBetaNote />, host);
+    const said = () => [$('[data-mainnet-beta]')?.dataset.mainnetBeta, $('[data-mainnet-beta]')?.textContent];
+    expect(said()).toEqual(['unknown', 'This BitSov is for real bitcoin. The network of your box is not confirmed yet.']);
+    setMoneyNetwork(NODE, 'bitcoin');
+    expect(said()).toEqual(['real', 'Real bitcoin · Bitcoin mainnet. What you send is real money and cannot be taken back.']);
+    setLanguagePref('da');
+    expect(said()[1]).toBe('Rigtige bitcoin · Bitcoin mainnet. Det, du sender, er rigtige penge og kan ikke hentes tilbage.');
+    setMoneyNetwork(NODE, 'signet');
+    expect(said()).toEqual(['other', 'Denne BitSov er til rigtige bitcoin, men boksen siger, at den er på et andet netværk. Brug den ikke her.']);
+  });
+});
+
+it('the host lines of a package that only connects to a box elsewhere name no test version, in Danish too', () => {
+  setLanguagePref('da');
+  for (const line of ['This BitSov connects only to a box on another computer. It runs no box here.', 'Connect this BitSov to your box on another computer to continue.']) {
+    expect(hostText(line)).not.toBe(line);
+    expect(hostText(line)).toMatch(/en anden computer/);
+    expect(hostText(line)).not.toMatch(/test/i);
+  }
+  expect(hostText('One payment may cost at most 2\u202f500 sats in this app. Nothing was sent or paid.')).toMatch(/^Én betaling må højst koste 2\D500 sats/);
+  expect(hostText('A daily total is between 1 sat and 2\u202f500 sats in this app.')).toMatch(/^Et dagligt beløb er mellem 1 sat og/);
+});
+
+// ---- in the app, connected to a box elsewhere ----
+
+type Reply = (args?: Record<string, unknown>) => unknown;
+function boxElsewhere(over: Record<string, Reply> = {}, network = 'bitcoin', beta = true) {
+  const calls: string[] = [];
+  const replies: Record<string, Reply> = {
+    node_status: () => ({ ready: true, node_id: NODE, error: null, mainnet_beta: beta }),
+    pairing_status: () => ({ state: 'paired', scopes: ['read', 'receive'], short_code: null, code_from_node: false, reason: null, remote: true, bootstrap: null, trust_acknowledged_node_id: null }),
+    trust_acknowledge: () => true,
+    node_overview: () => ({ node_id: NODE, status: 'ok', version: 'api v2', connected_peers: 0, e2ee_sessions: 0, pending_deliveries: 0, lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(), network }),
+    peers_list: () => [], rooms_list: () => [], messages_list: () => [], fund_state: () => null, live_link: () => null,
+    payments_overview: () => ({ balance_msat: 0, lightning_outbound_msat: 0, onchain_total_sats: 0, channels: [] }),
+    funding_address: () => ({ address: 'bc1qexampleaddressxxxxxxxxxxxxxxxxxxxxxx', network: 'bitcoin', note: null }),
+    'plugin:event|listen': () => 1, 'plugin:event|unlisten': () => null,
+    ...over,
+  };
+  vi.stubGlobal('__TAURI_INTERNALS__', {
+    transformCallback: () => 1,
+    invoke: async (cmd: string, args?: Record<string, unknown>) => { calls.push(cmd); const r = replies[cmd]; if (!r) throw new Error('unavailable'); return r(args); },
+  });
+  vi.stubGlobal('__TAURI_EVENT_PLUGIN_INTERNALS__', { unregisterListener: () => {} });
+  return { calls };
+}
+async function openReceive() {
+  await vi.waitFor(() => expect($('[data-trust-continue]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-trust-continue]')!.click();
+  await vi.waitFor(() => expect($<HTMLButtonElement>('[data-profile]')?.disabled).toBe(false));
+  $<HTMLButtonElement>('[data-profile]')!.click();
+  await vi.waitFor(() => expect($('[data-open-wallet]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-open-wallet]')!.click();
+  await vi.waitFor(() => expect($('[data-wallet-tab="receive"]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-wallet-tab="receive"]')!.click();
+  await vi.waitFor(() => expect($('[data-wallet-receive]')).not.toBeNull());
+}
+
+it('this Mac is never offered as the box, and a refused box is said to be on another network', async () => {
+  boxElsewhere({ node_status: () => ({ ready: false, node_id: null, error: null, mainnet_beta: true, network_refusal: 'not_mainnet' }) });
+  dispose = render(() => <App />, host);
+  await vi.waitFor(() => { expect($('[data-target="network"]')).not.toBeNull(); expect($('[data-target="local"]')).toBeNull(); });
+  expect($('[data-use-local]')).toBeNull();
+  expect($('[data-target="network"]')?.textContent).not.toMatch(/signet/i);
+  expect($('[data-mainnet-beta]')?.dataset.mainnetBeta).toBe('other');
+});
+
+it('a missed status read never takes the line away', async () => {
+  let fail = false;
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    boxElsewhere({ node_status: () => { if (fail) throw new Error('gone'); return { ready: false, node_id: null, error: null, mainnet_beta: true }; } });
+    dispose = render(() => <App />, host);
+    await vi.waitFor(() => expect($('[data-mainnet-beta]')).not.toBeNull());
+    fail = true;
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect($('[data-mainnet-beta]')).not.toBeNull();
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(['en', 'da'] as const)('connecting to a box says, before anything else, that the words do not bring back channel money (%s)', async (lang) => {
+  setLanguagePref(lang);
+  boxElsewhere();
+  dispose = render(() => <App />, host);
+  await vi.waitFor(() => expect($('[data-gate="g6-remote-trust"] [data-words-not-channels]')?.textContent).toBe(
+    lang === 'da' ? 'De 24 ord alene henter ikke penge i betalingskanaler tilbage.' : 'The 24 words alone do not bring back money in payment channels.'));
+});
+
+it('a box elsewhere shows no invoice form and no address until the person says the words are on paper', async () => {
+  const { calls } = boxElsewhere();
+  dispose = render(() => <App />, host);
+  await openReceive();
+  const held = () => $('[data-wallet-receive] [data-fund-words]');
+  await vi.waitFor(() => expect(held()).not.toBeNull());
+  expect(held()!.querySelector('[data-fund-words-elsewhere]')?.textContent).toBe(
+    'This box is not on this computer, so BitSov cannot see whether its 24 words are written down. Look at your paper before you add money.');
+  expect(held()!.querySelector('[data-words-not-channels]')?.textContent).toBe('The 24 words alone do not bring back money in payment channels.');
+  expect($('[data-real-money]')).not.toBeNull();
+  expect(host.textContent).not.toMatch(/test money|testpenge/i);
+  expect(calls).not.toContain('funding_address');
+  expect(calls).not.toContain('invoice_create');
+  expect(wordsRecorded(NODE)).toBe(false);
+  const button = held()!.querySelector<HTMLButtonElement>('[data-fund-words-saved]')!;
+  expect(button.textContent).toBe('I have the 24 words on paper');
+  button.click();
+  await vi.waitFor(() => expect(held()).toBeNull());
+  expect(wordsRecorded(NODE)).toBe(true);
+});
+
+it('a box elsewhere with test money is not held, as before', async () => {
+  boxElsewhere({}, 'signet', false);
+  dispose = render(() => <App />, host);
+  await openReceive();
+  expect($('[data-fund-words]')).toBeNull();
+  expect($('[data-words-not-channels]')).toBeNull();
+  expect($('[data-mainnet-beta]')).toBeNull();
+});
+
+it('the words were retyped in this app when it set the box up: the record is made then, for that box', async () => {
+  let done = false;
+  const phrase = Array.from({ length: 24 }, (_, i) => `word${i}`).join(' ');
+  const pairing = { state: 'paired', scopes: ['read'], short_code: null, code_from_node: false, reason: null, remote: true };
+  boxElsewhere({
+    pairing_status: () => ({ ...pairing, bootstrap: done ? null : 'bootstrap', trust_acknowledged_node_id: null }),
+    remote_owner_setup: (args) => {
+      const action = ((args?.input ?? args) as { action?: string }).action;
+      const expires_at = Date.now() / 1000 + 600;
+      if (action === 'create') return { state: 'compare', words: ['a', 'b', 'c', 'd'], expires_at };
+      if (action === 'match') return { state: 'backup', mnemonic: phrase, backup_check: [0, 4, 9], expires_at };
+      done = true;
+      return { state: 'done' };
+    },
+  });
+  dispose = render(() => <App />, host);
+  const press = async (words: string) => {
+    await vi.waitFor(() => expect([...host.querySelectorAll('button')].some((b) => b.textContent?.includes(words) && !b.disabled)).toBe(true));
+    [...host.querySelectorAll('button')].find((b) => b.textContent?.includes(words))!.click();
+  };
+  await vi.waitFor(() => expect($('#box-password')).not.toBeNull());
+  $<HTMLInputElement>('#box-password')!.value = 'chosen password';
+  $<HTMLInputElement>('#box-claim')!.value = 'claim';
+  await press('Set up this box');
+  await press('Match');
+  await press('Nobody can see my screen. Show the words');
+  await vi.waitFor(() => expect($('[data-remote-owner] [data-words-not-channels]')?.textContent).toBe('The 24 words alone do not bring back money in payment channels.'));
+  await press('I wrote it down');
+  await vi.waitFor(() => expect(host.querySelectorAll('[data-backup]')).toHaveLength(3));
+  expect(wordsRecorded(NODE)).toBe(false);
+  await press('Confirm recovery phrase');
+  await vi.waitFor(() => expect(wordsRecorded(NODE)).toBe(true));
+  expect(wordsRecorded('cd'.repeat(32))).toBe(false);
+});
