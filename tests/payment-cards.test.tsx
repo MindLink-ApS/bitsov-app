@@ -20,6 +20,8 @@ const HASH = 'ab'.repeat(32);
 const HOUR = 3_600_000;
 const NOW = new Date(2026, 11, 22, 14, 0, 0).getTime();
 const PAID_AT = new Date(2026, 11, 22, 14, 2, 0).getTime();
+/** The real one, kept before any test takes the clock. */
+const realTimeout = globalThis.setTimeout;
 let mount: HTMLElement;
 let dispose: (() => void) | undefined;
 const $ = <T extends Element = HTMLElement>(sel: string) => mount.querySelector<T>(sel);
@@ -325,6 +327,8 @@ describe('attempts and reads', () => {
   // Each press counts: two presses on one request keep the calm line until the second answer;
   // an answer that never comes ends it after the host's own limit, with room.
   it('two presses on one request: the line stays until both answers, and a hung one ends by itself', async () => {
+    // The limit is checked to the millisecond, so the clock moves only when told to.
+    vi.useFakeTimers({ now: NOW });
     const { records } = window_([{ hash: HASH }], (h) => row(h, 'none', null));
     const first = payingNow(SAMPLE_OWN_ID, HASH);
     const second = payingNow(SAMPLE_OWN_ID, HASH);
@@ -337,6 +341,8 @@ describe('attempts and reads', () => {
     payingNow(SAMPLE_OWN_ID, HASH);
     expect(records.paying!(HASH)).toBe(true);
     await vi.advanceTimersByTimeAsync(PAYING_LONGEST_MS - 1);
+    // A busy machine: real time passes here, and moves nothing.
+    await new Promise((r) => { realTimeout(r, 80); });
     expect(records.paying!(HASH)).toBe(true);
     await vi.advanceTimersByTimeAsync(1);
     expect(records.paying!(HASH)).toBe(false);
