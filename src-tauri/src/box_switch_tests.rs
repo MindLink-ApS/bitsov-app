@@ -664,7 +664,7 @@ async fn nothing_of_the_new_box_is_usable_before_the_switch_is_settled() {
 // byte for byte, and Cancel gives that box back with this device registered.
 #[tokio::test]
 async fn no_failure_at_the_new_box_writes_over_what_the_old_one_knows() {
-    let invalid = || ActionError::new("device_invalid", "the key no longer works");
+    let invalid = || device_error(device_key::DeviceKeyError::Invalid);
     // Named, never shown: the files hold keys.
     let changed = |now: &[(PathBuf, Vec<u8>)], before: &[(PathBuf, Vec<u8>)]| -> Vec<String> {
         now.iter().chain(before).filter(|one| !(now.contains(one) && before.contains(one)))
