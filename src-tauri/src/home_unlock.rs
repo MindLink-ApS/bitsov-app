@@ -83,6 +83,12 @@ pub async fn refresh(state: &NodeState) {
     if hold_refused(state) {
         return;
     }
+    // Every request to the box goes through this app's own listener. While it is not up (its
+    // address was taken, or the attach is not done), whatever answers at that address is not
+    // the box: nothing signs in there, and its answer is never told as the box's.
+    if state.remote_proxy.lock().unwrap().is_none() {
+        return;
+    }
     // Nothing clears `ready` when a home node reboots into locked mode (proxied
     // calls just get 503 node_locked), so keep probing while live, but every
     // 60 s instead of 10 s to spare the node's handshake limiter.

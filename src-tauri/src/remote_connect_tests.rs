@@ -87,7 +87,11 @@ pub(super) fn proxy_api_base() -> String {
 }
 
 fn app_with_pins(pins: Arc<dyn bitsov_app::home_node::BoxPinStore>) -> tauri::App<tauri::test::MockRuntime> {
-    let mut state = NodeState::for_api(proxy_api_base());
+    app_at(proxy_api_base(), pins)
+}
+
+fn app_at(api_base: String, pins: Arc<dyn bitsov_app::home_node::BoxPinStore>) -> tauri::App<tauri::test::MockRuntime> {
+    let mut state = NodeState::for_api(api_base);
     state.remote_pins = pins;
     tauri::test::mock_builder().manage(state)
         .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap()
@@ -1041,5 +1045,47 @@ async fn a_queued_bootstrap_resumes_auth_left_unfinished_behind_a_proxy() {
     assert!(state.status_snapshot().ready, "the unfinished auth must complete");
     assert!(control.counts().1 > settled.1, "the token exchange must run again");
     state.remote_proxy.lock().unwrap().take().unwrap().stop_and_wait().await;
+    task.abort();
+}
+
+// Another BitSov on the same computer holds this app's loopback address, so this app's own
+// link to its box never came up. Whatever answers at that address is not the box: the status
+// poll signs in to nothing there, and the box, which was never asked, is not said to refuse.
+#[tokio::test]
+async fn another_app_at_the_loopback_address_never_speaks_for_the_box() {
+    // The other app: its own link listens here and knows no caller of ours.
+    let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_base = format!("http://{}/api/v1", other.local_addr().unwrap());
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let other_app = {
+        let asked = asked.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = other.accept().await.unwrap();
+                asked.fetch_add(1, Ordering::SeqCst);
+                let mut request = [0; 2048];
+                let _ = tokio::time::timeout(Duration::from_millis(500), stream.read(&mut request)).await;
+                remote_access::write_proxy_error(&mut stream, "403 Forbidden", "remote_proxy_unauthorized",
+                    "remote proxy accepts authenticated app traffic only").await;
+            }
+        })
+    };
+    let app = app_at(api_base, Arc::new(SavedBoxPins::default()));
+    let state = app.state::<NodeState>();
+    let dir = tempfile::tempdir().unwrap();
+    let (link, control, task) = controlled_box(|endpoint| ticket(endpoint, false)).await;
+    remote_access_connect_at(app.handle(), &state, dir.path(), &link).await.unwrap();
+    until("the attach has ended at the address that is taken", || state.pairing_snapshot().state == "failed").await;
+    drop(state.remote_recovery.lock().await);
+    assert!(state.remote_proxy.lock().unwrap().is_none(), "this app's own link never listened");
+    assert!(state.pairing_snapshot().reason.is_some_and(|reason| reason.contains("cannot bind remote loopback proxy")));
+    let box_asked = control.counts();
+    for _ in 0..3 { status_poll(&state).await; }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "nothing of ours is sent to the other app");
+    let view = state.pairing_snapshot();
+    assert!(!view.refused && !state.remote_retry.is_refused(), "the box was never asked, so it refused nothing: {:?}", view.reason);
+    assert_eq!(control.counts().1, box_asked.1, "no token request reached the box either");
+    other_app.abort();
     task.abort();
 }

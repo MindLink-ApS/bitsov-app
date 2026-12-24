@@ -357,6 +357,12 @@ fn decode<T: for<'de> Deserialize<'de>>(
                 Some("remote_handshake_unavailable" | "remote_proxy_busy" | "remote_proxy_auth_busy"))) {
             return Err(PairError::Transport { step, detail: "connecting to your node".into() });
         }
+        // The listener at the loopback address turned the caller away before anything reached
+        // a box. It may be another app's listener: never the box refusing this app's pairing.
+        if status == 403 && serde_json::from_str::<serde_json::Value>(body).ok()
+            .is_some_and(|v| v["code"] == "remote_proxy_unauthorized") {
+            return Err(PairError::Transport { step, detail: "the link to your box on this computer".into() });
+        }
         let reason = serde_json::from_str::<serde_json::Value>(body)
             .ok()
             .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned))
@@ -463,5 +469,18 @@ mod resilience_tests {
             assert!(matches!(decode::<serde_json::Value>("/pair/challenge", status,
                 r#"{"code":"pairing_refused","error":"no"}"#), Err(PairError::Refused { .. })));
         }
+    }
+
+    /// The listener at the loopback address turned the caller away before anything reached a
+    /// box: it may be another app's. That is never the box refusing this app's pairing.
+    #[test]
+    fn the_loopback_listeners_own_refusal_is_not_the_box_refusing() {
+        let body = r#"{"code":"remote_proxy_unauthorized","message":"remote proxy accepts authenticated app traffic only"}"#;
+        for step in ["/pair/challenge", "/pair/token"] {
+            assert!(matches!(decode::<serde_json::Value>(step, 403, body), Err(PairError::Transport { .. })), "{step}");
+        }
+        // The box's own refusal, relayed by this app's link, stays a refusal.
+        assert!(matches!(decode::<serde_json::Value>("/pair/challenge", 403,
+            r#"{"code":"remote_pairing_refused","message":"remote node refused pairing"}"#), Err(PairError::Refused { status: 403, .. })));
     }
 }

@@ -999,8 +999,12 @@ impl NodeState {
 
     fn for_profile(profile: impl Into<crate::profile::Profile>) -> Self {
         let profile = profile.into();
+        // An app that runs no box on this computer has nothing at the address a box listens at. Its
+        // link to the box gets a loopback port of its own, held from now until that link listens
+        // there, so another BitSov open on the same computer never answers in its place.
+        let base = if profile.remote_only() { Self::for_api(private_loopback_api_base()) } else { Self::default() };
         let state = Self { remote_only: profile.remote_only(), network_restricted: profile.network_restricted(), mainnet_only: profile.mainnet_only(),
-            funding_cap_sats: profile_funding_cap(profile, bitsov_app::funding_cap::BUILD_CAP_SATS), ..Self::default() };
+            funding_cap_sats: profile_funding_cap(profile, bitsov_app::funding_cap::BUILD_CAP_SATS), ..base };
         state.remote_mode.store(state.remote_only, Ordering::SeqCst);
         #[cfg(all(desktop, not(feature = "mobile")))]
         state.local_startup.store(!state.remote_only, Ordering::SeqCst);
@@ -38830,6 +38834,30 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             }
         }
     }
+
+    /// An app that runs no box on this computer has nothing at the address a box listens at. Its
+    /// link to the box gets a loopback port of its own, so another BitSov open on the same
+    /// computer never answers in its place. An app with its own box keeps the shared address.
+    #[test]
+    fn an_app_that_runs_no_box_has_a_loopback_port_of_its_own() {
+        use crate::profile::{Profile, MAINNET_BETA_IDENTIFIER};
+        let port = |state: &NodeState| state.api_base.strip_prefix("http://127.0.0.1:").and_then(|rest| rest.strip_suffix("/api/v1"))
+            .and_then(|port| port.parse::<u16>().ok()).filter(|port| *port != 0);
+        for feature in [true, false] {
+            let one = NodeState::for_profile(Profile::for_build(MAINNET_BETA_IDENTIFIER, false, feature));
+            let other = NodeState::for_profile(Profile::for_build(MAINNET_BETA_IDENTIFIER, false, feature));
+            assert!(one.remote_only && other.remote_only);
+            assert_ne!(one.api_base, API_BASE, "never the address another BitSov's box or link listens at");
+            assert!(port(&one).is_some_and(|p| p != 3141), "{}", one.api_base);
+            assert!(port(&other).is_some_and(|p| p != 3141), "{}", other.api_base);
+            assert_ne!(port(&one), port(&other), "two such apps never share a port");
+        }
+        let remote_test = NodeState::for_identifier("tech.mindlink.bitsov.remotetest");
+        assert!(remote_test.remote_only);
+        assert_ne!(remote_test.api_base, API_BASE);
+        assert_eq!(NodeState::for_identifier("tech.mindlink.bitsov").api_base, NodeState::default().api_base, "an app with its own box");
+    }
+
     #[test]
     fn call_budget_proposal_command_covers_one_reservation() {
         let (node, _dir, _g1) = call_budget_node(Some(10_000));
