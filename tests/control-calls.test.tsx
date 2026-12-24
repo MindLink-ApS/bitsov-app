@@ -4441,7 +4441,7 @@ describe('calls in the shell', () => {
     expect($('[data-call-end-stuck]')).toBeNull();
   });
 
-  it('H2: an end the host could not confirm says "press Check now"; a refused one offers to try again', async () => {
+  it('an end the host could not confirm says "press Check now"; a refused one offers to try again', async () => {
     let reply: () => unknown = () => { throw { code: 'spend_unknown', message: 'Outcome unknown.' }; };
     const host = stubHost({ op_end_call: () => reply() });
     await openShell();
