@@ -1,13 +1,13 @@
 import { composingKey } from '../composingKey';
 import { t } from '../i18n';
 import { hostText } from '../control/hostCopy';
-import { DelayedSpinner } from '../control/DelayedSpinner';
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { usePairingActivity } from '../pairingActivity';
 import { invoke } from '@tauri-apps/api/core';
 import { LocalTrustDisclosure } from './LocalTrustDisclosure';
 import { trustInSetup } from './trustInSetup';
 import { backupRefusal, touchNotReady, type NotCommitted } from './backupCheck';
+import { createSetupWait, SetupWaitLine } from './SetupWait';
 import { clearSetupBegun, markSetupBegun, setupBegunBefore } from './setupBegun';
 import { createWordsCover, ScreenSeen, WordsCovered } from './wordsCover';
 import './setupPage.css';
@@ -38,10 +38,6 @@ export const ownerApi: OwnerApi = {
 
 /** The longest a pending phrase may wait before it is discarded. */
 const SETUP_LIMIT_MS = 30 * 60 * 1000;
-/** While the box is waited for: from here the page says it is taking longer. A UI cue, not a result. */
-export const SETUP_LONGER_MS = 20_000;
-/** From here a box whose identity is committed is said to miss the network, if the computer is offline. */
-export const SETUP_NO_CHAIN_MS = 70_000;
 
 /** The only renderer surface allowed to receive a newly generated phrase.
  * No persistence, logging or clipboard. JS/IPC copies cannot be physically zeroized. */
@@ -94,22 +90,8 @@ export function LocalOwnerCeremony(props: {
   // The confirm is out: the box is being written and restarted. Say so, not "not confirmed".
   const [finishing, setFinishing] = createSignal(false);
   const [error, setError] = createSignal('');
-  // How long the box has been waited for: words that change, never a count.
-  const [waited, setWaited] = createSignal<0 | 1 | 2>(0);
-  let waitTimers: ReturnType<typeof setTimeout>[] = [];
-  const stopWaiting = () => { waitTimers.forEach(clearTimeout); waitTimers = []; setWaited(0); };
-  const startWaiting = () => {
-    stopWaiting();
-    waitTimers = [setTimeout(() => setWaited(1), SETUP_LONGER_MS), setTimeout(() => setWaited(2), SETUP_NO_CHAIN_MS)];
-  };
-  // The one network failure this page can see: the computer itself says that it is offline. A box
-  // that takes long may as well have a slow disk, so without that the line stays neutral.
-  const [offline, setOffline] = createSignal(navigator.onLine === false);
-  const lookOnline = () => setOffline(navigator.onLine === false);
-  for (const event of ['online', 'offline']) window.addEventListener(event, lookOnline);
-  onCleanup(() => { for (const event of ['online', 'offline']) window.removeEventListener(event, lookOnline); });
-  const waitingLine = () => waited() === 2 && props.boxCommitted && offline() ? 'obLocalSetupNoChain' as const
-    : waited() >= 1 ? 'obLocalSetupLonger' as const : 'obLocalSetupFinishing' as const;
+  // How long the box has been waited for.
+  const { start: startWaiting, stop: stopWaiting, line: waitingLine } = createSetupWait(() => props.boxCommitted === true);
   // What is wrong with each typed word, by its place; and that the three are not from this phrase.
   const [wordErrors, setWordErrors] = createSignal<Partial<Record<number, 'missing' | 'misspelt'>>>({});
   const [mismatch, setMismatch] = createSignal(false);
@@ -127,6 +109,17 @@ export function LocalOwnerCeremony(props: {
   // Touch ID cannot be used now: nothing goes on by itself. `none`: the person said this Mac has none, and
   // reads what such a box can do before it is made.
   const [touchAsk, setTouchAsk] = createSignal<null | 'not_ready' | 'none'>(null);
+  // Cancel on the words or their check asks first: what is on the paper fits nothing after it.
+  // It belongs to the page it was asked on. (No effect of its own on `step`: the one that puts the
+  // keyboard on a new page depends on the order they run in.)
+  const [cancelAskedOn, setCancelAskedOn] = createSignal<'phrase' | 'backup' | null>(null);
+  const cancelAsked = () => cancelAskedOn() !== null && cancelAskedOn() === step();
+  const askCancel = (ask: boolean) => {
+    const now = step();
+    setCancelAskedOn(ask && (now === 'phrase' || now === 'backup') ? now : null);
+    // The button that was pressed is gone: the keyboard goes to the one that keeps everything, and back.
+    queueMicrotask(() => root?.querySelector<HTMLElement>(ask ? '[data-cancel-keep]' : '[data-cancel-setup]')?.focus());
+  };
   const wordsCover = createWordsCover(() => step() === 'phrase');
   let words = ['', '', ''];
   let ceremonyId: string | undefined;
@@ -154,7 +147,7 @@ export function LocalOwnerCeremony(props: {
     clearSecrets();
     pendingNodeId = undefined;
   };
-  onCleanup(() => { alive = false; disarmExpiry(); stopWaiting(); clear(); });
+  onCleanup(() => { alive = false; disarmExpiry(); clear(); });
   const run = async (action: () => Promise<void>) => {
     if (busy()) return;
     setBusy(true); setError('');
@@ -164,7 +157,7 @@ export function LocalOwnerCeremony(props: {
   const create = (withoutTouchId = false) => run(async () => {
     clear();
     expired = false;
-    setMismatch(false); setWordErrors({}); setRefusals(0); setBegunBefore(false); setLapsed(false); setTouchAsk(null);
+    setMismatch(false); setWordErrors({}); setRefusals(0); setBegunBefore(false); setLapsed(false); setTouchAsk(null); setCancelAskedOn(null);
     setCreating(true);
     let reply: PendingOwner;
     try { reply = await (withoutTouchId ? api.create(true) : api.create()); } catch (e) {
@@ -227,6 +220,12 @@ export function LocalOwnerCeremony(props: {
     queueMicrotask(() => {
       const page = root?.closest('.first-run');
       if (page) page.scrollTop = 0;
+      // Touch ID said no: the same press again is what is next, and its reason stands beside it.
+      if (now === 'backup' && error()) {
+        root?.querySelector<HTMLElement>('[data-backup-confirm]')?.focus();
+        root?.querySelector('[data-confirm-refused]')?.scrollIntoView?.({ block: 'nearest' });
+        return;
+      }
       const wrong = [0, 1, 2].find(i => wordErrors()[i]);
       (now === 'backup' ? field(wrong ?? 0) : root?.querySelector<HTMLElement>('h1'))?.focus({ preventScroll: true });
     });
@@ -260,7 +259,7 @@ export function LocalOwnerCeremony(props: {
     const nodeId = pendingNodeId;
     const trustNodeId = disclosureShown && !expired ? nodeId : undefined;
     const submitted = words.map(w => w.trim().toLowerCase());
-    clear(); setWordErrors({}); setMismatch(false);
+    clear(); setWordErrors({}); setMismatch(false); setCancelAskedOn(null);
     setStep('uncertain'); setFinishing(true); startWaiting();
     try {
       if (trustNodeId) props.onTrustPending?.(trustNodeId);
@@ -333,8 +332,12 @@ export function LocalOwnerCeremony(props: {
     <Show when={!touchId()}><p role="note" class="hint" data-owner-no-touch-id>{t('obOwnerNoTouchId')}</p></Show>
     <Show when={props.keychainProtected !== true}><p class="hint" data-owner-unsigned-note>{t('obUnsignedPreview')}</p></Show>
   </>;
-  const confirmButton = (label: 'obConfirmBackup' | 'obConfirmBackupTouchId') =>
-    <button type="button" class="primary" data-backup-confirm disabled={busy()} onKeyDown={e => { if (e.repeat) e.preventDefault(); }} onClick={confirmWords}>{t(label)}</button>;
+  const noRepeat = (e: KeyboardEvent) => { if (e.repeat) e.preventDefault(); };
+  // Why the press before did not go through stands right under the button that was pressed.
+  const confirmButton = (label: 'obConfirmBackup' | 'obConfirmBackupTouchId') => <>
+    <button type="button" class="primary" data-backup-confirm disabled={busy()} aria-describedby={error() ? 'backup-confirm-refused' : undefined} onKeyDown={noRepeat} onClick={confirmWords}>{t(label)}</button>
+    <Show when={error()}><p class="err-note" role="alert" id="backup-confirm-refused" data-confirm-refused>{error()}</p></Show>
+  </>;
   const head = (title: string, lede?: string) => <header class="ob-head">
     <h1 tabindex="-1">{title}</h1>
     <Show when={lede}><p class="lede">{lede}</p></Show>
@@ -443,10 +446,7 @@ export function LocalOwnerCeremony(props: {
     </Show>
     <Show when={step() === 'uncertain'}>
       {head(t('obSetUpMacTitle'))}
-      <Show when={!lapsed()}><Show when={!finishing()} fallback={<div class="state" data-owner-waiting>
-        <DelayedSpinner decorative />
-        <p role="status" data-owner-finishing>{t(waitingLine())}</p>
-      </div>}>
+      <Show when={!lapsed()}><Show when={!finishing()} fallback={<SetupWaitLine line={waitingLine()} />}>
         <p>{t('obLocalSetupUncertain')}</p>
         <button type="button" class="primary" disabled={busy()} onClick={() => run(async () => {
           props.onFinishing?.();
@@ -460,10 +460,21 @@ export function LocalOwnerCeremony(props: {
     </Show>
     <Show when={step() !== 'start' && step() !== 'restore' && step() !== 'done' && !finishing()}>
       {/* It can stand where the button of the page before stood: the second press of a double click never throws the phrase away. */}
-      <button type="button" class="quiet" disabled={busy()} onClick={e => { if (e.detail <= 1) void cancel(); }}>{t('obCancelSetup')}</button>
+      <Show when={cancelAsked()} fallback={<button type="button" class="quiet" data-cancel-setup disabled={busy()} onKeyDown={noRepeat} onClick={e => {
+        if (e.detail > 1) return;
+        if (['phrase', 'backup'].includes(step())) askCancel(true); else void cancel();
+      }}>{t('obCancelSetup')}</button>}>
+        <div data-cancel-ask>
+          <p role="alert">{t('obCancelSetupAsk')}</p>
+          <div class="form-actions">
+            <button type="button" class="soft" data-cancel-keep disabled={busy()} onKeyDown={noRepeat} onClick={() => askCancel(false)}>{t('obCancelSetupKeep')}</button>
+            <button type="button" class="quiet" data-cancel-yes disabled={busy()} onKeyDown={noRepeat} onClick={e => { if (e.detail <= 1) void cancel(); }}>{t('obCancelSetupYes')}</button>
+          </div>
+        </div>
+      </Show>
     </Show>
     <Show when={whole() && ['phrase', 'backup'].includes(step())}>{notes()}</Show>
     <Show when={step() === 'done'}>{head(t('obSetUpMacTitle'))}<p>{t('obIdentitySaved')}</p></Show>
-    <Show when={error()}><p class="err-note" role="alert">{error()}</p></Show>
+    <Show when={step() !== 'backup' && error()}><p class="err-note" role="alert">{error()}</p></Show>
   </section>;
 }

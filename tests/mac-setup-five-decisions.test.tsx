@@ -56,7 +56,7 @@ it('a fresh Mac create reaches identity saved in at most five decisions', async 
   expect(mount.querySelector('[data-backup-word]')).toBeNull();
 
   decisions.push('confirmation: I wrote it down');
-  [...mount.querySelectorAll('button')].find(b => b.textContent === 'I wrote it down')!.click();
+  [...mount.querySelectorAll('button')].find(b => b.textContent === 'I wrote it down. Clear the words from the screen')!.click();
   await tick();
   expect(mount.textContent).not.toContain(phrase);
   decisions.push('entry: three check words');
@@ -139,7 +139,7 @@ it('the one Touch ID button confirms the words once and records the trust text i
   [...mount.querySelectorAll('button')].find(b => b.textContent === 'Create identity')!.click();
   await tick();
   mount.querySelector<HTMLButtonElement>('[data-words-show]')?.click();
-  [...mount.querySelectorAll('button')].find(b => b.textContent === 'I wrote it down')!.click();
+  [...mount.querySelectorAll('button')].find(b => b.textContent === 'I wrote it down. Clear the words from the screen')!.click();
   await tick();
   expect(mount.querySelectorAll('[data-touch-id-offer]')).toHaveLength(1);
   expect(mount.querySelector('[data-custody-sentence]')).toBeNull();
