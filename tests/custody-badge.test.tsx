@@ -211,8 +211,8 @@ describe('custody badge (node REMOTE-SIGNER.md §2)', () => {
   });
 
   it.each([
-    ['en', 'Remove the connection to your box', 'BitSov on this Mac forgets the way to your box. Your money and contacts stay on the box. To connect again you need a new pairing link from it.', 'Yes, remove it', 'The connection is removed. Your money is still on your box. Quit BitSov (Cmd-Q) and open it again to connect with a new link.'],
-    ['da', 'Fjern forbindelsen til din boks', 'BitSov på denne Mac glemmer vejen til din boks. Dine penge og kontakter bliver på boksen. For at forbinde igen skal du bruge et nyt parringslink fra den.', 'Ja, fjern den', 'Forbindelsen er fjernet. Dine penge er stadig på din boks. Afslut BitSov (Cmd-Q), og åbn den igen for at forbinde med et nyt link.'],
+    ['en', 'Remove the connection to your box', 'BitSov on this Mac forgets the way to your box. Your money and contacts stay on the box. To connect again you need a new pairing link from it.', 'Yes, remove it', 'The saved link is removed. Your money is still on your box. This window stays connected until you quit BitSov (Cmd-Q): quit now.'],
+    ['da', 'Fjern forbindelsen til din boks', 'BitSov på denne Mac glemmer vejen til din boks. Dine penge og kontakter bliver på boksen. For at forbinde igen skal du bruge et nyt parringslink fra den.', 'Ja, fjern den', 'Det gemte link er fjernet. Dine penge er stadig på din boks. Dette vindue er forbundet, indtil du afslutter BitSov (Cmd-Q): afslut nu.'],
   ] as const)('an app that only connects to a box elsewhere never offers this Mac; removing the connection asks first (%s)', async (lang, open, asks, yes, done) => {
     setLanguagePref(lang);
     const source = sampleSource({ firstLiveMs: 1e9 });
@@ -233,6 +233,8 @@ describe('custody badge (node REMOTE-SIGNER.md §2)', () => {
     el('[data-remove-connection-yes]')!.click();
     await vi.waitFor(() => expect(mount.textContent).toContain(done));
     expect(source.remoteAccessForget).toHaveBeenCalledTimes(1);
+    // The host is told that the person was asked: without that word it forgets nothing in such an app.
+    expect(source.remoteAccessForget).toHaveBeenCalledWith(true);
   });
 
   it('the Node panel has no Keys row when the node does not say', async () => {

@@ -334,6 +334,12 @@ function AppScreen() {
   const hostSaysMainnet = createMemo(() => status().mainnet_beta === true);
   createEffect(() => { if (hostSaysMainnet()) setMainnetBuild(true); });
   onCleanup(() => setMainnetBuild(false));
+  // An app that runs no box on this computer: a fact of the build, kept from the first read that
+  // says it. Every shell is given it, the open one too; one status read that leaves it out changes nothing.
+  const [runsNoBox, setRunsNoBox] = createSignal(false);
+  const hostSaysNoBox = createMemo(() => status().mainnet_beta === true || status().regtest_test_build === true);
+  createEffect(() => { if (hostSaysNoBox()) setRunsNoBox(true); });
+  const remoteOnly = () => runsNoBox() || mainnetBuild();
   let alive = true;
   // Set when this app has just set up a box elsewhere: its words were retyped here, so
   // the record the funding gate reads is true for that box, and only for that one.
@@ -714,13 +720,13 @@ function AppScreen() {
     <Show
       when={trustAck()}
       fallback={
-        <ControlCenter localApproval={pairing().state === 'fallback'} spendScoped={pairing().scopes.includes('spend')} remote={pairing().remote} remoteOnly={status().mainnet_beta === true || status().regtest_test_build === true} localOwner={status().local_owner === true && !pairing().remote} phone={onPhone} retryAfterSecs={status().retry_after_secs} onReconnect={retryPairing} source={source()} active={false} ready={status().ready} boxStopped={status().box_stopped === true} boxStartedHere={status().box_started_here} boxEnd={status().box_end} onStartBox={startBoxAgain} error={status().error} pillStatus={pillStatus()} ownId={status().node_id} firstRun={firstRun} />
+        <ControlCenter localApproval={pairing().state === 'fallback'} spendScoped={pairing().scopes.includes('spend')} remote={pairing().remote} remoteOnly={remoteOnly()} localOwner={status().local_owner === true && !pairing().remote} phone={onPhone} retryAfterSecs={status().retry_after_secs} onReconnect={retryPairing} source={source()} active={false} ready={status().ready} boxStopped={status().box_stopped === true} boxStartedHere={status().box_started_here} boxEnd={status().box_end} onStartBox={startBoxAgain} error={status().error} pillStatus={pillStatus()} ownId={status().node_id} firstRun={firstRun} />
       }
     >
       <ControlCenter
         localApproval={pairing().state === 'fallback'}
         spendScoped={pairing().scopes.includes('spend')}
-        remote={pairing().remote} localOwner={status().local_owner === true && !pairing().remote}
+        remote={pairing().remote} remoteOnly={remoteOnly()} localOwner={status().local_owner === true && !pairing().remote}
         phone={onPhone}
         hostedBy={pairing().hosted_by ?? null}
         offline={offlineScreen()}

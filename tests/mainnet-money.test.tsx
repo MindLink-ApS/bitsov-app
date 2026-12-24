@@ -247,6 +247,46 @@ it('the host is told that the words are on paper with every ask for an address, 
   expect(asked[0]).toEqual({ words_confirmed: true });
 });
 
+// ---- the open app: this Mac is never offered in place of the box ----
+
+async function openBoxTab() {
+  await vi.waitFor(() => expect($('[data-trust-continue]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-trust-continue]')!.click();
+  // The shell before the trust page is another one: wait for the open one.
+  await vi.waitFor(() => expect($<HTMLButtonElement>('[data-profile]')?.disabled).toBe(false));
+  $<HTMLButtonElement>('[data-tab="node"]')!.click();
+  await vi.waitFor(() => expect($('[data-panel="node"] .local-node-switch')).not.toBeNull());
+}
+
+it.each([
+  ['the host says so on every read', () => ({ mainnet_beta: true }), false],
+  ['the host said so once, and later reads leave it out', (n: number) => (n === 0 ? { mainnet_beta: true } : {}), false],
+  ['no read says so: the build itself is for real bitcoin', () => ({}), true],
+] as const)('past the trust page the box tab never offers this Mac, and removing the connection asks first (%s)', async (_name, says, compiled) => {
+  if (compiled) vi.stubEnv('VITE_MAINNET_BETA', '1');
+  try {
+    let reads = 0;
+    const forgets: unknown[] = [];
+    boxElsewhere({
+      node_status: () => ({ ready: true, node_id: NODE, error: null, ...says(reads++) }),
+      remote_access_forget: (args) => { forgets.push(args); return null; },
+    });
+    dispose = render(() => <App />, host);
+    await openBoxTab();
+    const el = (sel: string) => $<HTMLButtonElement>(`[data-panel="node"] ${sel}`);
+    expect(el('[data-use-local]')).toBeNull();
+    expect($('[data-panel="node"]')!.textContent).not.toMatch(/this Mac instead|box on this Mac/i);
+    expect(el('[data-remove-connection]')?.textContent).toBe('Remove the connection to your box');
+    el('[data-remove-connection]')!.click();
+    expect(el('[data-remove-connection-asks]')).not.toBeNull();
+    expect(forgets).toEqual([]);
+    el('[data-remove-connection-yes]')!.click();
+    await vi.waitFor(() => expect(forgets).toEqual([{ confirmed: true }]));
+    await vi.waitFor(() => expect($('[data-panel="node"] .local-node-switch')!.textContent).toBe(
+      'The saved link is removed. Your money is still on your box. This window stays connected until you quit BitSov (Cmd-Q): quit now.'));
+  } finally { vi.unstubAllEnvs(); }
+});
+
 it('the line at the top has a class of its own: nothing done to the test-money note can touch it', () => {
   setMainnetBuild(true);
   dispose = render(() => <MainnetBetaNote />, host);
