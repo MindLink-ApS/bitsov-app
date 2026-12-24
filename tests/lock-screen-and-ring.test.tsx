@@ -47,27 +47,37 @@ describe('after unlocking', () => {
     expect($('.remember-line')!.textContent).toBe(line);
     expect(choices).toEqual([]);
   });
-  /** What ends the saved password, under "What does this mean?". */
-  const stops = () => $('details p')!.textContent!;
+  /** What ends the saved password, under "What does this mean?": one sentence, and nothing else there. */
+  const stops = () => { const said = [...mount.querySelectorAll('details > p')]; expect(said).toHaveLength(1); return said[0].textContent!; };
+  const WAY_BACK = { da: 'er den ikke længere godkendt: lås op fra en anden godkendt enhed eller ved boksen, og opsæt godkendelser igen i Indstillinger.',
+    en: 'it is no longer approved: unlock from another approved device or at the box, then set up approvals again in Settings.' };
   it.each([
-    ['a Mac', 'desktop', null, 'Hvis du ændrer Touch ID på denne Mac, skal du skrive adgangskoden igen og vælge Touch ID en gang til.'],
-    ['an iPhone', 'ios', { width: 393, height: 852 }, 'Hvis du ændrer Face ID på denne iPhone, skal du skrive adgangskoden igen og vælge Face ID en gang til.'],
-    ['an iPhone with a Home button', 'ios', { width: 375, height: 667 }, 'Hvis du ændrer Touch ID på denne iPhone, skal du skrive adgangskoden igen og vælge Touch ID en gang til.'],
-  ] as const)('what ends it names the one sensor of %s, and no other', (_, platform, size, line) => {
+    ['a Mac', 'desktop', null, 'Touch ID', 'Mac'],
+    ['an iPhone', 'ios', { width: 393, height: 852 }, 'Face ID', 'iPhone'],
+    ['an iPhone with a Home button', 'ios', { width: 375, height: 667 }, 'Touch ID', 'iPhone'],
+  ] as const)('a changed sensor ends the approval of %s too: the sentence names that one sensor and the way back the box takes', (_, platform, size, sensor, device) => {
     if (size) vi.stubGlobal('screen', size);
     show(() => <RememberUnlock platform={platform} onChoose={async () => {}} onDone={() => {}} />);
-    expect(stops()).toBe(line);
-    expect(mount.textContent).not.toMatch(line.includes('Touch ID') ? /ansigt|face/i : /finger|touch/i);
+    expect(stops()).toBe(`Hvis du ændrer ${sensor} på denne ${device}, ${WAY_BACK.da}`);
+    expect(mount.textContent).not.toMatch(sensor === 'Touch ID' ? /ansigt|face/i : /finger|touch/i);
     setLanguagePref('en');
-    expect(stops()).toBe(line.includes('Touch ID')
-      ? `If you change Touch ID on this ${platform === 'desktop' ? 'Mac' : 'iPhone'}, type the password again and choose Touch ID once more.`
-      : 'If you change Face ID on this iPhone, type the password again and choose Face ID once more.');
-    expect(mount.textContent).not.toMatch(line.includes('Touch ID') ? /face/i : /finger|touch/i);
+    expect(stops()).toBe(`If you change ${sensor} on this ${device}, ${WAY_BACK.en}`);
+    expect(mount.textContent).not.toMatch(sensor === 'Touch ID' ? /face/i : /finger|touch/i);
   });
-  it('an iPad comes with either sensor, so what ends it names both', () => {
-    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(IPAD);
-    show(() => <RememberUnlock platform="ios" onChoose={async () => {}} onDone={() => {}} />);
-    expect(stops()).toBe('Hvis du ændrer fingeraftryk eller ansigter på denne iPad, skal du skrive adgangskoden igen og vælge ansigt eller finger en gang til.');
+  it.each([['an iPad', 'ios', 'iPad', 'iPad'], ['an Android phone', 'android', 'telefon', 'phone']] as const)('%s comes with either sensor, so the sentence names both', (_, platform, da, en) => {
+    if (platform === 'ios') vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(IPAD);
+    show(() => <RememberUnlock platform={platform} onChoose={async () => {}} onDone={() => {}} />);
+    expect(stops()).toBe(`Hvis du ændrer fingeraftryk eller ansigter på denne ${da}, ${WAY_BACK.da}`);
+    setLanguagePref('en');
+    expect(stops()).toBe(`If you change the fingerprints or faces on this ${en}, ${WAY_BACK.en}`);
+  });
+  it('the sheet never says that typing the password is the way back after a changed sensor: the box asks for this device\'s approval first', () => {
+    for (const language of ['da', 'en'] as const) for (const platform of ['desktop', 'android', 'ios'] as const) {
+      setLanguagePref(language);
+      show(() => <RememberUnlock platform={platform} onChoose={async () => {}} onDone={() => {}} />);
+      expect(mount.querySelector('details')!.textContent).not.toMatch(/type the password|skrive adgangskoden/i);
+      dispose!(); dispose = undefined; mount.remove();
+    }
   });
   it('an iPad comes with either sensor, so its words name neither', () => {
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(IPAD);

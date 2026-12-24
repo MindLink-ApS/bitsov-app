@@ -113,7 +113,8 @@ it('offers to remember the accepted password behind biometrics, once', async () 
   dispose = render(() => <RememberUnlock mobile onChoose={async (remember) => { choices.push(remember); }} onDone={onDone} />, mount);
   expect(mount.textContent).toContain('Use fingerprint or face next time?');
   expect(mount.textContent).toContain('If you say yes, your password is saved on this phone, protected by fingerprint or face.');
-  expect(mount.textContent).toContain('If you change the fingerprints or faces on this phone, type the password again and choose fingerprint or face once more.');
+  expect(mount.textContent).toContain('If you change the fingerprints or faces on this phone, it is no longer approved: unlock from another approved device or at the box, then set up approvals again in Settings.');
+  expect(mount.textContent).not.toContain('type the password again');
   expect(mount.querySelector('input')).toBeNull();
   buttonNamed(mount, 'Use fingerprint or face')!.click();
   await vi.waitFor(() => expect(mount.querySelector('[data-remember-saved]')?.textContent).toBe('Saved on this phone. Next time, unlock with fingerprint or face.'));

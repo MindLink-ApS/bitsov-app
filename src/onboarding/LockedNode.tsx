@@ -243,9 +243,10 @@ export function RememberUnlock(props: {
         <button type="button" class="remember-no" data-remember-no disabled={busy()} onClick={() => void choose(false)}>{t('obNotNow')}</button>
         <details class="sheet-row">
           <summary>{t('obWhatDoesThisMean')}</summary>
-          {/* A sensor the device does not have is never named: a Mac has no face sensor. */}
-          <p>{oneSensor(props) ? t('obRememberStopsSensor', deviceLabel(props), oneSensor(props)!) : t('obRememberStops', deviceLabel(props), biometricLabel(props))}</p>
-          <p>{t('obRememberKeyStops', deviceLabel(props))}</p>
+          {/* A sensor the device does not have is never named: a Mac has no face sensor.
+              A changed sensor ends this device's approval key with the saved password, and the box asks for
+              that key before it reads a typed password: typing it again here is not a way back. */}
+          <p>{oneSensor(props) ? t('obRememberStopsSensor', deviceLabel(props), oneSensor(props)!) : t('obRememberStops', deviceLabel(props))}</p>
         </details>
       </Show>
     </section>
