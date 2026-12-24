@@ -78,7 +78,7 @@ import { DelayedSkeletonRows, DelayedSpinner } from './DelayedSpinner';
 import { StreamFrame, StreamNoteContext } from './StreamFrame';
 import { isChainUnavailable, MONEY_NOT_READY, readinessLine, readinessSource } from './readiness';
 import { PhoneAdvanced, PhoneChats } from './PhoneChats';
-import { avatarHue, PhoneTitle } from './phoneParts';
+import { avatarHue, InPhone, PhoneTitle } from './phoneParts';
 import { createPhoneLink, PhoneLinkLine } from './phoneLink';
 import { boxCause, boxCauseLine, causeNeedsReopen } from './boxCause';
 import { BoxEndButton, boxEndLine, restarting, startHelps, type BoxEnd } from './boxEnd';
@@ -86,7 +86,7 @@ import { macSaysOffline } from './macOnline';
 import { QuitButton } from './QuitButton';
 import { capNumber, fundingGate, fundingSource, wordsSaved, WORDS_NOT_SAVED, type FundingGate } from './fundingGate';
 import { WordsFirst } from './FundingGateNote';
-import { batch, createComputed, createEffect, createMemo, createResource, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack } from 'solid-js';
+import { batch, createComputed, createEffect, createMemo, createResource, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack, useContext } from 'solid-js';
 import { Dynamic, Portal } from 'solid-js/web';
 import { HEAD_SPIN_TIMEOUT_MS, headChip, headStatus, headStatusShown, headStatusWord, type HeadStatus } from './threadHead';
 import { createStore, produce, reconcile } from 'solid-js/store';
@@ -95,7 +95,7 @@ import type { Proposal } from './ai';
 import { AiTrack, createAiSession } from './AiTrack';
 import { betaSpendLimitsEnabled } from './betaSpendLimits';
 import { micLineFirst } from './micFirst';
-import { amount as fmtAmount, shownTotal, estimatedSats, exactAmount, wholeSats, paidAmount, paidLineAfterRefusal, budgetNote, allIn, clock, day, feeCeiling, routingFee, sats, satsWhole, satUnit, shortId, uptime, type Rounding } from './format';
+import { amount as fmtAmount, shownTotal, estimatedSats, exactAmount, wholeSats, paidAmount, paidLineAfterRefusal, budgetNote, allIn, clock, day, dayWord, feeCeiling, routingFee, sats, satsWhole, satUnit, shortId, uptime, type Rounding } from './format';
 import { ambiguousThousands, amountText, inPaymentBounds, MAX_PAYMENT_MSAT, MIN_PAYMENT_MSAT, parseAmount } from './amountInput';
 import { Organism } from './BodyPanel';
 import { NodeText, plainLine, SoftDetail, SoftError, SoftLine } from './SoftError';
@@ -220,6 +220,7 @@ import {
   sentMessage,
   spendLine,
   streamItems,
+  type StreamItem,
   trackKey,
   trackOf,
   type BudgetStand as BudgetStandT,
@@ -3887,6 +3888,7 @@ export function ControlCenter(props: Props) {
       />
 
       <Show when={props.active} fallback={<section class="track">{props.firstRun}</section>}>
+        <InPhone.Provider value={phoneShell}>
         <StreamNoteContext.Provider value={streamNote}>
         <section class="track" aria-label={tr('caTrack')} hidden={phoneShell() && (phoneTab() !== 'chats' || track() === null)} inert={walletTab() !== null || contextOpen()}>
           <Show when={track()}>
@@ -4197,6 +4199,7 @@ export function ControlCenter(props: Props) {
           </Show>
         </section>
         </StreamNoteContext.Provider>
+        </InPhone.Provider>
       </Show>
 
       <Show when={phoneShell()}>
@@ -5345,6 +5348,7 @@ function Conversation(props: {
   const scrolledByPerson = (e: Event) => { if (e.type !== 'pointerdown' || e.target === stream) release(); };
 
   const callGateId = createUniqueId();
+  const phone = useContext(InPhone);
   // The rate, status and refresh the composer puts beside the name.
   const [metaSlot, setMetaSlot] = createSignal<HTMLElement>();
   const sub = () =>
@@ -5463,11 +5467,16 @@ function Conversation(props: {
             const artifact = () => { const row = item(); return row.type === 'artifact' ? row.artifact : null; };
             const prev = () => items()[i() - 1];
             const newDay = () => !prev() || day(prev()!.at) !== day(item().at);
+            // On a phone, what one person writes in a row stands together: the bubbles close, and only the last has the corner.
+            const joins = (a: StreamItem | undefined, b: StreamItem | undefined) => !!a && !!b && bubbleSide(a, props.ownId) !== null
+              && bubbleSide(a, props.ownId) === bubbleSide(b, props.ownId) && day(a.at) === day(b.at);
+            const goesOn = () => joins(prev(), item()) && !(props.unreadFrom && message()?.id === props.unreadFrom.id);
+            const followed = () => joins(item(), items()[i() + 1]);
             return (
               // One holder per row (laid out as if it were not there): the view keeps its place by these keys.
-              <div class="row-holder" data-row-key={key}>
+              <div class="row-holder" classList={{ 'goes-on': goesOn(), followed: followed() }} data-row-key={key}>
                 <Show when={newDay()}>
-                  <p class="day">{day(item().at)}</p>
+                  <p class="day">{phone() ? capital(dayWord(item().at)) : day(item().at)}</p>
                 </Show>
                 <Show when={props.unreadFrom && message()?.id === props.unreadFrom.id ? props.unreadFrom : null}>
                   {(u) => <p class="day" data-unread-divider={u().id}>{tr('uiNew', u().count)}</p>}
@@ -5620,6 +5629,12 @@ function payWho(t: TrackRef, payee: string | null): PayWho {
 
 type PaymentStatus = Extract<Artifact, { type: 'payment' }>['receipt']['status'];
 
+/** Whose bubble a row is, to join the ones that stand together: a person, or null for a card. */
+function bubbleSide(row: StreamItem, ownId: string): string | null {
+  if (row.type === 'message') return isOutgoing(row.message, ownId) ? 'own' : row.message.sender;
+  return row.artifact.type === 'sending' || row.artifact.type === 'unsent' ? 'own' : null;
+}
+
 function MessageView(props: {
   m: Message;
   out: boolean;
@@ -5701,6 +5716,10 @@ function MessageView(props: {
   };
   // A message of only 1-3 emoji shows them large, without a bubble.
   const bigEmoji = () => (props.m.kind === 200 || attachmentOf(props.m.plaintext) ? 0 : bigEmojiCount(props.m.plaintext));
+  // On a phone the time and the mark stand in the bubble's own corner, and only under what has no bubble.
+  const phone = useContext(InPhone);
+  const carded = () => payable() !== null || ownRequest() !== null;
+  const time = () => <BubbleTime at={props.m.timestamp} delivery={props.out ? props.delivery : undefined} />;
   return (
     <article class={`msg ${props.out ? 'out' : 'in'}`} classList={{ fresh: entrance.fresh() }} onAnimationEnd={entrance.finish} data-message={props.m.id}>
       <Show when={!props.out && props.room}>
@@ -5733,6 +5752,7 @@ function MessageView(props: {
                 />
               </Show>
             </Show>
+            <Show when={phone() && !bigEmoji()}>{time()}</Show>
           </div>
         }>
           {(r) => <OwnRequestCard msat={r().msat} purpose={r().purpose} expiresAtMs={r().expiresAtMs} hash={r().paymentHash} to={props.m.recipient} now={props.now ?? Date.now()} records={props.records} />}
@@ -5776,9 +5796,11 @@ function MessageView(props: {
             <span data-readmission-paid>{tr('extraInclAdmissionAgain')} {sats(props.allowance!.readmission_msat!, 'up')} {satUnit(props.allowance!.readmission_msat!, 'up')}</span>
           </Show>
         </Show>
-        <span>{clock(props.m.timestamp)}</span>
-        <Show when={props.out && props.delivery}>
-          <DeliveryMark d={props.delivery!} />
+        <Show when={!phone()} fallback={<Show when={carded() || bigEmoji()}>{time()}</Show>}>
+          <span>{clock(props.m.timestamp)}</span>
+          <Show when={props.out && props.delivery}>
+            <DeliveryMark d={props.delivery!} />
+          </Show>
         </Show>
       </div>
       <Show when={props.out}>
@@ -7519,6 +7541,31 @@ function DeliveryMark(props: { d: Delivery }) {
   );
 }
 
+/** A phone's mark at the end of a bubble: on its way, sent, arrived, or refused, each with its word for a screen reader. */
+function BubbleMark(props: { status: Delivery['status'] | 'sending' }) {
+  const word = () => props.status === 'sending' ? tr('chatSending') : DELIVERY_TEXT[props.status];
+  const arrived = () => props.status === 'accepted' || props.status === 'delivered';
+  return <span class="bubble-mark" classList={{ refused: props.status === 'rejected' }} data-delivery={props.status}>
+    <svg viewBox="0 0 17 12" aria-hidden="true">
+      <Switch>
+        <Match when={arrived()}><path d="M1 6.5 4.3 10 10.3 2M7.6 9.2l.8.8L15 2" /></Match>
+        <Match when={props.status === 'sent'}><path d="M4 6.5 7.3 10 13.3 2" /></Match>
+        <Match when={props.status === 'rejected'}><circle cx="8.5" cy="6" r="5" /><path d="M8.5 3.3v3.2M8.5 8.6v.1" /></Match>
+        <Match when={true}><circle cx="8.5" cy="6" r="5" /><path d="M8.5 3.4V6l1.8 1.1" /></Match>
+      </Switch>
+    </svg>
+    <span class="sr-only">{word()}</span>
+  </span>;
+}
+
+/** The time, and for one's own message its mark, in the bubble's corner on a phone. */
+function BubbleTime(props: { at: number; delivery?: Delivery; sending?: boolean }) {
+  return <span class="bubble-time">
+    {clock(props.at)}
+    <Show when={props.sending ? 'sending' as const : props.delivery?.status}>{(s) => <BubbleMark status={s()} />}</Show>
+  </span>;
+}
+
 /**
  * Under a message their box refused: one plain line when the payment is proven
  * ({@link paidRefusedLine}), and the box's own text only behind Details.
@@ -7617,12 +7664,15 @@ function DoorView(props: { card: DoorCard; at: number; nameOf: (id: string) => s
   );
 }
 
+const capital = (s: string) => s.charAt(0).toLocaleUpperCase() + s.slice(1);
+
 function ArtifactView(props: { records?: PaymentRecords; now?: number; /** The contact a request made here is for, by id. */ to?: string | null; callActions?: Actions; moneyBlocked: boolean; a: Artifact; /** The person this thread is with; null in a room. */ peer?: string | null; delivery?: Delivery; nameOf: (id: string) => string; /** The same offline signal the header call buttons get, so Call back re-reads the price when they are back. */ offlineOf?: (id: string) => boolean; onRetry?: (id: string, approvedMsat?: number) => Promise<unknown>; onStop?: (pendingId: string | null) => Promise<unknown>; onRestore?: (id: string) => void; onDiscard?: (id: string) => void }) {
   const words = (error: ActionError) => {
     const now = reachNow();
     return now ? refusalLine(error, now, peerPlainName(props.peer!)) : error.message;
   };
   const reachNow = () => (props.peer ? props.callActions?.reach?.(props.peer) : undefined);
+  const phone = useContext(InPhone);
   /** An offline refusal of a person who is connected again: the words can go back and be sent. */
   const backNow = (error: ActionError | undefined) => !!error && recipientOffline(error) && reachNow()?.connected === true;
   return (
@@ -7686,7 +7736,7 @@ function ArtifactView(props: { records?: PaymentRecords; now?: number; /** The c
           }));
           return (
             <article class="msg out sending" data-sending={m().waiting ? 'waiting' : ''} aria-busy="true">
-              <div class="bubble"><OwnText text={m().text} /></div>
+              <div class="bubble"><OwnText text={m().text} /><Show when={phone()}><BubbleTime at={m().at} sending /></Show></div>
               <div class="stamp">
                 <span class="sats" data-sending-cap={m().capMsat}>{m().waiting ? (m().waitWord === 'allowed' ? tr('chatSendsWhenAllowed') : tr('chatSendsWhenApproved')) : tr('chatSending')} {tr('chatUpTo')} {fmtAmount(m().capMsat, 'up', true)}</span>
               </div>

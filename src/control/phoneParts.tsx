@@ -2,7 +2,7 @@ import { createContext, type JSX, Show } from 'solid-js';
 import { t } from '../i18n';
 
 /** Set around the phone's pages: a part shared with the computer draws itself the phone's way. */
-export const InPhone = createContext(false);
+export const InPhone = createContext<() => boolean>(() => false);
 
 /** One calm colour per person, from their key: the eye finds them again, and a borrowed name does not bring the colour with it. */
 const HUES = [212, 158, 28, 276, 338, 188, 48, 110];
