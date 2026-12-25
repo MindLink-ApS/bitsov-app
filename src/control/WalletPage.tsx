@@ -43,7 +43,7 @@ import {
   gatherActivity,
   ofBox,
   ofNoBox,
-  activityTotals, bitcoinUri, channelWords, filterActivity, loggedActivity, mergeActivity, messageActivity, openInvoices, readRecipient,
+  activityTotals, bitcoinUri, channelWords, filterActivity, loggedActivity, mergeActivity, messageActivity, openInvoices, ranOut, readRecipient,
   sortedChannels, splitBalance, statusWords, updateInvoice,
   type Activity, type DirectionFilter, type KindFilter, type LoggedActivity,
 } from './wallet';
@@ -233,18 +233,21 @@ export function WalletPage(props: {
   // Each invoice keeps its own last read: one that could not be read, or that the node
   // could not place, says so on that invoice only, never on another.
   let reading = false;
+  const askedLate = new Set<string>();
   const [invoiceChecks, setInvoiceChecks] = createSignal<Record<string, InvoiceCheck>>({});
   const readInvoices = async () => {
     if (reading) return;
     reading = true;
     try {
-      const open = openInvoices(ofBox(loggedActivity(), props.ownId), Date.now()).slice(0, 10);
+      const now = Date.now();
+      // One whose time ran out is asked about once per opening of this page, until the box places it.
+      const open = openInvoices(ofBox(loggedActivity(), props.ownId), now).filter((a) => !ranOut(a, now) || !askedLate.has(a.id)).slice(0, 10);
       const checks: Record<string, InvoiceCheck> = {};
       for (const a of open) {
         const status = await props.reads.invoiceStatus(a.bolt11!).catch(() => null);
         if (!status) checks[a.bolt11!] = 'unread';
-        else if (status.state === 'unknown') checks[a.bolt11!] = 'unknown';
-        else updateInvoice(a.id, status);
+        else if (status.state === 'unknown') { checks[a.bolt11!] = 'unknown'; if (ranOut(a, now)) askedLate.add(a.id); }
+        else updateInvoice(a.id, status, now);
       }
       setInvoiceChecks(checks);
     } finally {

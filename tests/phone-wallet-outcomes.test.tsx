@@ -4,9 +4,9 @@ import { ControlCenter } from '../src/control/Shell';
 import { sampleBolt11, sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import { resetContactsForTests } from '../src/control/petnames';
 import { resetPaymentRecords } from '../src/control/paymentRecords';
-import { billOutcome, endPayment, logActivity, loggedActivity, resetActivityLog, type LoggedActivity } from '../src/control/wallet';
+import { billOutcome, endPayment, logActivity, loggedActivity, openInvoices, resetActivityLog, statusWords, updateInvoice, type LoggedActivity } from '../src/control/wallet';
 import type { Source } from '../src/control/source';
-import type { PaymentRecord } from '../src/control/types';
+import type { InvoiceStatus, PaymentRecord } from '../src/control/types';
 import { setLanguagePref } from '../src/i18n';
 
 // What a payment's row on the phone's wallet says once its result is known, and what it says while it is not.
@@ -14,17 +14,18 @@ import { setLanguagePref } from '../src/i18n';
 const HOUR = 3_600_000, HASH = 'ab'.repeat(32);
 const FAILED = 'Previous action failed. Nothing was dispatched again.', SETTLED = 'Previous action settled. Nothing was dispatched again.';
 let dispose: (() => void) | undefined;
+let reads: ReturnType<typeof vi.fn>;
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => document.querySelector<T>(s);
 const settle = async () => { for (let i = 0; i < 200; i++) await Promise.resolve(); };
 beforeEach(() => { localStorage.clear(); resetContactsForTests(); resetActivityLog(); resetPaymentRecords(); setLanguagePref('en'); });
 afterEach(() => { dispose?.(); document.body.innerHTML = ''; vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 /** The box: what its book says of each ledger id, what its own record says of each bill, and what a check answers. */
-type Box = { open: number; lines: Record<string, 'open' | 'settled' | 'unknown'>; records: Record<string, Partial<PaymentRecord>>; check: () => string; pay: Source['pay'] };
+type Box = { open: number; lines: Record<string, 'open' | 'settled' | 'unknown'>; records: Record<string, Partial<PaymentRecord>>; check: () => string; pay: Source['pay']; asked: () => InvoiceStatus };
 async function wallet(box: Partial<Box> = {}) {
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPhone'); vi.stubGlobal('__TAURI_INTERNALS__', {});
   vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
-  const b: Box = { open: 0, lines: {}, records: {}, check: () => 'No pending spend', pay: async () => { throw { code: 'invalid', message: 'x' }; }, ...box };
+  const b: Box = { open: 0, lines: {}, records: {}, check: () => 'No pending spend', pay: async () => { throw { code: 'invalid', message: 'x' }; }, asked: () => ({ state: 'unknown', amount_msat: null }), ...box };
   const source = sampleSource({ firstLiveMs: 1e9 });
   const base = await source.wallet(), budget = source.budgetStatus, overview = source.nodeOverview;
   source.nodeOverview = async () => ({ ...await overview(), network: 'signet', node_id: SAMPLE_OWN_ID, money_ready: true });
@@ -37,6 +38,8 @@ async function wallet(box: Partial<Box> = {}) {
   source.paymentOutcome = async (id) => ({ status: b.lines[id] ?? 'unknown' });
   source.paymentRecords = async (list) => list.map((): PaymentRecord => ({ payment_hash: HASH, direction: null, state: 'none', amount_msat: null, at_ms: null, box_now_ms: Date.now(), ...b.records[HASH] }));
   source.spendReconcile = async () => b.check();
+  source.invoiceStatus = vi.fn(async () => b.asked());
+  reads = source.invoiceStatus as never;
   dispose = render(() => <ControlCenter source={source} active ready live phone remote localApproval spendScoped error={null} ownId={SAMPLE_OWN_ID} firstRun={null} onReconnect={async () => {}} />, document.body);
   await settle();
   $('[data-phone-tab="wallet"]')!.click(); await settle();
@@ -233,4 +236,38 @@ it('a press that the box has no record of leaves no row at all, however often it
   $('[data-phone-tab="chats"]')!.click(); await settle(); $('[data-phone-tab="wallet"]')!.click(); await settle();
   expect(document.querySelectorAll('[data-wallet-recent] li, [data-wallet-not-done] [data-not-done]')).toHaveLength(0);
   expect($('[data-wallet-all]')).toBeNull();
+});
+
+const asked = (id: string, left: number): LoggedActivity => ({ id, at: Date.now() - 3 * HOUR, kind: 'invoice', direction: 'in', msat: 2_000_000, who: null, label: 'Invoice', status: 'waiting', bolt11: id, expiresAt: Date.now() + left });
+
+it('a request paid while the wallet was closed is read when it opens, however old: received, and in the sum', async () => {
+  logActivity([asked('late', -2 * HOUR)], SAMPLE_OWN_ID);
+  await wallet({ asked: () => ({ state: 'paid', amount_msat: 2_000_000 }) });
+  expect(row('late')).toMatch(/Received.*\+2,000 sats/);
+  expect(document.body.textContent).not.toMatch(/Expired/);
+  $('[data-wallet-all]')!.click(); await settle();
+  expect($('[data-activity-in]')!.dataset.activityIn).toBe('2000000');
+});
+
+it('a request is called expired only after the box said, after its time ran out, that it was not paid', async () => {
+  const now = Date.now();
+  logActivity([asked('late', -2 * HOUR)], SAMPLE_OWN_ID);
+  const a = () => loggedActivity()[0];
+  expect(openInvoices(loggedActivity(), now).map((x) => x.id), 'still to be read').toEqual(['late']);
+  expect(statusWords(a(), now), 'not read since it ran out').toBe('Unknown');
+  updateInvoice('late', { state: 'unknown', amount_msat: null }, now);
+  expect(statusWords(a(), now)).toBe('Unknown');
+  updateInvoice('late', { state: 'waiting', amount_msat: null }, now);
+  expect(statusWords(a(), now)).toBe('Expired');
+  expect(openInvoices(loggedActivity(), now), 'not asked about again').toEqual([]);
+});
+
+it('one that ran out and that the box cannot place is asked about once per opening of the wallet, not every few seconds', async () => {
+  vi.useFakeTimers();
+  logActivity([asked('late', -2 * HOUR)], SAMPLE_OWN_ID);
+  await wallet();
+  expect(reads).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(13_000); await settle();
+  expect(reads).toHaveBeenCalledTimes(1);
+  expect(row('late')).toMatch(/Unknown/);
 });

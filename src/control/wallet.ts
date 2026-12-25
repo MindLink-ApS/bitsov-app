@@ -325,6 +325,8 @@ export type LoggedActivity = Activity & {
   box?: string;
   /** A payment not final when logged: its ledger id in the box's book, to read its outcome later. */
   pendingId?: string;
+  /** A request we made: when the box said, after its time ran out, that it was still not paid. */
+  readLate?: number;
   /** A payment of a bill: that bill's payment hash. The box has one payment under it, so one row at most is paid by it. */
   hash?: string;
   /**
@@ -529,19 +531,32 @@ export const openPayments = (items: LoggedActivity[]): LoggedActivity[] =>
 /** Payments logged at this box that are not final and keep their bill, shown or not: the box's own record of that bill can be read. */
 export const openBills = (items: LoggedActivity[], box: string): LoggedActivity[] => items.filter((a) => a.kind === 'payment' && !!a.bolt11 && !final(a) && sameBox(a.box, box));
 
-/** What the node now says about an invoice we issued. */
-export function updateInvoice(id: string, status: InvoiceStatus) {
+/** A payment may still land this long after a request's time ran out. */
+const AFTER_EXPIRY_MS = 60_000;
+/** A request whose time, and the moment after it, has run out. */
+export const ranOut = (a: LoggedActivity, now: number): boolean => (a.expiresAt ?? 0) <= now - AFTER_EXPIRY_MS;
+
+/**
+ * What the node now says about an invoice we issued. "Still not paid", said after its time ran out, is kept
+ * ({@link LoggedActivity.readLate}): only then is the request expired, and it is not asked about again.
+ */
+export function updateInvoice(id: string, status: InvoiceStatus, now = Date.now()) {
   const items = log.items();
   const i = items.findIndex((a) => a.id === id);
-  if (i < 0 || status.state === 'unknown' || items[i].status === status.state) return;
+  if (i < 0 || status.state === 'unknown') return;
+  const late = status.state === 'waiting' && ranOut(items[i], now) && !items[i].readLate;
+  if (items[i].status === status.state && !late) return;
   const next = [...items];
-  next[i] = { ...items[i], status: status.state, msat: status.state === 'paid' ? status.amount_msat : status.amount_msat ?? items[i].msat };
+  next[i] = { ...items[i], status: status.state, msat: status.state === 'paid' ? status.amount_msat : status.amount_msat ?? items[i].msat, ...(late ? { readLate: now } : {}) };
   saveLog(next);
 }
 
-/** Invoices whose outcome is still open: worth reading again. */
+/**
+ * Invoices whose outcome is still open: worth reading again. One whose time ran out stays among them until the
+ * box has answered for it once after that: it may have been paid while nobody was looking.
+ */
 export const openInvoices = (items: LoggedActivity[], now: number): LoggedActivity[] =>
-  items.filter((a) => a.kind === 'invoice' && a.bolt11 && a.status === 'waiting' && (a.expiresAt ?? 0) > now - 60_000);
+  items.filter((a) => a.kind === 'invoice' && a.bolt11 && a.status === 'waiting' && (!ranOut(a, now) || !a.readLate));
 
 /** Tests only. */
 export function resetActivityLog() {
@@ -572,7 +587,9 @@ export function statusWords(a: Activity, now: number): string | null {
     if (a.status === 'paid') return t('extraReceived');
     if (a.status === 'failed') return t('extraNotPaid');
     const expires = (a as LoggedActivity).expiresAt;
-    return expires && expires < now ? t('extraExpired') : t('extraWaitingToBePaid');
+    if (!expires || expires >= now) return t('extraWaitingToBePaid');
+    // Its time ran out. Expired only once the box has said since that it was not paid; until then it is not known.
+    return (a as LoggedActivity).readLate || !(a as LoggedActivity).bolt11 ? t('extraExpired') : tr('caInvoiceStateUnknown');
   }
   if (a.kind === 'payment') {
     return a.status === 'settled' ? t('extraPaid') : a.status === 'failed' ? t('extraFailed') : t('extraInProgress');
