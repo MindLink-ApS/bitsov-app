@@ -1056,6 +1056,11 @@ fn nothing_open_at_the_old_box_is_paid_again_by_the_new_one() {
             }
             if how == "undelivered" {
                 old.undelivered = Some(serde_json::from_value(json!({"peer": to, "retry": true, "in_flight": false, "paid_msat": 1000, "op": old.op})).unwrap());
+                // As the version before kept one that went without an operation: known by this alone.
+                let mut value = serde_json::to_value(&old).unwrap();
+                value.as_object_mut().unwrap().remove("pays");
+                value["op"] = json!(null);
+                old = serde_json::from_value(value).unwrap();
                 journal.park(&old).unwrap();
             }
             journal.keep_for(&node(NEW)).unwrap();

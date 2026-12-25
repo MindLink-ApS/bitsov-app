@@ -707,7 +707,13 @@ async fn what_another_box_may_have_paid_is_not_sent_again_by_this_one() {
     let mut wrong = vec![];
     for what in ["message", "room", "keysend", "file"] {
         let inner = happy();
+        let uploads = AtomicUsize::new(0);
         let node = fake(AuthMode::Local, Arc::new(move |m, p, b| {
+            if m == "POST" && p == "/files" {
+                // Every upload gets an id of its own, as at another box.
+                let id = format!("0f8e2b7a-1c3d-4e5f-8a9b-{:012}", uploads.fetch_add(1, Ordering::SeqCst));
+                return (200, serde_json::json!({"file_id": id, "size_bytes": 2, "blake3_hash": "bb"}).to_string());
+            }
             if m == "POST" && (p == "/messages/compose" || p == "/payments/keysend" || p.ends_with("/send")) {
                 return (502, r#"{"error":"payment unresolved; do not retry automatically","code":502}"#.into());
             }

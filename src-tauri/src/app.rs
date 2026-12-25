@@ -4969,8 +4969,7 @@ fn link_dir(state: &NodeState, app_data_dir: &Path) -> PathBuf {
     if state.box_switching.load(Ordering::SeqCst) { remote_access::switch_dir(app_data_dir) } else { app_data_dir.to_path_buf() }
 }
 
-/// Where a no comes while a switch is being settled.
-#[cfg(test)]
+/// Where a no comes while a switch is being settled. Tests only.
 static NO_WHILE_SETTLING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 /// The new box is confirmed: its link and record replace the old ones, and what was kept for the
@@ -4982,8 +4981,7 @@ fn settle_switch(state: &NodeState, app_data_dir: &Path) -> Result<(), String> {
     if let Some(pin) = state.box_switch_pins.lock().unwrap().as_ref().and_then(|pins| pins.held()) {
         remote_access::keep_new_pin(app_data_dir, &pin).map_err(|error| error.to_string())?;
     }
-    #[cfg(test)]
-    if NO_WHILE_SETTLING.lock().unwrap().iter().any(|dir| dir == app_data_dir) {
+    if cfg!(test) && NO_WHILE_SETTLING.lock().unwrap().iter().any(|dir| dir == app_data_dir) {
         if let Ok(mut say) = state.box_switch_say.try_lock() { say.refused = true; }
     }
     // Asked again, and held over the rename alone: a no that came first stops it, one that comes later is
