@@ -242,7 +242,7 @@ describe('invisible payments in the composer and the context panel', () => {
         expect(mount.querySelectorAll('[data-first-spend-sheet] [data-preset]')).toHaveLength(1);
         expect(text('[data-preset="careful"]').replace(/\s/g, ' ')).toContain('300 500 msat');
         expect(text('[data-first-spend-grant]')).toContain('200 sats');
-        expect(text('[data-first-spend-grant]')).toContain('14:30');
+        expect(text('[data-first-spend-grant]')).toContain(lang === 'en' ? '14:30' : '14.30');
         expect(text('[data-first-spend-allow]').replace(/\s/g, ' ')).toContain('300 500 msat');
       }
       $<HTMLButtonElement>('[data-first-spend-custom]')!.click();

@@ -20,6 +20,8 @@ const ALLOWED: [file: string, line: string, why: string][] = [
   ['src/control/Shell.tsx', 'setInviterName(petnameOf(ask.peer)', 'input to edit'],
   ['src/control/Shell.tsx', '<Show when={!petnameOf(p.id)} fallback={<p data-meet-known>{petnameShownOf(p.id)}', 'condition'],
   ['src/control/Shell.tsx', '<Show when={!petnameOf(props.id)}>', 'condition'],
+  ['src/control/PhoneChats.tsx', 'if (isStarterHub(p) && !petnameOf(p.node_id))', 'condition'],
+  ['src/control/PhoneChats.tsx', 'warn: !petnameOf(p.node_id) && selfNameClash(p.node_id, p.label)', 'condition'],
   ['src/control/inviteJoin.ts', 'if (!petnameOf(key) && typed)', 'condition'],
   ['src/control/ContactPanel.tsx', "setDraft(untrack(() => petnameOf(key)) ?? '');", 'input to edit'],
   ['src/control/ContactPanel.tsx', 'setDraft(untrack(() => petnameOf(contactKey())) ?? draft());', 'input to edit'],

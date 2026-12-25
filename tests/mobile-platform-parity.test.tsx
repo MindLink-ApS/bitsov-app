@@ -12,6 +12,7 @@ import { cameraQrScannerAvailable } from '../src/cameraQrScanner';
 import { Onboarding } from '../src/onboarding/Onboarding';
 import { mobileQrScannerAvailable } from '../src/pairingScanner';
 import { phoneCopy } from '../src/onboarding/phoneCopy';
+import { resetContactsForTests } from '../src/control/petnames';
 
 const ANDROID = 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/130.0 Mobile Safari/537.36';
 const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148';
@@ -170,6 +171,8 @@ describe.each([
   });
 
   it('App pairing names the device in first run and the incoming-link dialog, with a native scanner on both mobile platforms', async () => {
+    // A first run: this device has no names yet (a phone with names shows its people while it waits).
+    resetContactsForTests();
     let link: string | null = 'bitsov://pair/test-ticket';
     vi.stubGlobal('__TAURI_INTERNALS__', { invoke: (cmd: string) => {
       if (cmd === 'pairing_link_take') { const pending = link; link = null; return Promise.resolve(pending); }
@@ -195,8 +198,11 @@ describe.each([
 
   it('Settings wires mobile approvals, including pending device naming', async () => {
     show(() => <ControlCenter source={sampleSource({ firstLiveMs: 1e9 })} remote active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />);
-    await vi.waitFor(() => expect($('[data-tab="node"]')).not.toBeNull());
-    $<HTMLButtonElement>('[data-tab="node"]').click();
+    // A phone opens it from You; a tablet has the settings' tabs.
+    await vi.waitFor(() => expect($('[data-tab="node"], [data-phone-tab="you"]')).not.toBeNull());
+    const you = document.querySelector<HTMLButtonElement>('[data-phone-tab="you"]');
+    if (you) { you.click(); await vi.waitFor(() => expect($('[data-you-row="box"]')).not.toBeNull()); $<HTMLButtonElement>('[data-you-row="box"]').click(); }
+    else $<HTMLButtonElement>('[data-tab="node"]').click();
     await vi.waitFor(() => expect($('[data-device-register]')).not.toBeNull());
     cleanCopy($('[data-device-approvals]'));
     expect($('[data-device-register]').textContent).toBe('Set up biometric approvals');

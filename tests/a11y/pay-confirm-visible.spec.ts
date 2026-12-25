@@ -30,7 +30,7 @@ sampleSource = (opts) => {
 
 // A long note of the payer's own: on the small phone the review then has to scroll on any
 // font, so that case always proves the scrolling path. The others must fit at 100%.
-const LONG_NOTE = 'Tak for kaffen, for frokosten i går og for at du kørte mig hjem bagefter. Det var en rigtig god dag. Vi ses snart igen, og næste gang er det min tur til at give.';
+const LONG_NOTE = 'Tak for kaffen, for frokosten i går og for at du kørte mig hjem bagefter. Det var en rigtig god dag. Vi ses snart igen, og næste gang er det min tur til at give. Hils også hele familien mange gange fra os, og sig til, når I er tilbage i byen, så finder vi en aften, hvor vi alle kan.';
 const SCREENS = [
   { name: 'mac', width: 1280, height: 800, phone: false, large: 21, note: 'Tak for kaffen', fits: true },
   { name: 'phone', width: 393, height: 852, phone: true, large: 25.5, note: 'Tak for kaffen', fits: true },

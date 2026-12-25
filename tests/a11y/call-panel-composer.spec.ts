@@ -46,12 +46,21 @@ const onTop = (page: Page, sel: string) => page.locator(sel).first().evaluate((e
   return !!hit && (hit === el || el.contains(hit));
 });
 
+/** The bar's controls that are there: a phone shows the microphone until there are words, and Send after that. */
+async function controls(page: Page) {
+  const shown: string[] = [];
+  for (const sel of [SEND, PLUS, MIC]) if (await page.locator(sel).first().isVisible()) shown.push(sel);
+  expect(shown).toContain(PLUS);
+  expect(shown.length).toBeGreaterThanOrEqual(2);
+  return shown;
+}
+
 /** The card stays clear of Send, + and the microphone, and nothing at all covers them. */
 async function composerClear(page: Page, state: string) {
   const panel = page.locator('[data-call-panel]').first();
   await expect(panel).toBeVisible();
   const card = await boxOf(page, '[data-call-panel]');
-  for (const sel of [SEND, PLUS, MIC]) {
+  for (const sel of await controls(page)) {
     expect.soft(await onTop(page, sel), `${state}: ${sel} is on top at its centre`).toBe(true);
     expect.soft(overlaps(card, await boxOf(page, sel)), `${state}: the card does not overlap ${sel}`).toBe(false);
   }
@@ -70,7 +79,7 @@ async function hangUpReachable(page: Page, state: string) {
   const card = await boxOf(page, '[data-call-panel]');
   expect.soft(h.top).toBeGreaterThanOrEqual(card.top - 0.5);
   expect.soft(h.bottom).toBeLessThanOrEqual(card.bottom + 0.5);
-  for (const sel of [SEND, PLUS, MIC]) expect.soft(overlaps(h, await boxOf(page, sel)), `${state}: hang up is not over ${sel}`).toBe(false);
+  for (const sel of await controls(page)) expect.soft(overlaps(h, await boxOf(page, sel)), `${state}: hang up is not over ${sel}`).toBe(false);
 }
 
 /** The calling card with what a live video call adds before Hang up. */
@@ -170,7 +179,7 @@ test.describe('phone shell, landscape', () => {
     await page.setViewportSize({ width: 667, height: 375 });
     await page.goto(`${PHONE_SHELL_PREVIEW}?scene=spend-open&lang=en`);
     await page.locator('[data-phone-list] [data-track^="peer:"]').first().click();
-    await expect(page.locator(SEND)).toBeVisible();
+    await expect(page.locator(MIC)).toBeVisible();
     await ringFromHeader(page);
     await expect(page.locator('[data-call-panel="calling"]')).toBeVisible({ timeout: 10_000 });
     await composerClear(page, 'calling');
@@ -198,7 +207,7 @@ test.describe('phone shell', () => {
       await page.setViewportSize({ width: 360, height: 740 });
       await page.goto(`${PHONE_SHELL_PREVIEW}?scene=spend-open&lang=${lang}`);
       await page.locator('[data-phone-list] [data-track^="peer:"]').first().click();
-      await expect(page.locator(SEND)).toBeVisible();
+      await expect(page.locator(MIC)).toBeVisible();
       await ringFromHeader(page);
       await expect(page.locator('[data-call-panel="calling"]')).toBeVisible({ timeout: 10_000 });
       // On a phone-sized window "Calling…" is the full-screen call sheet (like a phone call), over
