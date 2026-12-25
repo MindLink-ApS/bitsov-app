@@ -257,7 +257,7 @@ describe('the shell with node-routed audio on (M6 build profile)', () => {
     expect(detail.querySelector('p')!.textContent).toContain('nothing is paid');
     try {
       setLanguagePref('da');
-      expect($('[data-call-reservation-max]')!.textContent).toBe(`Din node reserverer højst ${amount} til minutterne og giver det ubrugte tilbage. Skulle den bruge mere, ringer den ikke op, og der betales intet. Du bekræfter, før det første minut betales.`);
+      expect($('[data-call-reservation-max]')!.textContent).toBe(`Din boks reserverer højst ${amount} til minutterne og giver det ubrugte tilbage. Skulle den bruge mere, ringer den ikke op, og der betales intet. Du bekræfter, før det første minut betales.`);
       expect(detail.querySelector('summary')!.textContent).toBe('Detaljer');
     } finally { setLanguagePref('en'); }
     expect(host.used('call_signal')).toHaveLength(0);

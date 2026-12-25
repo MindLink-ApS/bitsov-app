@@ -7,7 +7,7 @@ import { softenError } from '../src/control/userFacing';
 import { CallRepairs } from '../src/control/CallRepairs';
 
 const RAW = 'Your box has a mood today and will think about it.';
-const GENERAL_DA = 'Det svar har appen ingen dansk tekst til endnu. Åbn Detaljer for at læse det.';
+const GENERAL_DA = 'Det gik ikke – se Detaljer.';
 let dispose: (() => void) | undefined;
 afterEach(() => { dispose?.(); dispose = undefined; document.body.innerHTML = ''; setLanguagePref('en'); });
 

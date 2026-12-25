@@ -3,6 +3,7 @@ import { render } from 'solid-js/web';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HelpPage, HELP_QUESTIONS, HELP_OWN_MAC_KEYS } from '../src/control/HelpPage';
+import { setMoneyNetwork } from '../src/control/testMoney';
 import { HubTrust, HUB_TRUST_CARDS, HUB_TRUST_CARDS_OWN_MAC } from '../src/control/HubTrust';
 import { ControlCenter } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
@@ -24,7 +25,7 @@ const sentences = (text: string) => text.split(/[.!?](?:\s|$)/).filter((s) => s.
 
 let dispose: (() => void) | undefined;
 let mount: HTMLElement;
-afterEach(() => { dispose?.(); dispose = undefined; mount?.remove(); setLanguagePref('en'); });
+afterEach(() => { dispose?.(); dispose = undefined; mount?.remove(); setMoneyNetwork(null, null); setLanguagePref('en'); });
 const show = (ui: () => any) => { mount = document.createElement('div'); document.body.appendChild(mount); dispose = render(ui, mount); };
 
 describe('the ten questions', () => {
@@ -42,6 +43,8 @@ describe('the ten questions', () => {
   });
 
   it.each(HELP_QUESTIONS.map((q) => [q.id, q] as const))('%s: shown closed on a box on this Mac, never on a box elsewhere', (id, q) => {
+    // The test-money answer shows only on a box that reports a test network.
+    setMoneyNetwork('box-a', 'signet');
     for (const lang of ['en', 'da'] as const) {
       setLanguagePref(lang);
       show(() => <HelpPage ownMac localBox />);
@@ -155,7 +158,9 @@ describe('the answers name what the app really has', () => {
   it('call: costs test money (a signet box), and a pause or no money stops it', () => {
     expect(readFileSync(join(__dirname, '../src-tauri/src/bootstrap-product.toml'), 'utf8')).toMatch(/\nnetwork = "signet"\n/);
     expect(EN.helpQCall).toContain('Calls cost test money');
+    expect(EN.helpQCallRealMoney).toBe(EN.helpQCall.replace('Calls cost test money', 'Calls cost money'));
     expect(DA.helpQCall).toContain('Opkald koster testpenge');
+    expect(DA.helpQCallRealMoney).toBe(DA.helpQCall.replace('Opkald koster testpenge', 'Opkald koster penge'));
   });
   it('delivered: the chat\'s own words for waiting and for not sent, nothing paid', () => {
     for (const w of [EN, DA]) {

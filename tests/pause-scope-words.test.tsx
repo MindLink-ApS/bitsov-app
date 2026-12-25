@@ -38,6 +38,11 @@ const WORDS = {
     'You can only call a friend who is on right now (green dot), and both Macs must have BitSov open. Calls cost test money: with none left, or with payments from this device paused, you can’t call. If your helper asked you to use Tailscale, it must be on, on both Macs.',
     'Du kan kun ringe til en ven, der er online lige nu (grøn prik), og begge Macs skal have BitSov åben. Opkald koster testpenge: er de brugt, eller er dette apparats betalinger på pause, kan du ikke ringe. Har den, der hjælper dig, bedt dig bruge Tailscale, skal det være tændt på begge Macs.',
   ],
+  // The same answer on a box that does not report a test network: "money", not "test money".
+  helpQCallRealMoney: [
+    'You can only call a friend who is on right now (green dot), and both Macs must have BitSov open. Calls cost money: with none left, or with payments from this device paused, you can’t call. If your helper asked you to use Tailscale, it must be on, on both Macs.',
+    'Du kan kun ringe til en ven, der er online lige nu (grøn prik), og begge Macs skal have BitSov åben. Opkald koster penge: er de brugt, eller er dette apparats betalinger på pause, kan du ikke ringe. Har den, der hjælper dig, bedt dig bruge Tailscale, skal det være tændt på begge Macs.',
+  ],
   // Beside the pause button, on a box this Mac runs alone: what stops, and what brings it back.
   uiPauseWhatStops: [
     'Stops new payments from this device, also messages and calls that cost money. Resume payments turns them on again.',
