@@ -197,7 +197,11 @@ export type WalletOverview = {
   channel_partners?: ChannelPartners | null;
 };
 
-export type ChannelPartners = { named: number; hub: boolean };
+/**
+ * `beyond_names`: the box is not held to the names (it already has a channel, or it says that
+ * it takes a channel with anyone), so naming nobody is not "cannot send". Absent when false.
+ */
+export type ChannelPartners = { named: number; hub: boolean; beyond_names?: boolean };
 
 /** `node_overview` — `GET /status`, projected. */
 export type NodeReadiness = {

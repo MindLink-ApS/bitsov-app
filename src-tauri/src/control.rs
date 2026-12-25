@@ -643,6 +643,10 @@ pub struct NodeLiquidity {
 pub struct ChannelPartners {
     pub named: usize,
     pub hub: bool,
+    /// The box is not held to the names: it already has a channel, or it says that it takes
+    /// a channel with anyone. Naming nobody is then not "cannot send". Left out when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub beyond_names: bool,
 }
 
 /// A name counts only when it is a Lightning key (33 bytes, hex). A hub is the one the box
@@ -651,7 +655,7 @@ pub fn channel_partners(said: &NodeLiquidity) -> ChannelPartners {
     let key = |name: &str| name.len() == 66 && (name.starts_with("02") || name.starts_with("03")) && name.bytes().all(|b| b.is_ascii_hexdigit());
     let named = said.providers.iter().filter(|name| key(name)).count();
     let hub = said.enabled && said.selected_provider.as_deref().is_some_and(|chosen| key(chosen) && said.providers.iter().any(|name| name == chosen));
-    ChannelPartners { named, hub }
+    ChannelPartners { named, hub, beyond_names: false }
 }
 
 /// `node_overview`.
@@ -1906,18 +1910,21 @@ mod tests {
         let other = format!("03{}", "cd".repeat(32));
         let said = |v: serde_json::Value| channel_partners(&serde_json::from_value::<NodeLiquidity>(v).unwrap());
         // A fresh box: nobody.
-        assert_eq!(said(serde_json::json!({"enabled": false, "providers": [], "selected_provider": null})), ChannelPartners { named: 0, hub: false });
+        assert_eq!(said(serde_json::json!({"enabled": false, "providers": [], "selected_provider": null})), ChannelPartners { named: 0, hub: false, beyond_names: false });
         // Two people with one channel between them: the other is named and not switched on.
-        assert_eq!(said(serde_json::json!({"enabled": false, "providers": [key]})), ChannelPartners { named: 1, hub: false });
+        assert_eq!(said(serde_json::json!({"enabled": false, "providers": [key]})), ChannelPartners { named: 1, hub: false, beyond_names: false });
         // A box set up with a starter hub.
-        assert_eq!(said(serde_json::json!({"enabled": true, "providers": [key], "selected_provider": key})), ChannelPartners { named: 1, hub: true });
+        assert_eq!(said(serde_json::json!({"enabled": true, "providers": [key], "selected_provider": key})), ChannelPartners { named: 1, hub: true, beyond_names: false });
         // Switched on for somebody it does not name, or chosen but switched off: no hub.
-        assert_eq!(said(serde_json::json!({"enabled": true, "providers": [key], "selected_provider": other})), ChannelPartners { named: 1, hub: false });
-        assert_eq!(said(serde_json::json!({"enabled": false, "providers": [key, other], "selected_provider": key})), ChannelPartners { named: 2, hub: false });
+        assert_eq!(said(serde_json::json!({"enabled": true, "providers": [key], "selected_provider": other})), ChannelPartners { named: 1, hub: false, beyond_names: false });
+        assert_eq!(said(serde_json::json!({"enabled": false, "providers": [key, other], "selected_provider": key})), ChannelPartners { named: 2, hub: false, beyond_names: false });
         // A name that is no key is nobody.
-        assert_eq!(said(serde_json::json!({"enabled": true, "providers": ["", "hub", "02abc"], "selected_provider": "hub"})), ChannelPartners { named: 0, hub: false });
+        assert_eq!(said(serde_json::json!({"enabled": true, "providers": ["", "hub", "02abc"], "selected_provider": "hub"})), ChannelPartners { named: 0, hub: false, beyond_names: false });
         // An answer without the list is not an answer: never read as "nobody".
         assert!(serde_json::from_value::<NodeLiquidity>(serde_json::json!({"enabled": true})).is_err());
+        // "Not held to the names" is passed on only where it is so.
+        assert_eq!(serde_json::to_value(ChannelPartners { named: 0, hub: false, beyond_names: true }).unwrap(), serde_json::json!({"named": 0, "hub": false, "beyond_names": true}));
+        assert_eq!(serde_json::to_value(ChannelPartners { named: 1, hub: true, beyond_names: false }).unwrap(), serde_json::json!({"named": 1, "hub": true}));
         // Left out of the wallet read until the box has said it.
         let wallet = wallet_overview(serde_json::from_value(serde_json::json!({"balance_msat": 1})).unwrap(), vec![]);
         assert!(serde_json::to_value(&wallet).unwrap().get("channel_partners").is_none());

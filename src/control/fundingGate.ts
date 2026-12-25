@@ -11,8 +11,10 @@ import { loggedActivity } from './wallet';
  * 0. A channel partner: no deposit, funding address or invoice until the box
  *    names somebody it may have a channel with (its wallet read says how many).
  *    A box that names nobody cannot send, so money that came in would only sit
- *    there. Where the box has not said, money that may be real waits for its
- *    answer; with test money nothing is held, as before the box was asked.
+ *    there. A box that already has a channel, or says it takes one with anyone,
+ *    is not held to its names. Where the box has not said, money that may be
+ *    real waits for its answer; with test money nothing is held, as before the
+ *    box was asked.
  * 1. Recovery words: no deposit, funding address or invoice until the owner
  *    confirmed the recovery words on this device. The Mac setup already makes
  *    that check (write down, then retype three words before the box is
@@ -109,12 +111,17 @@ export function openInvoiceMsat(now = Date.now()): number {
     .reduce((sum, a) => sum + known(a.msat), 0);
 }
 
-/** The box names somebody it may have a channel with, names nobody, or has not said. */
+/**
+ * The box names somebody it may have a channel with (or is not held to names at all), names
+ * nobody, or has not said. A box that lists a channel is never read as naming nobody, whatever
+ * its list says: the channel may be older than the list, or with a key the list does not show.
+ */
 export type PartnerState = 'named' | 'none' | 'unread';
 export function partnerState(wallet: WalletOverview | null | undefined): PartnerState {
   const said = wallet?.channel_partners;
   if (!said || !Number.isSafeInteger(said.named) || said.named < 0) return 'unread';
-  return said.named > 0 ? 'named' : 'none';
+  if (said.named > 0 || said.beyond_names === true) return 'named';
+  return Array.isArray(wallet?.channels) && wallet.channels.length > 0 ? 'named' : 'none';
 }
 
 /** Text about a hub stands only where the box says it has one. Not said: as before with test money, never where money may be real. */

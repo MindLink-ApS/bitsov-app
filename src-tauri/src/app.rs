@@ -5509,22 +5509,24 @@ async fn read_price_quote(state: &NodeState, peer: Option<&str>) -> Result<contr
 async fn read_wallet(state: &NodeState) -> Result<control::WalletOverview, String> {
     let balance: Balance = get_json(state, "/payments/balance").await?;
     let channels: Vec<control::Channel> = get_json(state, "/payments/channels").await?;
+    let listed = channels.len();
     let mut wallet = control::wallet_overview(balance, channels);
     // Not known (an older box, or no answer) leaves the field out; it never fails the wallet read.
-    wallet.channel_partners = read_channel_partners(state).await.ok().flatten();
+    wallet.channel_partners = read_channel_partners(state, Some(listed)).await.ok().flatten();
     Ok(wallet)
 }
 
 /// `GET /payments/liquidity`: who the box may have a channel with. `None`: this box does not
-/// say (an older box answers 404), or is not held to a list. Any other failure is an error,
-/// never "nobody".
-async fn read_channel_partners(state: &NodeState) -> Result<Option<control::ChannelPartners>, String> {
+/// say (an older box answers 404, or it names nobody and does not say whether it is held to
+/// its names). Any other failure is an error, never "nobody". `channels`: how many channels
+/// the box lists, where the caller has just read them; else the box is asked when it matters.
+async fn read_channel_partners(state: &NodeState, channels: Option<usize>) -> Result<Option<control::ChannelPartners>, String> {
     let (status, body) = call_api(state, reqwest::Method::GET, "/payments/liquidity", None).await?;
     if status == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
     }
     let said: control::NodeLiquidity = decode("/payments/liquidity", status, &body)?;
-    let partners = control::channel_partners(&said);
+    let mut partners = control::channel_partners(&said);
     if partners.named == 0 {
         // An empty list is "nobody" only from a box that runs its own Lightning and has it
         // up. Another backend keeps its channels elsewhere and is not held to the list, and
@@ -5535,6 +5537,25 @@ async fn read_channel_partners(state: &NodeState) -> Result<Option<control::Chan
         }
         if box_status["money_ready"].as_bool() == Some(false) {
             return Err(act::MONEY_NOT_READY.into());
+        }
+        // A box that already has a channel is never "nobody": the channel may be older than
+        // its list, or with a key the list does not show.
+        let listed = match channels {
+            Some(listed) => listed,
+            None => get_json::<Vec<control::Channel>>(state, "/payments/channels").await?.len(),
+        };
+        if listed > 0 {
+            partners.beyond_names = true;
+        } else {
+            // No channel. Whether the names are the rule is the box's own word
+            // (`channel_safety.hub_only` in its status): a box that takes a channel with anyone
+            // is not held to them and goes on as before. The app for real bitcoin cannot open
+            // a channel itself, so there such a box still has no way to send yet.
+            match box_status["channel_safety"]["hub_only"].as_bool() {
+                Some(true) => {}
+                Some(false) => partners.beyond_names = !state.mainnet_only,
+                None => return Ok(None),
+            }
         }
     }
     Ok(Some(partners))
@@ -5547,11 +5568,12 @@ const CHANNEL_PARTNER_NOT_KNOWN: &str = "Your box has not said whether it can se
 
 /// No way for money to come in is made or handed out until the box names somebody it may
 /// have a channel with: a box that names nobody cannot send, and a deposit would only sit
-/// there. The box is asked each time. Where its answer is not known (an older box, or no
+/// there. A box that already has a channel, or says it takes one with anyone, is not held to
+/// its names. The box is asked each time. Where its answer is not known (an older box, or no
 /// answer), the app for real bitcoin makes nothing; every other build goes on as it did.
 async fn channel_partner_named(state: &NodeState) -> Result<(), String> {
-    match read_channel_partners(state).await {
-        Ok(Some(partners)) if partners.named > 0 => Ok(()),
+    match read_channel_partners(state, None).await {
+        Ok(Some(partners)) if partners.named > 0 || partners.beyond_names => Ok(()),
         Ok(Some(_)) => Err(NO_CHANNEL_PARTNER.into()),
         _ if state.mainnet_only => Err(CHANNEL_PARTNER_NOT_KNOWN.into()),
         _ => Ok(()),
@@ -6521,6 +6543,8 @@ async fn sponsor_request(
 ) -> Result<bitsov_app::sponsor::FundingAsk, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
+    // The starter request makes an invoice at the box: held like every other way for money to come in.
+    channel_partner_named(state.inner()).await.map_err(ActionError::invalid)?;
     do_sponsor_request(state.inner(), &text).await
 }
 
@@ -38732,17 +38756,39 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         }
     }
 
-    /// One box, as the funding commands meet it: what it says about its channel partners
-    /// (`liquidity`: a status and a body), and an address, a deposit and an invoice ready to
-    /// hand out. It runs its own Lightning, and that is up.
-    fn funding_box(liquidity: (u16, String)) -> Routes {
-        funding_box_with(liquidity, serde_json::json!({"lightning_backend": "ldk", "money_ready": true}))
+    /// What a box that runs its own Lightning says of itself in its status: it is up, and
+    /// whether it is held to the names it lists (`hub_only`), where it says so at all.
+    fn own_lightning(hub_only: Option<bool>) -> serde_json::Value {
+        let mut status = serde_json::json!({"lightning_backend": "ldk", "money_ready": true});
+        if let Some(held) = hub_only {
+            status["channel_safety"] = serde_json::json!({"max_channel_capacity_sats": 24_000, "max_total_channel_capacity_sats": 24_000, "hub_only": held});
+        }
+        status
     }
 
-    fn funding_box_with(liquidity: (u16, String), box_status: serde_json::Value) -> Routes {
+    fn no_channels() -> serde_json::Value { serde_json::json!([]) }
+
+    fn one_channel() -> serde_json::Value {
+        serde_json::json!([{"channel_id": "c1", "peer_pubkey": PARTNER_KEY, "capacity_msat": 24_000_000, "local_balance_msat": 18_000_000, "remote_balance_msat": 6_000_000, "active": true}])
+    }
+
+    fn names_nobody() -> (u16, String) {
+        (200, serde_json::json!({"enabled": false, "providers": [], "selected_provider": null}).to_string())
+    }
+
+    /// One box, as the funding commands meet it: what it says about its channel partners
+    /// (`liquidity`: a status and a body), and an address, a deposit and an invoice ready to
+    /// hand out. It runs its own Lightning, that is up, it is held to the names it lists, and
+    /// it has no channel.
+    fn funding_box(liquidity: (u16, String)) -> Routes {
+        funding_box_with(liquidity, own_lightning(Some(true)), no_channels())
+    }
+
+    fn funding_box_with(liquidity: (u16, String), box_status: serde_json::Value, channels: serde_json::Value) -> Routes {
         Arc::new(move |m, p, b| match p {
             "/status" => (200, box_status.to_string()),
             "/payments/liquidity" => liquidity.clone(),
+            "/payments/channels" => (200, channels.to_string()),
             "/payments/funding-address" => (200, serde_json::json!({"address": "bc1qmadeup", "network": "bitcoin", "note": null}).to_string()),
             "/onboarding/state" | "/onboarding/start" => (200, serde_json::json!({"current_step": "awaiting-funding", "tier": "full", "funding_address": "bc1qmadeup",
                 "funding_amount_sats_required": 1, "funding_amount_sats_received": 0, "funding_evidence": null}).to_string()),
@@ -38751,16 +38797,15 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         })
     }
 
-    /// The three commands that make a way for money to come in, asked with the word that the
-    /// 24 words are on paper: each one's answer (or refusal), the address `fund_state` hands
-    /// out, and every request the box got.
-    fn ask_for_funding(routes: Routes, mainnet: bool) -> (Vec<(&'static str, Result<serde_json::Value, String>)>, serde_json::Value, Vec<String>) {
+    /// Commands asked of the host as the page asks them, in order: each one's answer (or
+    /// refusal), and every request the box got.
+    fn ask_the_host(routes: Routes, mainnet: bool, asks: Vec<(&'static str, serde_json::Value)>) -> (Vec<(&'static str, Result<serde_json::Value, String>)>, Vec<String>) {
         let mut node = fake(AuthMode::Local, routes);
         node.state.mainnet_only = mainnet;
         let seen = node.seen.clone();
         let app = tauri::test::mock_builder()
             .manage(node.state)
-            .invoke_handler(tauri::generate_handler![super::funding_address, super::fund_start, super::fund_state, super::invoice_create])
+            .invoke_handler(tauri::generate_handler![super::funding_address, super::fund_start, super::fund_state, super::invoice_create, super::sponsor_request])
             .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
         let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
         let origin = if cfg!(windows) { format!("{}://tauri.localhost", "http") } else { "tauri://localhost".into() };
@@ -38768,30 +38813,42 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             cmd: cmd.into(), callback: tauri::ipc::CallbackFn(0), error: tauri::ipc::CallbackFn(1), url: origin.parse().unwrap(),
             body: tauri::ipc::InvokeBody::Json(body), headers: Default::default(), invoke_key: tauri::test::INVOKE_KEY.into(),
         }).map(|r| r.deserialize::<serde_json::Value>().unwrap()).map_err(|e| e.to_string());
-        let answers = vec![
-            ("funding_address", ask("funding_address", serde_json::json!({"words_confirmed": true}))),
-            ("fund_start", ask("fund_start", serde_json::json!({"funding_amount_sats": 1, "words_confirmed": true}))),
-            ("invoice_create", ask("invoice_create", serde_json::json!({"amount_msat": 1000, "note": "", "words_confirmed": true}))),
-        ];
-        let state = ask("fund_state", serde_json::json!({"words_confirmed": true})).unwrap();
+        let answers = asks.into_iter().map(|(cmd, body)| (cmd, ask(cmd, body))).collect();
         let asked = seen.lock().unwrap().iter().map(|(m, t, ..)| format!("{m} {}", t.trim_start_matches("/api/v1"))).collect();
+        (answers, asked)
+    }
+
+    /// The three commands that make a way for money to come in, asked with the word that the
+    /// 24 words are on paper: each one's answer (or refusal), the address `fund_state` hands
+    /// out, and every request the box got.
+    fn ask_for_funding(routes: Routes, mainnet: bool) -> (Vec<(&'static str, Result<serde_json::Value, String>)>, serde_json::Value, Vec<String>) {
+        let (mut answers, asked) = ask_the_host(routes, mainnet, vec![
+            ("funding_address", serde_json::json!({"words_confirmed": true})),
+            ("fund_start", serde_json::json!({"funding_amount_sats": 1, "words_confirmed": true})),
+            ("invoice_create", serde_json::json!({"amount_msat": 1000, "note": "", "words_confirmed": true})),
+            ("fund_state", serde_json::json!({"words_confirmed": true})),
+        ]);
+        let state = answers.pop().unwrap().1.unwrap();
         (answers, state["funding_address"].clone(), asked)
     }
 
     const PARTNER_KEY: &str = "02aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const NO_PARTNER: &str = "Your box cannot send messages yet. Do not add money.";
+    const PARTNER_NOT_SAID: &str = "Your box has not said whether it can send messages yet. Do not add money.";
+    const MAKES_MONEY_COME_IN: [&str; 3] = ["GET /payments/funding-address", "POST /onboarding/start", "POST /payments/invoice"];
 
-    /// A box that names nobody it may have a channel with cannot send. No address, no deposit
-    /// and no invoice is made or handed out, in any build, and the box is not asked for one.
+    /// A box that is held to the names it lists, names nobody and has no channel cannot send.
+    /// No address, no deposit and no invoice is made or handed out, in any build, and the box
+    /// is not asked for one.
     #[test]
     fn no_address_and_no_invoice_from_a_box_that_names_no_channel_partner() {
         for mainnet in [true, false] {
-            let nobody = (200, serde_json::json!({"enabled": false, "providers": [], "selected_provider": null}).to_string());
-            let (answers, address, asked) = ask_for_funding(funding_box(nobody), mainnet);
+            let (answers, address, asked) = ask_for_funding(funding_box(names_nobody()), mainnet);
             for (cmd, answer) in &answers {
-                assert_eq!(answer.as_ref().err().map(|e| e.contains("Your box cannot send messages yet. Do not add money.")), Some(true), "{cmd} (mainnet {mainnet}): {answer:?}");
+                assert_eq!(answer.as_ref().err().map(|e| e.contains(NO_PARTNER)), Some(true), "{cmd} (mainnet {mainnet}): {answer:?}");
             }
             assert!(address.is_null(), "the deposit's address is kept back too: {address}");
-            for made in ["GET /payments/funding-address", "POST /onboarding/start", "POST /payments/invoice"] {
+            for made in MAKES_MONEY_COME_IN {
                 assert!(!asked.iter().any(|a| a == made), "{made} was asked of the box (mainnet {mainnet}): {asked:?}");
             }
         }
@@ -38812,6 +38869,59 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         }
     }
 
+    /// A box that already has a channel is never told that it cannot send, whoever it names
+    /// and whatever it says of its list: the channel may be older than the list, or with a
+    /// key the list does not show. Everything is handed out, in every build.
+    #[test]
+    fn a_box_that_has_a_channel_is_never_read_as_naming_nobody() {
+        for mainnet in [true, false] {
+            for held in [Some(true), Some(false), None] {
+                let (answers, address, asked) = ask_for_funding(funding_box_with(names_nobody(), own_lightning(held), one_channel()), mainnet);
+                for (cmd, answer) in &answers {
+                    assert!(answer.is_ok(), "{cmd} (mainnet {mainnet}, held to its names {held:?}): {answer:?}");
+                }
+                assert_eq!(address, "bc1qmadeup", "mainnet {mainnet}, held to its names {held:?}");
+                assert!(asked.iter().any(|a| a == "POST /payments/invoice"), "{asked:?}");
+            }
+        }
+    }
+
+    /// Whether the names are the rule is the box's own word. A box that takes a channel with
+    /// anyone (a starter hub, or a test box set up that way) is not held to them: with test
+    /// money it gets its address and its invoice as before. The app for real bitcoin cannot
+    /// open a channel itself, so there such a box, with no channel, still cannot send yet.
+    #[test]
+    fn an_empty_list_is_nobody_only_where_the_box_says_it_is_held_to_its_names() {
+        let any_peer = || funding_box_with(names_nobody(), own_lightning(Some(false)), no_channels());
+        let (answers, address, asked) = ask_for_funding(any_peer(), false);
+        for (cmd, answer) in &answers {
+            assert!(answer.is_ok(), "{cmd}, test money, a box that takes a channel with anyone: {answer:?}");
+        }
+        assert_eq!(address, "bc1qmadeup");
+        assert!(asked.iter().any(|a| a == "GET /payments/funding-address") && asked.iter().any(|a| a == "POST /payments/invoice"), "{asked:?}");
+
+        let (answers, address, asked) = ask_for_funding(any_peer(), true);
+        for (cmd, answer) in &answers {
+            assert_eq!(answer.as_ref().err().map(|e| e.contains(NO_PARTNER)), Some(true), "{cmd}, real bitcoin: {answer:?}");
+        }
+        assert!(address.is_null());
+        assert!(!asked.iter().any(|a| MAKES_MONEY_COME_IN.contains(&a.as_str())), "{asked:?}");
+
+        // A box that does not say whether it is held to its names has not said "nobody".
+        let not_said = || funding_box_with(names_nobody(), own_lightning(None), no_channels());
+        let (answers, address, _) = ask_for_funding(not_said(), false);
+        for (cmd, answer) in &answers {
+            assert!(answer.is_ok(), "{cmd}, test money, a box that does not say: {answer:?}");
+        }
+        assert_eq!(address, "bc1qmadeup");
+        let (answers, address, asked) = ask_for_funding(not_said(), true);
+        for (cmd, answer) in &answers {
+            assert_eq!(answer.as_ref().err().map(|e| e.contains(PARTNER_NOT_SAID)), Some(true), "{cmd}, real bitcoin: {answer:?}");
+        }
+        assert!(address.is_null());
+        assert!(!asked.iter().any(|a| MAKES_MONEY_COME_IN.contains(&a.as_str())), "{asked:?}");
+    }
+
     /// A box that does not say (an older box has no such read, or it answers something else):
     /// the app for real bitcoin makes nothing and says so in a plain sentence; every other
     /// build goes on as it did before the box was asked.
@@ -38827,10 +38937,10 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         for said in silent {
             let (answers, address, asked) = ask_for_funding(funding_box(said.clone()), true);
             for (cmd, answer) in &answers {
-                assert_eq!(answer.as_ref().err().map(|e| e.contains("Your box has not said whether it can send messages yet. Do not add money.")), Some(true), "{cmd} after {said:?}: {answer:?}");
+                assert_eq!(answer.as_ref().err().map(|e| e.contains(PARTNER_NOT_SAID)), Some(true), "{cmd} after {said:?}: {answer:?}");
             }
             assert!(address.is_null(), "{said:?}");
-            assert!(!asked.iter().any(|a| a == "GET /payments/funding-address" || a == "POST /onboarding/start" || a == "POST /payments/invoice"), "{said:?}: {asked:?}");
+            assert!(!asked.iter().any(|a| MAKES_MONEY_COME_IN.contains(&a.as_str())), "{said:?}: {asked:?}");
 
             let (answers, address, _) = ask_for_funding(funding_box(said.clone()), false);
             for (cmd, answer) in &answers {
@@ -38846,54 +38956,104 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     /// "nobody". Test money goes on as before; the app for real bitcoin waits for an answer.
     #[test]
     fn an_empty_list_is_nobody_only_from_a_box_whose_own_lightning_is_up() {
-        let nobody = || (200, serde_json::json!({"enabled": false, "providers": [], "selected_provider": null}).to_string());
         for box_status in [
             serde_json::json!({"lightning_backend": "mock", "money_ready": true}),
             serde_json::json!({"lightning_backend": "lnd"}),
-            serde_json::json!({"lightning_backend": "ldk", "money_ready": false}),
+            serde_json::json!({"lightning_backend": "ldk", "money_ready": false, "channel_safety": {"hub_only": true}}),
             serde_json::json!({}),
         ] {
-            let (answers, address, _) = ask_for_funding(funding_box_with(nobody(), box_status.clone()), false);
+            let (answers, address, _) = ask_for_funding(funding_box_with(names_nobody(), box_status.clone(), no_channels()), false);
             for (cmd, answer) in &answers {
                 assert!(answer.is_ok(), "{cmd} at {box_status}, test money: {answer:?}");
             }
             assert_eq!(address, "bc1qmadeup", "{box_status}");
-            let (answers, address, asked) = ask_for_funding(funding_box_with(nobody(), box_status.clone()), true);
+            let (answers, address, asked) = ask_for_funding(funding_box_with(names_nobody(), box_status.clone(), no_channels()), true);
             for (cmd, answer) in &answers {
-                assert_eq!(answer.as_ref().err().map(|e| e.contains("Your box has not said whether it can send messages yet. Do not add money.")), Some(true), "{cmd} at {box_status}: {answer:?}");
+                assert_eq!(answer.as_ref().err().map(|e| e.contains(PARTNER_NOT_SAID)), Some(true), "{cmd} at {box_status}: {answer:?}");
             }
             assert!(address.is_null(), "{box_status}");
-            assert!(!asked.iter().any(|a| a == "GET /payments/funding-address" || a == "POST /onboarding/start" || a == "POST /payments/invoice"), "{box_status}: {asked:?}");
+            assert!(!asked.iter().any(|a| MAKES_MONEY_COME_IN.contains(&a.as_str())), "{box_status}: {asked:?}");
         }
     }
 
+    /// The starter request makes an invoice at the box, so it is held like every other way
+    /// for money to come in: a box that names nobody is not asked for one. A box that names
+    /// its hub is asked as before.
+    #[test]
+    fn the_starter_request_is_held_like_every_other_way_for_money_to_come_in() {
+        let (card, link) = offered(20_000_000);
+        let starter_box = |liquidity: (u16, String)| -> Routes {
+            let answer = serde_json::json!({"request": "bitsov://sponsor-request#AQ", "code": "123456", "sponsor": card.node_id,
+                "amount_msat": 20_000_000, "payment_hash": "ab".repeat(32), "expires_at": now_unix() + 300});
+            let mut box_status = own_lightning(Some(true));
+            box_status["node_id"] = OWN.into();
+            box_status["api_capabilities"] = serde_json::json!(["paid_send_caps_v1", "introduction_v1", "sponsor_kit_v1"]);
+            Arc::new(move |m, p, b| match p {
+                "/status" => (200, box_status.to_string()),
+                "/payments/liquidity" => liquidity.clone(),
+                "/payments/channels" => (200, "[]".to_string()),
+                "/sponsor/request" => (200, answer.to_string()),
+                _ => happy()(m, p, b),
+            })
+        };
+        let ask = |liquidity: (u16, String), mainnet: bool| {
+            let (mut answers, asked) = ask_the_host(starter_box(liquidity), mainnet, vec![("sponsor_request", serde_json::json!({"text": link}))]);
+            (answers.pop().unwrap().1, asked)
+        };
+        for mainnet in [true, false] {
+            let (answer, asked) = ask(names_nobody(), mainnet);
+            assert_eq!(answer.as_ref().err().map(|e| e.contains(NO_PARTNER)), Some(true), "mainnet {mainnet}: {answer:?}");
+            assert!(!asked.iter().any(|a| a == "POST /sponsor/request"), "the box was asked for a starter invoice (mainnet {mainnet}): {asked:?}");
+        }
+        let hub = (200, serde_json::json!({"enabled": true, "providers": [PARTNER_KEY], "selected_provider": PARTNER_KEY}).to_string());
+        let (answer, asked) = ask(hub, false);
+        assert_eq!(answer.as_ref().map(|ask| ask["code"].clone()).map_err(|e| e.clone()), Ok(serde_json::json!("123456")), "a box with a starter hub asks as before");
+        assert!(asked.iter().any(|a| a == "POST /sponsor/request"), "{asked:?}");
+    }
+
     /// The wallet read carries what the box said, so the page can hold its own forms: the
-    /// number it names and whether one is a hub. A box that does not say, or is not held to
-    /// a list, leaves it out, and the wallet is read all the same.
+    /// number it names, whether one is a hub, and whether the box is held to those names at
+    /// all. A box that does not say leaves it out, and the wallet is read all the same.
     #[tokio::test]
     async fn the_wallet_read_says_who_the_box_may_have_a_channel_with() {
-        let wallet = |liquidity: (u16, String), backend: &'static str| -> Routes {
+        let wallet = |liquidity: (u16, String), box_status: serde_json::Value, channels: serde_json::Value| -> Routes {
             Arc::new(move |m, p, b| match p {
-                "/status" => (200, serde_json::json!({"lightning_backend": backend, "money_ready": true}).to_string()),
+                "/status" => (200, box_status.to_string()),
                 "/payments/balance" => (200, serde_json::json!({"balance_msat": 0}).to_string()),
-                "/payments/channels" => (200, "[]".to_string()),
+                "/payments/channels" => (200, channels.to_string()),
                 "/payments/liquidity" => liquidity.clone(),
                 _ => happy()(m, p, b),
             })
         };
-        let read = |liquidity: (u16, String), backend: &'static str| async move {
-            let node = fake(AuthMode::Local, wallet(liquidity, backend));
-            serde_json::to_value(read_wallet(&node.state).await.unwrap()).unwrap()
+        let read_as = |liquidity: (u16, String), box_status: serde_json::Value, channels: serde_json::Value, mainnet: bool| async move {
+            let mut node = fake(AuthMode::Local, wallet(liquidity, box_status, channels));
+            node.state.mainnet_only = mainnet;
+            let seen = node.seen.clone();
+            let said = serde_json::to_value(read_wallet(&node.state).await.unwrap()).unwrap();
+            let channel_reads = seen.lock().unwrap().iter().filter(|(_, target, ..)| target.ends_with("/payments/channels")).count();
+            assert_eq!(channel_reads, 1, "the channels are read once for one wallet read");
+            said
         };
+        let read = |liquidity: (u16, String), box_status: serde_json::Value| read_as(liquidity, box_status, no_channels(), false);
+        let held = || own_lightning(Some(true));
         let hub = serde_json::json!({"enabled": true, "providers": [PARTNER_KEY], "selected_provider": PARTNER_KEY}).to_string();
-        assert_eq!(read((200, hub), "ldk").await["channel_partners"], serde_json::json!({"named": 1, "hub": true}));
+        assert_eq!(read((200, hub), held()).await["channel_partners"], serde_json::json!({"named": 1, "hub": true}));
         let direct = serde_json::json!({"enabled": false, "providers": [PARTNER_KEY]}).to_string();
-        assert_eq!(read((200, direct), "ldk").await["channel_partners"], serde_json::json!({"named": 1, "hub": false}));
-        let nobody = serde_json::json!({"enabled": false, "providers": [], "selected_provider": null}).to_string();
-        assert_eq!(read((200, nobody.clone()), "ldk").await["channel_partners"], serde_json::json!({"named": 0, "hub": false}));
-        assert!(read((200, nobody), "mock").await.get("channel_partners").is_none(), "another kind of wallet is not held to a list");
+        assert_eq!(read((200, direct), held()).await["channel_partners"], serde_json::json!({"named": 1, "hub": false}));
+        assert_eq!(read(names_nobody(), held()).await["channel_partners"], serde_json::json!({"named": 0, "hub": false}));
+        let mock = serde_json::json!({"lightning_backend": "mock", "money_ready": true});
+        assert!(read(names_nobody(), mock).await.get("channel_partners").is_none(), "another kind of wallet is not held to a list");
+        // Not held to its names: it has a channel already (in every build), or it says it
+        // takes one with anyone (with test money).
+        let free = serde_json::json!({"named": 0, "hub": false, "beyond_names": true});
+        for mainnet in [true, false] {
+            assert_eq!(read_as(names_nobody(), held(), one_channel(), mainnet).await["channel_partners"], free, "a channel, mainnet {mainnet}");
+        }
+        assert_eq!(read_as(names_nobody(), own_lightning(Some(false)), no_channels(), false).await["channel_partners"], free);
+        assert_eq!(read_as(names_nobody(), own_lightning(Some(false)), no_channels(), true).await["channel_partners"], serde_json::json!({"named": 0, "hub": false}));
+        assert!(read(names_nobody(), own_lightning(None)).await.get("channel_partners").is_none(), "a box that does not say whether it is held to its names");
         for silent in [(404, r#"{"error":"route","code":404}"#.to_string()), (500, "boom".to_string()), (200, "{}".to_string())] {
-            let said = read(silent.clone(), "ldk").await;
+            let said = read(silent.clone(), held()).await;
             assert!(said.get("channel_partners").is_none(), "{silent:?}: {said}");
             assert_eq!(said["balance_msat"], 0);
         }

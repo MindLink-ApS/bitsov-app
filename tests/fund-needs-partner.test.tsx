@@ -32,6 +32,9 @@ const walletOf = (partners?: ChannelPartners | null): WalletOverview =>
   ({ balance_msat: 0, lightning_outbound_msat: 0, onchain_total_sats: 0, channels: [], ...(partners === undefined ? {} : { channel_partners: partners }) });
 const ONE = { named: 1, hub: false };
 const NONE = { named: 0, hub: false };
+/** As the host says it for a box that is not held to the names it lists: it has a channel already, or it takes one with anyone. */
+const NOT_HELD = { named: 0, hub: false, beyond_names: true };
+const CHANNEL = { channel_id: 'c1', peer_pubkey: `02${'b'.repeat(64)}`, capacity_msat: 24_000_000, local_balance_msat: 18_000_000, remote_balance_msat: 6_000_000, active: true };
 
 let dispose: (() => void) | undefined;
 let host: HTMLElement;
@@ -128,6 +131,16 @@ describe('the app for real bitcoin, its box on another computer', () => {
     expect(calls.filter((c) => c === 'payments_overview').length).toBe(reads + 1);
   });
 
+  it('a box that names nobody but already has a channel is not told that it cannot send: the address as before', async () => {
+    markWordsSaved(NODE);
+    const { calls } = boxElsewhere(undefined, 'bitcoin', true, { payments_overview: () => ({ ...walletOf(NOT_HELD), balance_msat: 18_000_000, lightning_outbound_msat: 18_000_000, channels: [CHANNEL] }) });
+    await openReceive();
+    await vi.waitFor(() => expect($('[data-receive-address]')?.getAttribute('data-receive-address')).toBe(ADDRESS));
+    expect($('[data-fund-no-partner]')).toBeNull();
+    expect(host.textContent).not.toContain(NOBODY.en);
+    expect(calls.filter((c) => c === 'funding_address')).toHaveLength(1);
+  });
+
   it('Welcome does not ask for money either: "Add money" is off, with the same line', async () => {
     boxElsewhere(NONE);
     await openApp();
@@ -153,6 +166,14 @@ describe('test money', () => {
     expect(calls).toContain('funding_address');
   });
 
+  it('a box that takes a channel with anyone (a starter hub, or a test box set up that way) is not held: the address as before', async () => {
+    const { calls } = boxElsewhere(NOT_HELD, 'signet', false);
+    await openReceive();
+    await vi.waitFor(() => expect($('[data-receive-address]')).not.toBeNull());
+    expect($('[data-fund-no-partner]')).toBeNull();
+    expect(calls).toContain('funding_address');
+  });
+
   it('a box that says it names nobody is held there too: its money could not be used either', async () => {
     const { calls } = boxElsewhere(NONE, 'regtest', false);
     await openReceive();
@@ -169,6 +190,20 @@ describe('the guard itself', () => {
     for (const silent of [null, undefined, walletOf(), walletOf(null), walletOf({ named: Number.NaN, hub: false }), walletOf({ named: -1, hub: false })]) {
       expect(partnerState(silent)).toBe('unread');
     }
+  });
+
+  it('a box that lists a channel, or is not held to its names, is never read as naming nobody', () => {
+    const withChannel = { ...walletOf(NONE), channels: [CHANNEL] };
+    expect(partnerState(withChannel)).toBe('named');
+    expect(partnerState(walletOf(NOT_HELD))).toBe('named');
+    for (const wallet of [withChannel, walletOf(NOT_HELD)]) {
+      expect(fundingGate(NODE, wallet, true, null).partnerHeld).toBe(false);
+      setMainnetBuild(true);
+      expect(fundingGate(NODE, wallet, true, null).partnerHeld).toBe(false);
+      setMainnetBuild(false);
+    }
+    // A channel does not turn an answer the box never gave into one.
+    expect(partnerState({ ...walletOf(), channels: [CHANNEL] })).toBe('unread');
   });
 
   it('holds a known nobody everywhere, and an unknown answer only where money may be real', () => {
