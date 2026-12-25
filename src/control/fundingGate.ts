@@ -106,6 +106,21 @@ export function heldSats(wallet: WalletOverview | null | undefined): number | nu
 }
 
 /**
+ * What the box itself counts, in whole sats rounded down: its balance figure, Lightning plus what it may spend
+ * on-chain. A box's deposit is done when this reaches the number it was given. It leaves out an anchor channel's
+ * reserve and coins not yet confirmed, which `heldSats` counts. Null when not read.
+ */
+export function boxSats(wallet: WalletOverview | null | undefined): number | null {
+  return wallet ? Math.floor(known(wallet.balance_msat) / 1000) : null;
+}
+
+/** What the box counts, or will once coins on their way confirm: the balance less an anchor reserve, never below `boxSats`. */
+export function countedSats(wallet: WalletOverview | null | undefined): number | null {
+  const held = heldSats(wallet);
+  return held === null ? null : Math.max(boxSats(wallet) ?? 0, held - known(wallet?.anchor_reserve_sats));
+}
+
+/**
  * What invoices this app made, still open and not expired, may yet bring in, in
  * msat. Read from the app's own activity log (all boxes on this device, so it
  * can only count too much, never too little).
@@ -127,15 +142,16 @@ let depositNotes = 0;
 function noteDeposit(nodeId: string | null | undefined, fund: unknown): void {
   const id = norm(nodeId);
   if (!id || (fund !== null && (typeof fund !== 'object' || !('funding_amount_sats_received' in fund)))) return;
-  const f = fund as { funded?: boolean; funding_amount_sats_required?: number | null } | null;
-  const target = !f || f.funded ? 0 : known(f.funding_amount_sats_required);
+  const f = fund as { funded?: boolean; current_step?: string; funding_amount_sats_required?: number | null } | null;
+  // Only a record in the box's own "funding" step is a deposit under way: one it rewrote for a friend it joined is not.
+  const target = !f || f.funded || f.current_step !== 'funding' ? 0 : known(f.funding_amount_sats_required);
   depositNotes++;
   if (deposits()[id] !== target) setDeposits({ ...deposits(), [id]: target });
 }
 
 /**
  * What a deposit started for this box may still bring in, in msat: the balance it asks for, less what
- * the box holds now. Money that has arrived is in the balance, so it is never counted twice. Reactive.
+ * the box counts now or will once coins on their way confirm (`countedSats`). Money that has arrived is in the balance, so it is never counted twice. Reactive.
  */
 export const depositOnWayMsat = (nodeId: string | null | undefined, held: number | null): number =>
   Math.max(0, (deposits()[norm(nodeId)] ?? 0) - (held ?? 0)) * 1000;
@@ -188,6 +204,10 @@ export type FundingGate = {
   capSats: number | null;
   /** The box's balance in sats, or null when not read. */
   heldSats: number | null;
+  /** What the box itself counts toward a deposit, or null when not read (`boxSats`). */
+  boxSats: number | null;
+  /** What the box counts, or will once coins on their way confirm: the balance less an anchor reserve, never below `boxSats`. */
+  countedSats: number | null;
   /** Cap on and no room left (balance at or over it, open invoices take the rest, or not read): no address or invoice. */
   full: boolean;
   /** Full only because this app's open invoices take what the balance leaves. */
@@ -210,7 +230,7 @@ export function fundingGate(
   exempt = false,
   cap: number | null = betaCapSats(),
   pendingMsat: number = cap === null ? 0 : openInvoiceMsat(),
-  depositMsat: number = cap === null ? 0 : depositOnWayMsat(nodeId, heldSats(wallet)),
+  depositMsat: number = cap === null ? 0 : depositOnWayMsat(nodeId, countedSats(wallet)),
 ): FundingGate {
   const held = heldSats(wallet);
   const room = (onWayMsat: number) => (cap === null ? null
@@ -225,6 +245,8 @@ export function fundingGate(
     words: exempt || wordsSaved(nodeId),
     capSats: cap,
     heldSats: held,
+    boxSats: boxSats(wallet),
+    countedSats: countedSats(wallet),
     full,
     openFull: full && held !== null && held < cap!,
     roomMsat,
@@ -344,13 +366,14 @@ export function fundingSource(
             // By the box's own count: the page may count coins the box does not count yet. Not read: nothing is asked.
             if (deposit === undefined) throw { code: BETA_CAP_UNREAD, message: t('fundCapUnread') };
             const counted = deposit && typeof deposit === 'object' ? known((deposit as { funding_amount_sats_received?: number }).funding_amount_sats_received) : gate.heldSats;
-            args[0] = Math.min(counted, gate.heldSats, limit, MOST_DEPOSIT_SATS);
+            args[0] = Math.min(counted, gate.boxSats ?? 0, limit, MOST_DEPOSIT_SATS);
             return call();
           }
           if (gate.full) throw { code: BETA_CAP_REACHED, message: t(gate.depositFull ? 'fundCapDeposit' : gate.openFull ? 'fundCapOpen' : 'fundCapReached') };
           if (key === 'invoiceCreate') args[0] = capInvoiceMsat(Number(args[0]), gate);
           // The box counts a deposit by its whole balance: what it holds, plus what is added.
-          if (key === 'fundStart') args[0] = Math.min(gate.heldSats + capDepositSats(Number(args[0]), gate), MOST_DEPOSIT_SATS);
+          // By the box's own count, the figure its deposit is judged by: the page's count may hold a reserve it never counts.
+          if (key === 'fundStart') args[0] = Math.min((gate.boxSats ?? 0) + capDepositSats(Number(args[0]), gate), MOST_DEPOSIT_SATS);
         }
         return call();
       };

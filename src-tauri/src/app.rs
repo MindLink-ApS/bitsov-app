@@ -5205,9 +5205,12 @@ async fn hold_deposit(state: &NodeState, target_sats: u32, end: bool) -> Result<
 }
 
 /// A stop's number, set here and not by the page: the balance the box is asked to reach is no
-/// more than the box counts of its deposit, nor than what it holds now, nor than the ceiling. So
-/// a stop never asks the box to wait for money. With no deposit under way, or one or the balance
-/// that cannot be read, nothing is asked of the box.
+/// more than the box counts of its deposit, nor than its own balance figure now (the one its
+/// deposit is judged by, rounded down as the box does; it leaves out an anchor reserve and coins
+/// not confirmed yet), nor than the ceiling. So a stop never asks the box to wait for money. Only
+/// a full deposit in the box's own "funding" step is one to stop: not one it has seen, nor a record
+/// it rewrote for a friend it joined. With none, or a record or balance that cannot be read,
+/// nothing is asked of the box.
 async fn end_target(state: &NodeState) -> Result<u32, String> {
     const UNREAD_STOP: &str = "What your box holds is not read yet. The deposit was not stopped.";
     let (status, body) = call_api(state, reqwest::Method::GET, "/onboarding/state", None).await.map_err(|_| UNREAD_STOP.to_string())?;
@@ -5215,13 +5218,18 @@ async fn end_target(state: &NodeState) -> Result<u32, String> {
         return Err("No deposit is under way. Nothing was changed.".into());
     }
     let fund: FundState = decode("/onboarding/state", status, &body).map_err(|_| UNREAD_STOP.to_string())?;
-    if fund.funding_amount_sats_required.unwrap_or(0) == 0 {
+    if !is_deposit_under_way(&fund) {
         return Err("No deposit is under way. Nothing was changed.".into());
     }
     let wallet = read_wallet(state).await.map_err(|_| UNREAD_STOP.to_string())?;
-    let held = bitsov_app::funding_cap::held_sats(&wallet);
-    let target = u64::from(fund.funding_amount_sats_received).min(held).min(state.funding_cap_sats.unwrap_or(u64::MAX));
+    let own = wallet.balance_msat / 1000;
+    let target = u64::from(fund.funding_amount_sats_received).min(own).min(state.funding_cap_sats.unwrap_or(u64::MAX));
     Ok(u32::try_from(target).unwrap_or(u32::MAX))
+}
+
+/// A deposit the box still waits for: a full one in its own "funding" step, asking for more than nothing.
+fn is_deposit_under_way(fund: &FundState) -> bool {
+    fund.current_step == FUNDING_ASKED && fund.tier.as_deref() == Some("full") && fund.funding_amount_sats_required.unwrap_or(0) > 0
 }
 
 /// `GET /onboarding/state`. `None` means the first-run funding flow has not been
@@ -5247,7 +5255,9 @@ async fn fund_state(
         return Ok(None);
     }
     let mut fund: FundState = decode("/onboarding/state", status, &body)?;
-    if fund.current_step == FUNDING_ASKED && fund.funding_amount_sats_required.unwrap_or(0) == 0 {
+    // A deposit under way, or one the box has seen; any other record (one the box rewrote for a friend it
+    // joined, which keeps an old deposit's amount and address) is no deposit, and holds no room.
+    if fund.current_step != FUNDING_SEEN && !is_deposit_under_way(&fund) {
         return Ok(None);
     }
     // The address only with the same word; how far a deposit is may be read without it.
@@ -38872,7 +38882,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             let routes: Routes = Arc::new(|m, p, b| match p {
                 "/payments/liquidity" => (200, serde_json::json!({"enabled": false, "providers": [PARTNER_KEY], "selected_provider": null}).to_string()),
                 "/payments/funding-address" => (200, serde_json::json!({"address": "bc1qmadeup", "network": "bitcoin", "note": null}).to_string()),
-                "/onboarding/state" | "/onboarding/start" => (200, serde_json::json!({"current_step": "awaiting-funding", "tier": "full", "funding_address": "bc1qmadeup",
+                "/onboarding/state" | "/onboarding/start" => (200, serde_json::json!({"current_step": "funding", "tier": "full", "funding_address": "bc1qmadeup",
                     "funding_amount_sats_required": 1, "funding_amount_sats_received": 0, "funding_evidence": null}).to_string()),
                 "/payments/invoice" => (200, serde_json::json!({"bolt11": "lnbc1madeup", "payment_hash": "ab", "amount_msat": 1000, "expiry_secs": 3600}).to_string()),
                 _ => happy()(m, p, b),
@@ -39025,13 +39035,17 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
                 assert!(after.is_null(), "a deposit that asks for nothing is no deposit: {after}");
             }
         }
-        // Another step of the box's own, with no amount in it, is still told as it is.
-        let routes: Routes = Arc::new(|m, p, b| match p {
-            "/onboarding/state" => (200, serde_json::json!({"current_step": "connecting", "tier": "light", "funding_amount_sats_received": 0}).to_string()),
-            _ => happy()(m, p, b),
-        });
-        let (_app, ask) = ipc_of(fake(AuthMode::Local, routes).state, tauri::test::mock_context(tauri::test::noop_assets()), tauri::generate_handler![super::fund_state]);
-        assert_eq!(ask("fund_state", serde_json::json!({})).unwrap()["current_step"], "connecting");
+        // Another step of the box's own (joining a friend) is no deposit, with or without an old one's fields in it.
+        for record in [serde_json::json!({"current_step": "connecting", "tier": "light", "funding_amount_sats_received": 0}),
+            serde_json::json!({"current_step": "channel_ready", "tier": "full", "funding_address": "bc1qold", "funding_amount_sats_required": 50_000, "funding_amount_sats_received": 50_000})] {
+            let routes: Routes = Arc::new(move |m, p, b| match p {
+                "/onboarding/state" => (200, record.to_string()),
+                _ => happy()(m, p, b),
+            });
+            let (_app, ask) = ipc_of(fake(AuthMode::Local, routes).state, tauri::test::mock_context(tauri::test::noop_assets()), tauri::generate_handler![super::fund_state]);
+            let read = ask("fund_state", serde_json::json!({})).unwrap();
+            assert!(read.is_null(), "{read}");
+        }
     }
 
     /// The profile of the app for real bitcoin carries the build's ceiling, and no other profile does.
@@ -39140,7 +39154,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             "/payments/channels" => (200, channels.to_string()),
             "/payments/balance" => (200, serde_json::json!({"balance_msat": 0, "onchain_total_sats": 0}).to_string()),
             "/payments/funding-address" => (200, serde_json::json!({"address": "bc1qmadeup", "network": "bitcoin", "note": null}).to_string()),
-            "/onboarding/state" | "/onboarding/start" => (200, serde_json::json!({"current_step": "awaiting-funding", "tier": "full", "funding_address": "bc1qmadeup",
+            "/onboarding/state" | "/onboarding/start" => (200, serde_json::json!({"current_step": "funding", "tier": "full", "funding_address": "bc1qmadeup",
                 "funding_amount_sats_required": 1, "funding_amount_sats_received": 0, "funding_evidence": null}).to_string()),
             "/payments/invoice" => (200, serde_json::json!({"bolt11": "lnbc1madeup", "payment_hash": "ab", "amount_msat": 1000, "expiry_secs": 3600}).to_string()),
             _ => happy()(m, p, b),
@@ -39248,6 +39262,35 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             let stopped = answers[0].1.as_ref().expect("the stop");
             assert!(stopped["funding_address"].is_null(), "mainnet {mainnet}: {stopped}");
             assert!(asked.iter().any(|a| a == "POST /onboarding/start"), "{asked:?}");
+        }
+        // The box's own count (balance_msat, what its poll compares) is below the app's count, which holds a 25,000 anchor
+        // reserve and coins not confirmed yet: the stop is set at the box's own count, so the box waits for nothing.
+        let inner = deposit(45_000, 30_000, 200, 200);
+        let reserve: Routes = Arc::new(move |m, p, b| if p == "/payments/balance" {
+            (200, serde_json::json!({"balance_msat": 20_000_500, "onchain_total_sats": 45_000, "anchor_reserve_sats": 25_000}).to_string())
+        } else { inner(m, p, b) });
+        let mut node = fake(AuthMode::Local, reserve);
+        node.state.mainnet_only = true;
+        node.state.funding_cap_sats = Some(50_000);
+        let seen = node.seen.clone();
+        let (_app, ask) = ipc_of(node.state, tauri::test::mock_context(tauri::test::noop_assets()), tauri::generate_handler![super::fund_start]);
+        ask("fund_start", end(50_000)).expect("the stop");
+        assert_eq!(posted(&seen), vec![20_000], "the box's own count, rounded down as the box does");
+        // A record the box rewrote for a friend it joined, or a deposit it has already seen, is no deposit to stop.
+        for (step, tier) in [("connecting", "full"), ("channel_ready", "full"), ("funding-seen", "full"), ("funding", "light")] {
+            let inner = box_holding(20_000);
+            let routes: Routes = Arc::new(move |m, p, b| if p == "/onboarding/state" {
+                (200, serde_json::json!({"current_step": step, "tier": tier, "funding_address": "bc1qold",
+                    "funding_amount_sats_required": 50_000, "funding_amount_sats_received": 20_000}).to_string())
+            } else { inner(m, p, b) });
+            let mut node = fake(AuthMode::Local, routes);
+            node.state.mainnet_only = true;
+            node.state.funding_cap_sats = Some(50_000);
+            let seen = node.seen.clone();
+            let (_app, ask) = ipc_of(node.state, tauri::test::mock_context(tauri::test::noop_assets()), tauri::generate_handler![super::fund_start]);
+            let refused = ask("fund_start", end(20_000)).expect_err(step).to_string();
+            assert!(refused.contains("No deposit is under way"), "{step}/{tier}: {refused}");
+            assert!(posted(&seen).is_empty(), "{step}/{tier}: the box is not asked");
         }
         // No deposit under way, a record that cannot be read, a balance that cannot be read: nothing reaches the box.
         for (routes, says) in [(deposit(20_000, 20_000, 404, 200), "No deposit is under way"), (deposit(20_000, 20_000, 500, 200), "not read"),

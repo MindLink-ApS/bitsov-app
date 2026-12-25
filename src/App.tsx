@@ -1112,8 +1112,9 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
   const [refused, setRefused] = createSignal<string | null>(null);
   // Why a deposit under way was not stopped: the guard's own line, or the host's failure.
   const [stopFailed, setStopFailed] = createSignal<{ line: string } | { message: string } | null>(null);
-  // The person stopped the deposit under way: its address is not shown again, whatever the box's record still says.
-  const [stopped, setStopped] = createSignal(false);
+  // The person stopped the deposit under way: the amount the stop left it at. Its address is not shown again while the
+  // box's record still asks for that; a deposit for another amount, started anywhere, is a new one.
+  const [stoppedAt, setStoppedAt] = createSignal<number | null>(null);
   // A rejection as text: a string as it is, an error object by its message, never "[object Object]".
   const errorText = (e: unknown) => (typeof e === 'string' ? e : asActionError(e).message);
 
@@ -1220,7 +1221,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
       // only bumps `latest` when it actually reads, and it does not read while the node is not ready.
       latest++;
       setFund(started);
-      setStopped(false);
+      setStoppedAt(null);
       holdStarted = true;
       await refresh(true);
     } catch (e) {
@@ -1247,7 +1248,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
       // A status read that began before the stop must not put the old deposit back.
       latest++;
       holdStarted = false;
-      setStopped(true);
+      setStoppedAt(ended.funding_amount_sats_required ?? null);
       setFund(ended.funding_amount_sats_required ? ended : null);
       await refresh(true);
     } catch (e) {
@@ -1282,16 +1283,20 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
   const required = () => fund()?.funding_amount_sats_required ?? 0;
   // The box counts a deposit by its whole balance, and its record is a few seconds behind: with a ceiling the
   // balance read is at hand, so what the box holds of the asked amount is said from the newer of the two.
-  const heldOfAsked = () => { const g = props.gate?.(); return g && g.capSats !== null && g.heldSats !== null && underWay() ? Math.min(required(), g.heldSats) : 0; };
+  // That is what the box counts or will once coins on their way confirm, never an anchor reserve it does not count.
+  const heldOfAsked = () => { const g = props.gate?.(); return g && g.capSats !== null && g.countedSats !== null && underWay() ? Math.min(required(), g.countedSats) : 0; };
   const received = () => Math.max(fund()?.funding_amount_sats_received ?? 0, heldOfAsked());
   // Beside the address of a deposit under way: an address takes any amount, so the most to send is said:
-  // what the box still waits for, and never above the ceiling.
+  // what the box still waits for (less coins on their way), and never above what is left under the ceiling.
   const mostToSend = () => {
     const g = props.gate?.();
-    return g && g.capSats !== null && g.heldSats !== null && underWay() ? Math.max(0, Math.min(required(), g.capSats) - g.heldSats) : 0;
+    return g && g.capSats !== null && g.heldSats !== null && g.countedSats !== null && underWay()
+      ? Math.max(0, Math.min(required() - g.countedSats, g.capSats - g.heldSats)) : 0;
   };
-  // The box already holds what was asked (not yet confirmed, or its record is a moment behind): nothing more is awaited.
-  const nothingMore = () => { const g = props.gate?.(); return !!g && g.capSats !== null && g.heldSats !== null && underWay() && required() <= g.heldSats; };
+  // The box's own record says it has what was asked: nothing more is awaited. The page's count is not asked, as it
+  // may hold an anchor reserve the box never counts; a stop is set at the box's own count, so it never makes it wait.
+  const nothingMore = () => underWay() && (fund()!.funding_amount_sats_received ?? 0) >= required();
+  const stopped = () => underWay() && stoppedAt() !== null && required() === stoppedAt();
   // An address takes any amount. Under a ceiling it stands only beside a most to send above nothing, and never after a stop.
   const sendNoMore = () => {
     if (!underWay()) return false;

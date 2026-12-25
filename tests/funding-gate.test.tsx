@@ -639,6 +639,72 @@ describe('beta funding cap', () => {
     expect(host!.querySelector('[data-fund-send-nothing]')?.textContent).toBe(SEND_NOTHING_DA);
   });
 
+  // A box with an anchor channel keeps 25,000 sats on-chain as a reserve: the page counts them (onchain_total), the
+  // box's own count (balance_msat, the figure its deposit poll compares) does not.
+  const anchored = (boxSats: number, onchain: number): WalletOverview => ({
+    balance_msat: boxSats * 1000, lightning_outbound_msat: 0, onchain_total_sats: onchain, anchor_reserve_sats: 25_000, channels: [],
+  } as WalletOverview);
+  const funding = (required: number, received: number, address = 'bc1qfromstart') => ({ current_step: 'funding', tier: 'full', funding_address: address,
+    funding_amount_sats_required: required, funding_amount_sats_received: received, funding_evidence: null, funded: false });
+
+  it('a deposit asks the box to reach its own count plus the amount, never the page count that holds an anchor reserve', async () => {
+    markWordsSaved(NODE);
+    // The box counts 19,900; the page counts 44,800 (25,000 reserve and 19,900 in a channel). 5,200 fit under the ceiling.
+    const wallet = { ...anchored(19_900, 25_000), channels: [{ channel_id: 'c1', peer_pubkey: '02'.padEnd(66, '1'), capacity_msat: 50_000_000,
+      local_balance_msat: 19_800_000, remote_balance_msat: 0, active: true }] } as WalletOverview;
+    const { source, calls } = stubSource(wallet);
+    const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000);
+    expect(fundingGate(NODE, wallet, true, 50_000, 0).roomMsat).toBe(5_200_000);
+    await guarded.fundStart(5_200);
+    expect(calls.fundStart).toEqual([[25_100]]);
+  });
+
+  it('Stop stays while the box itself has not counted the deposit, also when the page counts it all', async () => {
+    markWordsSaved(NODE);
+    // The page counts 45,000 (reserve included), above the 30,000 asked; the box counts 20,000.
+    const wallet = anchored(20_000, 45_000);
+    host = document.createElement('div'); document.body.append(host);
+    dispose = render(() => <Fund source={{ fundState: vi.fn(async () => funding(30_000, 20_000)), fundingAddress: vi.fn(), fundStart: vi.fn() } as unknown as Source}
+      ready={() => true} gate={() => fundingGate(NODE, wallet, false, 50_000, 0)} />, host);
+    await vi.waitFor(() => expect(host!.querySelector('.progress')).not.toBeNull());
+    expect(host!.querySelector('[data-fund-stop]')).not.toBeNull();
+  });
+
+  it('a record the box rewrote for a friend it joined is no deposit: it takes no room', async () => {
+    markWordsSaved(NODE);
+    const wallet = walletOf(44_000, 44_000);
+    const { source } = stubSource(wallet);
+    const joined = { ...funding(50_000, 50_000, 'bc1qold'), current_step: 'connecting' };
+    const guarded = fundingSource(() => ({ ...source, fundState: vi.fn(async () => joined) } as unknown as Source), () => ({ nodeId: NODE, exempt: false }), () => 50_000);
+    await guarded.fundState();
+    expect(fundingGate(NODE, wallet, true, 50_000, 0)).toMatchObject({ depositMsat: 0, roomMsat: 6_000_000, full: false });
+  });
+
+  it('after a stop the address stays away while the box still waits, and comes back for a deposit started after it', async () => {
+    markWordsSaved(NODE);
+    const [wallet, setWallet] = createSignal(walletOf(20_000, 20_000));
+    let record = funding(50_000, 20_000);
+    const fundStart = vi.fn(async (_sats: number, _w?: boolean, end?: boolean) => (end ? { ...funding(20_000, 0), funding_address: null } : funding(50_000, 0)));
+    host = document.createElement('div'); document.body.append(host);
+    dispose = render(() => <Fund source={{ fundState: vi.fn(async () => record), fundingAddress: vi.fn(), fundStart } as unknown as Source}
+      ready={() => true} gate={() => fundingGate(NODE, wallet(), false, 50_000, 0)} />, host);
+    await vi.waitFor(() => expect(host!.querySelector('[data-fund-stop]')).not.toBeNull());
+    record = funding(20_000, 0, 'bc1qafterstop');
+    host!.querySelector<HTMLButtonElement>('[data-fund-stop]')!.click();
+    await vi.waitFor(() => expect(fundStart).toHaveBeenCalledTimes(1));
+    await flush(); await flush();
+    // A paid message took the balance below what the stop asked: the box waits again, but the person said they send no more.
+    setWallet(walletOf(15_000, 15_000));
+    await flush();
+    expect(addressShown()).toBe(false);
+    expect(host!.querySelector('[data-fund-send-nothing]')?.textContent).toBe(SEND_NOTHING_DA);
+    // A deposit started elsewhere (another window, or Receive) takes its place: its address is shown.
+    record = funding(40_000, 15_000, 'bc1qnewdeposit');
+    await new Promise((r) => setTimeout(r, 3_200));
+    await flush();
+    expect(host!.textContent).toContain('bc1qnewdeposit');
+  }, 10_000);
+
   it('a deposit of which nothing was sent is stopped, and the form is back with the whole room', async () => {
     markWordsSaved(NODE);
     const wallet = walletOf(0);
