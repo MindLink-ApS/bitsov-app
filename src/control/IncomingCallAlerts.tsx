@@ -62,9 +62,14 @@ export function IncomingCallAlerts(props: { view: CallView; waiting: CallView[];
   const stop = (id: string) => {
     const audio = sounds.get(id);
     // Out of the map first: a pause from here is not a lost ringtone.
-    // The Escape stack is told: for a moment, Escape in a sheet with the focus is still about this ringtone.
     // Its listeners and timer go with it: nothing late is left to speak about a call that is gone.
-    if (audio) { sounds.delete(id); watches.get(id)?.off(); watches.delete(id); silence(audio); ringtoneStopped(); }
+    // The Escape stack is told only of a sound that was heard until now: for a moment, Escape in a sheet with
+    // the focus is still about that ringtone. One that made no sound, or a short tone long over, took no press.
+    if (audio) {
+      const sounded = heard(audio);
+      sounds.delete(id); watches.get(id)?.off(); watches.delete(id); silence(audio);
+      if (sounded) ringtoneStopped();
+    }
     if (soundless()?.id === id) setSoundless(null);
   };
   /**

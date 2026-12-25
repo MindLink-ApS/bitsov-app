@@ -617,6 +617,40 @@ describe('the ringtone', () => {
     await press();
     expect(choices).toEqual([false]);
   });
+  it.each(['was refused', 'never moved', 'was taken by another app'] as const)('a ringtone that %s made no sound when its call ended: Escape in the question is an answer at once', async (how) => {
+    fixedClock();
+    if (how === 'was refused') allow = false;
+    if (how === 'never moved') stuck = true;
+    const choices: boolean[] = [];
+    const [over, setOver] = createSignal<object>({});
+    show(() => { const now = createMemo(() => view(over())); return <>
+      <IncomingCallAlerts view={now()} waiting={[]} nameOf={() => 'Robin'} />
+      <RememberUnlock platform="desktop" onChoose={async c => { choices.push(c); }} onDone={() => {}} />
+    </>; });
+    await settle();
+    if (how === 'was taken by another app') { made[0].pause(); await settle(); }
+    setOver({ phase: 'ended' }); await settle();
+    $('[role="dialog"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); await settle();
+    expect(choices).toEqual([false]);
+  });
+  it('the short tone of a waiting call that ended long ago is no ringtone stopping when that call goes', async () => {
+    fixedClock();
+    const choices: boolean[] = [];
+    const first = view({ phase: 'live' });
+    const [waiting, setWaiting] = createSignal<never[]>([view({ callId: 'c2' })]);
+    show(() => <>
+      <IncomingCallAlerts view={first} waiting={waiting()} nameOf={() => 'Robin'} />
+      <RememberUnlock platform="desktop" onChoose={async c => { choices.push(c); }} onDone={() => {}} />
+    </>);
+    await settle();
+    expect(made).toHaveLength(1);
+    expect(made[0].loop).toBe(false);
+    // The tone has played to its end.
+    made[0].paused = true;
+    setWaiting([]); await settle();
+    $('[role="dialog"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); await settle();
+    expect(choices).toEqual([false]);
+  });
   it('on an iPhone the first touch starts the ringtone muted once, and the call rings with that element', async () => {
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(IPHONE);
     vi.stubGlobal('__TAURI_INTERNALS__', {});
