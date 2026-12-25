@@ -58,6 +58,22 @@ export function isMacOS(
     && appPlatform(userAgent, maxTouchPoints, tauri) === 'desktop';
 }
 
+/** Portrait screens of the iPhones with a Home button that still run this app; every other iPhone has Face ID. */
+const HOME_BUTTON_SCREENS = ['320x568', '375x667', '414x736'];
+/**
+ * What Apple calls the unlock on this iPhone, read from its screen (no plugin reports the sensor).
+ * An iPad comes with either ('either'), so its words name neither brand. Null on Android and on a computer.
+ */
+export function appleBiometry(
+  platform: AppPlatform = appPlatform(),
+  size: { width: number; height: number } | undefined = typeof screen === 'undefined' ? undefined : screen,
+): 'Face ID' | 'Touch ID' | 'either' | null {
+  if (platform !== 'ios') return null;
+  if (isIpad(platform)) return 'either';
+  const sides = size ? [size.width, size.height].sort((a, b) => a - b).join('x') : '';
+  return HOME_BUTTON_SCREENS.includes(sides) ? 'Touch ID' : 'Face ID';
+}
+
 /**
  * The words for this device and its biometric, per platform: a Mac keeps
  * Touch ID and "this Mac"; phones use biometrics (the available sensor varies).

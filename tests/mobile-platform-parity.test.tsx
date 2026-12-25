@@ -79,9 +79,11 @@ describe.each([
 
   it('Remember uses biometric wording even when only the platform prop is supplied', async () => {
     show(() => <RememberUnlock platform={platform} onChoose={async () => {}} onDone={() => {}} />);
-    expect(mount.textContent).toContain(`Remember the password on this ${namedDevice}`);
-    expect(mount.textContent).toContain('Then set up biometric approvals again');
-    expect($('[data-remember-yes]').textContent).toContain('(biometrics)');
+    const biometry = platform === 'android' ? 'fingerprint or face' : namedDevice === 'iPad' ? 'face or finger' : 'Face ID';
+    expect($('h2').textContent).toBe(namedDevice === 'iPad' ? 'Unlock with face or finger next time?' : `Use ${biometry} next time?`);
+    expect(mount.textContent).toContain(`saved on this ${namedDevice}`);
+    expect(mount.textContent).toContain('then set up approvals again in Settings.');
+    expect($('[data-remember-yes]').textContent).toBe(`Use ${biometry}`);
     cleanCopy();
     $<HTMLButtonElement>('[data-remember-yes]').click();
     await vi.waitFor(() => expect($('[data-remember-saved]')?.textContent).toContain(`Saved on this ${namedDevice}`));
