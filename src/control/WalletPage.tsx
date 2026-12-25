@@ -233,6 +233,8 @@ export function WalletPage(props: {
     return typeof sats === 'number' ? { sats, at: props.seenAt! } : null;
   };
   const [starterOpen, setStarterOpen] = createSignal(false);
+  /** A payment is out from the send page: its answer is told there, so nothing takes that page away meanwhile. */
+  const [sendBusy, setSendBusy] = createSignal(false);
 
   // Invoices we issued: read whether they were paid while this page is open.
   // Each invoice keeps its own last read: one that could not be read, or that the node
@@ -444,7 +446,7 @@ export function WalletPage(props: {
           <WalletButtons away={!!props.seenAt} held={props.spendHeld} onSend={() => props.onTab('send')} onReceive={() => props.onTab('receive')} />
         </Show>
         <Show when={props.starter}>
-          <StarterBalance {...props.starter!} open={starterOpen()} onOpen={() => setStarterOpen(true)} onHidden={() => setStarterOpen(false)} />
+          <StarterBalance {...props.starter!} open={starterOpen()} onOpen={() => { if (!sendBusy()) setStarterOpen(true); }} onHidden={() => setStarterOpen(false)} />
         </Show>
         <Show when={!starterOpen()}>
         <Show when={!phone() || props.tab === 'send'}>{props.pendingResult}</Show>
@@ -486,7 +488,7 @@ export function WalletPage(props: {
               gate={props.fundGate ?? fundingGate(props.ownId, props.wallet)} />
           </Match>
           <Match when={props.tab === 'send'}>
-            <SendView phone={phone()} onStep={onStep} onShown={toTop} onScan={props.onScanBill} onCancelScan={props.onCancelScan} onAppSettings={props.onAppSettings} moneyBlocked={props.moneyBlocked} hold={props.paymentHold ?? null} spend={props.spend} spendGate={props.spendGate} now={props.now} actions={props.actions}
+            <SendView phone={phone()} onStep={onStep} onShown={toTop} onScan={props.onScanBill} onCancelScan={props.onCancelScan} onAppSettings={props.onAppSettings} onBusy={setSendBusy} moneyBlocked={props.moneyBlocked} hold={props.paymentHold ?? null} spend={props.spend} spendGate={props.spendGate} now={props.now} actions={props.actions}
               budget={props.budget ?? null} spendableSats={spendNow(props.wallet, notReady(), props.ownId)}
               homeNetwork={props.homeNetwork ?? null} ownLightningKey={props.ownLightningKey ?? null} />
           </Match>
@@ -956,7 +958,7 @@ type Review =
 const payeeWrites = (words: string) => t('payPayeeWrites', t('payThePayee'), words.trim());
 
 function SendView(props: {
-  phone?: boolean; onStep?: (back: (() => boolean) | null) => void; /** Another step of this page stands there now. */ onShown?: () => void; onScan?: () => Promise<string>; onCancelScan?: () => Promise<void>; onAppSettings?: () => Promise<void>;
+  phone?: boolean; onStep?: (back: (() => boolean) | null) => void; /** Another step of this page stands there now. */ onShown?: () => void; onScan?: () => Promise<string>; onCancelScan?: () => Promise<void>; onAppSettings?: () => Promise<void>; /** Whether a payment is out from this page. */ onBusy?: (out: boolean) => void;
   moneyBlocked: boolean; hold: string | null; spend: SpendView | null; spendGate: JSX.Element; now: number; actions: WalletActions;
   budget: BudgetView | null; spendableSats: SpendNow;
   homeNetwork?: string | null; ownLightningKey?: string | null;
@@ -1102,11 +1104,15 @@ function SendView(props: {
     if (!props.phone) return;
     // A scan under way is what Back ends: the camera stops, and the page stays.
     // While a payment is out the page stays too: its answer, a refusal included, is told here and nowhere else.
-    props.onStep?.(() => { if (scanning()) { stopScan(); return true; } if (busy()) return true; if (!review()) return false; setReview(null); return true; });
+    props.onStep?.(() => { if (scanning()) { stopScan(); return true; } if (busy()) { setWaitSaid(true); return true; } if (!review()) return false; setReview(null); return true; });
     onCleanup(() => props.onStep?.(null));
   });
   createEffect(on(() => review() !== null, () => props.onShown?.(), { defer: true }));
   const [scanError, setScanError] = createSignal<string | null>(null);
+  /** Back was pressed while a payment is out: one line says why the page stays. */
+  const [waitSaid, setWaitSaid] = createSignal(false);
+  createEffect(() => { const out = busy(); props.onBusy?.(out); if (!out) setWaitSaid(false); });
+  onCleanup(() => props.onBusy?.(false));
   /** Another bill is another amount: a phone's page has no amount field of its own beside a bill. */
   const takeBill = (text: string) => {
     setScanError(null); setAmount('');
@@ -1189,6 +1195,7 @@ function SendView(props: {
         }}
       </Show>
       <Show when={busy()}><p class="phone-pay-say" role="status" data-send-paying>{t('uiPaying')}</p></Show>
+      <Show when={busy() && waitSaid()}><p class="phone-pay-say" role="status" data-send-wait>{t('sendWaitHere')}</p></Show>
       {outcome()}
     </section>
   );
