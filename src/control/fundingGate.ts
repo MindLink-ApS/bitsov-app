@@ -341,7 +341,8 @@ export function fundingSource(
           if (gate.heldSats === null || (deposit === undefined && key !== 'fundStart')) throw { code: BETA_CAP_UNREAD, message: t('fundCapUnread') };
           if (key === 'fundStart' && args[2] === true) {
             // The person sends no more: the box is asked to reach only what it holds, so it waits for nothing.
-            // By the box's own count where it gave one: the page may count coins the box does not count yet.
+            // By the box's own count: the page may count coins the box does not count yet. Not read: nothing is asked.
+            if (deposit === undefined) throw { code: BETA_CAP_UNREAD, message: t('fundCapUnread') };
             const counted = deposit && typeof deposit === 'object' ? known((deposit as { funding_amount_sats_received?: number }).funding_amount_sats_received) : gate.heldSats;
             args[0] = Math.min(counted, gate.heldSats, limit, MOST_DEPOSIT_SATS);
             return call();

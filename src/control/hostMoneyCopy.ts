@@ -183,6 +183,8 @@ export const HOST_COPY_MONEY_DA: readonly (readonly [string, string])[] = [
   ['Your box has reached the ceiling. Nothing was started.', 'Din boks har nået loftet. Intet blev startet.'],
   ['A deposit may bring your box to at most {}. Nothing was started.', 'En indbetaling må højst bringe din boks op på {0}. Intet blev startet.'],
   ['The balance is not read yet, so the ceiling cannot be held. Nothing was started.', 'Saldoen er ikke læst endnu, så loftet kan ikke holdes. Intet blev startet.'],
+  ['What your box holds is not read yet. The deposit was not stopped.', 'Det, din boks holder, er ikke læst endnu. Indbetalingen blev ikke stoppet.'],
+  ['No deposit is under way. Nothing was changed.', 'Ingen indbetaling er i gang. Intet blev ændret.'],
   ['Your box did not answer in time. The connection is kept, and BitSov asks again.', 'Din boks svarede ikke i tide. Forbindelsen beholdes, og BitSov spørger igen.'],
   ['Your box cannot send messages yet. Do not add money.', 'Din boks kan ikke sende beskeder endnu. Sæt ikke penge ind.'],
   ['Your box has not said whether it can send messages yet. Do not add money.', 'Din boks har ikke sagt, om den kan sende beskeder endnu. Sæt ikke penge ind.'],

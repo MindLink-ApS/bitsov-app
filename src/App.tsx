@@ -1112,6 +1112,8 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
   const [refused, setRefused] = createSignal<string | null>(null);
   // Why a deposit under way was not stopped: the guard's own line, or the host's failure.
   const [stopFailed, setStopFailed] = createSignal<{ line: string } | { message: string } | null>(null);
+  // The person stopped the deposit under way: its address is not shown again, whatever the box's record still says.
+  const [stopped, setStopped] = createSignal(false);
   // A rejection as text: a string as it is, an error object by its message, never "[object Object]".
   const errorText = (e: unknown) => (typeof e === 'string' ? e : asActionError(e).message);
 
@@ -1150,7 +1152,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
       setError(null);
       // The onboarding record carries the address once started; fall back to the
       // payments endpoint if the node did not include one.
-      if (state && !state.funding_address && !address() && !props.moneyBlocked?.() && !wordsHeld() && !capHeld() && !partnerHeld()) {
+      if (state && !state.funding_address && !address() && !props.moneyBlocked?.() && !wordsHeld() && !capHeld() && !partnerHeld() && !sendNoMore()) {
         try {
           const fallback = await props.source.fundingAddress();
           if (stale(id)) return;
@@ -1218,6 +1220,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
       // only bumps `latest` when it actually reads, and it does not read while the node is not ready.
       latest++;
       setFund(started);
+      setStopped(false);
       holdStarted = true;
       await refresh(true);
     } catch (e) {
@@ -1244,6 +1247,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
       // A status read that began before the stop must not put the old deposit back.
       latest++;
       holdStarted = false;
+      setStopped(true);
       setFund(ended.funding_amount_sats_required ? ended : null);
       await refresh(true);
     } catch (e) {
@@ -1288,6 +1292,12 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
   };
   // The box already holds what was asked (not yet confirmed, or its record is a moment behind): nothing more is awaited.
   const nothingMore = () => { const g = props.gate?.(); return !!g && g.capSats !== null && g.heldSats !== null && underWay() && required() <= g.heldSats; };
+  // An address takes any amount. Under a ceiling it stands only beside a most to send above nothing, and never after a stop.
+  const sendNoMore = () => {
+    if (!underWay()) return false;
+    const g = props.gate?.();
+    return stopped() || (!!g && g.capSats !== null && g.heldSats !== null && mostToSend() === 0);
+  };
   // With a ceiling a deposit under way closes the other ways in, so it can be stopped. Without one it closes nothing.
   const canStop = () => underWay() && props.gate?.().capSats != null && !nothingMore() && !props.moneyBlocked?.();
   const progress = () => (required() > 0 ? Math.min(100, (received() / required()) * 100) : 0);
@@ -1352,6 +1362,9 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
                 <Match when={partnerHeld()}>
                   <NoPartner gate={props.gate!()} />
                 </Match>
+                <Match when={sendNoMore()}>
+                  <p class="hint" role="status" data-fund-send-nothing>{t('fundSendNothing')}</p>
+                </Match>
                 <Match when={depositAddress()}>
                   <Show when={qr()}>
                     <svg
@@ -1393,7 +1406,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
                 <TestMoneyMark />
               </div>
               {/* Waiting for the deposit is true only with an address to send to, below the ceiling, and while the status reads. */}
-              <Show when={depositAddress() && !capHeld() && !error() && !nothingMore()}>
+              <Show when={depositAddress() && !capHeld() && !error() && !nothingMore() && !sendNoMore()}>
                 <p class="hint">
                   {t('obWaitingDeposit')}</p>
               </Show>

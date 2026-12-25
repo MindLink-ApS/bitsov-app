@@ -271,7 +271,7 @@ describe('beta funding cap', () => {
     resetActivityLog();
   });
 
-  it('at the cap, a deposit already under way keeps its address, progress and "funding seen"; only new address requests stop', async () => {
+  it('at the cap, a deposit already under way keeps its progress and "funding seen"; its address gives way to the line that nothing more is sent', async () => {
     markWordsSaved(NODE);
     const full = () => fundingGate(NODE, walletOf(50_000, 50_000), true, 50_000, 0);
     const state = { current_step: 'awaiting_funding', tier: 'full', funding_address: 'bc1qfromstate', funding_amount_sats_required: 10_000, funding_amount_sats_received: 4_000, funding_evidence: null, funded: false };
@@ -280,7 +280,9 @@ describe('beta funding cap', () => {
     host = document.createElement('div'); document.body.append(host);
     dispose = render(() => <Fund source={{ fundState, fundingAddress, fundStart: vi.fn() } as unknown as Source} ready={() => true} gate={full} />, host);
     await flush();
-    expect(host.textContent).toContain('bc1qfromstate');
+    // The box holds the ceiling: an address takes any amount, so it is not shown.
+    expect(host.textContent).not.toContain('bc1qfromstate');
+    expect(host.querySelector('[data-fund-send-nothing]')).not.toBeNull();
     expect(host.querySelector('.progress')).not.toBeNull();
     expect(host.querySelector('[data-fund-cap-reached]')).not.toBeNull();
     dispose(); host.remove();
@@ -580,6 +582,61 @@ describe('beta funding cap', () => {
     box.counts(12_000);
     await box.guarded.fundStart(0, undefined, true);
     expect(box.fundStart.mock.calls[3]).toEqual([12_000, undefined, true]);
+  });
+
+  it('a stop whose deposit read fails asks the box for nothing: no room is known, so the page count is not sent', async () => {
+    markWordsSaved(NODE);
+    // 20,000 sats on their way on-chain: the page counts them, the box does not yet.
+    const wallet = walletOf(20_000, 20_000);
+    const box = boxWithDeposits(wallet);
+    box.counts(0);
+    await box.guarded.fundStart(30_000);
+    box.fundState.mockRejectedValueOnce(new Error('the box link dropped'));
+    const refused = await box.guarded.fundStart(0, undefined, true).then(() => null, (e: unknown) => e);
+    expect(refused).toMatchObject({ code: 'beta_cap_unread' });
+    expect(box.fundStart).toHaveBeenCalledTimes(1);
+  });
+
+  const SEND_NOTHING_DA = 'Send ikke mere til denne adresse.';
+  const addressShown = () => !!host!.querySelector('svg.qr') || !!host!.querySelector('code.address') || host!.textContent!.includes('Send bitcoin på kæden til denne adresse');
+
+  it('after a stop the box still says "funding" with an address: no QR, no address, and the line that nothing more is sent', async () => {
+    markWordsSaved(NODE);
+    const [wallet, setWallet] = createSignal(walletOf(0));
+    const box = boxWithDeposits(wallet());
+    const gate = () => fundingGate(NODE, wallet(), false, 50_000, 0);
+    host = document.createElement('div'); document.body.append(host);
+    dispose = render(() => <Fund source={box.guarded} ready={() => true} gate={gate} />, host);
+    await flush();
+    submitDeposit();
+    await vi.waitFor(() => expect(host!.textContent).toContain('bc1qfromstart'));
+    const part = walletOf(20_000, 20_000);
+    box.holds(part); setWallet(part);
+    await flush();
+    // The box, as it answers until its own next look: the stop wrote a fresh record, with nothing received yet.
+    const lagging = { current_step: 'funding', tier: 'full', funding_address: 'bc1qafterstop', funding_amount_sats_required: 20_000,
+      funding_amount_sats_received: 0, funding_evidence: null, funded: false };
+    const before = { ...lagging, funding_address: 'bc1qfromstart', funding_amount_sats_required: 50_000, funding_amount_sats_received: 20_000 };
+    box.fundState.mockImplementation(async () => (box.fundStart.mock.calls.length >= 2 ? lagging : before));
+    host!.querySelector<HTMLButtonElement>('[data-fund-stop]')!.click();
+    await vi.waitFor(() => expect(box.fundStart).toHaveBeenCalledTimes(2));
+    await flush(); await flush();
+    expect(host!.textContent).not.toContain('bc1qafterstop');
+    expect(addressShown()).toBe(false);
+    expect(host!.querySelector('[data-fund-send-nothing]')?.textContent).toBe(SEND_NOTHING_DA);
+  });
+
+  it('under a ceiling, a deposit under way that the box already holds shows no address to send more to', async () => {
+    markWordsSaved(NODE);
+    const wallet = walletOf(20_000, 20_000);
+    const fund = { current_step: 'funding', tier: 'full', funding_address: 'bc1qfromstart', funding_amount_sats_required: 20_000,
+      funding_amount_sats_received: 0, funding_evidence: null, funded: false };
+    host = document.createElement('div'); document.body.append(host);
+    dispose = render(() => <Fund source={{ fundState: vi.fn(async () => fund), fundingAddress: vi.fn(), fundStart: vi.fn() } as unknown as Source}
+      ready={() => true} gate={() => fundingGate(NODE, wallet, false, 50_000, 0)} />, host);
+    await vi.waitFor(() => expect(host!.querySelector('.progress')).not.toBeNull());
+    expect(addressShown()).toBe(false);
+    expect(host!.querySelector('[data-fund-send-nothing]')?.textContent).toBe(SEND_NOTHING_DA);
   });
 
   it('a deposit of which nothing was sent is stopped, and the form is back with the whole room', async () => {
