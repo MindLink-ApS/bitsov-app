@@ -113,6 +113,8 @@ export function openInvoiceMsat(now = Date.now()): number {
 // The box counts a deposit by its whole balance, and it is done when the box holds that much. Noted from the
 // box's own answer each time a guarded call reads or starts one, and with the balance while one is under way.
 const [deposits, setDeposits] = createSignal<Record<string, number>>({});
+// Counts the box's answers as they are kept: an answer asked for before a newer one was kept is left out.
+let depositNotes = 0;
 
 /** Keep what the box said about its deposit. Anything else notes nothing. */
 function noteDeposit(nodeId: string | null | undefined, fund: unknown): void {
@@ -120,6 +122,7 @@ function noteDeposit(nodeId: string | null | undefined, fund: unknown): void {
   if (!id || (fund !== null && (typeof fund !== 'object' || !('funding_amount_sats_received' in fund)))) return;
   const f = fund as { funded?: boolean; funding_amount_sats_required?: number | null } | null;
   const target = !f || f.funded ? 0 : known(f.funding_amount_sats_required);
+  depositNotes++;
   if (deposits()[id] !== target) setDeposits({ ...deposits(), [id]: target });
 }
 
@@ -245,7 +248,11 @@ export function fundingSource(
       if (key === 'wallet') return async (...args: unknown[]) => {
         const wallet = await Reflect.apply(value as (...a: unknown[]) => unknown, get(), args);
         const { nodeId } = scope();
-        if (cap() !== null && deposits()[norm(nodeId)] !== 0) void readDeposit(nodeId).then((fund) => noteDeposit(nodeId, fund), () => undefined);
+        if (cap() !== null && norm(nodeId) && deposits()[norm(nodeId)] !== 0) {
+          // A start or a stop that is answered while this read is out is the newer word: this answer is then left out.
+          const asked = depositNotes;
+          void readDeposit(nodeId).then((fund) => { if (asked === depositNotes) noteDeposit(nodeId, fund); }, () => undefined);
+        }
         return wallet;
       };
       const at = wordsArg[key];

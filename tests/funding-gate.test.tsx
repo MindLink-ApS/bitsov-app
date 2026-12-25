@@ -500,6 +500,28 @@ describe('beta funding cap', () => {
     expect(open.fundState).not.toHaveBeenCalled();
   });
 
+  it('an answer about a deposit that was asked for before a stop never puts the stopped deposit back', async () => {
+    markWordsSaved(NODE);
+    const held = walletOf(20_000, 20_000);
+    const box = boxWithDeposits(held);
+    await box.guarded.fundStart(30_000);
+    expect(fundingGate(NODE, held, true, 50_000, 0)).toMatchObject({ depositMsat: 30_000_000, full: true });
+    // The balance read asks the box about the deposit; that answer is slow.
+    const underWay = await box.fundState();
+    let late!: (v: typeof underWay) => void;
+    box.fundState.mockImplementationOnce(() => new Promise<typeof underWay>((resolve) => { late = resolve; }));
+    await box.guarded.wallet();
+    await flush();
+    expect(late).toBeTypeOf('function');
+    // Meanwhile the person stops the deposit.
+    await box.guarded.fundStart(0, undefined, true);
+    expect(fundingGate(NODE, held, true, 50_000, 0)).toMatchObject({ depositMsat: 0, roomMsat: 30_000_000 });
+    // The slow answer still tells of the deposit as it was: it is older than the stop, and changes nothing.
+    late(underWay);
+    await flush();
+    expect(fundingGate(NODE, held, true, 50_000, 0)).toMatchObject({ depositMsat: 0, roomMsat: 30_000_000, full: false });
+  });
+
   it('a deposit can be stopped: part of it arrives, the person sends no more, and an invoice for the rest is made', async () => {
     markWordsSaved(NODE);
     const [wallet, setWallet] = createSignal(walletOf(0));
