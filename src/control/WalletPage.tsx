@@ -670,6 +670,8 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
       <TestMoneyMark />
       <Show when={props.gate.words} fallback={<WordsFirst nodeId={props.gate.nodeId} />}>
       <CapLines gate={props.gate} />
+      {/* A deposit that takes the room has its address, and its stop, in its own panel. */}
+      <Show when={props.gate.depositFull}><p class="hint" data-fund-deposit-where>{t('fundCapDepositWhere')}</p></Show>
       <Show when={!props.gate.full}>
       <div class="modes soft" role="tablist" aria-label={t('receiveHow')}>
         <button type="button" role="tab" aria-selected={how() === 'lightning'} data-receive-how="lightning" onClick={() => setHow('lightning')}>{t('receiveLightning')}</button>

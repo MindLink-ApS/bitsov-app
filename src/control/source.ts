@@ -135,8 +135,12 @@ export interface Source {
   remoteAccessReplace(link: string): Promise<RemoteImportView>;
   identityRestore(mnemonic: string): Promise<RestoreOutcome>;
   fundState(words?: boolean): Promise<FundState | null>;
-  /** `words`: set by `fundingSource` alone, in the mainnet beta: the box's 24 words are on paper. Its host refuses without it. */
-  fundStart(sats: number, words?: boolean): Promise<FundState>;
+  /**
+   * `words`: set by `fundingSource` alone, in the mainnet beta: the box's 24 words are on paper. Its host refuses without it.
+   * `sats`: the balance the box is asked to reach; the box counts a deposit by its whole balance, and a new start
+   * takes the place of one under way. `end`: the person sends no more, and `sats` is what the box holds (zero when nothing).
+   */
+  fundStart(sats: number, words?: boolean, end?: boolean): Promise<FundState>;
   fundingAddress(words?: boolean): Promise<FundingAddress>;
   // control center (read / receive only)
   nodeOverview(): Promise<NodeOverview>;
@@ -422,7 +426,7 @@ export const hostSource: Source = {
   nodeRepairPriceFloor: (confirmed) => invoke<void>('node_repair_price_floor', { confirmed }),
   identityRestore: (mnemonic) => invoke<RestoreOutcome>('identity_restore', { mnemonic }),
   fundState: (words) => invoke<FundState | null>('fund_state', words ? wordsSaid(words) : undefined),
-  fundStart: (sats, words) => invoke<FundState>('fund_start', { funding_amount_sats: sats, ...wordsSaid(words) }),
+  fundStart: (sats, words, end) => invoke<FundState>('fund_start', { funding_amount_sats: sats, ...wordsSaid(words), ...(end ? { end: true } : {}) }),
   fundingAddress: (words) => invoke<FundingAddress>('funding_address', words ? wordsSaid(words) : undefined),
   nodeOverview: () => invoke<NodeOverview>('node_overview'),
   peers: () => invoke<Peer[]>('peers_list'),

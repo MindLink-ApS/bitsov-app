@@ -838,6 +838,8 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
     nodeRepairPriceFloor: async () => {},
     identityRestore: () => Promise.reject(tr('caRestoreIsNotAvailableWithSampleData')),
     fundState: () => {
+      // A deposit that asks for nothing is no deposit: it was stopped before anything came in.
+      if (fund && !fund.funded && !fund.funding_amount_sats_required) fund = null;
       if (fund && !fund.funded && ++polls >= 3) {
         fund = { ...fund, current_step: 'funding-seen', funded: true, funding_amount_sats_received: fund.funding_amount_sats_required ?? 0, funding_evidence: tr('caSampleNoTransaction') };
       }

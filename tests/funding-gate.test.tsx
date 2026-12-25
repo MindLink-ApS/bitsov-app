@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createSignal } from 'solid-js';
 import { render } from 'solid-js/web';
 import { setLanguagePref } from '../src/i18n';
 import { WalletPage } from '../src/control/WalletPage';
@@ -6,7 +7,7 @@ import { Fund } from '../src/App';
 import { betaFundingCapFlag } from '../vite.config';
 import {
   assumeWordsSavedForTests, betaCapSats, wordsRecorded, capInvoiceMsat, fundingGate, fundingSource, heldSats, markWordsSaved, wordsSaved,
-  BETA_CAP_REACHED, WORDS_NOT_SAVED, type FundingGate,
+  BETA_CAP_REACHED, BETA_CAP_UNREAD, WORDS_NOT_SAVED, type FundingGate,
 } from '../src/control/fundingGate';
 import type { Source } from '../src/control/source';
 import type { WalletOverview } from '../src/control/types';
@@ -49,6 +50,8 @@ function stubSource(wallet: WalletOverview | null) {
   const hit = (name: string) => (...args: unknown[]) => { (calls[name] ??= []).push(args); return Promise.resolve({ name, args }); };
   const source = {
     wallet: vi.fn(async () => { if (!wallet) throw new Error('no read'); return wallet; }),
+    // The box says that no deposit was started.
+    fundState: vi.fn(async () => null),
     fundingAddress: hit('fundingAddress'), fundStart: hit('fundStart'), sponsorRequest: hit('sponsorRequest'),
     invoiceCreate: hit('invoiceCreate'), starterRequest: hit('starterRequest'), pay: hit('pay'),
   } as unknown as Source;
@@ -332,7 +335,7 @@ describe('beta funding cap', () => {
     expect(host!.textContent).not.toContain('[object Object]');
   });
 
-  it('cap on: a deposit never asks for more than what is left, whichever screen asks', async () => {
+  it('cap on: a deposit never asks the box to reach more than the ceiling: what it holds, plus at most what is left', async () => {
     markWordsSaved(NODE);
     const wallet = walletOf(30_000, 10_000);
     const { source, calls } = stubSource(wallet);
@@ -340,11 +343,12 @@ describe('beta funding cap', () => {
     await guarded.fundStart(50_000);
     await guarded.fundStart(4_294_967_295);
     await guarded.fundStart(5_000);
-    expect(calls.fundStart).toEqual([[20_000], [20_000], [5_000]]);
+    // The box counts a deposit by its whole balance: 30,000 held and 20,000 more is 50,000 to reach.
+    expect(calls.fundStart).toEqual([[50_000], [50_000], [35_000]]);
     // Open invoices take their share here too.
     logActivity([{ id: 'i:open', at: Date.now(), kind: 'invoice', direction: 'in', msat: 8_000_000, who: null, status: 'waiting', bolt11: 'lnbc1open', expiresAt: Date.now() + 600_000 } as LoggedActivity]);
     await guarded.fundStart(50_000);
-    expect(calls.fundStart[3]).toEqual([12_000]);
+    expect(calls.fundStart[3]).toEqual([42_000]);
     resetActivityLog();
     // No ceiling in the build: the typed number, as before.
     const open = stubSource(wallet);
@@ -352,15 +356,30 @@ describe('beta funding cap', () => {
     expect(open.calls.fundStart).toEqual([[900_000]]);
   });
 
-  const STARTED = { current_step: 'awaiting_funding', tier: 'full', funding_address: 'bc1qfromstart', funding_amount_sats_received: 0, funding_evidence: null, funded: false };
-  function boxWithDeposits(wallet: WalletOverview) {
-    const { source, calls } = stubSource(wallet);
-    let state: (typeof STARTED & { funding_amount_sats_required: number }) | null = null;
-    const fundState = vi.fn(async () => state);
-    const fundStart = vi.fn(async (sats: number) => (state = { ...STARTED, funding_amount_sats_required: sats }));
-    const guarded = fundingSource(() => ({ ...source, fundState, fundStart } as unknown as Source), () => ({ nodeId: NODE, exempt: false }), () => 50_000);
-    return { guarded, calls, fundStart, fundState, arrive: (sats: number, funded = false) => { state = { ...state!, funding_amount_sats_received: sats, funded, current_step: funded ? 'funding-seen' : state!.current_step }; } };
+  // A box as it answers about a deposit (read from the box's own handlers): a start writes the balance it is asked to
+  // reach in place of any earlier record, with step "funding" and nothing received; a read says what the box holds,
+  // and "funding-seen" once it holds what was asked. One that asks for nothing is told as no deposit.
+  function boxWithDeposits(first: WalletOverview) {
+    let wallet = first;
+    let asked: number | null = null;
+    const record = (received: number) => {
+      const seen = asked! > 0 && received >= asked!;
+      return { current_step: seen ? 'funding-seen' : 'funding', tier: 'full', funding_address: 'bc1qfromstart', funding_amount_sats_required: asked!,
+        funding_amount_sats_received: received, funding_evidence: seen ? 'wallet_balance_observed' : null, funded: seen };
+    };
+    const { source, calls } = stubSource(first);
+    const walletRead = vi.fn(async () => wallet);
+    const fundState = vi.fn(async () => (asked ? record(heldSats(wallet)!) : null));
+    const fundStart = vi.fn(async (sats: number, _words?: boolean, end?: boolean) => {
+      if (sats === 0 && !end) throw 'the funding amount must be at least 1 sat';
+      asked = sats;
+      return record(0);
+    });
+    const guarded = fundingSource(() => ({ ...source, wallet: walletRead, fundState, fundStart } as unknown as Source), () => ({ nodeId: NODE, exempt: false }), () => 50_000);
+    return { guarded, calls, fundStart, fundState, holds: (next: WalletOverview) => { wallet = next; } };
   }
+  const submitDeposit = () => host!.querySelector<HTMLFormElement>('form.panel')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  const DEPOSIT_TAKES_DA = 'En indbetaling, du har startet, optager resten af loftet.';
 
   it('the deposit form starts at what fits, says when a typed amount is lowered, and asks the box for no more', async () => {
     markWordsSaved(NODE);
@@ -376,14 +395,15 @@ describe('beta funding cap', () => {
     field().dispatchEvent(new Event('input', { bubbles: true }));
     await flush();
     expect(host!.querySelector('[data-fund-cap-clamp]')!.textContent).toBe('Beløbet sættes ned til højst 30.000 sats på grund af loftet.');
-    host!.querySelector<HTMLFormElement>('form.panel')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    submitDeposit();
     await vi.waitFor(() => expect(fundStart).toHaveBeenCalledTimes(1));
-    expect(fundStart.mock.calls[0][0]).toBe(30_000);
+    // 30,000 more for a box that holds 20,000: the box is asked to reach 50,000, never more.
+    expect(fundStart.mock.calls[0][0]).toBe(50_000);
     // The deposit is under way: its own panel keeps its address and its words, with the most to send beside the address.
     await vi.waitFor(() => expect(host!.textContent).toContain('bc1qfromstart'));
     expect(host!.querySelector('[data-fund-cap-onchain]')!.textContent).toBe('En adresse kan tage imod mere end loftet. Send højst 30.000 sats.');
     expect(host!.textContent).toContain('Venter på din indbetaling.');
-    expect(host!.querySelector('[data-fund-cap-open]')!.textContent).toBe('En indbetaling er på vej og fylder loftet op.');
+    expect(host!.querySelector('[data-fund-cap-open]')!.textContent).toBe(DEPOSIT_TAKES_DA);
   });
 
   it.each([[50_000, 10_000, '40000'], [10_000, 0, '10000'], [200_000, 0, '50000'], [null, 0, '50000']] as const)(
@@ -397,34 +417,156 @@ describe('beta funding cap', () => {
       expect(host.querySelector<HTMLInputElement>('#amount')!.value).toBe(starts);
     });
 
+  it('a box that holds money is topped up: the box is asked for the balance to reach, and nothing is told as seen before it is', async () => {
+    markWordsSaved(NODE);
+    const wallet = walletOf(30_000, 30_000);
+    const { guarded, fundStart } = boxWithDeposits(wallet);
+    host = document.createElement('div'); document.body.append(host);
+    dispose = render(() => <Fund source={guarded} ready={() => true} gate={() => fundingGate(NODE, wallet, false, 50_000, 0)} />, host);
+    await flush();
+    expect(host.querySelector<HTMLInputElement>('#amount')!.value).toBe('20000');
+    submitDeposit();
+    await vi.waitFor(() => expect(fundStart).toHaveBeenCalledTimes(1));
+    // 20,000 more for a box that holds 30,000: the box is asked to reach 50,000.
+    expect(fundStart.mock.calls[0][0]).toBe(50_000);
+    await vi.waitFor(() => expect(host!.textContent).toContain('bc1qfromstart'));
+    // Nothing was sent yet: no "seen", the 30,000 the box holds of the 50,000, and 20,000 still to send.
+    expect(host!.querySelector('.funded')).toBeNull();
+    expect(host!.querySelector('.progress .numbers')!.textContent).toMatch(/^30\D000 sats af 50\D000 sats registreret$/);
+    expect(host!.querySelector('[data-fund-cap-onchain]')!.textContent).toBe('En adresse kan tage imod mere end loftet. Send højst 20.000 sats.');
+    expect(fundingGate(NODE, wallet, true, 50_000, 0)).toMatchObject({ depositMsat: 20_000_000, roomMsat: 0, depositFull: true });
+  });
+
   it('a deposit that was started is money on its way: it takes room like an open invoice, until it has arrived', async () => {
     markWordsSaved(NODE);
     const wallet = walletOf(10_000, 10_000);
-    const { guarded, calls, arrive } = boxWithDeposits(wallet);
+    const box = boxWithDeposits(wallet);
     expect(fundingGate(NODE, wallet, true, 50_000, 0).roomMsat).toBe(40_000_000);
-    await guarded.fundStart(25_000);
-    await guarded.invoiceCreate(40_000_000, 'beside');
-    expect(calls.invoiceCreate).toEqual([[15_000_000, 'beside']]);
+    await box.guarded.fundStart(25_000);
+    expect(box.fundStart.mock.calls[0][0]).toBe(35_000);
+    await box.guarded.invoiceCreate(40_000_000, 'beside');
+    expect(box.calls.invoiceCreate).toEqual([[15_000_000, 'beside']]);
     expect(fundingGate(NODE, wallet, true, 50_000, 0)).toMatchObject({ roomMsat: 15_000_000, full: false, depositMsat: 25_000_000, depositFull: false });
-    // The gate that has not seen it yet learns of it at the next guarded call: the box is asked, not the page's memory.
-    assumeWordsSavedForTests(false); markWordsSaved(NODE);
-    expect(fundingGate(NODE, wallet, true, 50_000, 0).depositMsat).toBe(0);
-    await guarded.invoiceCreate(40_000_000, 'later');
-    expect(calls.invoiceCreate[1]).toEqual([15_000_000, 'later']);
-    // What has arrived is in the balance; only the rest is on its way.
-    arrive(5_000);
-    await guarded.fundState();
-    expect(fundingGate(NODE, walletOf(15_000, 15_000), true, 50_000, 0)).toMatchObject({ roomMsat: 15_000_000, depositMsat: 20_000_000 });
-    arrive(25_000, true);
-    await guarded.fundState();
-    expect(fundingGate(NODE, walletOf(35_000, 35_000), true, 50_000, 0)).toMatchObject({ roomMsat: 15_000_000, depositMsat: 0 });
-    // One that fills the ceiling says so in its own words, and no invoice or address is made beside it.
+    // What has arrived is in the balance; only the rest is on its way, and the room stays the same.
+    const part = walletOf(15_000, 15_000);
+    box.holds(part);
+    expect(fundingGate(NODE, part, true, 50_000, 0)).toMatchObject({ roomMsat: 15_000_000, depositMsat: 20_000_000 });
+    // All of it has arrived: nothing is on its way, though nobody opened the deposit panel again.
+    const all = walletOf(35_000, 35_000);
+    box.holds(all);
+    expect(fundingGate(NODE, all, true, 50_000, 0)).toMatchObject({ roomMsat: 15_000_000, depositMsat: 0, full: false });
+    // One that fills the ceiling says so in its own words, with the place of its address, and no invoice or address is made beside it.
     const filled = fundingGate(NODE, wallet, true, 50_000, 0, 40_000_000);
     expect(filled).toMatchObject({ roomMsat: 0, full: true, openFull: true, depositFull: true });
     mountReceive(filled, wallet);
     await flush();
-    expect(host!.querySelector('[data-fund-cap-open]')!.textContent).toBe('En indbetaling er på vej og fylder loftet op.');
+    expect(host!.querySelector('[data-fund-cap-open]')!.textContent).toBe(DEPOSIT_TAKES_DA);
+    expect(host!.querySelector('[data-fund-deposit-where]')!.textContent).toBe('Adressen står i Indstillinger → Tegnebog. Der kan du stoppe den.');
+    expect(host!.textContent).not.toMatch(/på vej/);
     expect(host!.querySelector('[data-receive-create]')).toBeNull();
+  });
+
+  it('the balance read asks the box about a deposit too: one that is seen is not counted after money is spent, and a new page learns of one under way', async () => {
+    markWordsSaved(NODE);
+    const box = boxWithDeposits(walletOf(0));
+    await box.guarded.fundStart(30_000);
+    expect(fundingGate(NODE, walletOf(0), true, 50_000, 0)).toMatchObject({ roomMsat: 20_000_000, depositMsat: 30_000_000 });
+    // The deposit panel is closed. The money arrives and the box says it is seen; then some of it is spent.
+    box.holds(walletOf(30_000, 30_000));
+    const reads = box.fundState.mock.calls.length;
+    await box.guarded.wallet();
+    await flush();
+    expect(box.fundState.mock.calls.length).toBe(reads + 1);
+    const spent = walletOf(10_000, 10_000);
+    box.holds(spent);
+    expect(fundingGate(NODE, spent, true, 50_000, 0)).toMatchObject({ roomMsat: 40_000_000, depositMsat: 0, full: false });
+    // Seen: later balance reads ask the box nothing more about it.
+    await box.guarded.wallet();
+    await flush();
+    expect(box.fundState.mock.calls.length).toBe(reads + 1);
+    // A page that knows nothing yet (the app was opened again) learns of a deposit under way with its first balance read.
+    const later = boxWithDeposits(spent);
+    await later.guarded.fundStart(40_000);
+    assumeWordsSavedForTests(false); markWordsSaved(NODE);
+    expect(fundingGate(NODE, spent, true, 50_000, 0).depositMsat).toBe(0);
+    await later.guarded.wallet();
+    await flush();
+    expect(fundingGate(NODE, spent, true, 50_000, 0)).toMatchObject({ depositMsat: 40_000_000, full: true, depositFull: true });
+    // No ceiling in the build: the balance read asks nothing else.
+    const open = boxWithDeposits(spent);
+    const plain = fundingSource(() => ({ wallet: async () => spent, fundState: open.fundState } as unknown as Source), () => ({ nodeId: NODE, exempt: false }), () => null);
+    await plain.wallet();
+    await flush();
+    expect(open.fundState).not.toHaveBeenCalled();
+  });
+
+  it('a deposit can be stopped: part of it arrives, the person sends no more, and an invoice for the rest is made', async () => {
+    markWordsSaved(NODE);
+    const [wallet, setWallet] = createSignal(walletOf(0));
+    const box = boxWithDeposits(wallet());
+    const gate = () => fundingGate(NODE, wallet(), false, 50_000, 0);
+    host = document.createElement('div'); document.body.append(host);
+    dispose = render(() => <Fund source={box.guarded} ready={() => true} gate={gate} />, host);
+    await flush();
+    // One press on the number already in the field: the whole room.
+    expect(host.querySelector<HTMLInputElement>('#amount')!.value).toBe('50000');
+    submitDeposit();
+    await vi.waitFor(() => expect(host!.textContent).toContain('bc1qfromstart'));
+    expect(gate()).toMatchObject({ full: true, depositFull: true });
+    expect(host!.querySelector('[data-fund-stop]')!.textContent).toBe('Stop indbetalingen');
+    // 20,000 arrive, and no more will.
+    const part = walletOf(20_000, 20_000);
+    box.holds(part); setWallet(part);
+    await flush();
+    expect(host!.querySelector('[data-fund-cap-onchain]')!.textContent).toBe('En adresse kan tage imod mere end loftet. Send højst 30.000 sats.');
+    host!.querySelector<HTMLButtonElement>('[data-fund-stop]')!.click();
+    await vi.waitFor(() => expect(box.fundStart).toHaveBeenCalledTimes(2));
+    // The box is asked to reach only what it holds, so it waits for nothing more.
+    expect(box.fundStart.mock.calls[1]).toEqual([20_000, undefined, true]);
+    await vi.waitFor(() => expect(host!.querySelector('.funded')).not.toBeNull());
+    expect(host!.querySelector('[data-fund-stop]')).toBeNull();
+    expect(gate()).toMatchObject({ full: false, roomMsat: 30_000_000, depositMsat: 0 });
+    await box.guarded.invoiceCreate(40_000_000, 'the rest');
+    expect(box.calls.invoiceCreate).toEqual([[30_000_000, 'the rest']]);
+  });
+
+  it('a deposit of which nothing was sent is stopped, and the form is back with the whole room', async () => {
+    markWordsSaved(NODE);
+    const wallet = walletOf(0);
+    const box = boxWithDeposits(wallet);
+    const gate = () => fundingGate(NODE, wallet, false, 50_000, 0);
+    host = document.createElement('div'); document.body.append(host);
+    dispose = render(() => <Fund source={box.guarded} ready={() => true} gate={gate} />, host);
+    await flush();
+    submitDeposit();
+    await vi.waitFor(() => expect(host!.querySelector('[data-fund-stop]')).not.toBeNull());
+    expect(gate().full).toBe(true);
+    host!.querySelector<HTMLButtonElement>('[data-fund-stop]')!.click();
+    await vi.waitFor(() => expect(box.fundStart).toHaveBeenCalledTimes(2));
+    expect(box.fundStart.mock.calls[1]).toEqual([0, undefined, true]);
+    await vi.waitFor(() => expect(host!.querySelector<HTMLInputElement>('#amount')?.value).toBe('50000'));
+    expect(host!.querySelector('[data-fund-stop]')).toBeNull();
+    expect(gate()).toMatchObject({ full: false, roomMsat: 50_000_000, depositMsat: 0 });
+    // Without a ceiling in the build a deposit closes nothing, and nothing is offered to stop.
+    dispose!(); host!.remove();
+    const open = { current_step: 'funding', tier: 'full', funding_address: 'bc1qfromstate', funding_amount_sats_required: 50_000, funding_amount_sats_received: 0, funding_evidence: null, funded: false };
+    host = document.createElement('div'); document.body.append(host);
+    dispose = render(() => <Fund source={{ fundState: vi.fn(async () => open), fundingAddress: vi.fn(), fundStart: vi.fn() } as unknown as Source} ready={() => true}
+      gate={() => fundingGate(NODE, wallet, false, null)} />, host);
+    await flush();
+    expect(host!.textContent).toContain('bc1qfromstate');
+    expect(host!.querySelector('[data-fund-stop]')).toBeNull();
+  });
+
+  it('cap on: when the box does not say whether a deposit is under way, no invoice or address is made', async () => {
+    markWordsSaved(NODE);
+    const { source, calls } = stubSource(walletOf(10_000, 10_000));
+    const silent = { ...source, fundState: vi.fn(async () => { throw new Error('502'); }) } as unknown as Source;
+    const guarded = fundingSource(() => silent, () => ({ nodeId: NODE, exempt: false }), () => 50_000);
+    for (const call of [() => guarded.invoiceCreate(50_000_000, ''), () => guarded.fundingAddress(), () => guarded.sponsorRequest('link')]) {
+      await expect(call()).rejects.toMatchObject({ code: BETA_CAP_UNREAD, message: 'Saldoen er ikke læst endnu. Prøv igen om lidt.' });
+    }
+    expect(Object.keys(calls)).toEqual([]);
   });
 
   it('the on-chain QR never asks for more than what is left: the amount in it is lowered, and the line says the same number', async () => {

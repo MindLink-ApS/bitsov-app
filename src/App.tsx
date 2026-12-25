@@ -1055,6 +1055,8 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
   const [startError, setStartError] = createSignal<{ message: string; summary: 'obFundStartFailed' } | null>(null);
   // The funding guard's own refusal (words, cap, balance unread), read fresh at the box: shown as its plain line.
   const [refused, setRefused] = createSignal<string | null>(null);
+  // Why a deposit under way was not stopped: the guard's own line, or the host's failure.
+  const [stopFailed, setStopFailed] = createSignal<{ line: string } | { message: string } | null>(null);
   // A rejection as text: a string as it is, an error object by its message, never "[object Object]".
   const errorText = (e: unknown) => (typeof e === 'string' ? e : asActionError(e).message);
 
@@ -1175,6 +1177,30 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
     }
   };
 
+  // The person sends no more. The box is asked to reach only what it holds (`fundingSource` reads that), so the
+  // deposit waits for nothing and takes no room from the other ways in. One that asks for nothing is no deposit.
+  const stop = async () => {
+    if (busy()) return;
+    setBusy(true);
+    setStopFailed(null);
+    try {
+      const ended = await props.source.fundStart(0, undefined, true);
+      if (disposed) return;
+      // A status read that began before the stop must not put the old deposit back.
+      latest++;
+      holdStarted = false;
+      setFund(ended.funding_amount_sats_required ? ended : null);
+      await refresh(true);
+    } catch (e) {
+      latest++;
+      if (disposed) return;
+      const line = fundingRefusal(e);
+      setStopFailed(line ? { line } : { message: errorText(e) });
+    } finally {
+      if (!disposed) setBusy(false);
+    }
+  };
+
   // The interval above stops reading once the node reports funded, so a status
   // failure in that state must not promise an automatic retry. A null still
   // being confirmed after the start is the exception: that read does retry.
@@ -1195,12 +1221,20 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
     }
   });
   const required = () => fund()?.funding_amount_sats_required ?? 0;
-  const received = () => fund()?.funding_amount_sats_received ?? 0;
-  // Beside the address of a deposit under way: an address takes any amount, so the most to send is said.
+  // The box counts a deposit by its whole balance, and its record is a few seconds behind: with a ceiling the
+  // balance read is at hand, so what the box holds of the asked amount is said from the newer of the two.
+  const heldOfAsked = () => { const g = props.gate?.(); return g && g.capSats !== null && g.heldSats !== null && underWay() ? Math.min(required(), g.heldSats) : 0; };
+  const received = () => Math.max(fund()?.funding_amount_sats_received ?? 0, heldOfAsked());
+  // Beside the address of a deposit under way: an address takes any amount, so the most to send is said:
+  // what the box still waits for, and never above the ceiling.
   const mostToSend = () => {
     const g = props.gate?.();
-    return g && g.capSats !== null && g.heldSats !== null && underWay() ? Math.max(0, Math.min(required() - received(), g.capSats - g.heldSats)) : 0;
+    return g && g.capSats !== null && g.heldSats !== null && underWay() ? Math.max(0, Math.min(required(), g.capSats) - g.heldSats) : 0;
   };
+  // The box already holds what was asked (not yet confirmed, or its record is a moment behind): nothing more is awaited.
+  const nothingMore = () => { const g = props.gate?.(); return !!g && g.capSats !== null && g.heldSats !== null && underWay() && required() <= g.heldSats; };
+  // With a ceiling a deposit under way closes the other ways in, so it can be stopped. Without one it closes nothing.
+  const canStop = () => underWay() && props.gate?.().capSats != null && !nothingMore() && !props.moneyBlocked?.();
   const progress = () => (required() > 0 ? Math.min(100, (received() / required()) * 100) : 0);
 
   return (
@@ -1299,9 +1333,17 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
                 <TestMoneyMark />
               </div>
               {/* Waiting for the deposit is true only with an address to send to, below the ceiling, and while the status reads. */}
-              <Show when={depositAddress() && !capHeld() && !error()}>
+              <Show when={depositAddress() && !capHeld() && !error() && !nothingMore()}>
                 <p class="hint">
                   {t('obWaitingDeposit')}</p>
+              </Show>
+              <Show when={canStop()}>
+                <button type="button" class="quiet" data-fund-stop disabled={busy()} onClick={() => void stop()}>{t('fundStop')}</button>
+                <Show when={stopFailed()}>{(why) => (
+                  <Show when={'line' in why()} fallback={<SoftError message={(why() as { message: string }).message} summary={t('fundStopFailed')} />}>
+                    <p class="hint" role="status" data-fund-stop-refused>{(why() as { line: string }).line}</p>
+                  </Show>
+                )}</Show>
               </Show>
             </div>
           </Show>
