@@ -1275,6 +1275,13 @@ pub fn list_left_box(app_data_dir: &Path, node: &str) -> Result<(), RemoteError>
     save_left_boxes(app_data_dir, &left)
 }
 
+/// The boxes the links on disk name, also a link this version cannot read whole, and the new one of a switch.
+pub fn linked_boxes(app_data_dir: &Path) -> Vec<String> {
+    [config_path(app_data_dir), config_path(&switch_dir(app_data_dir))].iter()
+        .filter_map(|link| serde_json::from_slice::<serde_json::Value>(&read_descriptor_file(link).ok()?).ok())
+        .filter_map(|link| crate::control::node_id(link["node_id"].as_str()?).ok()).collect()
+}
+
 pub fn save_left_boxes(app_data_dir: &Path, left: &[String]) -> Result<(), RemoteError> {
     let path = app_data_dir.join(REMOTE_CONFIG_DIR).join(LEFT_BOXES);
     if !left.is_empty() {

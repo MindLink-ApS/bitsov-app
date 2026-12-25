@@ -393,7 +393,10 @@ async fn a_forgotten_box_keeps_nothing_in_the_protected_store() {
         if connected || locked {
             boxes.close().await;
             boxes.app = app_with_pins(boxes.left.clone());
-            undo_switch(&boxes.state(), boxes.path());
+            #[cfg(all(desktop, not(feature = "mobile"), unix))]
+            bootstrap_node_at(boxes.app.handle(), boxes.path().to_path_buf()).await;
+            #[cfg(not(all(desktop, not(feature = "mobile"), unix)))]
+            let _ = connect_remote_at(&boxes.state(), boxes.path(), true).await;
             assert!(boxes.left.read(&node(OLD)).unwrap().is_none(), "connected={connected}, locked={locked}: gone at the next start");
         }
         assert!(remote_access::left_boxes(boxes.path()).unwrap().is_empty());
@@ -1081,6 +1084,41 @@ fn nothing_open_at_the_old_box_is_paid_again_by_the_new_one() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// Forget while a new box waits for its words. Nobody confirmed it: it is left, and nothing of either box stays.
+#[tokio::test]
+async fn forget_during_a_switch_leaves_the_new_box_too() {
+    let boxes = Boxes::paired(true).await;
+    boxes.switch().await.unwrap();
+    until("the new box shows its words", || boxes.state().status_snapshot().ready).await;
+    drop(boxes.state().remote_recovery.lock().await);
+    assert_eq!(boxes.step(), Some("pending"));
+    remote_access_forget_at(&boxes.state(), boxes.path()).await.unwrap();
+    assert!(boxes.state().remote_proxy.lock().unwrap().is_none(), "still connected to a box nobody confirmed");
+    assert!(boxes.state().node_id.lock().unwrap().is_none() && boxes.state().token.lock().unwrap().is_none());
+    assert_eq!(boxes.step(), None);
+    let mut left = boxes.left.0.lock().unwrap().clone();
+    left.sort(); left.dedup();
+    let mut both = vec![node(OLD), node(NEW)];
+    both.sort();
+    assert_eq!(left, both, "whose items were taken from the protected store");
+    assert!(remote_access::load_persisted(boxes.path()).unwrap().is_none());
+    assert!(remote_access::left_boxes(boxes.path()).unwrap().is_empty());
+}
+
+// A link this version cannot read whole still names its box.
+#[tokio::test]
+async fn a_box_whose_link_cannot_be_read_is_forgotten_whole() {
+    let boxes = Boxes::paired(false).await;
+    boxes.close().await;
+    let link = boxes.path().join("remote-access").join("descriptor.json");
+    let mut value: serde_json::Value = serde_json::from_slice(&std::fs::read(&link).unwrap()).unwrap();
+    value["v"] = 250.into();
+    std::fs::write(&link, value.to_string()).unwrap();
+    assert!(remote_access::load_persisted(boxes.path()).is_err());
+    remote_access_forget_at(&boxes.state(), boxes.path()).await.unwrap();
+    assert_eq!(*boxes.left.0.lock().unwrap(), [node(OLD)]);
 }
 
 // A record of another box that cannot be read may be of anything.

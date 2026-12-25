@@ -3033,7 +3033,8 @@ async fn bootstrap_node_at(app: &AppHandle<impl tauri::Runtime>, app_data_dir: P
             }
             return;
         }
-        Ok(None) => {}
+        // No connection is made here, so what a forgotten box still has in the protected store goes now.
+        Ok(None) => forget_left_boxes(&state, &app_data_dir),
         Err(error) => return startup_storage_refused(&state, error),
     }
     // A fresh, forgotten or invalid remote pairing must never fall back to a
@@ -4955,13 +4956,18 @@ async fn keep_old_box<R: tauri::Runtime>(app: &AppHandle<R>, state: &NodeState, 
     let mut devices = state.add_device.lock().await;
     // Settled while this waited: that box is the one in use.
     if !state.box_switching.load(Ordering::SeqCst) { return spawn_remote_connect(app, dir, true); }
-    // The new box is not left with a request of this device; it may be the one that does not answer.
+    leave_next_box(state, &mut devices).await;
+    undo_switch(state, dir);
+    spawn_remote_connect(app, dir, true);
+}
+
+/// Leave a new box nobody confirmed. It is not left with a request of this device; it may be the one
+/// that does not answer.
+async fn leave_next_box(state: &NodeState, devices: &mut add_device::Setup) {
     if add_device::has_second_ticket(state) {
         let _ = tokio::time::timeout(Duration::from_secs(5), do_device_key_cancel(state)).await;
     }
-    leave_box(state, &mut devices, true).await;
-    undo_switch(state, dir);
-    spawn_remote_connect(app, dir, true);
+    leave_box(state, devices, true).await;
 }
 
 /// Where the link in use and its pairing record are kept: apart from the old box's until a switch is confirmed.
@@ -5445,13 +5451,17 @@ async fn remote_access_forget_at(state: &NodeState, app_data_dir: &Path) -> Resu
     let _change = state.remote_change.lock().await;
     state.remote_connect_generation.send_modify(|generation| *generation = generation.wrapping_add(1));
     let _recovery = state.remote_recovery.lock().await;
+    // The box in use too: while a switch is open it is not the saved one, and nobody has confirmed it.
+    let mut leaving: Vec<String> = state.remote_descriptor.lock().unwrap().iter().map(|link| link.node_id().to_owned()).collect();
+    if state.box_switching.load(Ordering::SeqCst) { leave_next_box(state, &mut *state.add_device.lock().await).await; }
     undo_switch(state, app_data_dir);
     // A box nobody has compared is left now, not at the next start.
     if compare_code(state).is_some() { leave_box(state, &mut *state.add_device.lock().await, true).await; }
     *state.box_switch_say.lock().unwrap() = SwitchSay::default();
     // Listed before the link goes: from there on no stop loses which box's protected items are to go.
-    let leaving = remote_access::load_persisted(app_data_dir).ok().flatten().map(|link| link.node_id().to_owned()).filter(|node| !node.is_empty());
-    let list = || leaving.as_ref().map_or(Ok(()), |node| remote_access::list_left_box(app_data_dir, node)).map_err(|error| error.to_string());
+    leaving.extend(remote_access::linked_boxes(app_data_dir));
+    leaving.retain(|node| !node.is_empty());
+    let list = || leaving.iter().try_for_each(|node| remote_access::list_left_box(app_data_dir, node)).map_err(|error| error.to_string());
     list()?;
     remote_access::forget_persisted(app_data_dir).map_err(|error| error.to_string())?;
     forget_left_boxes(state, app_data_dir);

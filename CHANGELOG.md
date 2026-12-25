@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Forgetting a box also removes its pin and what opens it from the device's protected store, as a change of box does. When the store cannot be changed just then, it is done at the next start.
+- Forgetting a box also removes its pin and what opens it from the device's protected store, as a change of box does. When the store cannot be changed just then, it is done at the next start. Forgetting during a change of box also leaves the new box, which nobody has confirmed.
 - "No" to a new box wins also while the app is writing down the new box's pin. It then waited, and the new box was taken.
 - What another box may already have paid is not paid again by this one. While an old box's payment has no final result, or its paid message is not delivered, the same message to the same contact, the same invoice, the same amount to the same payee, the same file and the same page are refused at the new box, and the refusal names the box that may have paid. Before, only an invoice was.
 - While a switch to another box is under way, no failure can write over what is kept for the old box. A record of the new box that was gone or unreadable, or a key that was refused, could replace or delete the old box's registration of this device; every place that writes there now refuses until the switch is settled or ended.
