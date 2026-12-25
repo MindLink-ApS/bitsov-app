@@ -184,6 +184,8 @@ export const HOST_COPY_MONEY_DA: readonly (readonly [string, string])[] = [
   ['A deposit may bring your box to at most {}. Nothing was started.', 'En indbetaling må højst bringe din boks op på {0}. Intet blev startet.'],
   ['The balance is not read yet, so the ceiling cannot be held. Nothing was started.', 'Saldoen er ikke læst endnu, så loftet kan ikke holdes. Intet blev startet.'],
   ['Your box did not answer in time. The connection is kept, and BitSov asks again.', 'Din boks svarede ikke i tide. Forbindelsen beholdes, og BitSov spørger igen.'],
+  ['Your box cannot send messages yet. Do not add money.', 'Din boks kan ikke sende beskeder endnu. Sæt ikke penge ind.'],
+  ['Your box has not said whether it can send messages yet. Do not add money.', 'Din boks har ikke sagt, om den kan sende beskeder endnu. Sæt ikke penge ind.'],
   ['This call can take {}, and this app pays at most {} a day. Nothing was asked for or paid.', 'Opkaldet kan koste {0}, og appen betaler højst {1} i døgnet. Intet blev bedt om eller betalt.'],
   ['This would pass the most this call was said to cost. Nothing was sent or paid.', 'Det ville koste mere, end der blev sagt om opkaldet. Intet blev sendt eller betalt.'],
   ['Your box sets aside more than {} minutes for one call, and this app’s calls are at most {} minutes. Nothing was sent or paid.', 'Din boks sætter mere end {0} minutter til side til et opkald, og opkald i denne app er højst {1} minutter. Intet blev sendt eller betalt.'],

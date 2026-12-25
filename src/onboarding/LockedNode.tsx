@@ -29,6 +29,10 @@ export function LockedNode(props: {
   pending?: { fingerprint: string | null; owner_action: string | null } | null;
   onCancel?: () => Promise<void>;
   attemptsLeft?: number | null;
+  /** False: this box has no hub, so nothing is said about one. */
+  hub?: boolean;
+  /** The box has been locked for a day or more, by the app's own count: said first, in so many words. */
+  lockedADay?: boolean;
 }) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
@@ -82,7 +86,23 @@ export function LockedNode(props: {
     catch (e) { setError(typeof e === 'string' ? e : t('obUnlockPasswordFailed')); }
     finally { setBusy(false); }
   };
+  // The warning's one button does what this page's own unlock does: the password field where one is typed, else the device's check.
+  let passwordField: HTMLInputElement | undefined;
+  const canUnlockHere = () => props.state !== 'not-enrolled' && props.state !== 'pending-approval';
+  const unlockFromWarning = () => {
+    // The field is only there where a password can be typed. Elsewhere the press is the device's own check, every time.
+    if (canType() && (typedFirst() || typing())) { setError(null); setTyping(true); queueMicrotask(() => passwordField?.focus()); }
+    else void unlock();
+  };
   return <div class="locked-node">
+    <Show when={props.lockedADay}>
+      <section class="panel" role="alert" data-box-locked-day>
+        <p>{t('obBoxLockedDay')}</p>
+        <Show when={canUnlockHere()}>
+          <button type="button" class="primary" data-box-locked-unlock disabled={busy()} onClick={unlockFromWarning}>{t('obBoxLockedUnlock')}</button>
+        </Show>
+      </section>
+    </Show>
     <section class="panel" data-node-locked data-unlock-state={props.state || 'ready'} aria-live="polite">
       <span class="target-badge honest" data-locked-badge>{t('obNodeLocked')}</span>
       <h2>{t('obLockedAfterRestart')}</h2>
@@ -113,6 +133,7 @@ export function LockedNode(props: {
           <form class="panel" data-unlock-typed onSubmit={(event) => void unlockTyped(event)}>
             <label for="node-unlock-password">{t('obNodePassword')}</label>
             <input
+              ref={passwordField}
               id="node-unlock-password"
               type="password"
               autocomplete="off"
@@ -141,11 +162,12 @@ export function LockedNode(props: {
       <Show when={error() && props.attemptsLeft != null}>
         <p data-unlock-attempts>{t('obAttemptsLeft', props.attemptsLeft!)}</p>
       </Show>
-      <p class="hint">{t('obLockedPaymentsFail')}</p>
+      {/* The warning above says the same thing once a day has passed: one fact, said once. */}
+      <Show when={!props.lockedADay}><p class="hint" data-locked-unwatched>{t('obLockedPaymentsFail')}</p></Show>
       <Show when={displayedError()}><p role="alert">{displayedError()}</p></Show>
     </section>
-    {/* The hub is the starter provider of a test-network build: a build for real bitcoin names none. */}
-    <Show when={!mainnetBuild()}><HubTrustInfo level={2} initiallyOpen={!lockedHubTrustHidden()} onHide={hideLockedHubTrust} /></Show>
+    {/* The hub is the starter provider of a test-network build: a build for real bitcoin names none, and a box that says it has no hub shows none. */}
+    <Show when={!mainnetBuild() && props.hub !== false}><HubTrustInfo level={2} initiallyOpen={!lockedHubTrustHidden()} onHide={hideLockedHubTrust} /></Show>
   </div>;
 }
 

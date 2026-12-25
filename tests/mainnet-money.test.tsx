@@ -111,7 +111,8 @@ function boxElsewhere(over: Record<string, Reply> = {}, network = 'bitcoin', bet
     trust_acknowledge: () => true,
     node_overview: () => ({ node_id: NODE, status: 'ok', version: 'api v2', connected_peers: 0, e2ee_sessions: 0, pending_deliveries: 0, lightning_available: true, block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(), network }),
     peers_list: () => [], rooms_list: () => [], messages_list: () => [], fund_state: () => null, live_link: () => null,
-    payments_overview: () => ({ balance_msat: 0, lightning_outbound_msat: 0, onchain_total_sats: 0, channels: [] }),
+    // The box names one person it may have a channel with, and no hub.
+    payments_overview: () => ({ balance_msat: 0, lightning_outbound_msat: 0, onchain_total_sats: 0, channels: [], channel_partners: { named: 1, hub: false } }),
     funding_address: () => ({ address: 'bc1qexampleaddressxxxxxxxxxxxxxxxxxxxxxx', network: 'bitcoin', note: null }),
     'plugin:event|listen': () => 1, 'plugin:event|unlisten': () => null,
     ...over,
@@ -451,7 +452,7 @@ it('with the ceiling in the build: a box that holds money is topped up by what f
         funding_amount_sats_received: received, funding_evidence: null, funded: seen };
     };
     boxElsewhere({
-      payments_overview: () => ({ balance_msat: HELD * 1000, lightning_outbound_msat: 0, onchain_total_sats: HELD, channels: [] }),
+      payments_overview: () => ({ balance_msat: HELD * 1000, lightning_outbound_msat: 0, onchain_total_sats: HELD, channels: [], channel_partners: { named: 1, hub: false } }),
       fund_state: () => (asked ? record(HELD) : null),
       fund_start: (args) => { starts.push(args); asked = (args as { funding_amount_sats: number }).funding_amount_sats; return record(0); },
     });

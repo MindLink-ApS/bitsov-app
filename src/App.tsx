@@ -9,6 +9,8 @@ import { appPlatform, deviceWord, isMobilePlatform } from './platform';
 import { pollWatchBatch, statusWatchSamples, watchPoller, type WatchSamples, type WatchUpdates } from './control/watches';
 import type { AssistantId } from './control/assistants';
 import { createChatDrafts } from './control/chatDrafts';
+import { aDayOrMore, askedInVain, boxLastAnswered, boxLockedSince, boxSilentSince, noteBoxAnswered, noteBoxLocked, noteBoxUnlocked } from './control/boxWatch';
+import { macSaysOffline } from './control/macOnline';
 import { LockedNode, RememberUnlock } from './onboarding/LockedNode';
 import { RemoteOwnerCeremony } from './onboarding/RemoteOwnerCeremony';
 import { SetupWaiting } from './onboarding/SetupWait';
@@ -33,8 +35,8 @@ import { CONNECT_BOX_FIRST, FIRST_RUN_PHONE_MESSAGE, INITIAL_PAIRING, type NodeS
 import { amount as fmtAmount } from './control/format';
 import { ControlCenter } from './control/Shell';
 import { markLocalSetupCompleted } from './control/setupSession';
-import { capNumber, fundingRefusal, markWordsSaved, type FundingGate } from './control/fundingGate';
-import { CapLines, WordsFirst } from './control/FundingGateNote';
+import { capNumber, fundingRefusal, hubRemembered, markWordsSaved, type FundingGate } from './control/fundingGate';
+import { CapLines, NoPartner, WordsFirst } from './control/FundingGateNote';
 import { asActionError, INITIAL_PILL_STATUS, pillStatusAfter, type PillStatus } from './control/state';
 import { hostSource, inHost, sampleRequest, type SampleStart, type Source } from './control/source';
 import { sampleSource } from './control/sample';
@@ -272,7 +274,27 @@ function AppScreen() {
   });
   onCleanup(watches.close);
   const [lastSeen, setLastSeen] = createSignal<{ nodeId: string; at: number } | null>(null);
+  // The box this app is paired with, also while it does not answer or is locked.
+  const pairedBox = () => status().node_id ?? status().paired_box ?? null;
+  // When the box itself last answered, as the host saw it and this device wrote it down (boxWatch.ts).
+  const boxAnswered = () => boxLastAnswered(pairedBox());
+  // For "Last seen": that answer where there is one, else this run's own sight of the box as ready.
+  const lastAnswered = () => {
+    const answered = boxAnswered();
+    if (answered !== null) return answered;
+    const seen = lastSeen();
+    return seen && (!status().node_id || status().node_id === seen.nodeId) ? seen.at : null;
+  };
   const offline = () => boxOffline(status());
+  // How long this run has itself asked the box in vain without a break (boxWatch.ts); null while it answers or is locked.
+  const [askedInVainMs, setAskedInVainMs] = createSignal<number | null>(null);
+  let askedAt = Date.now();
+  const noteAsked = (read: NodeStatus) => {
+    const now = Date.now();
+    const sinceLastRead = now - askedAt;
+    askedAt = now;
+    setAskedInVainMs(prev => askedInVain(prev, boxOffline(read), macSaysOffline(), sinceLastRead));
+  };
   // Help says what these pages say: it reads this one answer, never a copy of the status.
   const boxNow = createMemo(() => boxPage({ status: status(), lastRead: lastRead(), held: setupHeld(), remote: pairing().remote }));
   // The host's positive fact that the box connected now is the one this app started itself:
@@ -284,7 +306,8 @@ function AppScreen() {
   followHelpBox(boxNow, ownBoxConnected, () => status().node_id);
   onCleanup(() => followHelpBox(null));
   const offlineScreen = (level: () => 1 | 2 = () => 2) => <Show when={offline()}><OfflineNode remote={pairing().remote} level={level()}
-    lastSeen={!status().node_id || status().node_id === lastSeen()?.nodeId ? lastSeen()?.at : null}
+    lastSeen={lastAnswered()}
+    silentSince={boxSilentSince(boxAnswered(), askedInVainMs(), macSaysOffline())} deviceOffline={macSaysOffline()}
     retryAfterSecs={status().retry_after_secs} onRetry={retryPairing} /></Show>;
   let timer: number | undefined;
   // The connection card's facts: when the status read last reached the node, and its round trip (display only).
@@ -322,7 +345,16 @@ function AppScreen() {
         setStatus(next);
       });
       notePillStatus(next);
-      if (next.ready && !next.retry_after_secs && next.node_id) {
+      noteAsked(next);
+      // A locked box watches nothing and an off box answers nothing: the app keeps count itself (boxWatch.ts).
+      if (next.locked) noteBoxLocked(next.node_id ?? next.paired_box);
+      // Only what the host saw the box itself answer is written down, at the time the host gives.
+      // That the host still says "ready" is no answer: a computer that slept says it of a box that went off.
+      if (typeof next.box_answered_at === 'number' && Number.isSafeInteger(next.box_answered_at) && next.box_answered_at > 0) {
+        noteBoxAnswered(next.node_id ?? next.paired_box, next.box_answered_at * 1000);
+      }
+      if (next.ready && !next.locked && !next.retry_after_secs && next.node_id) {
+        noteBoxUnlocked(next.node_id);
         setLastSeen({ nodeId: next.node_id, at: Date.now() });
         setNodeAnswer({ at: Date.now(), ms: Math.round(performance.now() - started) });
       }
@@ -331,6 +363,7 @@ function AppScreen() {
       const failed: NodeStatus = { ready: false, node_id: null, error: String(e) };
       setStatus(failed);
       notePillStatus(failed);
+      noteAsked(failed);
     }
   };
   // The mainnet beta says so once; a missed status read never takes the mark away.
@@ -716,6 +749,8 @@ function AppScreen() {
       state={status().unlock_state}
       pending={status().pending_device}
       attemptsLeft={status().attempts_left}
+      hub={hubRemembered(status().node_id)}
+      lockedADay={aDayOrMore(boxLockedSince(pairedBox(), status().locked_since))}
       onCancel={async () => { await source().deviceKeyCancel(); await poll(); }}
       hostError={status().error}
       onUnlock={async () => { try { await source().nodeUnlock(); } finally { await poll(); } }}
@@ -1034,6 +1069,8 @@ function IdentityGate(props: {
  */
 export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked?: () => boolean; gate?: () => FundingGate }) {
   const wordsHeld = () => props.gate?.().words === false;
+  // The box names nobody it may have a channel with (or has not said): no new deposit and no address, only its line.
+  const partnerHeld = () => props.gate?.().partnerHeld === true;
   const [fund, setFund] = createSignal<FundState | null | undefined>(undefined);
   // A deposit under way that itself fills the ceiling keeps its own panel: only other ways in are held.
   const underWay = () => !!fund() && !fund()!.funded;
@@ -1095,7 +1132,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
       setError(null);
       // The onboarding record carries the address once started; fall back to the
       // payments endpoint if the node did not include one.
-      if (state && !state.funding_address && !address() && !props.moneyBlocked?.() && !wordsHeld() && !capHeld()) {
+      if (state && !state.funding_address && !address() && !props.moneyBlocked?.() && !wordsHeld() && !capHeld() && !partnerHeld()) {
         try {
           const fallback = await props.source.fundingAddress();
           if (stale(id)) return;
@@ -1143,7 +1180,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
 
   const start = async (event: Event) => {
     event.preventDefault();
-    if (props.moneyBlocked?.() || wordsHeld() || capHeld()) return;
+    if (props.moneyBlocked?.() || wordsHeld() || capHeld() || partnerHeld()) return;
     // Trying again retires the previous start failure, including a bad amount.
     setStartError(null);
     setRefused(null);
@@ -1210,7 +1247,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
     return t(summary === 'obFundStateFailed' && fund()?.funded && !confirmHeld ? 'obFundStateStopped' : summary);
   };
 
-  const depositAddress = () => fund()?.funding_address ?? address()?.address ?? null;
+  const depositAddress = () => (partnerHeld() ? null : fund()?.funding_address ?? address()?.address ?? null);
   const qr = createMemo(() => {
     const value = depositAddress();
     if (!value) return null;
@@ -1247,6 +1284,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
           when={fund()}
           fallback={
             <Show when={!capHeld()}>
+            <Show when={!partnerHeld()} fallback={<div class="panel"><NoPartner gate={props.gate!()} /></div>}>
             <form class="panel" onSubmit={start}>
               <h2>{t('obFundNode')}</h2>
               <p class="hint">
@@ -1271,6 +1309,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
               <Show when={lowered()}>{(room) => <p class="hint" role="status" data-fund-cap-clamp>{t('fundCapClamp', capNumber(room()))}</p>}</Show>
             </form>
             </Show>
+            </Show>
           }
         >
           <Show
@@ -1292,6 +1331,9 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
               {/* One line for the address: shown, failed, refused, or still coming. At the ceiling the ceiling line
                   above says it; while the status cannot be read, that failure below says it. */}
               <Switch>
+                <Match when={partnerHeld()}>
+                  <NoPartner gate={props.gate!()} />
+                </Match>
                 <Match when={depositAddress()}>
                   <Show when={qr()}>
                     <svg

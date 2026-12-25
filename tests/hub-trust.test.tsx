@@ -103,7 +103,7 @@ it('the locked page of the app for real bitcoin names no hub: its own line still
   expect(mount.querySelector('[data-hub-trust-info]')).toBeNull();
   expect(mount.querySelector('[data-hub-trust]')).toBeNull();
   expect(mount.textContent).not.toMatch(/hub/i);
-  expect(mount.textContent).toContain('While locked, payments to you fail and open channels are not watched. Unlock within a day.');
+  expect(mount.textContent).toContain('While locked, payments to you fail and open channels are not watched. Unlock today.');
 });
 
 describe('first hub channel confirm step', () => {

@@ -620,6 +620,42 @@ pub struct WalletOverview {
     pub closing_sats: Option<u64>,
     pub contested_sats: Option<u64>,
     pub channels: Vec<Channel>,
+    /// Who the box says it may have a channel with ([`channel_partners`]). Left out when
+    /// the box did not say (an older box has no such read): not known is never "nobody".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel_partners: Option<ChannelPartners>,
+}
+
+/// `GET /payments/liquidity` as the box sends it: the Lightning keys it is set up to have a
+/// channel with. A home box opens and takes channels with these and nobody else.
+#[derive(Deserialize, Clone, Debug)]
+pub struct NodeLiquidity {
+    #[serde(default)]
+    pub enabled: bool,
+    pub providers: Vec<String>,
+    #[serde(default)]
+    pub selected_provider: Option<String>,
+}
+
+/// What the app keeps of it: how many the box names, and whether one of them is a hub it is
+/// switched on for. No key is passed on.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChannelPartners {
+    pub named: usize,
+    pub hub: bool,
+    /// The box is not held to the names: it already has a channel, or it says that it takes
+    /// a channel with anyone. Naming nobody is then not "cannot send". Left out when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub beyond_names: bool,
+}
+
+/// A name counts only when it is a Lightning key (33 bytes, hex). A hub is the one the box
+/// is switched on for, and only when it is among those it names.
+pub fn channel_partners(said: &NodeLiquidity) -> ChannelPartners {
+    let key = |name: &str| name.len() == 66 && (name.starts_with("02") || name.starts_with("03")) && name.bytes().all(|b| b.is_ascii_hexdigit());
+    let named = said.providers.iter().filter(|name| key(name)).count();
+    let hub = said.enabled && said.selected_provider.as_deref().is_some_and(|chosen| key(chosen) && said.providers.iter().any(|name| name == chosen));
+    ChannelPartners { named, hub, beyond_names: false }
 }
 
 /// `node_overview`.
@@ -848,6 +884,7 @@ pub fn wallet_overview(balance: Balance, channels: Vec<Channel>) -> WalletOvervi
         closing_sats: balance.closing_sats,
         contested_sats: balance.contested_sats,
         channels,
+        channel_partners: None,
     }
 }
 
@@ -1863,6 +1900,34 @@ mod tests {
         }]))
         .unwrap();
         assert!(!serde_json::to_string(&rooms).unwrap().contains("secret"));
+    }
+
+    /// What the app keeps of the box's answer about its channel partners: a count of the
+    /// Lightning keys it names, and a hub only when the box is switched on for one of them.
+    #[test]
+    fn channel_partners_counts_named_keys_and_knows_a_hub_only_when_switched_on() {
+        let key = format!("02{}", "ab".repeat(32));
+        let other = format!("03{}", "cd".repeat(32));
+        let said = |v: serde_json::Value| channel_partners(&serde_json::from_value::<NodeLiquidity>(v).unwrap());
+        // A fresh box: nobody.
+        assert_eq!(said(serde_json::json!({"enabled": false, "providers": [], "selected_provider": null})), ChannelPartners { named: 0, hub: false, beyond_names: false });
+        // Two people with one channel between them: the other is named and not switched on.
+        assert_eq!(said(serde_json::json!({"enabled": false, "providers": [key]})), ChannelPartners { named: 1, hub: false, beyond_names: false });
+        // A box set up with a starter hub.
+        assert_eq!(said(serde_json::json!({"enabled": true, "providers": [key], "selected_provider": key})), ChannelPartners { named: 1, hub: true, beyond_names: false });
+        // Switched on for somebody it does not name, or chosen but switched off: no hub.
+        assert_eq!(said(serde_json::json!({"enabled": true, "providers": [key], "selected_provider": other})), ChannelPartners { named: 1, hub: false, beyond_names: false });
+        assert_eq!(said(serde_json::json!({"enabled": false, "providers": [key, other], "selected_provider": key})), ChannelPartners { named: 2, hub: false, beyond_names: false });
+        // A name that is no key is nobody.
+        assert_eq!(said(serde_json::json!({"enabled": true, "providers": ["", "hub", "02abc"], "selected_provider": "hub"})), ChannelPartners { named: 0, hub: false, beyond_names: false });
+        // An answer without the list is not an answer: never read as "nobody".
+        assert!(serde_json::from_value::<NodeLiquidity>(serde_json::json!({"enabled": true})).is_err());
+        // "Not held to the names" is passed on only where it is so.
+        assert_eq!(serde_json::to_value(ChannelPartners { named: 0, hub: false, beyond_names: true }).unwrap(), serde_json::json!({"named": 0, "hub": false, "beyond_names": true}));
+        assert_eq!(serde_json::to_value(ChannelPartners { named: 1, hub: true, beyond_names: false }).unwrap(), serde_json::json!({"named": 1, "hub": true}));
+        // Left out of the wallet read until the box has said it.
+        let wallet = wallet_overview(serde_json::from_value(serde_json::json!({"balance_msat": 1})).unwrap(), vec![]);
+        assert!(serde_json::to_value(&wallet).unwrap().get("channel_partners").is_none());
     }
 
     #[test]

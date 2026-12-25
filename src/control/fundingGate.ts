@@ -2,12 +2,19 @@ import { createSignal } from 'solid-js';
 import { language, t } from '../i18n';
 import type { Source } from './source';
 import type { WalletOverview } from './types';
-import { mainnetBuild } from './testMoney';
+import { mainnetBuild, mayBeRealMoney } from './testMoney';
 import { loggedActivity } from './wallet';
 
 /**
- * Two guards in front of every way money comes into the box.
+ * Three guards in front of every way money comes into the box.
  *
+ * 0. A channel partner: no deposit, funding address or invoice until the box
+ *    names somebody it may have a channel with (its wallet read says how many).
+ *    A box that names nobody cannot send, so money that came in would only sit
+ *    there. A box that already has a channel, or says it takes one with anyone,
+ *    is not held to its names. Where the box has not said, money that may be
+ *    real waits for its answer; with test money nothing is held, as before the
+ *    box was asked.
  * 1. Recovery words: no deposit, funding address or invoice until the owner
  *    confirmed the recovery words on this device. The Mac setup already makes
  *    that check (write down, then retype three words before the box is
@@ -133,9 +140,48 @@ function noteDeposit(nodeId: string | null | undefined, fund: unknown): void {
 export const depositOnWayMsat = (nodeId: string | null | undefined, held: number | null): number =>
   Math.max(0, (deposits()[norm(nodeId)] ?? 0) - (held ?? 0)) * 1000;
 
+/**
+ * The box names somebody it may have a channel with (or is not held to names at all), names
+ * nobody, or has not said. A box that lists a channel is never read as naming nobody, whatever
+ * its list says: the channel may be older than the list, or with a key the list does not show.
+ */
+export type PartnerState = 'named' | 'none' | 'unread';
+export function partnerState(wallet: WalletOverview | null | undefined): PartnerState {
+  const said = wallet?.channel_partners;
+  if (!said || !Number.isSafeInteger(said.named) || said.named < 0) return 'unread';
+  if (said.named > 0 || said.beyond_names === true) return 'named';
+  return Array.isArray(wallet?.channels) && wallet.channels.length > 0 ? 'named' : 'none';
+}
+
+/** Text about a hub stands only where the box says it has one. Not said: as before with test money, never where money may be real. */
+export function hubHere(wallet: WalletOverview | null | undefined): boolean {
+  const said = wallet?.channel_partners;
+  return said ? said.hub === true : !mayBeRealMoney();
+}
+
+const hubKey = (nodeId: string) => `bitsov.box-hub.${nodeId}`;
+/** What the box last said about a hub, kept for when it is locked or away and cannot be asked. */
+export function rememberHub(nodeId: string | null | undefined, wallet: WalletOverview | null | undefined): void {
+  const id = norm(nodeId);
+  const said = wallet?.channel_partners;
+  if (!id || !said) return;
+  try { localStorage.setItem(hubKey(id), said.hub === true ? '1' : '0'); } catch { /* asked again next time */ }
+}
+/** For a box that cannot be asked now: what it said last; never said is as `hubHere` with no answer. */
+export function hubRemembered(nodeId: string | null | undefined): boolean {
+  const id = norm(nodeId);
+  let kept: string | null = null;
+  try { kept = id ? localStorage.getItem(hubKey(id)) : null; } catch { /* not known */ }
+  return kept === '1' || (kept !== '0' && !mayBeRealMoney());
+}
+
 export type FundingGate = {
   /** The box this gate is for; the words button records against it. */
   nodeId: string;
+  /** What the box says about who it may have a channel with. */
+  partner: PartnerState;
+  /** True: in place of any address or invoice, the line that the box cannot send yet (or has not said). */
+  partnerHeld: boolean;
   /** False: show the words line and its button instead of any address or invoice. */
   words: boolean;
   /** The beta cap in sats, or null when this build has none. */
@@ -171,8 +217,11 @@ export function fundingGate(
     : held === null ? 0 : Math.floor(Math.max(0, (cap - held) * 1000 - onWayMsat) / 1000) * 1000);
   const roomMsat = room(known(pendingMsat) + known(depositMsat));
   const full = roomMsat !== null && roomMsat === 0;
+  const partner = partnerState(wallet);
   return {
     nodeId: norm(nodeId),
+    partner,
+    partnerHeld: partner === 'none' || (partner === 'unread' && mayBeRealMoney()),
     words: exempt || wordsSaved(nodeId),
     capSats: cap,
     heldSats: held,
@@ -206,12 +255,17 @@ export function capNumber(sats: number): string {
 export const WORDS_NOT_SAVED = 'words_not_saved';
 export const BETA_CAP_REACHED = 'beta_cap_reached';
 export const BETA_CAP_UNREAD = 'beta_cap_unread';
+export const NO_CHANNEL_PARTNER = 'no_channel_partner';
+export const CHANNEL_PARTNER_UNREAD = 'channel_partner_unread';
 
-/** A refusal from `fundingSource`: its own plain line (words, cap reached or full, balance unread), or null for any other error. */
+/** The one line for a box that is held for its channel partner: it names nobody, or it has not said. */
+export const partnerLine = (partner: PartnerState): string => t(partner === 'none' ? 'fundNoPartner' : 'fundPartnerUnread');
+
+/** A refusal from `fundingSource`: its own plain line (no partner, words, cap reached or full, balance unread), or null for any other error. */
 export function fundingRefusal(e: unknown): string | null {
   if (!e || typeof e !== 'object' || !('code' in e) || !('message' in e)) return null;
   const { code, message } = e as { code: unknown; message: unknown };
-  return [WORDS_NOT_SAVED, BETA_CAP_REACHED, BETA_CAP_UNREAD].includes(code as string) && typeof message === 'string' ? message : null;
+  return [NO_CHANNEL_PARTNER, CHANNEL_PARTNER_UNREAD, WORDS_NOT_SAVED, BETA_CAP_REACHED, BETA_CAP_UNREAD].includes(code as string) && typeof message === 'string' ? message : null;
 }
 
 /** Where each of them takes the person's word that the words are on paper: the mainnet beta's host refuses without it. */
@@ -224,16 +278,19 @@ const fundingMethods = new Set<keyof Source>(['fundingAddress', 'fundStart', 'sp
 const MOST_DEPOSIT_SATS = 4_294_967_295;
 
 /**
- * Refuses the funding calls behind both guards, whichever screen asks. The
- * balance and a deposit under way are read fresh for each call while a cap is
- * on; an invoice amount and a deposit amount are lowered to what is left under
- * the cap. `fundStart(sats)` takes what the person wants to add and asks the box
- * for the balance to reach; `fundStart(0, words, true)` ends a deposit under way
- * at what the box holds.
+ * Refuses the funding calls behind the guards, whichever screen asks. Who the
+ * box may have a channel with is taken from the wallet the page last read
+ * (`wallet` in the scope; the host asks the box itself before it makes
+ * anything). The balance and a deposit under way are read fresh for each call
+ * while a cap is on; an invoice amount and a deposit amount are lowered to what
+ * is left under the cap. `fundStart(sats)` takes what the person wants to add
+ * and asks the box for the balance to reach; `fundStart(0, words, true)` ends a
+ * deposit under way at what the box holds, and is never held for a channel
+ * partner: it lets no more money in.
  */
 export function fundingSource(
   get: () => Source,
-  scope: () => { nodeId: string | null | undefined; exempt: boolean },
+  scope: () => { nodeId: string | null | undefined; exempt: boolean; wallet?: WalletOverview | null },
   cap: () => number | null = () => betaCapSats(),
 ): Source {
   const readDeposit = (nodeId: string | null | undefined) =>
@@ -258,7 +315,7 @@ export function fundingSource(
       const at = wordsArg[key];
       if (!fundingMethods.has(key) && at === undefined) return value.bind(get());
       return async (...args: unknown[]) => {
-        const { nodeId, exempt } = scope();
+        const { nodeId, exempt, wallet } = scope();
         if (at !== undefined && mainnetBuild() && wordsSaved(nodeId)) args[at] = true;
         // What the box says about a deposit is kept as it passes: started here, or read by the deposit panel.
         const call = async () => {
@@ -269,6 +326,9 @@ export function fundingSource(
           return result;
         };
         if (!fundingMethods.has(key)) return call();
+        const stop = key === 'fundStart' && args[2] === true;
+        const held = fundingGate(nodeId, wallet, true, null, 0);
+        if (held.partnerHeld && !stop) throw { code: held.partner === 'none' ? NO_CHANNEL_PARTNER : CHANNEL_PARTNER_UNREAD, message: partnerLine(held.partner) };
         if (!exempt && !wordsSaved(nodeId)) throw { code: WORDS_NOT_SAVED, message: t('fundWordsFirst') };
         const limit = cap();
         if (limit !== null) {
