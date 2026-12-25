@@ -43,6 +43,13 @@ pub fn held_sats(wallet: &WalletOverview) -> u64 {
     wallet.balance_msat.div_ceil(1000).max(parts)
 }
 
+/// What the box counts toward a deposit, or will once coins on their way confirm: all it holds
+/// less what it keeps for anchor channels, never below its own balance figure (rounded down as
+/// the box does). The page counts the same way (`countedSats`).
+pub fn counted_sats(wallet: &WalletOverview) -> u64 {
+    (wallet.balance_msat / 1000).max(held_sats(wallet).saturating_sub(wallet.anchor_reserve_sats.unwrap_or(0)))
+}
+
 /// A deposit that asks the box to hold `target_sats`. The box counts a deposit
 /// by its whole balance, so that number is what the box holds when the deposit
 /// is done: nothing is started that asks for more than the ceiling.

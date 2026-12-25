@@ -482,9 +482,9 @@ it('with the ceiling in the build: a box that holds money is topped up by what f
     expect($('[data-wallet-receive] [data-receive-create]')).toBeNull();
     expect($('[data-wallet-receive]')!.textContent).not.toMatch(/on its way/);
 
-    // Stopped: the box is asked to reach only what it holds.
+    // Stopped: the box is asked to reach nothing, so it waits for nothing.
     $<HTMLButtonElement>('[data-fund-stop]')!.click();
-    await vi.waitFor(() => expect(starts[1]).toEqual({ funding_amount_sats: HELD, words_confirmed: true, end: true }));
+    await vi.waitFor(() => expect(starts[1]).toEqual({ funding_amount_sats: 0, words_confirmed: true, end: true }));
     await vi.waitFor(() => expect($('[data-fund-stop]')).toBeNull());
   } finally { vi.unstubAllEnvs(); }
 });

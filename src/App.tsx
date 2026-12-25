@@ -1112,9 +1112,6 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
   const [refused, setRefused] = createSignal<string | null>(null);
   // Why a deposit under way was not stopped: the guard's own line, or the host's failure.
   const [stopFailed, setStopFailed] = createSignal<{ line: string } | { message: string } | null>(null);
-  // The person stopped the deposit under way: the amount the stop left it at. Its address is not shown again while the
-  // box's record still asks for that; a deposit for another amount, started anywhere, is a new one.
-  const [stoppedAt, setStoppedAt] = createSignal<number | null>(null);
   // A rejection as text: a string as it is, an error object by its message, never "[object Object]".
   const errorText = (e: unknown) => (typeof e === 'string' ? e : asActionError(e).message);
 
@@ -1134,8 +1131,10 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
   const read = async () => {
     const id = ++latest;
     try {
-      const state = await props.source.fundState();
+      const said = await props.source.fundState();
       if (stale(id)) return;
+      // A record that asks for nothing is no deposit: a stop asks the box for nothing (the host says so too).
+      const state = said && !said.funded && !((said.funding_amount_sats_required ?? 0) > 0) ? null : said;
       // Right after a successful start the node can still report "not started".
       // Keep the deposit for that one null; a later null confirms it.
       if (state === null && holdStarted && fund()) {
@@ -1221,7 +1220,6 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
       // only bumps `latest` when it actually reads, and it does not read while the node is not ready.
       latest++;
       setFund(started);
-      setStoppedAt(null);
       holdStarted = true;
       await refresh(true);
     } catch (e) {
@@ -1248,7 +1246,6 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
       // A status read that began before the stop must not put the old deposit back.
       latest++;
       holdStarted = false;
-      setStoppedAt(ended.funding_amount_sats_required ?? null);
       setFund(ended.funding_amount_sats_required ? ended : null);
       await refresh(true);
     } catch (e) {
@@ -1296,12 +1293,11 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
   // The box's own record says it has what was asked: nothing more is awaited. The page's count is not asked, as it
   // may hold an anchor reserve the box never counts; a stop is set at the box's own count, so it never makes it wait.
   const nothingMore = () => underWay() && (fund()!.funding_amount_sats_received ?? 0) >= required();
-  const stopped = () => underWay() && stoppedAt() !== null && required() === stoppedAt();
-  // An address takes any amount. Under a ceiling it stands only beside a most to send above nothing, and never after a stop.
+  // An address takes any amount. Under a ceiling it stands only beside a most to send above nothing.
   const sendNoMore = () => {
     if (!underWay()) return false;
     const g = props.gate?.();
-    return stopped() || (!!g && g.capSats !== null && g.heldSats !== null && mostToSend() === 0);
+    return !!g && g.capSats !== null && g.heldSats !== null && mostToSend() === 0;
   };
   // With a ceiling a deposit under way closes the other ways in, so it can be stopped. Without one it closes nothing.
   const canStop = () => underWay() && props.gate?.().capSats != null && !nothingMore() && !props.moneyBlocked?.();

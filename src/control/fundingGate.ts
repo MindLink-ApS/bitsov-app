@@ -307,7 +307,7 @@ const MOST_DEPOSIT_SATS = 4_294_967_295;
  * while a cap is on; an invoice amount and a deposit amount are lowered to what
  * is left under the cap. `fundStart(sats)` takes what the person wants to add
  * and asks the box for the balance to reach; `fundStart(0, words, true)` ends a
- * deposit under way at what the box holds, and is never held for a channel
+ * deposit under way by asking the box to reach nothing, and is never held for a channel
  * partner: it lets no more money in.
  */
 export function fundingSource(
@@ -352,6 +352,9 @@ export function fundingSource(
         const held = fundingGate(nodeId, wallet, true, null, 0);
         if (held.partnerHeld && !stop) throw { code: held.partner === 'none' ? NO_CHANNEL_PARTNER : CHANNEL_PARTNER_UNREAD, message: partnerLine(held.partner) };
         if (!exempt && !wordsSaved(nodeId)) throw { code: WORDS_NOT_SAVED, message: t('fundWordsFirst') };
+        // The person sends no more: the box is asked to reach nothing, so it waits for nothing, whatever it holds
+        // and whatever is paid out before it looks again. That needs no read and no room.
+        if (stop) { args[0] = 0; return call(); }
         const limit = cap();
         if (limit !== null) {
           // A deposit under way is asked of the box, not of this page's memory.
@@ -361,19 +364,11 @@ export function fundingSource(
           const gate = key === 'fundStart' ? fundingGate(nodeId, wallet, true, limit, undefined, 0) : fundingGate(nodeId, wallet, true, limit);
           // No answer about the balance, or about a deposit beside which this would be made: no room is known.
           if (gate.heldSats === null || (deposit === undefined && key !== 'fundStart')) throw { code: BETA_CAP_UNREAD, message: t('fundCapUnread') };
-          if (key === 'fundStart' && args[2] === true) {
-            // The person sends no more: the box is asked to reach only what it holds, so it waits for nothing.
-            // By the box's own count: the page may count coins the box does not count yet. Not read: nothing is asked.
-            if (deposit === undefined) throw { code: BETA_CAP_UNREAD, message: t('fundCapUnread') };
-            const counted = deposit && typeof deposit === 'object' ? known((deposit as { funding_amount_sats_received?: number }).funding_amount_sats_received) : gate.heldSats;
-            args[0] = Math.min(counted, gate.boxSats ?? 0, limit, MOST_DEPOSIT_SATS);
-            return call();
-          }
           if (gate.full) throw { code: BETA_CAP_REACHED, message: t(gate.depositFull ? 'fundCapDeposit' : gate.openFull ? 'fundCapOpen' : 'fundCapReached') };
           if (key === 'invoiceCreate') args[0] = capInvoiceMsat(Number(args[0]), gate);
-          // The box counts a deposit by its whole balance: what it holds, plus what is added.
-          // By the box's own count, the figure its deposit is judged by: the page's count may hold a reserve it never counts.
-          if (key === 'fundStart') args[0] = Math.min((gate.boxSats ?? 0) + capDepositSats(Number(args[0]), gate), MOST_DEPOSIT_SATS);
+          // The box counts a deposit by its whole balance: what it counts once coins on their way confirm (never an
+          // anchor reserve it does not count), plus what is added. The room is still read from all it holds.
+          if (key === 'fundStart') args[0] = Math.min((gate.countedSats ?? 0) + capDepositSats(Number(args[0]), gate), MOST_DEPOSIT_SATS);
         }
         return call();
       };
