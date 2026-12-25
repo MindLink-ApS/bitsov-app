@@ -185,3 +185,52 @@ it('while the box still holds something open, the card says maybe paid and the c
   expect($('[data-wallet-not-done] [data-spend-reconcile]')).not.toBeNull();
   expect($('[data-not-done-check]')).toBeNull();
 });
+
+it('a bill paid by a later try is not counted twice: the earlier row is not made paid by the same record', async () => {
+  const bill = sampleBolt11(500_000, null, HASH, Date.now() - 60_000);
+  logActivity([paid('p:first', { bolt11: bill, hash: HASH }), paid('p:second', { status: 'settled', hash: HASH, at: Date.now() - 1000 })], SAMPLE_OWN_ID);
+  await wallet({ records: { [HASH]: { direction: 'sent', state: 'settled', amount_msat: 500_000, at_ms: Date.now() } } });
+  expect(loggedActivity().map((a) => [a.id, a.status]).sort()).toEqual([['p:first', 'pending'], ['p:second', 'settled']]);
+});
+
+it('a bill whose reply was lost is listed once the box’s own record says it left, and as paid when the box says so', async () => {
+  const bill = sampleBolt11(500_000, null, HASH, Date.now() - 60_000);
+  const box: Partial<Box> = { records: {} };
+  box.pay = async () => { box.open = 505_000; throw { code: 'spend_unknown', message: 'Outcome unknown; another spend is blocked until reconciled. The node did not return a complete response.' }; };
+  box.check = () => { box.open = 0; box.records![HASH] = { direction: 'sent', state: 'settled', amount_msat: 500_000, at_ms: Date.now(), fee_paid_msat: 2000 }; return SETTLED; };
+  const b = await wallet(box);
+  Object.assign(b, box);
+  await payBill(bill);
+  // Nothing proves yet that it left: no row, and no sum.
+  expect(document.querySelectorAll('[data-wallet-recent] li')).toHaveLength(0);
+  expect($('[data-not-done="some"]')!.textContent).toContain('Maybe paid');
+  await check();
+  const rows = [...document.querySelectorAll<HTMLElement>('[data-wallet-recent] li')];
+  expect(rows).toHaveLength(1);
+  expect(rows[0].textContent!.replace(/\s/g, ' ')).toMatch(/Paid.*−500 sats/);
+  $('[data-wallet-all]')!.click(); await settle();
+  expect($('[data-activity-out]')!.dataset.activityOut).toBe('500000');
+});
+
+it('while that bill is on its way at the box, its card names the sum', async () => {
+  const bill = sampleBolt11(500_000, null, HASH, Date.now() - 60_000);
+  const box: Partial<Box> = { records: {} };
+  box.pay = async () => { box.open = 505_000; box.records![HASH] = { direction: 'sent', state: 'open', amount_msat: 500_000 }; throw { code: 'spend_unknown', message: 'Outcome unknown; another spend is blocked until reconciled. The node did not return a complete response.' }; };
+  Object.assign(await wallet(box), box);
+  await payBill(bill);
+  expect($('[data-not-done="some"]')).toBeNull();
+  expect($('[data-wallet-not-done] [data-not-done]')!.textContent).toMatch(/Bill for 500 sats.*Maybe paid.*Do not pay it again\./);
+});
+
+it('a press that the box has no record of leaves no row at all, however often it is asked', async () => {
+  const bill = sampleBolt11(500_000, null, HASH, Date.now() - 60_000);
+  const box: Partial<Box> = { records: { [HASH]: { direction: 'sent', state: 'failed', at_ms: Date.now() - HOUR } } };
+  box.pay = async () => { box.open = 505_000; throw { code: 'spend_unknown', message: 'Outcome unknown; another spend is blocked until reconciled. Check the pending result before starting another action.' }; };
+  box.check = () => { box.open = 0; return 'No pending spend'; };
+  Object.assign(await wallet(box), box);
+  await payBill(bill);
+  await check();
+  $('[data-phone-tab="chats"]')!.click(); await settle(); $('[data-phone-tab="wallet"]')!.click(); await settle();
+  expect(document.querySelectorAll('[data-wallet-recent] li, [data-wallet-not-done] [data-not-done]')).toHaveLength(0);
+  expect($('[data-wallet-all]')).toBeNull();
+});

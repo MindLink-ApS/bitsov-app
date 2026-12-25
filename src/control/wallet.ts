@@ -7,6 +7,7 @@ import { t } from '../i18n';
  */
 import { createRoot, createSignal } from 'solid-js';
 import { CALL_ANSWER, CALL_HANGUP, CALL_ICE, CALL_OFFER, isCallKind, isCallTrafficKind } from './call';
+import { invoicePaymentHash } from './bolt11';
 import { amount as fmtAmount } from './format';
 import type { Artifact, Channel, InvoiceStatus, Message, PaymentRecord, WalletOverview } from './types';
 
@@ -324,7 +325,16 @@ export type LoggedActivity = Activity & {
   box?: string;
   /** A payment not final when logged: its ledger id in the box's book, to read its outcome later. */
   pendingId?: string;
+  /** A payment of a bill: that bill's payment hash. The box has one payment under it, so one row at most is paid by it. */
+  hash?: string;
+  /**
+   * A try at a bill whose answer was lost: nothing says yet that it left this box. Kept out of every list and
+   * sum until the box's own record of the bill says that it did; forgotten after {@link UNPROVEN_KEEP_MS}.
+   */
+  unproven?: true;
 };
+/** How long a try that nothing proves is kept to be asked about. */
+export const UNPROVEN_KEEP_MS = 14 * 86_400_000;
 
 const LOG_KEY = 'bitsov.wallet.activity.v1';
 const LOG_MAX = 300;
@@ -346,7 +356,7 @@ const log = createRoot(() => {
 });
 
 function saveLog(next: LoggedActivity[]) {
-  const kept = [...next].sort((a, b) => b.at - a.at).slice(0, LOG_MAX);
+  const kept = next.filter((a) => !a.unproven || a.at > Date.now() - UNPROVEN_KEEP_MS).sort((a, b) => b.at - a.at).slice(0, LOG_MAX);
   log.setItems(kept);
   try {
     globalThis.localStorage?.setItem(LOG_KEY, JSON.stringify(kept));
@@ -356,6 +366,22 @@ function saveLog(next: LoggedActivity[]) {
 }
 
 export const loggedActivity = (): LoggedActivity[] => log.items();
+
+/** What a payment row keeps of the bill it paid: its hash, and the bill itself only while the result is not final. */
+const billOf = (bolt11: string | undefined, open: boolean): Pick<LoggedActivity, 'bolt11' | 'hash'> => {
+  const hash = bolt11 ? invoicePaymentHash(bolt11) : null;
+  return { ...(hash ? { hash } : {}), ...(bolt11 && open ? { bolt11 } : {}) };
+};
+
+/**
+ * A try at a bill whose answer never came: it may have left, or not. Logged out of sight ({@link LoggedActivity.unproven}),
+ * so that the box's own record of the bill can be asked about later. Null for a bill whose hash cannot be read:
+ * nothing could ever be asked about it.
+ */
+export function lostBill(bolt11: string, msat: number, who: string | null, at: number): LoggedActivity | null {
+  const hash = invoicePaymentHash(bolt11);
+  return hash ? { id: `p:lost:${at}:${hash.slice(0, 16)}`, at, kind: 'payment', direction: 'out', msat, who, label: 'Paid an invoice', status: 'unknown', bolt11, hash, unproven: true } : null;
+}
 
 /** A payment or invoice card, as one log entry. `who`: the contact it was made with. */
 export function artifactActivity(a: Artifact, who: string | null): LoggedActivity | null {
@@ -372,7 +398,7 @@ export function artifactActivity(a: Artifact, who: string | null): LoggedActivit
       who,
       label: r.method === 'invoice' ? 'Paid an invoice' : 'Paid a node directly',
       status: r.status,
-      ...(a.invoice && r.status !== 'settled' && r.status !== 'failed' ? { bolt11: a.invoice } : {}),
+      ...billOf(a.invoice, r.status !== 'settled' && r.status !== 'failed'),
     };
   }
   if (a.type === 'invoice') {
@@ -393,10 +419,10 @@ export function artifactActivity(a: Artifact, who: string | null): LoggedActivit
   return null;
 }
 
-/** Entries made at this box. */
-export const ofBox = (items: LoggedActivity[], box: string): LoggedActivity[] => items.filter((a) => sameBox(a.box, box));
+/** Entries made at this box. A try that nothing proves is not one of them. */
+export const ofBox = (items: LoggedActivity[], box: string): LoggedActivity[] => items.filter((a) => sameBox(a.box, box) && !a.unproven);
 /** Older entries that never said their box: nobody can tell whose they are, so they are in no sum and no list of this box's. */
-export const ofNoBox = (items: LoggedActivity[]): LoggedActivity[] => items.filter((a) => !a.box).sort((a, b) => b.at - a.at);
+export const ofNoBox = (items: LoggedActivity[]): LoggedActivity[] => items.filter((a) => !a.box && !a.unproven).sort((a, b) => b.at - a.at);
 
 /** Add entries not logged yet, with the box they were made at. An entry already logged keeps its status. */
 export function logActivity(added: LoggedActivity[], box?: string | null) {
@@ -434,7 +460,7 @@ export function endPayment(id: string, outcome: 'settled' | 'failed', msat?: num
   const items = log.items();
   const i = items.findIndex((a) => a.kind === 'payment' && a.id === id);
   if (i < 0 || final(items[i])) return;
-  const { bolt11: _bill, ...kept } = items[i];
+  const { bolt11: _bill, unproven: _shown, ...kept } = items[i];
   const next = [...items];
   next[i] = { ...kept, status: outcome, ...(outcome === 'settled' && typeof msat === 'number' && msat > 0 ? { msat } : {}) };
   saveLog(next);
@@ -454,6 +480,25 @@ export function billOutcome(a: LoggedActivity, record: PaymentRecord | undefined
   // The box dates its records in whole seconds.
   return record.at_ms >= Math.floor((a.at + o.boxOffset) / 1000) * 1000 ? 'failed' : null;
 }
+
+/** The box's own record says this try left: it is shown from now on, its result still not known. */
+export function billLeft(id: string) {
+  const items = log.items();
+  const i = items.findIndex((a) => a.id === id && a.unproven);
+  if (i < 0) return;
+  const { unproven: _shown, ...kept } = items[i];
+  const next = [...items];
+  next[i] = kept;
+  saveLog(next);
+}
+/** A try that turned out to be a payment another row already tells: it goes, so one payment is one row. */
+export function dropUnproven(id: string) {
+  const items = log.items();
+  if (items.some((a) => a.id === id && a.unproven)) saveLog(items.filter((a) => !(a.id === id && a.unproven)));
+}
+/** Another row of the same box already says the payment under this bill's hash was made: the box has only one. */
+export const paidTwin = (items: LoggedActivity[], a: LoggedActivity): boolean =>
+  !!a.hash && items.some((x) => x.id !== a.id && x.kind === 'payment' && !x.unproven && x.status === 'settled' && x.hash === a.hash && sameBox(x.box, a.box));
 
 /** The chat card of a payment that ended on such proof, by its ledger id or by the bill it paid; null when this card is not it or is final. */
 export function endPaymentCard(a: Artifact, of: { pendingId?: string; bolt11?: string }, outcome: 'settled' | 'failed'): Artifact | null {
@@ -481,8 +526,8 @@ export const openPaymentCards = (all: Artifact[]): string[] =>
 export const openPayments = (items: LoggedActivity[]): LoggedActivity[] =>
   items.filter((a) => a.kind === 'payment' && !!a.pendingId && a.status !== 'settled' && a.status !== 'failed');
 
-/** Payments logged here that are not final and keep their bill: the box's own record of that bill can be read. */
-export const openBills = (items: LoggedActivity[]): LoggedActivity[] => items.filter((a) => a.kind === 'payment' && !!a.bolt11 && !final(a));
+/** Payments logged at this box that are not final and keep their bill, shown or not: the box's own record of that bill can be read. */
+export const openBills = (items: LoggedActivity[], box: string): LoggedActivity[] => items.filter((a) => a.kind === 'payment' && !!a.bolt11 && !final(a) && sameBox(a.box, box));
 
 /** What the node now says about an invoice we issued. */
 export function updateInvoice(id: string, status: InvoiceStatus) {

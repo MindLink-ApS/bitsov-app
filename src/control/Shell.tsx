@@ -119,7 +119,7 @@ import { starterChannels, starterWaitLine } from './starterWait';
 import { plainDialFailure } from './dialFailure';
 import { ownMacOff, OWN_MAC_OFF_LINES, type OwnMacOff } from './ownMacOff';
 import { callAsks as callAsksFor } from './callAsks';
-import { artifactActivity, billOutcome, endPayment, endPaymentCard, logActivity, loggedActivity, menuSpendNow, ofBox, openBills, openPaymentCards, openPayments, rememberUsable, sameBox, settleCard, spendNow, updatePayment, type LoggedActivity, type SpendNow } from './wallet';
+import { artifactActivity, billLeft, billOutcome, dropUnproven, endPayment, endPaymentCard, logActivity, loggedActivity, lostBill, menuSpendNow, ofBox, openBills, paidTwin, openPaymentCards, openPayments, rememberUsable, sameBox, settleCard, spendNow, updatePayment, type LoggedActivity, type SpendNow } from './wallet';
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
 import { bookRemaining, doorQuoteProblem, doorQuoteReader, firstContactWanted, gatedPay, leftToUse, liveGrantLeft, type GrantInput, meetMessageCost, messageCostMsat, messageSendPath, sendsViaBudget } from './sendPath';
 import { cancelScan, mobileQrScannerAvailable, scanCode, scanPairingLink } from '../pairingScanner';
@@ -2154,6 +2154,8 @@ export function ControlCenter(props: Props) {
     },
     live: sendLive,
   };
+  /** Bills being paid from this page right now. */
+  let billsOut = 0;
   // A payment logged while not final: read its outcome from the box's book (read-only),
   // and move its row forward once that is known. Never back, never on open or unknown.
   // Only reads: source.paymentOutcome is the one call to the box here (no send, no pay, no reconcile).
@@ -2194,18 +2196,24 @@ export function ControlCenter(props: Props) {
    */
   const readBills = async (checkFailed: boolean) => {
     const box = untrack(ownId);
-    const rows = openBills(ofBox(loggedActivity(), box)).flatMap((a) => { const hash = invoicePaymentHash(a.bolt11!); return hash ? [{ a, hash }] : []; }).slice(0, 50);
+    // While a bill is being paid here the box's record may be ahead of this page: nothing is judged meanwhile.
+    if (!box || billsOut > 0) return;
+    const rows = openBills(loggedActivity(), box).flatMap((a) => { const hash = invoicePaymentHash(a.bolt11!); return hash ? [{ a, hash }] : []; }).slice(0, 50);
     if (!rows.length) return;
-    const boxAtStart = sourceMemo();
+    const boxAtStart = sourceMemo(), generation = paymentGeneration;
     const answers = await source.paymentRecords(rows.map(({ a }) => a.bolt11!)).catch(() => null);
     const readAt = Date.now();
-    if (!answers || sourceMemo() !== boxAtStart || untrack(ownId) !== box) return;
+    if (!answers || sourceMemo() !== boxAtStart || untrack(ownId) !== box || billsOut > 0 || generation !== paymentGeneration) return;
     const boxTime = answers.find((r) => typeof r?.box_now_ms === 'number' && r.box_now_ms > 0)?.box_now_ms;
     rows.forEach(({ a, hash }, i) => {
       // Only an answer for exactly this bill's hash.
       const record = answers[i]?.payment_hash === hash ? answers[i] : undefined;
       const outcome = billOutcome(a, record, { checkFailed, boxOffset: boxTime === undefined ? null : boxTime - readAt });
+      // The box has one payment under a hash. A row that already tells it as paid is that payment: this one is not made paid by it too.
+      if (outcome === 'settled' && paidTwin(loggedActivity(), a)) { dropUnproven(a.id); return; }
       if (outcome) endLogged(a, outcome, record?.amount_msat);
+      // A try whose answer was lost: the box says it left, so it is shown, its result still not known.
+      else if (a.unproven && record?.direction === 'sent' && record.state === 'open') billLeft(a.id);
     });
   };
   /** The host's own word that the payment it held failed for good (its words, or translated). */
@@ -3695,6 +3703,8 @@ export function ControlCenter(props: Props) {
       const attempt = hash && box ? startAttempt(box, hash, undefined, typeof expiresAtMs === 'number' ? { msat, expiresAtMs, mostMsat: maxMsat ?? allIn(msat) } : undefined) : null;
       // Until the answer is on the page, its card says calmly that it is being paid.
       const answered = hash && box ? payingNow(box, hash) : () => {};
+      const leftAt = Date.now();
+      billsOut++;
       try {
         const payOnce = source.payOnce;
         const who = payWho(t, payee ?? null);
@@ -3719,8 +3729,14 @@ export function ControlCenter(props: Props) {
         }
         if (r.ok && r.value.status === 'failed') paymentFailures++;
         holdIfOpen(r);
+        // No answer that proves it unpaid: it may have left. Kept out of sight until the box's own record says so.
+        if (!r.ok && box && !unpaid(r.error.code) && r.error.code !== 'failed_paid') {
+          const key = trackKey(t);
+          const lost = lostBill(bolt11, msat, key.startsWith('peer:') || key.startsWith('room:') ? key.slice(5) : null, leftAt);
+          if (lost) logActivity([lost], box);
+        }
         return recordFailure(t, tr('caPaymentNotSent'), tr('failedNotSurePaymentSent'), r, undefined, true);
-      } finally { answered(); }
+      } finally { answered(); billsOut--; void readBills(false); }
     },
     keysend: async (t, pubkey, msat, memo, maxMsat) => {
       paymentGeneration++;
