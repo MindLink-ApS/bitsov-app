@@ -40,7 +40,7 @@ describe('Mobile pairing QR scanner', () => {
     expect(scanner.requestPermissions).toHaveBeenCalledTimes(1);
     expect(scanner.scan).toHaveBeenCalledWith({
       cameraDirection: 'back',
-      windowed: false,
+      windowed: true,
       formats: ['QR_CODE'],
     });
   });

@@ -99,3 +99,14 @@ it('the camera is stopped when the app goes to the back, and when the page is le
   expect(scanner.cancel).toHaveBeenCalledTimes(2);
   expect(document.documentElement.dataset.scanThrough).toBeUndefined();
 });
+
+it('a camera that was refused is said as that, with the way to turn it on, and no see-through page', async () => {
+  scanner.checkPermissions.mockResolvedValueOnce('denied');
+  scanner.requestPermissions.mockResolvedValueOnce('denied');
+  await scanning();
+  expect($('[data-send-scan-error]'), 'not "could not be read"').toBeNull();
+  expect($('[data-send-camera-off]')!.textContent).toBe('The camera is off for BitSov.');
+  expect($('[data-send-camera-settings]')!.textContent).toBe('Open Settings');
+  expect(document.documentElement.dataset.scanThrough).toBeUndefined();
+  expect(out()).toBeNull();
+});

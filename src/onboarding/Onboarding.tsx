@@ -8,7 +8,8 @@ import { LocalNodeSetup } from './LocalNodeSetup';
 import { DeviceApprovals } from './DeviceApprovals';
 import { SoftError } from '../control/SoftError';
 import { softenError } from '../control/userFacing';
-import { createEffect, createSignal, For, Match, onMount, Show, Switch } from 'solid-js';
+import { createEffect, createSignal, For, Match, onCleanup, onMount, Show, Switch } from 'solid-js';
+import { endScan, scanCancelled } from '../pairingScanner';
 import { normalizePairingLink, onboardingDiagnostic, pairingProblem, withoutErrorPrefix, type PairingProblem, onboardingSteps, scopeWords, SECURE_STORAGE_KEPT, type NodeStatus, type PairingView } from './pairing';
 import type { DeviceView } from '../control/types';
 import type { RemoteImportView, RemotePreviewView } from '../control/source';
@@ -291,11 +292,13 @@ export function Onboarding(props: {
     setImportResult(null);
     setImportError(null);
     try { prefill(await props.onScanRemote()); }
-    catch {
-      // Native errors may contain scanner input. Never display or log them.
-      setImportError({ text: t('obScanFailed'), known: true });
+    catch (e) {
+      // Native errors may contain scanner input. Never display or log them. A scan called off is no fault.
+      if (!scanCancelled(e)) setImportError({ text: t('obScanFailed'), known: true });
     } finally { setScanning(false); }
   };
+  // The page is left: so is a scan under way.
+  onCleanup(endScan);
 
   // After a refusal: scan (or paste) a new link from an owner device. The saved
   // link stays until the new one is reviewed and saved.

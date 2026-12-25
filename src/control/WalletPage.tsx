@@ -23,7 +23,6 @@ import { CapLines, WordsFirst } from './FundingGateNote';
  * consumed at dispatch, withdrawn by any edit. Receiving pays nothing.
  */
 import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, Show, Switch, type JSX } from 'solid-js';
-import { Portal } from 'solid-js/web';
 import { scanCancelled } from '../pairingScanner';
 import { qrSvg } from '../qr';
 import { copyPlainText } from '../assistant/copy';
@@ -169,6 +168,8 @@ export function WalletPage(props: {
   onScanBill?: () => Promise<string>;
   /** Ends that scan: the page's own way out of it. */
   onCancelScan?: () => Promise<void>;
+  /** Opens this app's page in the phone's settings, where the camera is allowed. */
+  onAppSettings?: () => Promise<void>;
   /** A person's name as a phone's lists write it. */
   personName?: (id: string) => string;
   /** The one line about the box, beside the phone page's title. */
@@ -481,7 +482,7 @@ export function WalletPage(props: {
               gate={props.fundGate ?? fundingGate(props.ownId, props.wallet)} />
           </Match>
           <Match when={props.tab === 'send'}>
-            <SendView phone={phone()} onStep={onStep} onShown={toTop} onScan={props.onScanBill} onCancelScan={props.onCancelScan} moneyBlocked={props.moneyBlocked} hold={props.paymentHold ?? null} spend={props.spend} spendGate={props.spendGate} now={props.now} actions={props.actions}
+            <SendView phone={phone()} onStep={onStep} onShown={toTop} onScan={props.onScanBill} onCancelScan={props.onCancelScan} onAppSettings={props.onAppSettings} moneyBlocked={props.moneyBlocked} hold={props.paymentHold ?? null} spend={props.spend} spendGate={props.spendGate} now={props.now} actions={props.actions}
               budget={props.budget ?? null} spendableSats={spendNow(props.wallet, notReady(), props.ownId)}
               homeNetwork={props.homeNetwork ?? null} ownLightningKey={props.ownLightningKey ?? null} />
           </Match>
@@ -951,7 +952,7 @@ type Review =
 const payeeWrites = (words: string) => t('payPayeeWrites', t('payThePayee'), words.trim());
 
 function SendView(props: {
-  phone?: boolean; onStep?: (back: (() => boolean) | null) => void; /** Another step of this page stands there now. */ onShown?: () => void; onScan?: () => Promise<string>; onCancelScan?: () => Promise<void>;
+  phone?: boolean; onStep?: (back: (() => boolean) | null) => void; /** Another step of this page stands there now. */ onShown?: () => void; onScan?: () => Promise<string>; onCancelScan?: () => Promise<void>; onAppSettings?: () => Promise<void>;
   moneyBlocked: boolean; hold: string | null; spend: SpendView | null; spendGate: JSX.Element; now: number; actions: WalletActions;
   budget: BudgetView | null; spendableSats: SpendNow;
   homeNetwork?: string | null; ownLightningKey?: string | null;
@@ -1109,32 +1110,18 @@ function SendView(props: {
     if (to() === text) setTo('');
     setTo(text);
   };
-  /**
-   * While a code is scanned the camera shows under the page, which lets it through and keeps one thing in sight:
-   * the way out. The scanner draws no button of its own, and ends only on a code or on this cancel.
-   */
+  /** While a code is scanned the camera shows under the page, with its way out over it (the scanner's own). Back ends it too. */
   const [scanning, setScanning] = createSignal(false);
+  const [cameraOff, setCameraOff] = createSignal(false);
   const stopScan = () => { if (scanning()) void props.onCancelScan?.().catch(() => {}); };
   const scan = async () => {
     if (scanning() || busy()) return;
-    setScanError(null); setScanning(true);
-    // Called off is no fault: nothing is said.
-    try { takeBill(await props.onScan!()); } catch (e) { if (!scanCancelled(e)) setScanError(t('sendScanFailed')); } finally { setScanning(false); }
+    setScanError(null); setCameraOff(false); setScanning(true);
+    // Called off is no fault: nothing is said. A camera that was refused is said as that, with the way to turn it on.
+    try { takeBill(await props.onScan!()); } catch (e) { if ((e as { kind?: unknown } | null)?.kind === 'camera') setCameraOff(true); else if (!scanCancelled(e)) setScanError(t('sendScanFailed')); } finally { setScanning(false); }
   };
-  createEffect(() => {
-    if (!scanning()) return;
-    document.documentElement.dataset.scanThrough = '';
-    // The app goes to the back: the camera does not stay on behind it.
-    const hidden = () => { if (document.visibilityState === 'hidden') stopScan(); };
-    document.addEventListener('visibilitychange', hidden);
-    onCleanup(() => { delete document.documentElement.dataset.scanThrough; document.removeEventListener('visibilitychange', hidden); });
-  });
   // The page is left: so is the scan.
   onCleanup(stopScan);
-  const scanLayer = () => <Show when={scanning()}><Portal><div class="scan-through" role="dialog" aria-label={t('sendScanBill')} data-send-scanning>
-    <p>{t('sendScanHold')}</p>
-    <button type="button" data-scan-cancel ref={(el) => queueMicrotask(() => el.isConnected && el.focus())} onClick={stopScan}>{t('uiCancel')}</button>
-  </div></Portal></Show>;
   const notes = () => <>
     <Show when={precheckLine()}>{(p) => <p class="err-note" role="status" data-send-precheck={p().code}>{p().line}</p>}</Show>
     <Show when={props.moneyBlocked}><p class="phone-pay-say" role="status" data-send-blocked>{t('extraPaymentsAreNotReadyYet')}</p></Show>
@@ -1150,6 +1137,8 @@ function SendView(props: {
           <textarea data-send-to rows={3} placeholder={t('sendPasteBill')} value={to()} disabled={busy()} onInput={(e) => takeBill(e.currentTarget.value)} aria-label={t('sendPasteBill')} autocomplete="off" autocapitalize="off" spellcheck={false} />
           <Show when={props.onScan}><button type="button" class="phone-pay-scan" data-send-scan disabled={busy()} onClick={() => void scan()}>{t('sendScanBill')}</button></Show>
           <Show when={scanError()}>{(e) => <p class="phone-pay-say" role="status" data-send-scan-error>{e()}</p>}</Show>
+          <Show when={cameraOff()}><p class="phone-pay-say" role="status" data-send-camera-off>{t('sendCameraOff')}</p>
+            <Show when={props.onAppSettings}><button type="button" class="phone-pay-scan" data-send-camera-settings onClick={() => void props.onAppSettings!().catch(() => {})}>{t('caOpenSettings')}</button></Show></Show>
           {/* Not a bill but a payment address of someone's box: it names no amount, so that is asked for here. */}
           <Show when={recipient().kind === 'node' && way() !== 'cannot'}>
             <AmountInput data="data-send-amount" label={t('extraAmountToSend')} value={amount()} onInput={setAmount} cleared={amountCleared()} />
@@ -1197,7 +1186,6 @@ function SendView(props: {
       </Show>
       <Show when={busy()}><p class="phone-pay-say" role="status" data-send-paying>{t('uiPaying')}</p></Show>
       {outcome()}
-      {scanLayer()}
     </section>
   );
   const outcome = () => (

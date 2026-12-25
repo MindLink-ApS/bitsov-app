@@ -4677,8 +4677,9 @@ export function ControlCenter(props: Props) {
             fundGate={fundGate()}
             embedded={phoneShell()}
             onLimits={() => openPhoneSettings('budget')}
-            onScanBill={mobileQrScannerAvailable() ? () => scanCode('a bill.', true) : undefined}
+            onScanBill={mobileQrScannerAvailable() ? () => scanCode('a bill.') : undefined}
             onCancelScan={cancelScan}
+            onAppSettings={() => invoke<void>('open_app_settings')}
             personName={(id) => { const self = petnameOf(id) ? null : shownSelfName(id, peerById().get(id.toLowerCase())?.label); return self ? `~${self}` : rooms().find((r) => r.id.toLowerCase() === id.toLowerCase())?.name ?? channelName(id); }}
             phoneLine={phoneLine()}
             seenAt={walletSeenAt()}
