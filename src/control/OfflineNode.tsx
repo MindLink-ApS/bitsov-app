@@ -6,6 +6,21 @@ import { HelpLink, HelpStatusLine } from './HelpPage';
 import { clock, day } from './format';
 import { thisDeviceWord } from './boxCause';
 
+/** One retry at a time, and whether the last one failed. */
+export function createRetry(onRetry: () => void | Promise<void>) {
+  const [busy, setBusy] = createSignal(false);
+  const [failed, setFailed] = createSignal(false);
+  const retry = async () => {
+    if (busy()) return;
+    setBusy(true);
+    setFailed(false);
+    try { await onRetry(); }
+    catch { setFailed(true); }
+    finally { setBusy(false); }
+  };
+  return { busy, failed, retry };
+}
+
 /** Connection recovery only; retry uses the existing host pairing path. */
 export function OfflineNode(props: {
   remote: boolean;
@@ -19,16 +34,7 @@ export function OfflineNode(props: {
   /** This device itself says it is off the net: said in one line, and the box is not blamed for it. */
   deviceOffline?: boolean;
 }) {
-  const [busy, setBusy] = createSignal(false);
-  const [failed, setFailed] = createSignal(false);
-  const retry = async () => {
-    if (busy()) return;
-    setBusy(true);
-    setFailed(false);
-    try { await props.onRetry(); }
-    catch { setFailed(true); }
-    finally { setBusy(false); }
-  };
+  const { busy, failed, retry } = createRetry(() => props.onRetry());
   // A day or more without an answer, by the app's own count: an off box cannot say it itself.
   const silentADay = () => !props.deviceOffline && typeof props.silentSince === 'number';
   return <section class="node-offline" data-node-offline aria-label={tr('caNodeOffline')}>

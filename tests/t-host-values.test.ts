@@ -10,7 +10,7 @@ import { hostText, UPGRADE_FOR_ALL_IN } from '../src/control/hostCopy';
  */
 const HOST_VALUES = [
   'src/control/AiTrack.tsx caThisAnswerWasNotSaved',
-  'src/control/CallRepairs.tsx caCouldnTRepairTheCall',
+  'src/control/CallRepairs.tsx callEndCouldNot',
   'src/control/Shell.tsx uiPaymentNotSent',
   'src/control/Shell.tsx uiPaymentOutcomeUnknownCheckPendingResultBeforePaying',
   'src/control/call.ts caCallRecoveryFailed',

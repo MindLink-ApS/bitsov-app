@@ -295,7 +295,7 @@ const shellReplies = (own: string): Extra => ({
   'plugin:event|listen': () => 1,
   'plugin:event|unlisten': () => null,
 });
-/** Enroll, acknowledge trust, and open the receive panel the way a phone owner does: You → settings → Wallet. */
+/** Enroll, acknowledge trust, and open the receive panel the way a phone owner does: You → Your box → Wallet. */
 async function openPhoneReceive(platform: string, lang: 'en' | 'da', fund: Extra) {
   const phone = await enrollToTrust(platform, lang, { ...shellReplies('ab'.repeat(32)), ...fund });
   trustAction().click(); await tick();
@@ -303,8 +303,9 @@ async function openPhoneReceive(platform: string, lang: 'en' | 'da', fund: Extra
   // Trust alone reads no deposit state.
   expect(fundCalls(phone.invoke)).toEqual([]);
   document.querySelector<HTMLButtonElement>('[data-phone-tab="you"]')!.click(); await tick();
-  document.querySelector<HTMLButtonElement>('[data-phone-settings]')!.click(); await tick();
-  document.querySelector<HTMLButtonElement>('[data-tab="wallet"]')!.click();
+  document.querySelector<HTMLButtonElement>('[data-you-row="box"]')!.click(); await tick();
+  document.querySelector<HTMLButtonElement>('[data-you-row="technical"]')!.click(); await tick();
+  document.querySelector<HTMLButtonElement>('[data-you-row="wallet"]')!.click();
   await vi.advanceTimersByTimeAsync(0); await tick();
   expect(document.querySelectorAll('[data-panel="receive"]')).toHaveLength(1);
   return { ...phone, receive: () => document.querySelector('[data-panel="receive"]')! };

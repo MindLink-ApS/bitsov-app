@@ -12,6 +12,7 @@ import { createChatDrafts } from './control/chatDrafts';
 import { aDayOrMore, askedInVain, boxLastAnswered, boxLockedSince, boxSilentSince, noteBoxAnswered, noteBoxLocked, noteBoxUnlocked } from './control/boxWatch';
 import { macSaysOffline } from './control/macOnline';
 import { LockedNode, RememberUnlock } from './onboarding/LockedNode';
+import { unlockRemembered } from './onboarding/unlockMemory';
 import { RemoteOwnerCeremony } from './onboarding/RemoteOwnerCeremony';
 import { SetupWaiting } from './onboarding/SetupWait';
 import { ScreenSeen } from './onboarding/wordsCover';
@@ -20,6 +21,8 @@ import { LocalTrustDisclosure } from './onboarding/LocalTrustDisclosure';
 import { InitializationRepair } from './onboarding/InitializationRepair';
 import { restoreFailureKind } from './onboarding/restoreFailure';
 import { OfflineNode } from './control/OfflineNode';
+import { StoredChats } from './control/PhoneChats';
+import { savedPeople } from './control/petnames';
 import { followHelpBox } from './control/helpFacts';
 import { boxOffline, boxPage, boxRefused, boxRepairing } from './control/boxPage';
 import { HelpLink, HelpStatusLine } from './control/HelpPage';
@@ -358,7 +361,9 @@ function AppScreen() {
         setLastSeen({ nodeId: next.node_id, at: Date.now() });
         setNodeAnswer({ at: Date.now(), ms: Math.round(performance.now() - started) });
       }
-      setRememberOffer(!!next.remember_offer);
+      // The host offers after every typed unlock. A device that already holds the password is not asked:
+      // "Not now" there would leave it saved. The offer runs out in the host by itself.
+      setRememberOffer(!!next.remember_offer && !unlockRemembered());
     } catch (e) {
       const failed: NodeStatus = { ready: false, node_id: null, error: String(e) };
       setStatus(failed);
@@ -502,6 +507,18 @@ function AppScreen() {
   const startCannotSucceed = () => pairing().refused === true || status().connection_error?.kind === 'secure_storage_unavailable';
   const returningStart = () => returning() === true && !startCannotSucceed() && !trustAck() && !showIdentityGate() && !repairing()
     && !networkRefused() && !status().locked && !offline() && !changeNode();
+  // A phone that starts while its box is away shows the people it has names for, not a page about the box.
+  // Only for a phone whose setup is done and whose box has not said no; the trust gate and the shell stay
+  // closed. It holds for a moment once the box answers, until the pairing read says who it is.
+  const storedNow = createMemo(() => onPhone && source().mode === 'node' && phoneSetup() === false && pairing().remote && !pairing().bootstrap && !pairing().refused
+    && !status().locked && !status().ready && !networkRefused() && !repairing() && !linkUnreadable() && !changeNode()
+    && (offline() || (starting() && !status().error)) && savedPeople().length > 0);
+  const [storedChats, setStoredChats] = createSignal(false);
+  createEffect(on([storedNow, statusReady], ([now, ready]) => {
+    if (now || !ready) { setStoredChats(now); return; }
+    const timer = window.setTimeout(() => setStoredChats(false), 2 * POLL_MS);
+    onCleanup(() => clearTimeout(timer));
+  }));
   const setupHidden = () => (offline() && !changeNode() && !repairing());
   const phoneOnboarding = () => <PhoneOnboarding
     status={status} pairing={pairing} device={device} platform={platform}
@@ -509,7 +526,7 @@ function AppScreen() {
     preview={link => source().remoteAccessPreview(link)}
     connect={async link => { try { return await source().remoteAccessImport(link); } finally { await poll(); } }}
     retry={retryPairing}
-    forget={async () => { await source().remoteAccessForget(); await poll(); }}
+    forget={async () => { await source().remoteAccessForget(undefined, status().node_id); await poll(); }}
     beginJoin={() => source().joinDevice({ action: 'start_second' })}
     join={input => source().joinDevice(input)}
     openSettings={() => invoke<void>('open_app_settings')}
@@ -551,7 +568,7 @@ function AppScreen() {
             onSetupIntent={setSetupIntent}
             device={device}
             joinDevice={input => source().joinDevice(input)}
-            onForgetRemote={(asked) => source().remoteAccessForget(asked)}
+            onForgetRemote={(asked) => source().remoteAccessForget(asked, status().node_id)}
             onPreviewRemote={(link) => source().remoteAccessPreview(link)}
             onImportRemote={importRemote}
             onScanRemote={canScanPairingQr ? scanPairingLink : desktopScan ? scanPairingLinkWithCamera : undefined}
@@ -762,9 +779,9 @@ function AppScreen() {
     <Show when={!phoneFlow() && !phoneTrustFlow() && (!onPhone || phoneSetup() !== null)}>
     <Show
       when={trustAck()}
-      fallback={
+      fallback={<Show when={!storedChats()} fallback={<StoredChats lastSeen={lastAnswered()} retryAfterSecs={status().retry_after_secs} onRetry={retryPairing} onChangeBox={() => setChangeNode(true)} />}>
         <ControlCenter localApproval={pairing().state === 'fallback'} spendScoped={pairing().scopes.includes('spend')} remote={pairing().remote} remoteOnly={remoteOnly()} localOwner={status().local_owner === true && !pairing().remote} phone={onPhone} retryAfterSecs={status().retry_after_secs} onReconnect={retryPairing} source={source()} active={false} ready={status().ready} boxStopped={status().box_stopped === true} boxStartedHere={status().box_started_here} boxEnd={status().box_end} onStartBox={startBoxAgain} error={status().error} pillStatus={pillStatus()} ownId={status().node_id} firstRun={firstRun} />
-      }
+      </Show>}
     >
       <ControlCenter
         localApproval={pairing().state === 'fallback'}
@@ -773,6 +790,7 @@ function AppScreen() {
         phone={onPhone}
         hostedBy={pairing().hosted_by ?? null}
         offline={offlineScreen()}
+        lastSeen={lastAnswered()}
         retryAfterSecs={status().retry_after_secs}
         onReconnect={retryPairing}
         source={source()}

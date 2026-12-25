@@ -1,10 +1,11 @@
 import { mainnetBuild } from './testMoney';
-import { createSignal, createUniqueId, For, onCleanup, onMount, Show } from 'solid-js';
+import { createSignal, createUniqueId, For, onMount, Show } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import { t, type CopyKey } from '../i18n';
 import { amount } from './format';
 import type { LiveStoreBackup } from '../onboarding/pairing';
 import { currentHelpReport, helpStatusLine, refreshHelpMic } from './helpFacts';
+import { holdBehind } from './sheet';
 
 /**
  * Plain answers to the questions people ask whoever set up their box. No links
@@ -164,26 +165,7 @@ function HelpOverlay(props: { headingId: string; onClose: () => void }) {
   let root!: HTMLDivElement;
   onMount(() => {
     close.focus();
-    // Help is on top: its Escape closes Help only, never a sheet or step underneath.
-    // Tab stays inside Help; what is behind it is inert until Help closes.
-    const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); props.onClose(); return; }
-      if (e.key === 'Tab') {
-        const items = [...root.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter((n) => !n.hasAttribute('disabled'));
-        if (items.length === 0) return;
-        const at = items.indexOf(document.activeElement as HTMLElement);
-        const next = e.shiftKey ? (at <= 0 ? items.length - 1 : at - 1) : (at === items.length - 1 ? 0 : at + 1);
-        e.preventDefault(); items[next].focus();
-      }
-    };
-    document.addEventListener('keydown', key, true);
-    const host = root.parentElement;
-    const behind = [...document.body.children].filter((n) => n !== host && !n.hasAttribute('inert'));
-    behind.forEach((n) => n.setAttribute('inert', ''));
-    onCleanup(() => {
-      document.removeEventListener('keydown', key, true);
-      behind.forEach((n) => n.removeAttribute('inert'));
-    });
+    holdBehind(root, () => props.onClose());
   });
   return (
     <div ref={root} class="info-scrim help-overlay" role="dialog" aria-modal="true" aria-labelledby={props.headingId} data-help-overlay>

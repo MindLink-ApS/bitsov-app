@@ -7,16 +7,6 @@ import { expect, it } from 'vitest';
 // File scoping prevents these exceptions from hiding copy elsewhere.
 // The sats unit stays literal.
 const literalAllowlist: Record<string, readonly string[]> = {
-  'src/onboarding/LockedNode.tsx': [
-    'enrolled biometrics', 'faces or fingerprints', 'fingerprints', 'biometric',
-    "Unlocked. Remember the password on this",
-    "If the",
-    "on this",
-    "change, the saved copy stops opening. Type the password once more and choose Remember to replace it.",
-    "If your device’s approval key also stops working, another approved owner device or the box must unlock the node first. Then set up",
-    "approvals again before unlocking from this device.",
-    "Not now",
-  ],
   'src/onboarding/PairAnotherNode.tsx': [
     "Replace this app’s node?",
     "will no longer be this app’s node.",

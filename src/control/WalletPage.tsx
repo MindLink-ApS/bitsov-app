@@ -6,6 +6,7 @@ import { activityLabel, onchainMore, spendNow, type SpendNow } from './wallet';
 import { t } from '../i18n';
 import { TestMoneyFirst, TestMoneyMark } from './testMoney';
 import { shortPayee } from './bolt11';
+import { PhoneTitle } from './phoneParts';
 import { SettledPayment } from './SettledPayment';
 import { NodeText, plainLine, SoftError } from './SoftError';
 import { DelayedSpinner } from './DelayedSpinner';
@@ -25,7 +26,7 @@ import { qrSvg } from '../qr';
 import { copyPlainText } from '../assistant/copy';
 import { deviceWord } from '../platform';
 import { AmountWithExact } from './ExactAmount';
-import { amount as fmtAmount, allIn, clock, day, groupDigits, routingFee, sats, satUnit, shortId } from './format';
+import { amount as fmtAmount, allIn, clock, day, groupDigits, routingFee, sats, satUnit, seenAt, shortId } from './format';
 import { ambiguousThousands, amountText, inPaymentBounds, MAX_PAYMENT_MSAT, MIN_PAYMENT_MSAT, parseAmount } from './amountInput';
 import { denom } from './prefs';
 import type { BudgetView, CustodyMode, FundingAddress, InvoiceAmount, InvoiceStatus, InvoiceView, Message, PaymentReceipt, SpendView, WalletOverview } from './types';
@@ -154,6 +155,10 @@ export function WalletPage(props: {
   onClose: () => void;
   /** Phone tab content, below the persistent status and above the tab bar. */
   embedded?: boolean;
+  /** The one line about the box, beside the phone page's title. */
+  phoneLine?: JSX.Element;
+  /** Set while the box is away: when `wallet` was read. */
+  seenAt?: number | null;
   wallet: WalletOverview | null;
   walletError?: string;
   /** The last wallet read found the box still getting ready: words, and no figures. */
@@ -196,6 +201,11 @@ export function WalletPage(props: {
   const split = () => (props.wallet && !props.walletWaiting ? splitBalance(props.wallet) : null);
   // A failed reload leaves an old snapshot in props.wallet: what can be spent is then not known.
   const notReady = () => props.moneyBlocked || !!props.walletError;
+  /** The stored figure while the box is away: shown only with the time it was read. */
+  const stored = () => {
+    const sats = props.seenAt ? spendNow(props.wallet, false, props.ownId) : null;
+    return typeof sats === 'number' ? { sats, at: props.seenAt! } : null;
+  };
   const [starterOpen, setStarterOpen] = createSignal(false);
 
   // Invoices we issued: read whether they were paid while this page is open.
@@ -236,11 +246,19 @@ export function WalletPage(props: {
 
   return (
     <div class="wallet-page" role={props.embedded && !starterOpen() ? "region" : "dialog"} aria-modal={props.embedded && !starterOpen() ? undefined : true} data-wallet-overlay={props.embedded && starterOpen() ? "true" : undefined} aria-label={t('uiWallet')} data-wallet-page={props.tab}>
+      {/* As a tab on a phone it is a page with a title, not a layer with a way back. */}
+      <Show when={props.embedded && !starterOpen()} fallback={
       <header class="wallet-top">
         <button type="button" class="link" data-wallet-close data-ios-back={starterOpen() ? undefined : 'wallet'} ref={(el) => queueMicrotask(() => el.isConnected && el.focus())} onClick={() => starterOpen() ? setStarterOpen(false) : props.onClose()} aria-label={starterOpen() ? t('uiBack450') : `${t('uiBack450')}, ${t('uiCloseWallet')}`}>{t('uiBack450')}</button>
         <h1>{t(starterOpen() ? 'starterTitle' : 'uiWallet')}</h1>
         <Show when={!starterOpen()}><button type="button" class="link" data-wallet-refresh onClick={() => props.onRefresh()}>{t('uiRefresh')}</button></Show>
-      </header>
+      </header>}>
+        <PhoneTitle title={t('uiWallet')} link={props.phoneLine}>
+          <button type="button" class="phone-new" data-wallet-refresh aria-label={t('uiRefresh')} onClick={() => props.onRefresh()}>
+            <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v4.5h-4.5" /></svg>
+          </button>
+        </PhoneTitle>
+      </Show>
 
       <div class="wallet-body">
         <Show when={props.embedded && !starterOpen()}><button class="soft" data-phone-add-sats onClick={() => props.onTab('receive')}>{t('phoneAddSats')}</button></Show>
@@ -259,7 +277,11 @@ export function WalletPage(props: {
                 {/* 0 is a known figure, so the test is null, not falsy. */}
                 {/* While this app holds its sends, nothing can be spent from it, so the figure gives way. */}
                 <Show when={!props.spendHeld} fallback={<p class="wallet-spend-now held" data-wallet-spend-held>{tr('walletSpendHeld')}</p>}>
-                <Show when={spendNow(props.wallet, notReady(), props.ownId) !== null} fallback={<p class="wallet-spend-now unknown" data-wallet-spend-unknown>{tr('walletSpendUnknown')}</p>}>
+                <Show when={spendNow(props.wallet, notReady(), props.ownId) !== null} fallback={
+                  <Show when={stored()} fallback={<p class="wallet-spend-now unknown" data-wallet-spend-unknown>{tr('walletSpendUnknown')}</p>}>
+                    {/* The box is away: the figure as last read, with its time, never as what can be spent now. */}
+                    {(v) => <p class="wallet-spend-now stored" data-wallet-spend-stored={v().sats}><span>{fmtAmount(v().sats * 1000, 'down', true)}</span><span class="hint" data-wallet-seen-at>{seenAt(v().at)}</span></p>}
+                  </Show>}>
                   <Show when={spendNow(props.wallet, notReady(), props.ownId) !== 'connecting'} fallback={<p class="wallet-spend-now unknown" data-wallet-spend-connecting>{tr('walletConnecting')}</p>}>
                   {(() => { const n = () => spendNow(props.wallet, notReady(), props.ownId) as number; return <p class="wallet-spend-now" data-wallet-spend-now={n()}>{n() === 1 ? tr('walletSpendNowOne') : tr('walletSpendNow', groupDigits(String(n())))}</p>; })()}
                   </Show>
@@ -281,6 +303,7 @@ export function WalletPage(props: {
                 <CustodyBadgeView mode={props.custody} reportedMode={props.reportedCustody} />
                 <details class="wallet-categories" data-wallet-categories>
                 <summary>{tr('walletWhatsInside')}</summary>
+                <Show when={props.seenAt}>{(at) => <p class="hint">{seenAt(at())}</p>}</Show>
                 <span class="label">{t('uiNodeReportedTotal')}</span>
                 <span class="wallet-total" data-balance-total={s().total}
                   style={{ '--wallet-amount-chars': String(sats(s().total, 'down').length), '--wallet-unit-chars': String(satUnit(s().total, 'down').length) }}>

@@ -30,33 +30,40 @@ export function CallRepairs(props: { source: Source; refreshKey: string | null; 
     try {
       const callId = await props.source.opRepairCallIndex(index);
       if (callId === null) {
-        setResult(tr('caAcknowledgedTheHostCannotYetVerifyThisAdmissionCalls'));
+        setResult(tr('callEndNotYet'));
       } else if (row.hangup_cap_msat == null) {
-        setResult(tr('caCallRecordRepairedReviewTheSavedLimitBeforeEnding'));
+        setResult(tr('callEndPriceFound'));
       } else {
         const outcome = await props.source.opEndCall(callId, row.hangup_cap_msat)
           .then(value => closeOutcome({ ok: true, value }), error => closeOutcome({ ok: false, error: asActionError(error) }));
-        setResult(outcome.status === 'closed' ? tr('caTheRepairedCallIsEndedYouCanCallAgain') : outcome.message);
+        setResult(outcome.status === 'closed' ? tr('callEndDone') : outcome.message);
         if (outcome.status === 'closed') await props.source.opRepairCallIndex(index);
         props.onEnded();
       }
       await refresh();
-    } catch (error) { setResult(tr('caCouldnTRepairTheCall', hostPart(asActionError(error).message))); }
+    } catch (error) { setResult(tr('callEndCouldNot', hostPart(asActionError(error).message))); }
     finally { setBusy(null); }
   };
+  const title = () => rows().length > 1 ? tr('callEndMany', rows().length) : tr('callEndOne');
   return <Show when={rows().length || result()}>
-    <section class="call-repairs" data-call-repairs aria-label={tr('caUnresolvedCalls')}>
+    <section class="call-repairs" data-call-repairs aria-label={rows().length ? title() : undefined}>
       <Show when={rows().length}>
-        <strong>{tr('caUnresolvedCallRecord')}</strong>
-        <p class="hint">{tr('caASavedCallRecordNeedsReviewBeforeCallsCan')}</p>
+        <strong>{title()}</strong>
+        <p class="hint">{tr('callEndWhy')}</p>
         <For each={rows()}>{row => <div class="call-actions">
-          <span class="hint">{tr('caRecord')}{' '}{row.index_id.slice(0, 12)}{row.acknowledged ? tr('caAcknowledged') : ''}</span>
-          <button type="button" class="soft money" data-call-repair disabled={props.blocked || busy() !== null} onClick={() => void repair(row)}>
-            {busy() === row.index_id ? tr('caChecking') : row.hangup_cap_msat != null ? tr('caRepairAndEndUpTo', fmtAmount(row.hangup_cap_msat, 'up')) : row.acknowledged ? tr('caCheckRepairAgain') : tr('caCheckRepairAcknowledge')}
+          <button type="button" classList={{ primary: row.hangup_cap_msat != null, soft: row.hangup_cap_msat == null }} data-call-repair disabled={props.blocked || busy() !== null} onClick={() => void repair(row)}>
+            {busy() === row.index_id ? tr('caChecking') : row.hangup_cap_msat != null ? tr('callEndUpTo', fmtAmount(row.hangup_cap_msat, 'up')) : row.acknowledged ? tr('callEndCheckAgain') : tr('callEndCheck')}
           </button>
         </div>}</For>
       </Show>
       <Show when={result()}><p class="hint" role="status" data-call-repair-result><SoftLine text={result()} /></p><SoftDetail message={result()} data="call-repair" /></Show>
+      {/* The id is only for whoever helps; it is not part of the decision. */}
+      <Show when={rows().length}>
+        <details class="quiet-detail" data-call-repair-support>
+          <summary>{tr('callEndSupport')}</summary>
+          <For each={rows()}>{row => <p class="hint">{tr('callEndRecord', row.index_id.slice(0, 12))}{row.acknowledged ? tr('caAcknowledged') : ''}</p>}</For>
+        </details>
+      </Show>
     </section>
   </Show>;
 }

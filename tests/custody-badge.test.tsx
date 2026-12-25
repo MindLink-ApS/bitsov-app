@@ -234,7 +234,7 @@ describe('custody badge (node REMOTE-SIGNER.md §2)', () => {
     await vi.waitFor(() => expect(mount.textContent).toContain(done));
     expect(source.remoteAccessForget).toHaveBeenCalledTimes(1);
     // The host is told that the person was asked: without that word it forgets nothing in such an app.
-    expect(source.remoteAccessForget).toHaveBeenCalledWith(true);
+    expect(source.remoteAccessForget).toHaveBeenCalledWith(true, SAMPLE_OWN_ID);
   });
 
   it('the Node panel has no Keys row when the node does not say', async () => {

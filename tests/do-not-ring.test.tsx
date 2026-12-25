@@ -254,6 +254,63 @@ describe('through the real shell', () => {
     expect(localStorage.getItem(DO_NOT_RING_KEY)).toBeNull();
   });
 
+  // The question after a typed password holds the focus and answers Escape itself. One Escape does one thing.
+  // The Escape stack remembers when a ringtone last stopped: these run on a clock far behind the real one,
+  // a minute on for each test, so that nothing an earlier test left counts in them and nothing they leave
+  // counts later. It moves only when the test says so (vi.waitFor moves it a little).
+  let then = new Date(2026, 0, 1, 12).getTime();
+  const fixedClock = () => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(then += 60_000); };
+  const question = async () => {
+    const { RememberUnlock } = await import('../src/onboarding/LockedNode');
+    const choices: boolean[] = [];
+    const host = document.createElement('div'); document.body.append(host);
+    const dispose = render(() => <RememberUnlock onChoose={async choice => { choices.push(choice); }} onDone={() => {}} />, host);
+    cleanups.push(() => { dispose(); host.remove(); });
+    const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(document.activeElement).toBe(dialog);
+    const escape = async () => { dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); await flush(); };
+    return { choices, host, escape };
+  };
+  it('Escape in the question after unlocking quiets a ring that sounds, and the question stays; the next Escape means not now', async () => {
+    fixedClock();
+    const { RING_ESCAPE_MS } = await import('../src/control/escapeStack');
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    away();
+    const { ring, $ } = await shell();
+    ring(robin, 'f'.repeat(32));
+    await vi.waitFor(() => expect($('[data-call-stop-sound]')).not.toBeNull());
+    const tone = ringtones(play)[0] as HTMLAudioElement;
+    // The offer arrives with a later status read: the call already rings, and the question takes the focus.
+    const { choices, host, escape } = await question();
+    await escape();
+    expect(pause.mock.contexts).toContain(tone);
+    expect($('[data-call-stop-sound]')).toBeNull();
+    expect($('[data-call-panel="incoming"]')).not.toBeNull();
+    expect(choices).toEqual([]);
+    expect(host.querySelector('[data-remember-yes]')).not.toBeNull();
+    // Pressed again at once, it is still the press that quieted the ring.
+    await escape();
+    expect(choices).toEqual([]);
+    expect(host.querySelector('[data-remember-yes]')).not.toBeNull();
+    vi.setSystemTime(Date.now() + RING_ESCAPE_MS);
+    await escape();
+    expect(choices).toEqual([false]);
+    expect($('[data-call-panel="incoming"]')).not.toBeNull();
+  });
+  it('a call that rings quietly under "Do not ring" leaves Escape to the question', async () => {
+    fixedClock();
+    localStorage.setItem(DO_NOT_RING_KEY, JSON.stringify({ kind: 'manual', from: Date.now() - 1000, until: null }));
+    away();
+    const { ring, $ } = await shell();
+    ring(robin, 'e'.repeat(32));
+    await vi.waitFor(() => expect($('[data-call-ring-quiet]')).not.toBeNull());
+    const { choices, escape } = await question();
+    await escape();
+    expect(choices).toEqual([false]);
+    expect($('[data-call-panel="incoming"]')).not.toBeNull();
+  });
+
   it.each(['en', 'da'] as const)('Settings: do not ring for an hour, until 7 in the morning, or until I let calls ring again (%s)', async lang => {
     setLanguagePref(lang);
     const { $, root } = await shell();

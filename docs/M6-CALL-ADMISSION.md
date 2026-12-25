@@ -95,7 +95,7 @@ history. A verified record belonging to another node is refused without writing
 an acknowledgement under the current identity. The panel remains available for
 a later check after evidence is restored.
 
-Repair and end displays the exact record's saved hangup ceiling (the original
+End call displays the exact record's saved hangup ceiling (the original
 offer ceiling for legacy records). The renderer supplies that displayed limit
 to `op_end_call`; the host uses the lower of it and its saved ceiling. A missing
 or mismatched record has no price, so the first tap only repairs/acknowledges.

@@ -3,7 +3,9 @@
  * fingerprint, as far as the renderer has seen. UI default only: it decides
  * which unlock path is offered first, never whether one works (the host and the
  * node decide that). Set when Remember succeeds or a biometric unlock succeeds;
- * cleared when the host reports `no-password`. Holds no secret.
+ * cleared when the host reports `no-password`, or when the box counts a try
+ * against a biometric unlock. While it is set, a typed unlock is not followed
+ * by the question whether to remember. Holds no secret.
  */
 const KEY = 'bitsov.unlock.remembered.v1';
 
