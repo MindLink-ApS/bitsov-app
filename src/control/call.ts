@@ -376,7 +376,7 @@ export type CallView = {
   hangupUnsent: boolean;
 };
 
-/** `closed`: the host ended it (or nothing was owed); `unknown`: check pending result; `refused`: still open. */
+/** `closed`: the host ended it (or nothing was owed); `unknown`: Check now; `refused`: still open. */
 export type CallClose = { status: 'closing' | 'closed' | 'unknown' | 'refused'; message: string | null };
 
 const CLOSE_UNKNOWN = () => tr('caEndingTheCallTheResultIsNotKnownYet');

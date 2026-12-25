@@ -12,6 +12,7 @@ import { isMobilePlatform } from '../platform';
 import { language } from '../i18n';
 import { invoke } from '@tauri-apps/api/core';
 import { costBoxes, forgetCosts } from './messageCosts';
+import { forgetSeen, seenBoxes } from './walletSeen';
 import { listen } from '@tauri-apps/api/event';
 import type { NodeStatus, PairingView } from '../onboarding/pairing';
 import type {
@@ -397,10 +398,15 @@ export const hostSource: Source = {
   pairingStatus: () => invoke<PairingView>('pairing_status'),
   trustAcknowledge: (node_id, remote, legacy) => invoke<boolean>('trust_acknowledge', { node_id, remote, legacy }),
   pairingRetry: () => invoke<PairingView>('pairing_retry'),
-  remoteAccessForget: async (box) => { await invoke<void>('remote_access_forget'); forgetCosts(box); },
+  remoteAccessForget: async (box) => { await invoke<void>('remote_access_forget'); forgetCosts(box); forgetSeen(box); },
   remoteAccessPreview: (link) => invoke<RemotePreviewView>('remote_access_preview', { link }),
   remoteAccessImport: async (link) => {
-    try { return await invoke<RemoteImportView>('remote_access_connect', { link }); }
+    try {
+      const now = await invoke<RemoteImportView>('remote_access_connect', { link });
+      // A phone has one box at a time: the last figure of any other box goes, so none is shown for this one.
+      if (isMobilePlatform()) for (const box of seenBoxes()) if (boxFingerprint(box) !== now.node_id_fingerprint) forgetSeen(box);
+      return now;
+    }
     catch (error) {
       // Preserve desktop first-owner setup and the next-start switch away
       // from a local sidecar. Live remote replacement always uses connect.
@@ -418,6 +424,7 @@ export const hostSource: Source = {
   remoteAccessReplace: async (link) => {
     const now = await invoke<RemoteImportView>('remote_access_connect', { link });
     for (const box of costBoxes()) if (boxFingerprint(box) !== now.node_id_fingerprint) forgetCosts(box);
+    for (const box of seenBoxes()) if (boxFingerprint(box) !== now.node_id_fingerprint) forgetSeen(box);
     return now;
   },
   nodeSetupLocal: (confirmed) => invoke<void>('node_setup_local', { confirmed }),

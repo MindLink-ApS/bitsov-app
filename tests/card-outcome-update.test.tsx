@@ -44,7 +44,7 @@ async function open(outcome: () => 'settled' | 'open' | 'unknown', box?: (own: R
   return source;
 }
 const row = () => loggedActivity().find((a) => a.pendingId === 'h1');
-// Opening the wallet runs the same outcome check as Check pending result; then back to the chat.
+// Opening the wallet runs the same outcome check as Press Check now; then back to the chat.
 const check = async (source: ReturnType<typeof sampleSource>, calls: number) => {
   await vi.waitFor(() => expect(find<HTMLButtonElement>('[data-profile]')?.disabled).toBe(false));
   find<HTMLButtonElement>('[data-profile]')!.click();
@@ -113,7 +113,7 @@ it('an open card shows the still mark, says not known, carries the check, and ne
   expect(card.textContent).toContain('◷');
   expect(card.textContent).toContain(UNKNOWN);
   expect(card.textContent).not.toMatch(/checking/i);
-  expect(cardCheck()?.textContent).toContain('Check pending result');
+  expect(cardCheck()?.textContent).toContain('Check now');
   expect(find('[data-artifact="payment"]')!.textContent).not.toMatch(/You sent|Paid/);
   expect(find('[data-pay-settled]')).toBeNull();
 });
@@ -142,12 +142,15 @@ it('the card’s check settles the book, then the card and the Activity row both
   expect(source.keysend).toHaveBeenCalledTimes(1);
 });
 
-it('the outcome check asks the box one thing only: the payment outcome', () => {
+it('the outcome check only reads: the payment outcome in the book, and the box’s own record of a bill', () => {
   const shell = readFileSync(join(__dirname, '../src/control/Shell.tsx'), 'utf8');
+  // From the check itself to the end of what follows a press on Check now.
   const start = shell.indexOf('const checkPaymentOutcomes = async');
-  const body = shell.slice(start, shell.indexOf('\n  };\n', start));
+  const last = shell.indexOf('const followCheck = async', start);
   expect(start).toBeGreaterThan(0);
-  expect(body.match(/source\.[a-zA-Z]+/g)).toEqual(['source.paymentOutcome']);
+  expect(last).toBeGreaterThan(start);
+  const body = shell.slice(start, shell.indexOf('\n  };\n', last));
+  expect([...new Set(body.match(/source\.[a-zA-Z]+/g))].sort()).toEqual(['source.paymentOutcome', 'source.paymentRecords']);
 });
 
 it('an answer that arrives after the box changed moves neither the card nor the row', async () => {

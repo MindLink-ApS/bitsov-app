@@ -2530,6 +2530,24 @@ html:is([data-platform='ios'], [data-platform='android']) .info-modal.sheet {
 .phone-pair > .phone-wide.phone-wide { margin-top: 0; }
 .phone-wide.phone-wide.soft-fill { background: var(--raised); color: var(--ink); }
 .phone-wide.phone-wide:disabled { background: var(--surface); color: var(--faint); opacity: 1; }
+.phone-stored-wallet { font-size: clamp(17px, 1rem, 34px); }
+.phone-balance-say.ink { color: var(--ink); }
+.phone-balance-more { display: block; margin: 4px auto 0; padding: 8px 4px; min-height: 44px; border: 0; background: none; color: var(--muted); font: inherit; font-size: clamp(15px, .882353rem, 30px); line-height: 1.35; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.phone-waiting { margin: 12px 0 0; padding: 0; list-style: none; }
+.phone-waiting > li { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 14px 16px; font-size: clamp(17px, 1rem, 34px); line-height: 1.35; }
+.phone-waiting > li + li { border-top: 1px solid var(--line); }
+.phone-waiting > li > strong { flex: none; font-weight: 600; font-variant-numeric: tabular-nums; }
+.phone-not-done > .phone-group { margin-top: 8px; padding: 14px var(--s-4); }
+.phone-not-done-card p { display: grid; margin: 0; }
+.phone-not-done-card p + p { margin-top: 10px; }
+.phone-not-done strong { font-weight: 600; } .phone-not-done strong.warn { color: var(--warn); }
+.phone-not-done p > span { color: var(--muted); font-size: clamp(15px, .882353rem, 30px); }
+.phone-not-done-check { margin-top: 10px; }
+.phone-not-done-check:empty { display: none; }
+.phone-not-done-check button { width: 100%; min-height: 52px; border: 0; border-radius: 14px; background: var(--ink); color: var(--bg); font-size: clamp(17px, 1rem, 34px); font-weight: 600; text-decoration: none; }
+/* It gives the payment up for good: words alone, never the look of the check beside it. */
+.phone-not-done-check button[data-stop-retrying] { margin-top: 8px; background: none; color: var(--err); font-weight: 400; }
+.phone-not-done-ask { display: grid; min-height: 56px; align-content: center; margin: 6px 0 0; }
 .phone-recent > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; }
 .phone-recent .phone-heading { margin: 0; }
 .phone-recent > header > button { min-height: 44px; min-width: 44px; padding: 0; border: 0; background: none; color: var(--accent); font-size: clamp(15px, .882353rem, 30px); cursor: pointer; }
@@ -2537,11 +2555,15 @@ html:is([data-platform='ios'], [data-platform='android']) .info-modal.sheet {
 .phone-recent li { display: flex; align-items: center; gap: 12px; min-height: 66px; padding: 6px 0; line-height: 1.3; }
 .phone-recent .bill { background: var(--raised); color: var(--muted); }
 .phone-recent .bill svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
-.phone-recent-what { flex: 1 1 0; min-width: 0; display: grid; }
+/* At a large text size the money goes under the words, instead of squeezing them. */
+.phone-recent li { flex-wrap: wrap; }
+.phone-recent-what { flex: 1 1 7.2em; min-width: 0; display: grid; }
 .phone-recent-what > strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .phone-recent-what > span, .phone-recent-money > span { color: var(--muted); font-size: clamp(15px, .882353rem, 30px); }
-.phone-recent-money { flex: 0 1 auto; max-width: 50%; display: grid; justify-items: end; text-align: right; font-variant-numeric: tabular-nums; }
+.phone-recent-money { flex: 0 1 auto; max-width: 100%; margin-left: auto; display: grid; justify-items: end; text-align: right; font-variant-numeric: tabular-nums; }
 .phone-recent-money > strong { font-weight: 600; }
+/* Money that did not move (a request nobody paid, a payment that did not go) is not drawn as money that did. */
+.phone-recent-money > strong.not-moved { color: var(--muted); font-weight: 400; }
 
 /* As tall as the page or as its content, never less: at a large text size it scrolls, and nothing in it is squeezed. */
 .phone-pay, .phone-pay-form { display: flex; flex-direction: column; flex: 1 0 auto; }
@@ -2560,6 +2582,12 @@ html:is([data-platform='ios'], [data-platform='android']) .info-modal.sheet {
 .phone-pay .wallet-amount .amount-input { width: calc(var(--digits, 1) * 1ch + .12em); min-width: 0; padding: 0; text-align: right; font-family: var(--font-sans); font-size: clamp(44px, 3.0588rem, 72px); font-weight: 600; letter-spacing: -.02em; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .phone-pay .wallet-amount .amount-unit { font-size: clamp(18px, 1.28rem, 32px); color: var(--muted); }
 .phone-pay .phone-figure.small small { font-size: .6em; }
+/* While a code is scanned the camera shows under the page: the page lets it through and keeps only the way out in sight. */
+html[data-scan-through], html[data-scan-through] body { background: transparent !important; }
+html[data-scan-through] body { visibility: hidden; }
+.scan-through { visibility: visible; position: fixed; inset: 0; z-index: 66; display: grid; grid-template-rows: auto 1fr auto; justify-items: center; padding: calc(env(safe-area-inset-top, 0px) + 20px) 20px calc(env(safe-area-inset-bottom, 0px) + 28px); background: transparent; }
+.scan-through > p { grid-row: 1; margin: 0; padding: 10px 16px; border-radius: 14px; background: rgb(0 0 0 / .62); color: #fff; font-size: clamp(17px, 1rem, 34px); line-height: 1.35; text-align: center; }
+.scan-through > button { grid-row: 3; width: min(100%, 420px); min-height: 52px; border: 0; border-radius: 14px; background: #fff; color: #000; font-size: clamp(17px, 1rem, 34px); font-weight: 600; cursor: pointer; }
 .phone-pay-scan { align-self: center; min-height: 44px; margin-top: 8px; padding: 0 14px; border: 0; background: none; color: var(--accent); font-size: clamp(17px, 1rem, 34px); cursor: pointer; }
 .phone-pay-say { margin: 8px 0 0; color: var(--muted); font-size: clamp(15px, .882353rem, 30px); line-height: 1.35; text-align: center; }
 .phone-pay-say.ok { color: var(--ok); }

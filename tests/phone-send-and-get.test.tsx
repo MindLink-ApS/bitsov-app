@@ -232,3 +232,40 @@ it('says of a share that failed that it could not be shared, and of a copy that 
   expect($('[data-wallet-copy]')!.textContent).toBe('Could not copy');
   delete (navigator as { share?: unknown }).share;
 });
+
+it('Back while it pays stays on the page: a refusal is told there, and no other bill can be put in meanwhile', async () => {
+  let refuse!: (e: unknown) => void;
+  await open('send', { edit: (s) => { s.pay = (() => new Promise((_, no) => { refuse = no; })) as never; } });
+  await type('[data-send-to]', BILL); await send(); await press('[data-wallet-confirm]');
+  expect($('[data-send-paying]')).not.toBeNull();
+  expect($('[data-send-wait]')).toBeNull();
+  await press('[data-ios-back="wallet"]');
+  expect($('[data-wallet-send]'), 'the page stays while it pays').not.toBeNull();
+  expect($('[data-send-paying]')).not.toBeNull();
+  expect($('[data-send-wait]')!.textContent, 'a press that is held says why').toBe('Its answer comes here. Wait for it.');
+  expect($<HTMLTextAreaElement>('[data-send-to]')!.disabled).toBe(true);
+  expect($<HTMLButtonElement>('[data-send-scan]')!.disabled).toBe(true);
+  refuse({ code: 'pay_refused', message: 'No route was found.' }); await settle();
+  expect($('[data-send-result="failed"]')!.textContent).toContain('No route was found.');
+  expect($<HTMLTextAreaElement>('[data-send-to]')!.disabled).toBe(false);
+  await press('[data-ios-back="wallet"]');
+  expect($('[data-wallet-send]'), 'once it has answered, Back leaves').toBeNull();
+});
+
+it('the starter link does not take the page away while it pays', async () => {
+  vi.stubEnv('VITE_STARTER_BALANCE', '1');
+  let refuse!: (e: unknown) => void;
+  await open('send', { edit: (s) => {
+    const overview = s.nodeOverview;
+    s.nodeOverview = async () => ({ ...await overview(), capabilities: [...((await overview()).capabilities ?? []), 'starter_channel_request_v1'] });
+    s.starterCurrent = async () => ({ state: 'not_requested', hub_configured: true });
+    s.pay = (() => new Promise((_, no) => { refuse = no; })) as never;
+  } });
+  await type('[data-send-to]', BILL); await send(); await press('[data-wallet-confirm]');
+  expect($('[data-starter-entry]'), 'the link stands on this page').not.toBeNull();
+  await press('[data-starter-entry]');
+  expect($('[data-send-paying]'), 'the page that waits for the answer stays').not.toBeNull();
+  refuse({ code: 'pay_refused', message: 'No route was found.' }); await settle();
+  expect($('[data-send-result="failed"]')!.textContent).toContain('No route was found.');
+  vi.unstubAllEnvs();
+});

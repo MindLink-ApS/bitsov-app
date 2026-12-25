@@ -13,6 +13,10 @@ export const HOST_HOLDS: readonly string[] = [
 ];
 /** The host's word that the box delivered a paid, undelivered message by itself. */
 export const HOST_DELIVERED_BY_BOX = 'Delivered: your box delivered the paid message by itself. It was paid once; nothing was paid or sent again.';
+/** The host's answer to a check that found the payment it held failed for good (app.rs `do_spend_reconcile`). */
+export const HOST_CHECK_FAILED = 'Previous action failed. Nothing was dispatched again.';
+/** The host's refusal while it still holds an earlier send whose result is not known: nothing was sent (app.rs `no_pending_spend`). */
+export const HOST_STILL_OUT = 'Check the pending result before starting another action.';
 export const HOST_APPROVE_CONTACT_FIRST = 'Approve this contact at your node first. Nothing was sent.';
 
 /**
@@ -100,7 +104,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['Payments were locked: this app could not save that the request was withdrawn. Nothing was paid. Free up space on this device, then approve again.', 'Betalinger blev låst: appen kunne ikke gemme, at anmodningen blev trukket tilbage. Intet blev betalt. Frigør plads på enheden, og godkend så igen.'],
   ['Payments are open under your ten-minute approval, but your budget approval was not added to it. Approve the budget again when the ten-minute approval ends.', 'Betalinger er åbne under din ti minutters godkendelse, men din budgetgodkendelse blev ikke føjet til den. Godkend budgettet igen, når din ti minutters godkendelse udløber.'],
   ['You have used {} of {} for {} in the last 24 hours, and this costs {}. Raise the budget to send.', 'Du har brugt {0} af {1} til {2} de seneste 24 timer, og dette koster {3}. Hæv budgettet for at sende.'],
-  ['Too many unresolved sends to track another one. Check the pending results first.', 'For mange uafklarede afsendelser til at følge en til. Kontrollér de afventende resultater først.'],
+  ['Too many unresolved sends to track another one. Check the pending results first.', 'For mange uafklarede afsendelser til at følge en til. Tryk Tjek nu først.'],
   ['Your box needs an update before this Mac can approve its own requests.', 'Din boks skal opdateres, før denne Mac kan godkende sine egne anmodninger.'],
   ['Your box was started without this Mac as its owner device. Start your box again from this Mac to approve here.', 'Din boks blev startet uden denne Mac som ejerenhed. Start din boks igen fra denne Mac for at godkende her.'],
   ['Your box was started without this Mac as its owner device. Start your box again from this Mac to make or accept invites here.', 'Din boks blev startet uden denne Mac som ejerenhed. Start din boks igen fra denne Mac for at lave eller acceptere invitationer her.'],
@@ -233,7 +237,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['Your box refused this retry: its text differs from the message it retries. Nothing was paid. Retry with the original text, or send it as a new message once the earlier one is resolved.', 'Din boks afviste dette nye forsøg: teksten er ikke den samme som i den oprindelige besked. Intet blev betalt. Prøv igen med den oprindelige tekst, eller send den som en ny besked, når den tidligere er afklaret.'],
   ['Contact approval expired. Get a fresh quote and request approval again. Nothing was sent.', 'Godkendelsen af kontakten er udløbet. Hent en ny pris, og bed om godkendelse igen. Intet blev sendt.'],
   ['Remote contact approval status is not available: this may be an older node, owner control may be off, or the budget operation may have ended. Check the node and request approval again. Nothing was sent.', 'Status for godkendelsen af kontakten er ikke tilgængelig: boksen kan være ældre, ejerkontrol kan være slået fra, eller budgethandlingen kan være afsluttet. Tjek boksen, og bed om godkendelse igen. Intet blev sendt.'],
-  ['This contact approval was already used. Check the pending message result. Nothing was sent.', 'Denne godkendelse af kontakten er allerede brugt. Kontrollér beskedens afventende resultat. Intet blev sendt.'],
+  ['This contact approval was already used. Check the pending message result. Nothing was sent.', 'Denne godkendelse af kontakten er allerede brugt. Tryk Tjek nu. Intet blev sendt.'],
   [HOST_APPROVE_CONTACT_FIRST, 'Godkend først denne kontakt på din boks. Intet blev sendt.'],
   ['Approve this contact at your node. Nothing was sent.', 'Godkend denne kontakt på din boks. Intet blev sendt.'],
   ['The owner approval receipt is expired or does not match this contact and cap. Request approval again.', 'Ejerens godkendelse er udløbet eller passer ikke til denne kontakt og dette loft. Bed om godkendelse igen.'],
@@ -247,11 +251,11 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['This Mac is not added as an owner device yet. Ask the person who set up your box to add it; setup cannot reopen on a box that is already set up.', 'Denne Mac er ikke tilføjet som ejerenhed endnu. Bed den, der har sat din boks op, om at tilføje den; opsætningen kan ikke åbnes igen på en boks, der allerede er sat op.'],
   ['This Mac needs approval before it can approve payments. It has only what your box allows it. Ask the person who set up your box to add it; the recovery phrase cannot be shown again.', 'Denne Mac skal godkendes, før den kan godkende betalinger. Den har kun det, din boks giver den lov til. Bed den, der har sat din boks op, om at tilføje den; gendannelsessætningen kan ikke vises igen.'],
   ["Your box allows this only from its owner, not from a paired app. Ask the person who set it up.", 'Din boks tillader kun dette fra sin ejer, ikke fra en parret app. Spørg den, der har sat den op.'],
-  ["Accounted: {} msat of payment evidence, but the operation's final outcome is unknown. Another spend is blocked; check the pending result again in a few minutes. Nothing was dispatched again.", 'Registreret: {0} msat i betalingsbevis, men handlingens endelige udfald er ukendt. Nye betalinger er blokeret; kontrollér det afventende resultat igen om et par minutter. Intet blev sendt af sted igen.'],
+  ["Accounted: {} msat of payment evidence, but the operation's final outcome is unknown. Another spend is blocked; check the pending result again in a few minutes. Nothing was dispatched again.", 'Registreret: {0} msat i betalingsbevis, men handlingens endelige udfald er ukendt. Nye betalinger er blokeret; tryk Tjek nu igen om et par minutter. Intet blev sendt af sted igen.'],
   ['Payment unknown: the original send may still reach your node. Another spend is blocked; check again in a few minutes. Nothing was dispatched again.', 'Betaling ukendt: den oprindelige afsendelse kan stadig nå din boks. Nye betalinger er blokeret; tjek igen om et par minutter. Intet blev sendt af sted igen.'],
   ["The node's network is not checked yet. Nothing was sent.", 'Boksens netværk er ikke tjekket endnu. Intet blev sendt.'],
   ["The node's network is not checked yet. Nothing was dispatched again.", 'Boksens netværk er ikke tjekket endnu. Intet blev sendt af sted igen.'],
-  ["Payment unknown: your box has not resolved whether this message's payment went through. It will not pay for it again, and the app will not resend it. Check the pending result later.", 'Betaling ukendt: din boks har ikke afklaret, om betalingen for beskeden gik igennem. Den betaler ikke igen, og appen sender den ikke igen. Kontrollér det afventende resultat senere.'],
+  ["Payment unknown: your box has not resolved whether this message's payment went through. It will not pay for it again, and the app will not resend it. Check the pending result later.", 'Betaling ukendt: din boks har ikke afklaret, om betalingen for beskeden gik igennem. Den betaler ikke igen, og appen sender den ikke igen. Tryk Tjek nu senere.'],
   ['Paid {}, but the answer could not be shown: {}.', 'Betalt {0}, men svaret kunne ikke vises: {1}.'],
   ['Your node cannot read porches yet. Update it to read contacts’ cards and pages. Nothing was paid.', 'Din boks kan ikke læse profiler endnu. Opdater den for at læse kontakters kort og sider. Intet blev betalt.'],
   ['The node refused the changed price before any payment. Refresh the quote.', 'Boksen afviste den ændrede pris før enhver betaling. Hent prisen igen.'],
@@ -286,7 +290,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ["Your node is not in this room's member list.", 'Din boks er ikke på rummets medlemsliste.'],
   ["They are not in this room's member list.", 'De er ikke på rummets medlemsliste.'],
   ['That message is no longer waiting for delivery. Nothing was changed.', 'Den besked venter ikke længere på levering. Intet blev ændret.'],
-  ['There is no paid, undelivered message to retry for this contact. Check the pending result; do not send the message again.', 'Der er ingen betalt, ikke-leveret besked at prøve igen for denne kontakt. Kontrollér det afventende resultat; send ikke beskeden igen.'],
+  ['There is no paid, undelivered message to retry for this contact. Check the pending result; do not send the message again.', 'Der er ingen betalt, ikke-leveret besked at prøve igen for denne kontakt. Tryk Tjek nu; send ikke beskeden igen.'],
   ['Room send incomplete: a member was refused or a paid message could not be stored. Do not resend the whole room message.', 'Afsendelsen til rummet blev ikke færdig: et medlem afviste, eller en betalt besked kunne ikke gemmes. Send ikke hele rumbeskeden igen.'],
   ['This room has more than 256 members.', 'Dette rum har mere end 256 medlemmer.'],
   ['This room has no other members yet.', 'Dette rum har ingen andre medlemmer endnu.'],
@@ -649,8 +653,8 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['At least one room payment is unresolved. Do not retry the room send.', 'Mindst én betaling i rummet er uafklaret. Prøv ikke at sende til rummet igen.'],
   ['Cannot read remote contact approval. Nothing was sent.', 'Kan ikke læse godkendelsen af kontakten. Intet blev sendt.'],
   ['Cannot read remote contact approval. Nothing was sent. Try again when the node is reachable.', 'Kan ikke læse godkendelsen af kontakten. Intet blev sendt. Prøv igen, når boksen kan nås.'],
-  ['Check the pending result before sending again.', 'Kontrollér det afventende resultat, før du sender igen.'],
-  ['Check the pending result before starting another action.', 'Kontrollér det afventende resultat, før du starter noget andet.'],
+  ['Check the pending result before sending again.', 'Tryk Tjek nu, før du sender igen.'],
+  ['Check the pending result before starting another action.', 'Tryk Tjek nu, før du starter noget andet.'],
   ['End the existing call before starting another admission. Nothing was paid.', 'Afslut det igangværende opkald, før du starter et nyt. Intet blev betalt.'],
   ['Hang up the call; your node releases what it held when it closes the call.', 'Læg på; din boks frigiver det reserverede, når den lukker opkaldet.'],
   ['Missing admission budget entry.', 'Budgetposten for adgang mangler.'],
@@ -665,7 +669,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['Only the same message and request can resume its paid admission.', 'Kun samme besked og anmodning kan fortsætte den betalte adgang.'],
   ['Pair BitSov Remote Test with your remote node to continue.', 'Par BitSov Remote Test med din fjernboks for at fortsætte.'],
   ['Payment evidence has no operation identity. Inspect the owner node.', 'Betalingsbeviset har intet handlings-id. Undersøg ejerens boks.'],
-  ['Payment evidence is not a final outcome. Check the pending result; the spending fence stays in place.', 'Betalingsbeviset er ikke et endeligt udfald. Kontrollér det afventende resultat; spærringen for nye betalinger bliver stående.'],
+  ['Payment evidence is not a final outcome. Check the pending result; the spending fence stays in place.', 'Betalingsbeviset er ikke et endeligt udfald. Tryk Tjek nu; spærringen for nye betalinger bliver stående.'],
   ['Previous action accounted for. Nothing was dispatched again.', 'Den forrige handling er registreret. Intet blev sendt af sted igen.'],
   ['Previous action {}. Nothing was dispatched again.', 'Forrige handling: {0}. Intet blev sendt af sted igen.'],
   ['Secure setup could not finish. Unlock this device, then quit BitSov and open it again.', 'Den sikre opsætning kunne ikke blive færdig. Lås enheden op. Afslut så BitSov, og åbn den igen.'],
@@ -680,7 +684,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['The app hung up the call; your node releases what it held when it closes the call.', 'Appen lagde på; din boks frigiver det reserverede, når den lukker opkaldet.'],
   ['The contact budget must cover this first message within the node\'s grant.', 'Kontaktens budget skal dække denne første besked inden for boksens budget.'],
   ['The hangup operation has no identity.', 'Handlingen for at lægge på har intet id.'],
-  ['The message is still pending. Check pending result.', 'Beskeden afventer stadig. Kontrollér det afventende resultat.'],
+  ['The message is still pending. Check pending result.', 'Beskeden afventer stadig. Tryk Tjek nu.'],
   ['The node answered for a different operation. Nothing was dispatched again.', 'Boksen svarede for en anden handling. Intet blev sendt af sted igen.'],
   ['The node answered for a different payment request. Nothing was dispatched again.', 'Boksen svarede for en anden betalingsanmodning. Intet blev sendt af sted igen.'],
   ['The node did not identify the hangup operation.', 'Boksen oplyste ikke handlingen for at lægge på.'],
@@ -698,14 +702,14 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['The pending action belongs to another identity.', 'Den afventende handling hører til en anden identitet.'],
   ['The pending call belongs to another node identity.', 'Det afventende opkald hører til en anden boks’ identitet.'],
   ['The pending call has no accounting target.', 'Det afventende opkald har ingen modtager i regnskabet.'],
-  ['The pending result changed while your node was asked. Nothing was dispatched again; check the pending result again.', 'Det afventende resultat ændrede sig, mens din boks blev spurgt. Intet blev sendt af sted igen; kontrollér det afventende resultat igen.'],
+  ['The pending result changed while your node was asked. Nothing was dispatched again; check the pending result again.', 'Det afventende resultat ændrede sig, mens din boks blev spurgt. Intet blev sendt af sted igen; tryk Tjek nu igen.'],
   ['The reported paid total overflows.', 'Det oplyste betalte beløb er for stort til at kunne regnes.'],
   ['The reported principal overflows.', 'Det oplyste hovedbeløb er for stort til at kunne regnes.'],
   ['The reported total overflows.', 'Det oplyste samlede beløb er for stort til at kunne regnes.'],
   ['The reported total overflows; the reservation stays held.', 'Det oplyste samlede beløb er for stort til at kunne regnes; reservationen bliver stående.'],
   ['The response was interrupted.', 'Svaret blev afbrudt.'],
-  ['The resume did not complete. Admission remains accounted; check pending result.', 'Fortsættelsen blev ikke færdig. Adgangen står stadig i regnskabet; kontrollér det afventende resultat.'],
-  ['The resume did not return a complete response. Check pending result.', 'Fortsættelsen gav ikke et fuldstændigt svar. Kontrollér det afventende resultat.'],
+  ['The resume did not complete. Admission remains accounted; check pending result.', 'Fortsættelsen blev ikke færdig. Adgangen står stadig i regnskabet; tryk Tjek nu.'],
+  ['The resume did not return a complete response. Check pending result.', 'Fortsættelsen gav ikke et fuldstændigt svar. Tryk Tjek nu.'],
   ['The saved payment has no matching budget reservation. Inspect the local budget book.', 'Den gemte betaling har ingen matchende reservation i budgettet. Undersøg det lokale budget.'],
   ['The saved payment request is not readable; inspect the owner node. Nothing was dispatched again.', 'Den gemte betalingsanmodning kan ikke læses; undersøg ejerens boks. Intet blev sendt af sted igen.'],
   ['This call already has a hangup operation. Nothing was dispatched again.', 'Dette opkald har allerede en handling for at lægge på. Intet blev sendt af sted igen.'],
@@ -714,7 +718,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['This call needs up to {}. {} The owner would need to approve enough remaining budget for that ceiling. Nothing was sent or paid.', 'Dette opkald kræver op til {0}. {1} Ejeren skal godkende nok resterende budget til det loft. Intet blev sendt eller betalt.'],
   ['This introduction offers no starter bitcoin.', 'Denne introduktion tilbyder ingen start-bitcoin.'],
   ['This payment\'s budget reservation is not held, so its request was not sent again. Inspect the owner node.', 'Betalingens reservation i budgettet holdes ikke, så anmodningen blev ikke sendt igen. Undersøg ejerens boks.'],
-  ['This pending result is not a known paid, undelivered message. Check the pending result.', 'Dette afventende resultat er ikke en kendt betalt, ikke-leveret besked. Kontrollér det afventende resultat.'],
+  ['This pending result is not a known paid, undelivered message. Check the pending result.', 'Dette afventende resultat er ikke en kendt betalt, ikke-leveret besked. Tryk Tjek nu.'],
   ['Unlock this device and return to BitSov to finish secure setup.', 'Lås enheden op, og vend tilbage til BitSov for at gøre den sikre opsætning færdig.'],
   ['Unlock this device and return to BitSov to finish secure setup. If it still fails, quit BitSov and open it again.', 'Lås enheden op, og vend tilbage til BitSov for at gøre den sikre opsætning færdig. Mislykkes det stadig, så afslut BitSov, og åbn den igen.'],
   ['Your last call is still closing. End it, then call again.', 'Dit sidste opkald er stadig ved at lukke. Afslut det, og ring så igen.'],
@@ -839,9 +843,16 @@ function isWholeDanishLine(text: string): boolean {
 }
 
 /** The refusal in the app's language: Danish where the host's exact text is known, otherwise as the host wrote it. */
+/** The host's English names the check button as it was once called. Only that name is put right; the sentence is the host's. */
+const buttonName = (message: string) => {
+  const named = message.replace(/\bcheck (?:the )?pending (?:message )?results?\b/g, 'press Check now').replace(/\bCheck (?:the )?pending (?:message )?results?\b/g, 'Press Check now');
+  if (named !== message) markText(named, textMark(message) ?? 'raw');
+  return named;
+};
+
 export function hostText(message: string, lang: string = language()): string {
   const da = danish(message, 0);
   if (da !== message) markText(da, 'made');
   else if (textMark(message) !== 'made' && !isWholeDanishLine(message.trim())) markText(message, 'raw');
-  return lang === 'da' ? da : message;
+  return lang === 'da' ? da : buttonName(message);
 }

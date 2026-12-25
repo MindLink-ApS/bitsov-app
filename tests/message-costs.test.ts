@@ -71,11 +71,29 @@ it('a change of box takes what this device kept of the old one, once the host ha
   const OLD = '11'.repeat(32), NEW = '22'.repeat(32); let fail = true;
   vi.doMock('@tauri-apps/api/core', () => ({ isTauri: () => false, invoke: async () => { if (fail) throw new Error('no'); return { endpoint: 'x', node_id_fingerprint: `${NEW.slice(0, 8)}…${NEW.slice(-8)}`, restart_required: false }; } }));
   vi.resetModules();
-  const { hostSource } = await import('../src/control/source'), costs = await import('../src/control/messageCosts');
-  for (const box of [OLD, NEW]) costs.rememberCost(box, 'm', { amount_msat: 1000, fee_paid_msat: 0 });
+  const { hostSource } = await import('../src/control/source'), costs = await import('../src/control/messageCosts'), seen = await import('../src/control/walletSeen');
+  for (const box of [OLD, NEW]) { costs.rememberCost(box, 'm', { amount_msat: 1000, fee_paid_msat: 0 }); seen.rememberSeen(box, { sats: 5, at: 1 }); }
   await expect(hostSource.remoteAccessReplace('link')).rejects.toThrow('no');
   expect(costs.keptCost(OLD, 'm')).toBe(1000);
   fail = false; await hostSource.remoteAccessReplace('link');
   expect([costs.keptCost(OLD, 'm'), costs.keptCost(NEW, 'm')]).toEqual([null, 1000]);
+  expect([seen.lastSeen(OLD), seen.lastSeen(NEW)?.sats]).toEqual([null, 5]);
+  vi.doUnmock('@tauri-apps/api/core'); vi.resetModules();
+});
+
+it('a phone paired to another box keeps no last figure of the old one; a computer keeps its own', async () => {
+  const OLD = '11'.repeat(32), NEW = '22'.repeat(32);
+  vi.doMock('@tauri-apps/api/core', () => ({ isTauri: () => false, invoke: async () => ({ endpoint: 'x', node_id_fingerprint: `${NEW.slice(0, 8)}…${NEW.slice(-8)}`, restart_required: false }) }));
+  for (const [agent, kept] of [['Mozilla/5.0 (Macintosh)', 5], ['Mozilla/5.0 (iPhone)', null]] as const) {
+    vi.resetModules();
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(agent);
+    vi.stubGlobal('__TAURI_INTERNALS__', {});
+    const { hostSource } = await import('../src/control/source'), seen = await import('../src/control/walletSeen');
+    seen.rememberSeen(NEW, { sats: 6, at: 1 }); seen.rememberSeen(OLD, { sats: 5, at: 1 });
+    await hostSource.remoteAccessImport('link');
+    expect([seen.lastSeen(OLD)?.sats ?? null, seen.lastSeen(NEW)?.sats], agent).toEqual([kept, 6]);
+    expect(seen.lastSeenHere()?.sats ?? null, agent).toBe(kept);
+    vi.restoreAllMocks(); vi.unstubAllGlobals();
+  }
   vi.doUnmock('@tauri-apps/api/core'); vi.resetModules();
 });

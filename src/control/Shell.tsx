@@ -30,7 +30,7 @@ import { dataUrlOf, fitPicture, isPicture, megabytes, placeLine, type PlaceLine 
 type ChosenPhoto = { smaller: boolean; placeLine: PlaceLine; preview: string | null; place: string };
 import { CallRepairs } from './CallRepairs';
 import { checkFacts, PAYMENT_UNKNOWN_FINAL, type PaymentFacts, provenUnpaid, sendFacts } from './paymentOutcome';
-import { HOST_APPROVE_CONTACT_FIRST, HOST_DELIVERED_BY_BOX, HOST_HOLDS, hostText, UPGRADE_FOR_ALL_IN } from './hostCopy';
+import { HOST_APPROVE_CONTACT_FIRST, HOST_CHECK_FAILED, HOST_DELIVERED_BY_BOX, HOST_HOLDS, HOST_STILL_OUT, hostText, UPGRADE_FOR_ALL_IN } from './hostCopy';
 import { AddDevice } from '../onboarding/AddDevice';
 import { PairWords } from '../onboarding/PairWords';
 import { CALL_STATE_WORD, OnCallPill } from './OnCallPill';
@@ -81,6 +81,7 @@ import { PhoneChats, PhoneIntro } from './PhoneChats';
 import { avatarHue, FactsSheet, InPhone, PhoneBar, PhoneTitle } from './phoneParts';
 import { BoxPage, LanguagePage, LookPage, PhoneYou, RemoveBox, TechnicalRows, youParent, youTitle, type YouPage } from './PhoneYou';
 import { keptCost, rememberCost, wholeCost } from './messageCosts';
+import { rememberSeen, type WalletSeen } from './walletSeen';
 import { createPhoneLink, PhoneLinkLine } from './phoneLink';
 import { boxCause, boxCauseLine, causeNeedsReopen } from './boxCause';
 import { BoxEndButton, boxEndLine, restarting, startHelps, type BoxEnd } from './boxEnd';
@@ -118,10 +119,10 @@ import { starterChannels, starterWaitLine } from './starterWait';
 import { plainDialFailure } from './dialFailure';
 import { ownMacOff, OWN_MAC_OFF_LINES, type OwnMacOff } from './ownMacOff';
 import { callAsks as callAsksFor } from './callAsks';
-import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, rememberUsable, sameBox, settleCard, spendNow, updatePayment, type LoggedActivity, type SpendNow } from './wallet';
+import { artifactActivity, billLeft, billOutcome, billTold, endPayment, endPaymentCard, endTwin, logActivity, loggedActivity, lostBill, lostTry, markUntold, menuSpendNow, ofBox, openBills, paidTwin, payFirst, openPaymentCards, openPayments, rememberUsable, sameBox, settleCard, spendNow, updatePayment, type LoggedActivity, type SpendNow } from './wallet';
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
 import { bookRemaining, doorQuoteProblem, doorQuoteReader, firstContactWanted, gatedPay, leftToUse, liveGrantLeft, type GrantInput, meetMessageCost, messageCostMsat, messageSendPath, sendsViaBudget } from './sendPath';
-import { mobileQrScannerAvailable, scanCode, scanPairingLink } from '../pairingScanner';
+import { cancelScan, mobileQrScannerAvailable, scanCode, scanPairingLink } from '../pairingScanner';
 import { answerCost, callCost, callErrorLine, callPerPaymentMax, CALL_ANSWER, CALL_OFFER, createCallEngine, RECOVERY_CLOSING, type RingSetup, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
 import { CallReportCopy } from './CallReportCopy';
 import { createMeetingEngine, declineCost, inviteCost, joinCost, MAX_PARTICIPANTS, MEETING_IDLE, type LegState, type MeetingView, type ShownQuotes } from './meeting';
@@ -1374,6 +1375,24 @@ export function ControlCenter(props: Props) {
   // direct-channel checks, the wallet views, the watch) can show an older balance meanwhile.
   // Only the newest wallet read counts: an older one that answers late, after a newer one found
   // the box getting ready, cannot put its figures back.
+  // The last figure read while no payment was open: what there was before one whose result is not known.
+  const [clearFigure, setClearFigure] = createSignal<WalletSeen | null>(null);
+  // It waits for the box's own word: only a budget read begun after this very figure, and saying that nothing
+  // is open, proves that the figure is not one a payment has already taken from. Not read is not "nothing open".
+  let figureWaits: { seen: WalletSeen; box: string; after: number } | null = null;
+  const noteFigure = (value: WalletOverview, box: string) => {
+    const sats = spendNow(value, moneyBlocked(), box);
+    figureWaits = typeof sats === 'number' && queue.blocked() === null ? { seen: { sats, at: Date.now() }, box, after: budgetReadSeq } : null;
+  };
+  createEffect(() => {
+    const applied = budgetReadApplied(), b = budget(), sure = budgetConfirmed() && !errors.budgetPoll, held = queue.blocked() !== null;
+    const w = figureWaits;
+    if (!w || applied <= w.after || !b || !sure) return;
+    figureWaits = null;
+    if (held || b.unsettled_msat !== 0 || !sameBox(w.box, ownId()) || boxRemoved()) return;
+    setClearFigure(w.seen);
+    rememberSeen(w.box, w.seen);
+  });
   let walletRevision = 0;
   const loadWallet = () => {
     const revision = ++walletRevision;
@@ -1382,11 +1401,11 @@ export function ControlCenter(props: Props) {
     return attempt('wallet', () => source.wallet().catch((e: unknown) => {
       if (current() && asActionError(e).code === 'not_ready') setWallet(null);
       throw e;
-    }), value => { watchWalletAt = Date.now(); if (sameBox(box, ownId())) rememberUsable(value, box); setWallet(value); setWalletRead({ box: box || ownId(), at: Date.now() }); setWalletKnown(true); },
+    }), value => { watchWalletAt = Date.now(); if (sameBox(box, ownId())) rememberUsable(value, box); setWallet(value); setWalletRead({ box: box || ownId(), at: Date.now() }); setWalletKnown(true); noteFigure(value, box || ownId()); },
       () => setWalletKnown(false), current);
   };
   /** The figures belong to one box: when it is another box, or none, they go, and so does a read still under way. */
-  const dropWallet = () => { walletRevision++; batch(() => { setWallet(null); setWalletRead(null); setWalletKnown(false); setErrors('wallet', undefined); setWaiting('wallet', undefined); }); };
+  const dropWallet = () => { walletRevision++; batch(() => { setWallet(null); setWalletRead(null); setClearFigure(null); figureWaits = null; setWalletKnown(false); setErrors('wallet', undefined); setWaiting('wallet', undefined); }); };
   let walletBox = '';
   createComputed(on(ownId, (id) => {
     if (!id || sameBox(id, walletBox)) return;
@@ -2092,7 +2111,7 @@ export function ControlCenter(props: Props) {
     settled: (r, t, text, at) => {
       // Only a code proven unpaid is "refused" (words back, resend offered); anything else is held as unknown.
       const outcome = r.ok ? 'sent' : provenUnpaid(r.error.code) ? 'refused' : paidUndelivered(r) || r.error.code === 'failed_paid' ? 'paid' : 'unknown';
-      if (outcome === 'unknown') { setCheckFirst(true); holdWhy = tr('caNotSentNothingPaidAnEarlierPaymentSResult'); }
+      if (outcome === 'unknown') { setCheckFirst(true); setHeldPay(null); holdWhy = tr('caNotSentNothingPaidAnEarlierPaymentSResult'); }
       if (outcome === 'paid') {
         queueHold = true;
         if (!untrack(checkFirst)) holdWhy = paidUndelivered(r)
@@ -2135,24 +2154,133 @@ export function ControlCenter(props: Props) {
     },
     live: sendLive,
   };
+  /** Bills being paid from this page right now. */
+  let billsOut = 0;
+  /** Ledger ids whose line in the box's book was last read as open. */
+  const [linesOpen, setLinesOpen] = createSignal<ReadonlySet<string>>(new Set());
+  /** The payment this page holds its sends for, by its bill and its ledger id where known; null when the hold is a message's. */
+  const [heldPay, setHeldPay] = createSignal<{ hash?: string; pendingId?: string } | null>(null);
+  const heldIs = (a: LoggedActivity) => { const h = untrack(checkFirst) ? untrack(heldPay) : null; return !!h && ((!!h.hash && a.hash === h.hash) || (!!h.pendingId && a.pendingId === h.pendingId)); };
+  /** Whether this payment may have been paid and must not be paid again: its own line is open, or it is the one this page holds. */
+  const maybePaid = (a: LoggedActivity): boolean => (!!a.pendingId && linesOpen().has(a.pendingId)) || (checkFirst() && !!heldPay() && ((!!heldPay()!.hash && a.hash === heldPay()!.hash) || (!!heldPay()!.pendingId && a.pendingId === heldPay()!.pendingId)));
+  /** The payment this page holds is known by now: a row of its bill is paid, or its ledger line ended. Only a check lifts the hold. */
+  const heldKnown = () => {
+    const h = checkFirst() ? heldPay() : null;
+    return !!h && loggedActivity().some((a) => a.kind === 'payment' && sameBox(a.box, ownId()) && ((!!h.hash && a.hash === h.hash && a.status === 'settled') || (!!h.pendingId && a.pendingId === h.pendingId && (a.status === 'settled' || a.status === 'failed'))));
+  };
+  /** Rows that were open when a check found the held payment failed: their bill's record proves it once it is read. */
+  const failedFor = new Set<string>();
   // A payment logged while not final: read its outcome from the box's book (read-only),
   // and move its row forward once that is known. Never back, never on open or unknown.
   // Only reads: source.paymentOutcome is the one call to the box here (no send, no pay, no reconcile).
-  const checkPaymentOutcomes = async () => {
+  /** What each ledger id's line said (null: no answer), and whether the box's records were read. */
+  const checkPaymentOutcomes = async (): Promise<{ lines: Map<string, string | null>; bills: boolean }> => {
     // A row and its chat card are one payment: whichever is still open is checked, and both move together.
     const ids = new Set([...openPayments(loggedActivity()).map((a) => a.pendingId!), ...openPaymentCards(Object.values(artifacts).flatMap((l) => l ?? []))]);
-    const boxAtStart = sourceMemo();
+    const boxAtStart = sourceMemo(), lines = new Map<string, string | null>();
     for (const id of ids) {
-      if (sourceMemo() !== boxAtStart) return;
-      const r = await act(() => source.paymentOutcome(id));
-      // A box changed while asking: its answer is about the old box, and moves nothing.
-      if (!r.ok || sourceMemo() !== boxAtStart) continue;
-      updatePayment(id, r.value.status);
-      for (const key of Object.keys(artifacts)) {
-        if (!(artifacts[key] ?? []).some((a) => settleCard(a, id, r.value.status))) continue;
-        setArtifacts(key, (old) => (old ?? []).map((a) => settleCard(a, id, r.value.status) ?? a));
-      }
+      if (sourceMemo() !== boxAtStart) return { lines, bills: false };
+      lines.set(id, await readLine(id, boxAtStart));
     }
+    return { lines, bills: await readBills(false) };
+  };
+  /** One payment's line in the box's book, read now: a row and a card it says are settled move. Null when it did not answer for this box. */
+  const readLine = async (id: string, boxAtStart: Source): Promise<string | null> => {
+    const r = await act(() => source.paymentOutcome(id));
+    // A box changed while asking: its answer is about the old box, and moves nothing.
+    if (!r.ok || sourceMemo() !== boxAtStart) return null;
+    const status = r.value.status;
+    setLinesOpen((old) => { const next = new Set(old); if (status === 'open') next.add(id); else next.delete(id); return next; });
+    updatePayment(id, status);
+    for (const key of Object.keys(artifacts)) {
+      if (!(artifacts[key] ?? []).some((a) => settleCard(a, id, status))) continue;
+      setArtifacts(key, (old) => (old ?? []).map((a) => settleCard(a, id, status) ?? a));
+    }
+    // The book no longer holds this line, and no bill was kept to ask by: its box cannot tell how it ended.
+    if (status === 'unknown') for (const a of loggedActivity()) if (a.pendingId === id && !heldIs(a)) markUntold(a.id);
+    return status;
+  };
+  /** A payment ended on proof: its row, and its chat card with it. */
+  const endLogged = (a: LoggedActivity, outcome: 'settled' | 'failed', msat?: number | null) => {
+    const of = { pendingId: a.pendingId, bolt11: a.bolt11 };
+    endPayment(a.id, outcome, msat);
+    for (const key of Object.keys(artifacts)) {
+      if (!(artifacts[key] ?? []).some((x) => endPaymentCard(x, of, outcome))) continue;
+      setArtifacts(key, (old) => (old ?? []).map((x) => endPaymentCard(x, of, outcome) ?? x));
+    }
+  };
+  /**
+   * This box's own record of the bills that payments logged here paid, for those not final yet (read only):
+   * one it says it sent and settled is paid. `checkFailed`: a check has just found the held payment failed.
+   * The box has one payment under a bill: of a bill's rows the one with its ledger id, else the oldest, is paid,
+   * and every other row of it is that same payment. False when nothing could be judged.
+   */
+  const readBills = async (checkFailed: boolean): Promise<boolean> => {
+    const box = untrack(ownId);
+    // While a bill is being paid here the box's record may be ahead of this page: nothing is judged meanwhile.
+    if (!box || billsOut > 0) return false;
+    const rows = openBills(loggedActivity(), box).flatMap((a) => { const hash = invoicePaymentHash(a.bolt11!); return hash ? [{ a, hash }] : []; }).sort((x, y) => payFirst(x.a, y.a)).slice(0, 50);
+    if (!rows.length) return true;
+    const boxAtStart = sourceMemo(), generation = paymentGeneration;
+    const answers = await source.paymentRecords(rows.map(({ a }) => a.bolt11!)).catch(() => null);
+    const readAt = Date.now();
+    if (!answers || sourceMemo() !== boxAtStart || untrack(ownId) !== box || billsOut > 0 || generation !== paymentGeneration) return false;
+    const boxTime = answers.find((r) => typeof r?.box_now_ms === 'number' && r.box_now_ms > 0)?.box_now_ms;
+    rows.forEach(({ a, hash }, i) => {
+      // Only an answer for exactly this bill's hash.
+      const record = answers[i]?.payment_hash === hash ? answers[i] : undefined;
+      const failedHere = checkFailed || failedFor.has(a.id);
+      failedFor.delete(a.id);
+      // Another row of this bill already tells it as paid: this one is that same payment.
+      if (paidTwin(loggedActivity(), a)) { endTwin(a.id); return; }
+      const outcome = billOutcome(a, record, { checkFailed: failedHere, boxOffset: boxTime === undefined ? null : boxTime - readAt });
+      // A try at a bill the box paid before it: it paid nothing again.
+      if (outcome === 'before') { endTwin(a.id); return; }
+      if (outcome) { endLogged(a, outcome, record?.amount_msat); return; }
+      // A try whose answer was lost: the box says it left, so it is shown, its result still not known.
+      // Unless another row of this bill tells that payment already: then this try is it, or was refused.
+      if (a.unproven && record?.direction === 'sent' && record.state === 'open') { if (billTold(loggedActivity(), box, hash, a.id)) endTwin(a.id); else billLeft(a.id); }
+    });
+    return true;
+  };
+  /** What the box answered about one payment, for the press beside it. */
+  const askPayment = async (id: string): Promise<'ended' | 'untold' | 'open' | 'none'> => {
+    const said = await checkPaymentOutcomes();
+    const a = loggedActivity().find((x) => x.id === id);
+    if (!a || a.twin || a.status === 'settled' || a.status === 'failed') return 'ended';
+    if (a.untold) return 'untold';
+    if (a.pendingId) return typeof said.lines.get(a.pendingId) === 'string' ? 'open' : 'none';
+    return said.bills ? 'open' : 'none';
+  };
+  /** The host's own word that the payment it held failed for good (its words, or translated). */
+  const failedWord = (r: Outcome<string>) => r.ok && ['en', 'da'].some((lang) => r.value === HOST_CHECK_FAILED || r.value === hostText(HOST_CHECK_FAILED, lang));
+  /** Payments logged at this box whose line in its book is open right now. Read only. */
+  const openLines = async (): Promise<LoggedActivity[]> => {
+    const open: LoggedActivity[] = [], boxAtStart = sourceMemo();
+    for (const a of openPayments(ofBox(loggedActivity(), untrack(ownId)))) {
+      const line = await readLine(a.pendingId!, boxAtStart);
+      if (sourceMemo() !== boxAtStart) return [];
+      if (line === 'open') open.push(a);
+    }
+    return open;
+  };
+  /**
+   * The rows follow a check's own answer. A check ends one record, the host's only one. When it answers that the
+   * payment failed for good, the row whose line was open before it and is closed at nothing after it is that
+   * payment: proven unpaid. A row without a line of its own is asked about at the box, by its bill.
+   */
+  const followCheck = async (r: Outcome<string>, openBefore: LoggedActivity[], billsBefore: string[]) => {
+    const boxAtStart = sourceMemo();
+    // Kept until the box's records have been read for them, also when that is not now.
+    if (failedWord(r)) for (const id of billsBefore) failedFor.add(id);
+    await checkPaymentOutcomes();
+    if (!failedWord(r) || sourceMemo() !== boxAtStart) return;
+    for (const a of openBefore) {
+      const line = await readLine(a.pendingId!, boxAtStart);
+      if (sourceMemo() !== boxAtStart) return;
+      if (line === 'unknown') endLogged(a, 'failed');
+    }
+    await readBills(true);
   };
   // The Wallet's history of payments and invoices made here (the node lists neither).
   createEffect(() => {
@@ -2164,7 +2292,7 @@ export function ControlCenter(props: Props) {
         if (entry) entries.push(entry);
       }
     }
-    untrack(() => logActivity(entries));
+    untrack(() => logActivity(entries, ownId()));
   });
 
   let settingsBusy = () => false;
@@ -2407,11 +2535,11 @@ export function ControlCenter(props: Props) {
    * as a message's or a file's does: nothing more goes from this app until a
    * pending check answers, so a second press never meets the host's refusal.
    */
-  const holdIfOpen = (r: Outcome<PaymentReceipt>) => {
+  const holdIfOpen = (r: Outcome<PaymentReceipt>, hash?: string | null) => {
     const open = r.ok
       ? r.value.status !== 'settled' && r.value.status !== 'failed'
       : !provenUnpaid(r.error.code) && !paidUndelivered(r) && r.error.code !== 'failed_paid';
-    if (open) setCheckFirst(true);
+    if (open) { setCheckFirst(true); setHeldPay({ ...(hash ? { hash } : {}), ...(r.ok && r.value.pending_id ? { pendingId: r.value.pending_id } : {}) }); }
   };
   /** A failed action that is not an approval or budget question stays in the track as a record. */
   const recordFailure = <T,>(t: TrackRef, action: string, unsure: string, outcome: Outcome<T>, text?: string, payment?: true): Outcome<T> => {
@@ -3251,9 +3379,12 @@ export function ControlCenter(props: Props) {
     reconcile: async () => {
       const generation = paymentGeneration;
       const revision = pendingRevision();
+      // Which logged payments are open in the book before the check: asked only when there is one.
+      const openBefore = openPayments(ofBox(loggedActivity(), untrack(ownId))).length ? await openLines() : [];
+      const billsBefore = untrack(ownId) ? openBills(loggedActivity(), untrack(ownId)!).map((a) => a.id) : [];
       const r = await act(() => source.spendReconcile());
       // Whatever the check answered, the book may now know a payment logged here.
-      void checkPaymentOutcomes();
+      void followCheck(r, openBefore, billsBefore);
       // A delayed check of an older slot cannot clear a newer payment in any
       // card, including through Reconcile's local onChecked callback.
       if (generation !== paymentGeneration || revision !== pendingRevision()) {
@@ -3611,6 +3742,8 @@ export function ControlCenter(props: Props) {
       const attempt = hash && box ? startAttempt(box, hash, undefined, typeof expiresAtMs === 'number' ? { msat, expiresAtMs, mostMsat: maxMsat ?? allIn(msat) } : undefined) : null;
       // Until the answer is on the page, its card says calmly that it is being paid.
       const answered = hash && box ? payingNow(box, hash) : () => {};
+      const leftAt = Date.now();
+      billsOut++;
       try {
         const payOnce = source.payOnce;
         const who = payWho(t, payee ?? null);
@@ -3634,9 +3767,18 @@ export function ControlCenter(props: Props) {
           void loadWallet();
         }
         if (r.ok && r.value.status === 'failed') paymentFailures++;
-        holdIfOpen(r);
+        holdIfOpen(r, hash);
+        // No answer that proves it unpaid: it may have left. Kept out of sight until the box's own record says so.
+        // Not a refusal before anything left (the host still holds an earlier send), and not a new try at a bill
+        // another row already tells: the box has one payment under it.
+        const stillOut = !r.ok && [HOST_STILL_OUT, hostText(HOST_STILL_OUT, 'en'), hostText(HOST_STILL_OUT, 'da')].some((said) => r.error.message.includes(said));
+        if (!r.ok && box && !unpaid(r.error.code) && r.error.code !== 'failed_paid' && !stillOut && !(hash && billTold(loggedActivity(), box, hash))) {
+          const key = trackKey(t);
+          const lost = lostBill(bolt11, msat, key.startsWith('peer:') || key.startsWith('room:') ? key.slice(5) : null, leftAt);
+          if (lost) logActivity([lost], box);
+        }
         return recordFailure(t, tr('caPaymentNotSent'), tr('failedNotSurePaymentSent'), r, undefined, true);
-      } finally { answered(); }
+      } finally { answered(); billsOut--; void readBills(false); }
     },
     keysend: async (t, pubkey, msat, memo, maxMsat) => {
       paymentGeneration++;
@@ -3666,7 +3808,7 @@ export function ControlCenter(props: Props) {
       // The host's spend record refuses another paid send meanwhile; this keeps the
       // app from offering one. After a restart that record answers with an unknown
       // code, which sets this hold again.
-      if (!r.ok && !provenUnpaid(r.error.code) && !paidUndelivered(r) && r.error.code !== 'failed_paid') setCheckFirst(true);
+      if (!r.ok && !provenUnpaid(r.error.code) && !paidUndelivered(r) && r.error.code !== 'failed_paid') { setCheckFirst(true); setHeldPay(null); }
       if (r.ok) {
         confirmOperation(t, r.value.operation_id, r.value.message_id);
         if (isVoiceNote(200, file.name)) voiceUrls.set(r.value.message_id, Promise.resolve(URL.createObjectURL(file)));
@@ -4578,6 +4720,8 @@ export function ControlCenter(props: Props) {
             embedded={phoneShell()}
             onLimits={() => openPhoneSettings('budget')}
             onScanBill={mobileQrScannerAvailable() ? () => scanCode('a bill.') : undefined}
+            onCancelScan={cancelScan}
+            onAppSettings={() => invoke<void>('open_app_settings')}
             personName={(id) => { const self = petnameOf(id) ? null : shownSelfName(id, peerById().get(id.toLowerCase())?.label); return self ? `~${self}` : rooms().find((r) => r.id.toLowerCase() === id.toLowerCase())?.name ?? channelName(id); }}
             phoneLine={phoneLine()}
             seenAt={walletSeenAt()}
@@ -4585,12 +4729,17 @@ export function ControlCenter(props: Props) {
             starter={{ nodeId: ownId(), ...starterReadFor(ownId(), overview()),
               api: { current: () => source.starterCurrent(ownId()), request: id => source.starterRequest(ownId(), id) } }}
             pendingResult={<Reconcile actions={actions} hasPending={(budget()?.unsettled_msat ?? 0) > 0 || queue.blocked() !== null} />}
+            onAskPayment={askPayment}
+            maybePaid={maybePaid}
+            heldKnown={heldKnown()}
             walletError={errors.wallet}
             walletWaiting={waiting.wallet}
             moneyBlocked={moneyBlocked()}
             paymentHold={queue.blocked() ? tr('payHoldUnknown') : null}
             paymentOpen={!!queue.blocked() || (budget()?.unsettled_msat ?? 0) > 0}
             spendHeld={!!queue.blocked()}
+            before={clearFigure()}
+            openMsat={props.live === false || errors.budget || errors.budgetPoll ? null : budget()?.unsettled_msat ?? null}
             spend={spend()}
             budget={budget()}
             spendGate={<SpendBar spend={spend()} error={errors.spend ?? errors.spendPoll} now={now()} actions={actions} />}
@@ -5204,7 +5353,7 @@ function Conversation(props: {
   /** We have a budget line for them: we paid them before. The only contact status said in an empty chat. */
   // The name the lines about prices use: the name you gave the contact, else a plain "New contact".
   const moneyWho = () => (props.track.kind === 'peer' ? peerPlainName(props.track.id) : props.name);
-  // Why the composer offers "Check pending result": cards here whose payment
+  // Why the composer offers "Check now": cards here whose payment
   // result is open, an approval waiting, or amounts the node still holds as
   // unsettled. The host's check reads only the app's own pending record, so it
   // can answer "No pending spend" while any of these still stands.
@@ -7605,7 +7754,7 @@ export function failureHeading(code: ActionError['code'], notSent: string, unsur
 
 /**
  * A send whose money is not settled either way, named on its card. Never "not sent".
- * These lines name no button: the bar that holds "Check pending result" is not drawn while the
+ * These lines name no button: the bar that holds "Check now" is not drawn while the
  * budget is being checked or for a send that costs nothing, so a line pointing at it could point at nothing.
  */
 const FAILURE_LABEL: Partial<Record<ActionError['code'], string>> = {
@@ -8506,6 +8655,16 @@ export type PaidWaiting = {
  */
 export function moneyName(nameOf: (id: string) => string | null, id: string): string {
   return nameOf(id) === tr('uiYou') ? tr('uiYou') : peerPlainName(id);
+}
+
+/**
+ * A person on the page where a limit is saved for them: the owner's own name for them, and without one the
+ * short key beside the plain words, so that no two rows read the same. The other side's own name is not used:
+ * it is their text, and a limit is money.
+ */
+export function limitName(nameOf: (id: string) => string | null, id: string): string {
+  const name = moneyName(nameOf, id);
+  return name === tr('uiYou') || petnameShownOf(id) ? name : `${name} · ${shortId(id)}`;
 }
 
 export function paidWaitingOf(all: Record<string, Artifact[] | undefined>, current: string | null): PaidWaiting | null {
@@ -12837,7 +12996,7 @@ function BudgetPanel(props: {
                 return (
                   <div class="budget-row" data-budget-row={row.target}>
                     <div class="row" style={{ 'justify-content': 'space-between', gap: 'var(--s-2)' }}>
-                      <span class="who">{directPaymentName(row.target) ?? (row.room ? props.nameOf(row.target, row.room) : moneyName((id) => props.nameOf(id, false), row.target))}</span>
+                      <span class="who">{directPaymentName(row.target) ?? (row.room ? props.nameOf(row.target, row.room) : limitName((id) => props.nameOf(id, false), row.target))}</span>
                       <span class="sats" data-row-tally>
                         {fmtAmount(row.spent_msat, 'up')}
                         <span class="unit">{row.limit_msat === null ? tr('caApprovedByHand') : `/ ${fmtAmount(row.limit_msat, 'down')}`}</span>
@@ -12857,7 +13016,7 @@ function BudgetPanel(props: {
                         }
                       >
                         <form class="row" onSubmit={(e) => { e.preventDefault(); void save(row); }}>
-                          <input inputmode="decimal" value={value()} onInput={(e) => setValue(e.currentTarget.value)} aria-label={tr('budgetDailySats', row.room ? props.nameOf(row.target, row.room) : moneyName((id) => props.nameOf(id, false), row.target))} data-budget-input />
+                          <input inputmode="decimal" value={value()} onInput={(e) => setValue(e.currentTarget.value)} aria-label={tr('budgetDailySats', row.room ? props.nameOf(row.target, row.room) : limitName((id) => props.nameOf(id, false), row.target))} data-budget-input />
                           <button type="submit" class="small" data-budget-save disabled={props.actions.moneyBlocked()}>{tr('budgetSave')}</button>
                           <button type="button" class="link" onClick={() => setEditing(null)}>{tr('uiCancel')}</button>
                           <span class="hint" data-budget-zero-hint>{tr('caBudgetZeroHint')}</span>

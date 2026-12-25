@@ -322,7 +322,7 @@ describe('the Wallet page', () => {
           logActivity([{
             id: `${method}:${status ?? 'none'}`, at: at++, kind: 'payment', direction: 'out', msat: 1_250_000, who: null,
             label: method === 'invoice' ? 'Paid an invoice' : 'Paid a node directly', ...(status ? { status } : {}),
-          }]);
+          }], OWN);
         }
       }
     };
@@ -363,7 +363,7 @@ describe('the Wallet page', () => {
       logActivity([
         { id: 'keysend:settled', at: Date.now() - 2000, kind: 'payment', direction: 'out', msat: 3_000_000, who: null, label: 'Paid a node directly', status: 'settled' },
         { id: 'keysend:failed', at: Date.now() - 1000, kind: 'payment', direction: 'out', msat: 5_000_000, who: null, label: 'Paid a node directly', status: 'failed' },
-      ]);
+      ], OWN);
       await openWallet('activity');
       await vi.waitFor(() => expect(document.querySelectorAll('[data-activity="payment"]')).toHaveLength(2));
       // The stub's own paid message adds 3 000 msat; the failed 5 000 000 is not there.
@@ -379,7 +379,7 @@ describe('the Wallet page', () => {
     it.each(['en', 'da'] as const)('%s: opening the wallet reads a not-known payment; settled → Paid and into Sent, once', async (locale) => {
       setLanguagePref(locale);
       const host = stubHost({ payment_outcome: () => ({ status: 'settled' }) });
-      logActivity([openRow('h1')]);
+      logActivity([openRow('h1')], OWN);
       await openWallet('activity');
       await vi.waitFor(() => expect(title('p:h1')).toBe(WORDS[locale].settled.keysend));
       expect(host.used('payment_outcome').map((c) => c.args)).toEqual([{ pending_id: 'h1' }]);
@@ -393,7 +393,7 @@ describe('the Wallet page', () => {
     it.each(['en', 'da'] as const)('%s: a second attempt at a paid invoice (the book reads unknown) never says "did not go through" or "Nothing was paid"', async (locale) => {
       setLanguagePref(locale);
       const host = stubHost({ payment_outcome: () => ({ status: 'unknown' }) });
-      logActivity([{ ...openRow('h2'), label: 'Paid an invoice' }]);
+      logActivity([{ ...openRow('h2'), label: 'Paid an invoice' }], OWN);
       await openWallet('activity');
       await vi.waitFor(() => expect(host.used('payment_outcome')).toHaveLength(1));
       await Promise.resolve();
@@ -405,7 +405,7 @@ describe('the Wallet page', () => {
 
     it('even a "failed" answer from the box leaves the row not known yet: only the send reply says it did not go through', async () => {
       const host = stubHost({ payment_outcome: () => ({ status: 'failed' }) });
-      logActivity([openRow('h6')]);
+      logActivity([openRow('h6')], OWN);
       await openWallet('activity');
       await vi.waitFor(() => expect(host.used('payment_outcome')).toHaveLength(1));
       await Promise.resolve();
@@ -416,7 +416,7 @@ describe('the Wallet page', () => {
     it('open or unknown leaves the row not known yet; a settled row is never read again; an old row is never read', async () => {
       let answer = 'open';
       const host = stubHost({ payment_outcome: () => ({ status: answer }) });
-      logActivity([openRow('h3'), openRow('h4', 'settled'), openRow(null)]);
+      logActivity([openRow('h3'), openRow('h4', 'settled'), openRow(null)], OWN);
       await openWallet('activity');
       await vi.waitFor(() => expect(host.used('payment_outcome')).toHaveLength(1));
       expect(host.used('payment_outcome')[0].args).toEqual({ pending_id: 'h3' });
@@ -430,7 +430,7 @@ describe('the Wallet page', () => {
       expect(title('p:h3')).toBe(WORDS.en.unknown.keysend);
     });
 
-    it('Check pending result reads the book too, and moves the row', async () => {
+    it('Press Check now reads the book too, and moves the row', async () => {
       const host = stubHost({
         payment_outcome: () => ({ status: 'settled' }),
         budget_status: () => ({ ...budget(), unsettled_msat: 1_250_000 }),
@@ -438,7 +438,7 @@ describe('the Wallet page', () => {
       });
       // Logged after the wallet opened, so only the check reads it.
       await openWallet('activity');
-      logActivity([openRow('h5')]);
+      logActivity([openRow('h5')], OWN);
       await vi.waitFor(() => expect($('[data-activity-id="p:h5"]')).not.toBeNull());
       expect(host.used('payment_outcome')).toHaveLength(0);
       click('[data-wallet-page] [data-spend-reconcile]');
@@ -452,7 +452,7 @@ describe('the Wallet page', () => {
       logActivity([
         { id: 'keysend:pending', at: Date.now() - 2000, kind: 'payment', direction: 'out', msat: 1_250_500, who: null, label: 'Paid a node directly', status: 'pending' },
         { id: 'invoice:inflight', at: Date.now() - 1000, kind: 'payment', direction: 'out', msat: 1_000_000, who: null, label: 'Paid an invoice', status: 'inflight' },
-      ]);
+      ], OWN);
       await openWallet('activity');
       await vi.waitFor(() => expect(document.querySelectorAll('[data-activity="payment"]')).toHaveLength(2));
       // Only the stub's own paid message is sent.
@@ -465,7 +465,7 @@ describe('the Wallet page', () => {
     it.each(['en', 'da'] as const)('%s: whole sats read exactly "N sats not known yet"', async (locale) => {
       setLanguagePref(locale);
       stubHost();
-      logActivity([{ id: 'keysend:pending', at: Date.now() - 1000, kind: 'payment', direction: 'out', msat: 1_250_000, who: null, label: 'Paid a node directly', status: 'pending' }]);
+      logActivity([{ id: 'keysend:pending', at: Date.now() - 1000, kind: 'payment', direction: 'out', msat: 1_250_000, who: null, label: 'Paid a node directly', status: 'pending' }], OWN);
       await openWallet('activity');
       await vi.waitFor(() => expect($('[data-activity-unknown]')).not.toBeNull());
       expect(text('[data-activity-unknown]').replace(/\s/g, ' ')).toBe(locale === 'en' ? '1,250 sats not known yet' : '1.250 sats kendes ikke endnu');
@@ -1095,7 +1095,7 @@ describe('the Wallet page', () => {
     await vi.waitFor(() => expect($('[data-wallet-confirm]')).not.toBeNull());
     click('[data-wallet-confirm]');
     await vi.waitFor(() => expect(host.used('payment_pay')).toHaveLength(1));
-    await vi.waitFor(() => expect(text('[data-send-hold]')).toBe('The last payment’s result is not known yet. Check pending result before you pay again.'));
+    await vi.waitFor(() => expect(text('[data-send-hold]')).toBe('The last payment’s result is not known yet. Press Check now before you pay again.'));
     type('[data-send-to]', INVOICE);
     await new Promise((r) => setTimeout(r, 50));
     expect($<HTMLButtonElement>('[data-send-review]')!.disabled).toBe(true);

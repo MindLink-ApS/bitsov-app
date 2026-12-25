@@ -77,7 +77,7 @@ export function sendFacts(code: string): PaymentFacts {
 }
 
 /**
- * The answer to "Check pending result". Any success settles it; so does a payment
+ * The answer to "Check now". Any success settles it; so does a payment
  * the check found refused for good, though the host answers that with an error.
  * Any other failure says nothing about the record, whatever its code.
  */

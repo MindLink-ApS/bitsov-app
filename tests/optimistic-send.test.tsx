@@ -105,7 +105,7 @@ describe('optimistic send', () => {
     // Proven unpaid: no held text, no check-pending warning, and the queue is not held.
     expect($('[data-failed-text]')).toBeNull();
     expect($('[data-failed-check]')).toBeNull();
-    expect(mount.textContent).not.toMatch(/Check pending result before sending it again/);
+    expect(mount.textContent).not.toMatch(/Press Check now before sending it again/);
   });
 
   it('a paid but undelivered message becomes its retry card, not a draft', async () => {
@@ -196,7 +196,7 @@ describe('optimistic send', () => {
     pending[0].fail({ code, message: 'Outcome unknown.' });
     await vi.waitFor(() => expect(sending()).toHaveLength(0));
     expect(area().value).toBe('');
-    await vi.waitFor(() => expect($('[data-composer-note]')?.textContent).toContain('Check pending result before sending it again'));
+    await vi.waitFor(() => expect($('[data-composer-note]')?.textContent).toContain('Press Check now before sending it again'));
     expect(mount.textContent).not.toMatch(/press Send to try again/);
     await vi.waitFor(() => expect($('[data-send-live]')?.textContent).toBe('Message payment result unknown.'));
     // The whole text stays readable on its failure card, with no resend.
@@ -293,7 +293,7 @@ describe('optimistic send', () => {
     expect(source.send).toHaveBeenCalledTimes(1);
     // A new press waits for the check: the text stays in the box, nothing goes out.
     await press('fourth');
-    await vi.waitFor(() => expect($('[data-composer-note]')?.textContent).toContain('Check pending result, then press Send'));
+    await vi.waitFor(() => expect($('[data-composer-note]')?.textContent).toContain('Press Check now, then press Send'));
     expect(area().value).toBe('fourth');
     expect(source.send).toHaveBeenCalledTimes(1);
     // A pending check that answers lets it go.

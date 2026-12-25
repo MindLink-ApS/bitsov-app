@@ -36,7 +36,8 @@ it.each(['en', 'da'] as const)('never shows a %s msat decimal on a sats amount; 
   // Rounding is never down: a ceiling of 29.079 sats is not shown as 29.
   expect(amount(29079, 'up')).toBe(`${about} 30 sats`);
   expect(amount(29000, 'up')).toBe('29 sats');
-  for (const msat of [1, 999, 1001, 21187, 29079, 71921, 177447]) expect(amount(msat, 'up')).not.toMatch(/\d[.,]\d{1,2}(?!\d)/);
+  // All below 1,000 sats: no thousands mark can stand there, so any digit, mark, digit is a part of a sat.
+  for (const msat of [1, 999, 1001, 21187, 29079, 71921, 177447]) expect(amount(msat, 'up')).not.toMatch(/\d[.,]\d/);
   // An estimate keeps its own sign and is not marked twice.
   expect(estimatedSats(9750, true, 'up')).toBe('≈ 10');
   expect(estimatedSats(9750, false, 'up')).toBe(`${about} 10`);

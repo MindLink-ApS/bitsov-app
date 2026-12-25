@@ -44,7 +44,7 @@ it.each(['success', 'error'] as const)('keeps the wallet busy until reconciliati
   expect(busy()).toBe('true');
   finish();
   await vi.waitFor(() => expect(busy()).toBe('false'));
-  expect(find('[data-wallet-page] [data-reconciliation]').textContent).toBe(outcome === 'success' ? 'Previous action settled.' : 'Could not check pending result.');
+  expect(find('[data-wallet-page] [data-reconciliation]').textContent).toBe(outcome === 'success' ? 'Previous action settled.' : 'Could not press Check now.');
 });
 
 it('keeps Stop retrying busy until its result is visible', async () => {

@@ -30,7 +30,7 @@ const PLAIN_NAME = /^(?:moneyWho\(\)|peerPlainName\(.*\)|moneyName\(.*\))$/;
  * a new line may not join it without a ruling.
  */
 const KEPT: Record<string, string> = {
-  "Shell.tsx|aria-label={tr('budgetDailySats', row.room ? props.nameOf(row.target, row.room) : moneyName(": 'a room row is named by the room; a contact row by moneyName',
+  "Shell.tsx|aria-label={tr('budgetDailySats', row.room ? props.nameOf(row.target, row.room) : limitName(": 'a room row is named by the room; a contact row by limitName: moneyName, with the short key when the owner gave no name',
 };
 
 type Line = { file: string; fn: string; no: number; text: string };

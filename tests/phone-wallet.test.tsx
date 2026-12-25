@@ -25,7 +25,7 @@ async function wallet({ change = (w: Wallet): Wallet => w, source: edit = (_: So
   const base = await source.wallet(), overview = source.nodeOverview;
   source.nodeOverview = async () => ({ ...await overview(), network, node_id: SAMPLE_OWN_ID });
   source.wallet = async () => change({ ...base, lightning_spendable_sats: 12_345 });
-  source.messages = async (peer) => peer.toLowerCase() !== PEER ? [] : [1, 2, 3, 4, 5].map((n) => ({ id: `m${n}`, kind: 0, sender: n % 2 ? SAMPLE_OWN_ID : PEER, recipient: n % 2 ? PEER : SAMPLE_OWN_ID, timestamp: Date.now() - (10 - n) * 60_000, plaintext: 'x', payment_amount_msat: 2000 }));
+  source.messages = async (peer) => peer.toLowerCase() !== PEER ? [] : [1, 2, 3, 4, 5].map((n) => ({ id: `m${n}`, kind: 0, sender: n % 2 ? SAMPLE_OWN_ID : PEER, recipient: n % 2 ? PEER : SAMPLE_OWN_ID, timestamp: Date.now() - (5 - n) * 86_400_000, plaintext: 'x', payment_amount_msat: 2000 }));
   edit(source);
   const [live, setLive] = createSignal(true);
   dispose = render(() => <ControlCenter source={source} active ready live={live()} phone remote localApproval spendScoped error={null} ownId={SAMPLE_OWN_ID} firstRun={null} onReconnect={async () => {}} />, document.body);
@@ -117,11 +117,15 @@ it('names people as the lists do, and never calls a payment that failed or is no
   logActivity([
     { id: 'failed', at: Date.now() - 200, kind: 'payment', direction: 'out', msat: 5_000_000, who: null, label: 'Paid an invoice', status: 'failed' },
     { id: 'open', at: Date.now() - 100, kind: 'payment', direction: 'out', msat: 7_000_000, who: null, label: 'Paid an invoice', status: 'pending' },
-  ]);
+  ], SAMPLE_OWN_ID);
   await settle();
-  const row = (id: string) => $(`[data-wallet-recent] [data-activity-id="${id}"]`)!.textContent!;
+  const row = (id: string) => $(`[data-wallet-recent] [data-activity-id="${id}"], [data-not-done="${id}"]`)!.textContent!;
   expect(row('failed')).toContain('Nothing was paid');
-  expect(row('open')).toMatch(/result/i);
+  // The box holds nothing open here: such a row says that its result is not known, and never "do not pay again".
+  expect(row('open')).toContain('Result not known');
+  expect(row('open')).not.toMatch(/Maybe paid|Do not pay/);
+  // It kept neither its ledger id nor its bill: nothing can ask about it again, so it stands in the list, not above it.
+  expect($('[data-not-done="open"]')).toBeNull();
   for (const id of ['failed', 'open']) expect(row(id)).not.toMatch(/−|Paid an invoice/);
   const names = [...document.querySelectorAll('[data-wallet-recent] li strong')].map((n) => n.textContent);
   expect(names).toContain('Maja');

@@ -32,7 +32,7 @@ describe('the box\'s own text stays behind Details', () => {
         NOT_SENT.en,
         `${NOT_SENT.en} Their box is still catching up. Try again shortly.`,
         `${NOT_SENT.en} Your node is not in this room's member list.`,
-        `${UNKNOWN.en} Check the pending result before sending again.`,
+        `${UNKNOWN.en} Press Check now before sending again.`,
         `${UNKNOWN.en} The node reports 500 msat paid, beyond the confirmed ceiling (400). Funds may already have moved; do not retry.`,
       ]) expect(splitNodeText(asActionError({ code: 'x', message }).message), `${lang} ${message}`).toBeNull();
     }

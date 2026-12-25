@@ -155,11 +155,11 @@ it('keeps an unknown payment result explicit and never offers the text for a res
   const source = sourceForSend();
   source.send = vi.fn(async () => { throw { code: 'spend_unknown', message: 'Payment unresolved' }; });
   await open(source); $<HTMLButtonElement>('[data-send]').click();
-  await vi.waitFor(() => expect($('[data-composer-note]')?.textContent).toContain('Check pending result'));
+  await vi.waitFor(() => expect($('[data-composer-note]')?.textContent).toContain('Check now'));
   expect(line()).toBe('');
   // Sats may have moved: the box stays empty and the note points to reconciliation.
   expect($<HTMLTextAreaElement>('[data-composer] textarea').value).toBe('');
-  expect($('[data-composer-note]')?.textContent).toContain('Check pending result before sending it again');
+  expect($('[data-composer-note]')?.textContent).toContain('Press Check now before sending it again');
   expect($('[data-composer-note]')?.textContent).not.toMatch(/try again/i);
 });
 
