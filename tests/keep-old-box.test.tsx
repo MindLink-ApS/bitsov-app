@@ -83,6 +83,18 @@ async function scanAndSay() {
 }
 
 describe('a phone in the middle of a switch', () => {
+  it.each([['no box is named', null], ['another box is still named', 'cc'.repeat(32)]])('a no to a first box leaves what other boxes’ messages cost, while %s', async (_when, named) => {
+    localStorage.clear(); reloadCostsForTests();
+    const OTHER = 'cc'.repeat(32);
+    const { box, count } = await host(MAC);
+    box.saved = null; box.firstCompare = true; box.id = named as string; await wait(1500);
+    for (const id of [OTHER, NEW]) rememberCost(id, 'm', { amount_msat: 1000, fee_paid_msat: 5 });
+    document.querySelector<HTMLButtonElement>('[data-box-switch-back]')!.click(); await tick(); await wait(1500);
+    expect(count('remote_access_forget')).toBe(1);
+    reloadCostsForTests();
+    expect([keptCost(OTHER, 'm'), keptCost(NEW, 'm')]).toEqual([1005, null]);
+  });
+
   it('what messages cost at the old box is kept until the new one is confirmed, and through a no', async () => {
     localStorage.clear(); reloadCostsForTests();
     const { box } = await host(IPHONE);

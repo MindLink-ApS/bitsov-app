@@ -478,12 +478,14 @@ function AppScreen() {
   // A first pairing that waits for its comparison, found after a start: its page comes by itself.
   const compareNow = createMemo(() => !!status().box_compare);
   createEffect(() => { if (onPhone && compareNow() && switchBox() === null && phoneSetup() !== null && !phoneFlow()) setSwitchBox('fresh'); });
+  /** The box a "forget" is about: the one that waits for its comparison, else the saved one, else the one that answers. */
+  const forgotten = () => status().box_compare ?? status().saved_box?.code ?? status().node_id;
   const goBack = async () => {
     if (goingBack()) return;
     setGoingBack(true);
     try {
       // No box before this one: a no leaves the one nobody compared.
-      if (boxSwitch() === null) { await source().remoteAccessForget(status().node_id); await poll(); return; }
+      if (boxSwitch() === null) { await source().remoteAccessForget(status().box_compare); await poll(); return; }
       setTooLate(!(await keepOld()).kept); setSwitchBox(null);
     } catch { /* The line and its button stay. */ } finally { setGoingBack(false); }
   };
@@ -539,7 +541,7 @@ function AppScreen() {
       }
       try { return await source().remoteAccessImport(link, compared); } finally { await poll(); } }}
     retry={retryPairing}
-    forget={async () => { await source().remoteAccessForget(status().node_id); await poll(); setSwitchBox(at => at === null ? null : 'fresh'); }}
+    forget={async () => { await source().remoteAccessForget(forgotten()); await poll(); setSwitchBox(at => at === null ? null : 'fresh'); }}
     beginJoin={() => source().joinDevice({ action: 'start_second' })}
     join={input => source().joinDevice(input)}
     openSettings={() => invoke<void>('open_app_settings')}
@@ -581,7 +583,7 @@ function AppScreen() {
             onSetupIntent={setSetupIntent}
             device={device}
             joinDevice={input => source().joinDevice(input)}
-            onForgetRemote={() => source().remoteAccessForget(status().node_id)}
+            onForgetRemote={() => source().remoteAccessForget(forgotten())}
             onPreviewRemote={(link) => source().remoteAccessPreview(link)}
             onImportRemote={(link, compared) => source().remoteAccessImport(link, compared)}
             onPhoneFlow={phoneHasBox() ? openPhoneFlow : undefined}

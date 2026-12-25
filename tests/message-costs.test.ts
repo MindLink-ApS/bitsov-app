@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { COSTS_KEPT, forgetCosts, keepCostsOf, keptCost, reloadCostsForTests, rememberCost, wholeCost } from '../src/control/messageCosts';
+import { COSTS_KEPT, keepCostsOf, keptCost, reloadCostsForTests, rememberCost, wholeCost } from '../src/control/messageCosts';
 import { hostSource } from '../src/control/source';
 
 const BOX = 'ab'.repeat(32), OTHER = 'cd'.repeat(32);
@@ -42,12 +42,14 @@ it('is deleted when the box is forgotten, and only then', async () => {
   expect(keptCost(OTHER, 'b')).toBe(1007);
   reloadCostsForTests();
   expect([keptCost(BOX, 'a'), keptCost(OTHER, 'b')]).toEqual([null, 1007]);
-  // Without a word of which box it was, everything goes: nothing of it may stay behind.
-  await hostSource.remoteAccessForget();
+  // Without a word of which box it was, nothing goes: it could be any box's.
+  for (const none of [undefined, null, '', '  ']) await hostSource.remoteAccessForget(none);
+  expect(keptCost(OTHER, 'b')).toBe(1007);
+  // The short code the host shows names a box too.
+  await hostSource.remoteAccessForget('cdcdcdcd…cdcdcdcd');
   vi.unstubAllGlobals();
   expect(keptCost(OTHER, 'b')).toBeNull();
   expect(Object.keys(localStorage)).toEqual(['other']);
-  forgetCosts();
 });
 
 it('keeps the newest, and reads nothing out of a damaged store', () => {
@@ -58,13 +60,6 @@ it('keeps the newest, and reads nothing out of a damaged store', () => {
   localStorage.setItem(`bitsov.message-costs.v1.${BOX}`, '[["x","1000"],["y",-1],["z",2000],7]');
   reloadCostsForTests();
   expect([keptCost(BOX, 'x'), keptCost(BOX, 'y'), keptCost(BOX, 'z')]).toEqual([null, null, 2000]);
-});
-
-it('deletes every box’s when all of them are to go', () => {
-  for (const box of [BOX, OTHER]) rememberCost(box, 'a', { amount_msat: 1000, fee_paid_msat: 5 });
-  forgetCosts();
-  reloadCostsForTests();
-  expect([keptCost(BOX, 'a'), keptCost(OTHER, 'a')]).toEqual([null, null]);
 });
 
 it('a change of box takes nothing by itself: the old box can still be gone back to', async () => {

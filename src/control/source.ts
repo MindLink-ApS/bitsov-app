@@ -127,7 +127,7 @@ export interface Source {
   pairingStatus(): Promise<PairingView>;
   trustAcknowledge(nodeId: string, remote: boolean, legacy: boolean): Promise<boolean>;
   pairingRetry(): Promise<PairingView>;
-  /** `box`: the one forgotten, so that only what this device kept of it goes; without it, all of it does. */
+  /** `box`: the id or short code of the one forgotten. What this device kept of it goes; without it, nothing does. */
   remoteAccessForget(box?: string | null): Promise<void>;
   /** End a switch that is not confirmed. `kept` false: the new box was confirmed first, and is in use. */
   remoteAccessKeepOld(): Promise<{ kept: boolean }>;
