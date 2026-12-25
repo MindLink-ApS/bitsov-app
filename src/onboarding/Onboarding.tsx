@@ -459,7 +459,8 @@ export function Onboarding(props: {
             </Show>
           </details>
         </Show>
-        <Show when={!foldHome() && !phone() && stage() === 'node'}>
+        {/* An app that runs no box has one way only: nothing to choose between, and no phone beside it. */}
+        <Show when={!foldHome() && !phone() && !noBoxHere() && stage() === 'node'}>
           <ChoiceDetails localAvailable={!noLocal()} />
         </Show>
 
@@ -636,7 +637,7 @@ export function Onboarding(props: {
         <Match when={props.pairing().state === 'failed'}>
           <div class="panel pairing error" data-pairing="failed">
             <h2>{t('obPairingFailedTitle')}</h2>
-            <SoftError message={onboardingDiagnostic(props.pairing().reason ?? t('obPairingFailed'), t('obPairingLinkHelp'))} summary={t('obCouldNotPair')} detailNote={t('obNoFallback')} onReconnect={props.onRetry} />
+            <SoftError message={onboardingDiagnostic(props.pairing().reason ?? t('obPairingFailed'), t('obPairingLinkHelp'))} summary={t('obCouldNotPair')} detailNote={noBoxHere() ? undefined : t('obNoFallback')} onReconnect={props.onRetry} />
             <p class="hint" data-help-after-error><HelpLink /></p>
           </div>
         </Match>
@@ -730,7 +731,8 @@ export function Onboarding(props: {
             <button type="button" class="quiet" data-cancel-pairing-review disabled={busy()} onClick={() => editLink('')}>{t('obCloseReview')}</button>
           </Show>
         </div>
-        <p class="hint">{phone() ? t('obLinkSavedConnect', device()) : t('obLinkStored')}</p>
+        {/* An app that runs no box connects at once, or says after the link is taken that it must be opened again. */}
+        <Show when={!noBoxHere()}><p class="hint">{phone() ? t('obLinkSavedConnect', device()) : t('obLinkStored')}</p></Show>
         <Show when={importResult()}>
           {(result) => (
             <p class="ok-note" data-import-result>

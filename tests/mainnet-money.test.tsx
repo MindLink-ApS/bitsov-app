@@ -231,6 +231,25 @@ it.each([
   expect($('[data-first-run] [data-remove-connection]')).not.toBeNull();
 });
 
+it.each([
+  ['no link saved', () => boxElsewhere({
+    node_status: () => ({ ready: false, node_id: null, error: 'Connect this BitSov to your box on another computer to continue.', mainnet_beta: true, remote_only: true }),
+    pairing_status: () => ({ state: 'starting', scopes: [], short_code: null, code_from_node: false, reason: null, remote: true, bootstrap: null, trust_acknowledged_node_id: null }),
+  })],
+  ['a box that did not answer', () => boxElsewhere({
+    node_status: () => ({ ready: false, node_id: null, error: null, mainnet_beta: true, remote_only: true }),
+    pairing_status: () => ({ state: 'failed', scopes: [], short_code: null, code_from_node: false, reason: 'The box did not answer.', remote: true, bootstrap: null, trust_acknowledged_node_id: null }),
+  })],
+] as const)('the first page of an app that runs no box says nothing of a box it started, of choices it does not have, or of a phone (%s)', async (_name, box) => {
+  box();
+  dispose = render(() => <App />, host);
+  await vi.waitFor(() => expect($('[data-remote-access]')).not.toBeNull());
+  await new Promise((r) => setTimeout(r, 50));
+  const page = $('[data-first-run]')!.textContent!;
+  expect(page).not.toMatch(/this app started|More about these choices|phone|next app start/i);
+  expect($('[data-choice-details]')).toBeNull();
+});
+
 it('a missed status read never takes the line away', async () => {
   let fail = false;
   vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -417,6 +436,58 @@ it('the host is told that the words are on paper with every ask for an address, 
   expect(asked[0]).toEqual({ words_confirmed: true });
 });
 
+// ---- the ceiling, through the whole app ----
+
+it('with the ceiling in the build: a box that holds money is topped up by what fits, Receive says where the deposit is, and it can be stopped', async () => {
+  vi.stubEnv('VITE_BETA_FUNDING_CAP_SATS', '50000');
+  try {
+    // A box as it answers: it holds 30,000 sats; a start writes the balance to reach, and a read says what it holds.
+    const HELD = 30_000;
+    let asked: number | null = null;
+    const starts: unknown[] = [];
+    const record = (received: number) => {
+      const seen = asked! > 0 && received >= asked!;
+      return { current_step: seen ? 'funding-seen' : 'funding', tier: 'full', funding_address: 'bc1qfromstart', funding_amount_sats_required: asked,
+        funding_amount_sats_received: received, funding_evidence: null, funded: seen };
+    };
+    boxElsewhere({
+      payments_overview: () => ({ balance_msat: HELD * 1000, lightning_outbound_msat: 0, onchain_total_sats: HELD, channels: [] }),
+      fund_state: () => (asked ? record(HELD) : null),
+      fund_start: (args) => { starts.push(args); asked = (args as { funding_amount_sats: number }).funding_amount_sats; return record(0); },
+    });
+    dispose = render(() => <App />, host);
+    await vi.waitFor(() => expect($('[data-trust-continue]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-trust-continue]')!.click();
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-profile]')?.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-tab="wallet"]')!.click();
+    await vi.waitFor(() => expect($('[data-fund-words-saved]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-fund-words-saved]')!.click();
+    await vi.waitFor(() => expect($<HTMLInputElement>('#amount')?.value).toBe('20000'));
+    $<HTMLFormElement>('form.panel')!.requestSubmit();
+    // 20,000 more for a box that holds 30,000: the host is asked for the balance to reach, and told the words are on paper.
+    await vi.waitFor(() => expect(starts).toEqual([{ funding_amount_sats: 50_000, words_confirmed: true }]));
+    await vi.waitFor(() => expect($('[data-fund-stop]')).not.toBeNull());
+    expect($('.funded')).toBeNull();
+    expect($('[data-fund-cap-onchain]')?.textContent).toMatch(/^An address can take in more than the ceiling\. Send at most 20\D000 sats\.$/);
+
+    // Receive: no invoice or address beside it, and where the deposit is.
+    $<HTMLButtonElement>('[data-profile]')!.click();
+    await vi.waitFor(() => expect($('[data-open-wallet]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-open-wallet]')!.click();
+    await vi.waitFor(() => expect($('[data-wallet-tab="receive"]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-wallet-tab="receive"]')!.click();
+    await vi.waitFor(() => expect($('[data-wallet-receive] [data-fund-cap-open]')?.textContent).toBe('A deposit you started takes the rest of the ceiling.'));
+    expect($('[data-wallet-receive] [data-fund-deposit-where]')?.textContent).toBe('Its address is in Settings → Wallet. You can stop it there.');
+    expect($('[data-wallet-receive] [data-receive-create]')).toBeNull();
+    expect($('[data-wallet-receive]')!.textContent).not.toMatch(/on its way/);
+
+    // Stopped: the box is asked to reach only what it holds.
+    $<HTMLButtonElement>('[data-fund-stop]')!.click();
+    await vi.waitFor(() => expect(starts[1]).toEqual({ funding_amount_sats: HELD, words_confirmed: true, end: true }));
+    await vi.waitFor(() => expect($('[data-fund-stop]')).toBeNull());
+  } finally { vi.unstubAllEnvs(); }
+});
+
 // ---- the open app: this Mac is never offered in place of the box ----
 
 async function openBoxTab() {
@@ -458,6 +529,30 @@ it.each([
     await vi.waitFor(() => expect($('[data-panel="node"] .local-node-switch')!.textContent).toBe(
       'The saved link is removed. Your money is still on your box. This window stays connected until you quit BitSov (Cmd-Q): quit now.'));
   } finally { vi.unstubAllEnvs(); }
+});
+
+it.each([
+  ['on every read', () => ({ remote_only: true })],
+  ['once, and later reads leave it out', (n: number) => (n === 0 ? { remote_only: true } : {})],
+] as const)('a host that says only that it runs no box here (%s): the open app is handed that fact, offers no "this Mac", and removing asks first', async (_name, says) => {
+  let reads = 0;
+  const forgets: unknown[] = [];
+  // Not the app for real bitcoin: nothing else tells the open app that there is no box on this Mac.
+  boxElsewhere({
+    node_status: () => ({ ready: true, node_id: NODE, error: null, ...says(reads++) }),
+    remote_access_forget: (args) => { forgets.push(args ?? null); return null; },
+  }, 'signet', false);
+  dispose = render(() => <App />, host);
+  await openBoxTab();
+  const el = (sel: string) => $<HTMLButtonElement>(`[data-panel="node"] ${sel}`);
+  expect(el('[data-use-local]')).toBeNull();
+  expect($('[data-panel="node"]')!.textContent).not.toMatch(/this Mac instead|box on this Mac/i);
+  expect(el('[data-remove-connection]')?.textContent).toBe('Remove the connection to your box');
+  el('[data-remove-connection]')!.click();
+  expect(el('[data-remove-connection-asks]')).not.toBeNull();
+  expect(forgets).toEqual([]);
+  el('[data-remove-connection-yes]')!.click();
+  await vi.waitFor(() => expect(forgets).toEqual([{ confirmed: true }]));
 });
 
 // ---- the box's recovery words are never typed into this Mac ----

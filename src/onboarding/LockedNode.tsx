@@ -5,6 +5,7 @@ import { usePairingActivity } from '../pairingActivity';
 import { createEffect, createSignal, Show } from 'solid-js';
 import { setUnlockRemembered, unlockRemembered } from './unlockMemory';
 import { hideLockedHubTrust, HubTrustInfo, lockedHubTrustHidden } from '../control/HubTrust';
+import { mainnetBuild } from '../control/testMoney';
 import { appPlatform, deviceWords, isMobilePlatform, type AppPlatform } from '../platform';
 import { onboardingDiagnostic } from './pairing';
 
@@ -143,7 +144,8 @@ export function LockedNode(props: {
       <p class="hint">{t('obLockedPaymentsFail')}</p>
       <Show when={displayedError()}><p role="alert">{displayedError()}</p></Show>
     </section>
-    <HubTrustInfo level={2} initiallyOpen={!lockedHubTrustHidden()} onHide={hideLockedHubTrust} />
+    {/* The hub is the starter provider of a test-network build: a build for real bitcoin names none. */}
+    <Show when={!mainnetBuild()}><HubTrustInfo level={2} initiallyOpen={!lockedHubTrustHidden()} onHide={hideLockedHubTrust} /></Show>
   </div>;
 }
 

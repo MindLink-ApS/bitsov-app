@@ -1,5 +1,6 @@
 import { hostText } from '../control/hostCopy';
 import { SoftError } from '../control/SoftError';
+import { mainnetBuild } from '../control/testMoney';
 import { t } from '../i18n';
 import { isMobilePlatform } from '../platform';
 import { createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch } from 'solid-js';
@@ -162,7 +163,8 @@ export function JoinDevice(props:{api:(input:JoinInput)=>Promise<JoinView>; mobi
         {/* New device: the ticket was scanned or pasted to get here; next the claim code. */}
         {/* TODO(#346 A2): show the claim code in-app on an authenticated owner device once the node API supports it. */}
         <PairSteps secondDevice={secondDevice()} current={1} />
-        <p>{t('obClaimEntry')}</p>
+        {/* The app for real bitcoin has no phone app beside it and hands out no approval of its own: the sentence names neither. */}
+        <p>{t(mainnetBuild() ? 'obClaimEntryBox' : 'obClaimEntry')}</p>
         <form onSubmit={event => { event.preventDefault(); const value = claim.value; claim.value = ''; void run({action:'start',claim_code:value}); }}>
           <label>{t('obClaimCode')}<input ref={claim} name="claim_code" type="password" autocomplete="off" spellcheck={false} required disabled={busy()} /></label>
           <button class="primary" disabled={busy()}>{busy() ? t('obPreparingComparison') : t('obShowComparison')}</button>
@@ -175,7 +177,7 @@ export function JoinDevice(props:{api:(input:JoinInput)=>Promise<JoinView>; mobi
       <Match when={waiting()}>{v => <>
         <PairSteps secondDevice={secondDevice()} current={2} />
         <PairWords words={v().words} />
-        <p role="status"><Show when={secondDevice()} fallback={<>{t('obCompareConsoleBefore')}{' '}{(props.mobile ?? isMobilePlatform()) ? t('obBiometrics') : 'Touch ID'}.</>}>{t('obApproveOtherDevice')}</Show></p>
+        <p role="status"><Show when={secondDevice()} fallback={<Show when={!mainnetBuild()} fallback={t('obCompareAtBox')}>{t('obCompareConsoleBefore')}{' '}{(props.mobile ?? isMobilePlatform()) ? t('obBiometrics') : 'Touch ID'}.</Show>}>{t('obApproveOtherDevice')}</Show></p>
         <button class="quiet" disabled={busy()} onClick={() => void run({action:'cancel'})}>{t('obWordsDifferCancel')}</button>
       </>}</Match>
       <Match when={view()?.state === 'done'}><PairSteps secondDevice={secondDevice()} current={3} /><p class="ok-note" role="status">{t('obDeviceAddedNoPassword')}</p></Match>
