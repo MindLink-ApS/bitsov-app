@@ -185,6 +185,8 @@ fn private_loopback_api_base() -> String {
 /// state machine moves to this step once the node has observed the required deposit
 /// in its own wallet. Kept host-side so the renderer never re-implements the contract.
 const FUNDING_SEEN: &str = "funding-seen";
+/// The step before it: a deposit was asked for and the box waits until it holds that much.
+const FUNDING_ASKED: &str = "funding";
 
 /// The node throttles `/auth/local` to 5 mints per minute (SEC1). Only the 401
 /// refresh path is rate-limited here — a persistent 401 must not grind that budget.
@@ -5135,24 +5137,23 @@ fn words_on_paper(state: &NodeState, confirmed: Option<bool>) -> Result<(), Stri
     Ok(())
 }
 
-/// The room left for a new deposit under this app's ceiling, in sats; `None` where the build
-/// names no ceiling. What the box holds and what a deposit already started may still bring in
-/// are read from the box now. Neither read: no room is known, and nothing is started.
-async fn deposit_room(state: &NodeState) -> Result<Option<u64>, String> {
-    let Some(cap) = state.funding_cap_sats else { return Ok(None) };
-    let unread = |_| bitsov_app::funding_cap::UNREAD.to_string();
-    let wallet = read_wallet(state).await.map_err(unread)?;
-    let (status, body) = call_api(state, reqwest::Method::GET, "/onboarding/state", None).await.map_err(unread)?;
-    let on_its_way = if status == reqwest::StatusCode::NOT_FOUND { 0 } else {
-        let fund: FundState = decode("/onboarding/state", status, &body).map_err(unread)?;
-        if fund.current_step == FUNDING_SEEN { 0 }
-        else { u64::from(fund.funding_amount_sats_required.unwrap_or(0).saturating_sub(fund.funding_amount_sats_received)) }
-    };
-    Ok(Some(bitsov_app::funding_cap::room_sats(cap, bitsov_app::funding_cap::held_sats(&wallet), on_its_way)))
+/// The app for real bitcoin holds a deposit to its ceiling here as well as in the page. The box
+/// counts a deposit by its whole balance: it is done when the box holds the number it was given.
+/// So the number is held to the ceiling itself, and the box is never asked to reach more. A box
+/// that is at its ceiling starts nothing new; its balance is read from the box now, and when it
+/// cannot be read nothing is started. `end`: the person sends no more, which needs no room.
+async fn hold_deposit(state: &NodeState, target_sats: u32, end: bool) -> Result<(), String> {
+    let Some(cap) = state.funding_cap_sats else { return Ok(()) };
+    bitsov_app::funding_cap::check_target(cap, u64::from(target_sats))?;
+    if end { return Ok(()); }
+    let wallet = read_wallet(state).await.map_err(|_| bitsov_app::funding_cap::UNREAD.to_string())?;
+    bitsov_app::funding_cap::check_room(cap, bitsov_app::funding_cap::held_sats(&wallet))
 }
 
 /// `GET /onboarding/state`. `None` means the first-run funding flow has not been
 /// started yet — the node answers 404 until `/onboarding/start` has run once.
+/// A deposit that asks for nothing is none either: it was ended before anything came in
+/// (`fund_start` with `end`), and the box waits for nothing.
 #[tauri::command(rename_all = "snake_case")]
 async fn fund_state(
     window: WebviewWindow<impl tauri::Runtime>,
@@ -5172,6 +5173,9 @@ async fn fund_state(
         return Ok(None);
     }
     let mut fund: FundState = decode("/onboarding/state", status, &body)?;
+    if fund.current_step == FUNDING_ASKED && fund.funding_amount_sats_required.unwrap_or(0) == 0 {
+        return Ok(None);
+    }
     // The address only with the same word; how far a deposit is may be read without it.
     if words_on_paper(state.inner(), words_confirmed).is_err() { fund.funding_address = None; }
     fund.funded = fund.current_step == FUNDING_SEEN;
@@ -5180,23 +5184,26 @@ async fn fund_state(
 
 /// `POST /onboarding/start` with tier `full` — the fund-your-own-node path. The
 /// node declares `deny_unknown_fields`, so the body carries exactly these two.
+/// `funding_amount_sats` is the balance the box is asked to reach, and a start takes
+/// the place of a deposit under way. `end`: the person sends no more; the number is
+/// then what the box holds, and may be zero.
 #[tauri::command(rename_all = "snake_case")]
 async fn fund_start(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
     funding_amount_sats: u32,
     words_confirmed: Option<bool>,
+    end: Option<bool>,
 ) -> Result<FundState, String> {
     reject_sealed_window(&window)?;
     drop(window);
     words_on_paper(state.inner(), words_confirmed)?;
-    if funding_amount_sats == 0 {
+    let end = end == Some(true);
+    if funding_amount_sats == 0 && !end {
         return Err("the funding amount must be at least 1 sat".into());
     }
-    // The page lowers a deposit to what is left under the ceiling; the host holds it too.
-    if let Some(room) = deposit_room(state.inner()).await? {
-        bitsov_app::funding_cap::check_deposit(room, u64::from(funding_amount_sats))?;
-    }
+    // The page holds a deposit to the ceiling; the host holds it too.
+    hold_deposit(state.inner(), funding_amount_sats, end).await?;
     let body = serde_json::json!({
         "tier": "full",
         "funding_amount_sats": funding_amount_sats,
@@ -38760,65 +38767,115 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         (app, ask)
     }
 
-    /// The app for real bitcoin holds a deposit to the room left under its ceiling in the host as
-    /// well: a number above it starts nothing and the box is not asked, whatever the page sent. A
-    /// deposit that was started is money on its way and takes its room.
+    /// A box as it answers about a deposit, read from the box's own handlers: a start writes the
+    /// balance it is asked to reach in place of any earlier record, with step "funding" and nothing
+    /// received; a read says what the box holds, and "funding-seen" once it holds what was asked.
+    /// A start that asks for nothing is never looked at again.
+    fn box_holding(held_sats: u64) -> Routes {
+        let asked = Arc::new(Mutex::new(None::<u64>));
+        Arc::new(move |m, p, b| match p {
+            "/payments/balance" => (200, serde_json::json!({"balance_msat": held_sats * 1000, "onchain_total_sats": held_sats}).to_string()),
+            "/payments/channels" => (200, "[]".into()),
+            "/onboarding/start" => {
+                let target = serde_json::from_str::<serde_json::Value>(b).unwrap()["funding_amount_sats"].as_u64().unwrap();
+                *asked.lock().unwrap() = Some(target);
+                (200, serde_json::json!({"current_step": "funding", "tier": "full", "funding_address": "bc1qmadeup",
+                    "funding_amount_sats_required": target, "funding_amount_sats_received": 0}).to_string())
+            }
+            "/onboarding/state" => {
+                let Some(target) = *asked.lock().unwrap() else { return (404, "{}".into()) };
+                let seen = target > 0 && held_sats >= target;
+                (200, serde_json::json!({"current_step": if seen { "funding-seen" } else { "funding" }, "tier": "full", "funding_address": "bc1qmadeup",
+                    "funding_amount_sats_required": target, "funding_amount_sats_received": if target > 0 { held_sats } else { 0 }}).to_string())
+            }
+            _ => happy()(m, p, b),
+        })
+    }
+
+    /// The app for real bitcoin holds a deposit under its ceiling in the host as well. The box counts
+    /// a deposit by its whole balance, so the number of a start is the balance the box is asked to
+    /// reach: what it holds plus what the person adds. Above the ceiling nothing is started and the
+    /// box is not asked, whatever the page sent; at or below it a box that already holds money can
+    /// be topped up, and a new start takes the place of the one under way.
     #[test]
-    fn the_mainnet_app_starts_no_deposit_above_the_room_under_its_ceiling() {
-        let box_with = |held_sats: u64| -> Routes {
-            let started = Arc::new(Mutex::new(None::<serde_json::Value>));
-            Arc::new(move |m, p, b| match p {
-                "/payments/balance" => (200, serde_json::json!({"balance_msat": held_sats * 1000, "onchain_total_sats": held_sats}).to_string()),
-                "/payments/channels" => (200, "[]".into()),
-                "/onboarding/state" => started.lock().unwrap().as_ref().map_or((404, "{}".into()), |s| (200, s.to_string())),
-                "/onboarding/start" => {
-                    let asked = serde_json::from_str::<serde_json::Value>(b).unwrap()["funding_amount_sats"].clone();
-                    let state = serde_json::json!({"current_step": "awaiting-funding", "tier": "full", "funding_address": "bc1qmadeup",
-                        "funding_amount_sats_required": asked, "funding_amount_sats_received": 0, "funding_evidence": null});
-                    *started.lock().unwrap() = Some(state.clone());
-                    (200, state.to_string())
-                }
-                _ => happy()(m, p, b),
-            })
-        };
-        let deposit = |sats: u64| serde_json::json!({"funding_amount_sats": sats, "words_confirmed": true});
-        // 20,000 sats in the box, a ceiling of 50,000: room for 30,000.
-        let mut node = fake(AuthMode::Local, box_with(20_000));
+    fn the_mainnet_app_asks_its_box_for_no_balance_above_the_ceiling() {
+        let start = |sats: u64| serde_json::json!({"funding_amount_sats": sats, "words_confirmed": true});
+        // 30,000 sats in the box, a ceiling of 50,000.
+        let mut node = fake(AuthMode::Local, box_holding(30_000));
         node.state.mainnet_only = true;
         node.state.funding_cap_sats = Some(50_000);
         let seen = node.seen.clone();
         let starts = move || seen.lock().unwrap().iter().filter(|(m, t, ..)| m == "POST" && t.ends_with("/onboarding/start")).count();
-        let (_app, ask) = ipc_of(node.state, tauri::test::mock_context(tauri::test::noop_assets()), tauri::generate_handler![super::fund_start]);
-        for above in [30_001, 50_000, 4_294_967_295u64] {
-            let refused = ask("fund_start", deposit(above)).expect_err("a deposit above the room starts nothing").to_string();
-            assert!(refused.contains("at most 30\u{202f}000 sats") && refused.contains("Nothing was started"), "{above}: {refused}");
+        let (_app, ask) = ipc_of(node.state, tauri::test::mock_context(tauri::test::noop_assets()), tauri::generate_handler![super::fund_start, super::fund_state]);
+        for above in [50_001, 4_294_967_295u64] {
+            let refused = ask("fund_start", start(above)).expect_err("a balance above the ceiling is asked of no box").to_string();
+            assert!(refused.contains("50\u{202f}000 sats") && refused.contains("Nothing was started"), "{above}: {refused}");
         }
         assert_eq!(starts(), 0, "the box is not asked");
-        assert_eq!(ask("fund_start", deposit(30_000)).unwrap()["funding_amount_sats_required"], 30_000);
-        assert_eq!(starts(), 1);
-        // That deposit is on its way: beside it there is no room left.
-        let full = ask("fund_start", deposit(1)).expect_err("no room beside a deposit on its way").to_string();
-        assert!(full.contains("reached the ceiling"), "{full}");
-        assert_eq!(starts(), 1);
+        // 20,000 more for a box that holds 30,000: the box is asked to reach 50,000, and has not yet.
+        assert_eq!(ask("fund_start", start(50_000)).expect("a top-up to the ceiling")["funding_amount_sats_required"], 50_000);
+        let under_way = ask("fund_state", serde_json::json!({"words_confirmed": true})).unwrap();
+        assert_eq!(under_way["funded"], false, "{under_way}");
+        assert_eq!(under_way["funding_amount_sats_received"], 30_000, "{under_way}");
+        // A lower one takes its place: the one under way takes no room from it.
+        assert_eq!(ask("fund_start", start(40_000)).expect("a new start beside the one under way")["funding_amount_sats_required"], 40_000);
+        assert_eq!(starts(), 2);
 
-        // A box at or over the ceiling, and a balance that cannot be read: nothing is started.
-        for (routes, says) in [(box_with(50_000), "reached the ceiling"), (box_with(70_000), "reached the ceiling"),
+        // A box at or over the ceiling, and a balance that cannot be read: nothing new is started.
+        for (routes, says) in [(box_holding(50_000), "reached the ceiling"), (box_holding(70_000), "reached the ceiling"),
             (Arc::new(|m: &str, p: &str, b: &str| if p == "/payments/balance" { (500, "{}".into()) } else { happy()(m, p, b) }) as Routes, "not read yet")] {
             let mut node = fake(AuthMode::Local, routes);
             node.state.mainnet_only = true;
             node.state.funding_cap_sats = Some(50_000);
             let seen = node.seen.clone();
             let (_app, ask) = ipc_of(node.state, tauri::test::mock_context(tauri::test::noop_assets()), tauri::generate_handler![super::fund_start]);
-            let refused = ask("fund_start", deposit(1)).expect_err(says).to_string();
+            let refused = ask("fund_start", start(1)).expect_err(says).to_string();
             assert!(refused.contains(says), "{refused}");
             assert!(!seen.lock().unwrap().iter().any(|(m, t, ..)| m == "POST" && t.ends_with("/onboarding/start")), "{says}: the box is not asked");
         }
 
         // A build that names no ceiling starts what it is asked, as before.
-        let mut node = fake(AuthMode::Local, box_with(20_000));
+        let mut node = fake(AuthMode::Local, box_holding(20_000));
         node.state.mainnet_only = true;
         let (_app, ask) = ipc_of(node.state, tauri::test::mock_context(tauri::test::noop_assets()), tauri::generate_handler![super::fund_start]);
-        assert_eq!(ask("fund_start", deposit(900_000)).unwrap()["funding_amount_sats_required"], 900_000);
+        assert_eq!(ask("fund_start", start(900_000)).unwrap()["funding_amount_sats_required"], 900_000);
+    }
+
+    /// A deposit that was started can be ended: the box is asked to reach only what it holds, so it
+    /// waits for nothing more. With money in the box the deposit is seen at once; with none the box
+    /// is asked for nothing, and a deposit that asks for nothing is no deposit. Without the word
+    /// that the person ends one, zero is no amount, as before.
+    #[test]
+    fn a_deposit_is_ended_at_what_the_box_holds() {
+        let start = |sats: u64| serde_json::json!({"funding_amount_sats": sats, "words_confirmed": true});
+        let said = || serde_json::json!({"words_confirmed": true});
+        for held in [20_000u64, 0] {
+            let mut node = fake(AuthMode::Local, box_holding(held));
+            node.state.mainnet_only = true;
+            node.state.funding_cap_sats = Some(50_000);
+            let (_app, ask) = ipc_of(node.state, tauri::test::mock_context(tauri::test::noop_assets()), tauri::generate_handler![super::fund_start, super::fund_state]);
+            ask("fund_start", start(50_000)).expect("a deposit up to the ceiling");
+            assert_eq!(ask("fund_state", said()).unwrap()["funded"], false);
+            let zero = ask("fund_start", start(0)).expect_err("zero is no amount").to_string();
+            assert!(zero.contains("at least 1 sat"), "{zero}");
+            let mut end = start(held);
+            end["end"] = true.into();
+            ask("fund_start", end).expect("ending a deposit is not refused");
+            let after = ask("fund_state", said()).unwrap();
+            if held > 0 {
+                assert_eq!(after["funded"], true, "{after}");
+                assert_eq!(after["funding_amount_sats_received"], held, "{after}");
+            } else {
+                assert!(after.is_null(), "a deposit that asks for nothing is no deposit: {after}");
+            }
+        }
+        // Another step of the box's own, with no amount in it, is still told as it is.
+        let routes: Routes = Arc::new(|m, p, b| match p {
+            "/onboarding/state" => (200, serde_json::json!({"current_step": "connecting", "tier": "light", "funding_amount_sats_received": 0}).to_string()),
+            _ => happy()(m, p, b),
+        });
+        let (_app, ask) = ipc_of(fake(AuthMode::Local, routes).state, tauri::test::mock_context(tauri::test::noop_assets()), tauri::generate_handler![super::fund_state]);
+        assert_eq!(ask("fund_state", serde_json::json!({})).unwrap()["current_step"], "connecting");
     }
 
     /// The profile of the app for real bitcoin carries the build's ceiling, and no other profile does.

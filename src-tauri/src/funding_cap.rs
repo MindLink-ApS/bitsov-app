@@ -43,24 +43,25 @@ pub fn held_sats(wallet: &WalletOverview) -> u64 {
     wallet.balance_msat.div_ceil(1000).max(parts)
 }
 
-/// The room left under the ceiling: what the box holds and what a deposit
-/// already started may still bring in are taken off.
-pub fn room_sats(cap_sats: u64, held_sats: u64, on_its_way_sats: u64) -> u64 {
-    cap_sats.saturating_sub(held_sats).saturating_sub(on_its_way_sats)
-}
-
-/// A deposit of `asked_sats` with `room_sats` left. Nothing is started above it.
-pub fn check_deposit(room_sats: u64, asked_sats: u64) -> Result<(), String> {
-    if room_sats == 0 {
-        return Err("Your box has reached the ceiling. Nothing was started.".into());
-    }
-    if asked_sats > room_sats {
-        return Err(format!("Your box has room for at most {} under the ceiling. Nothing was started.", amount(room_sats.saturating_mul(1000))));
+/// A deposit that asks the box to hold `target_sats`. The box counts a deposit
+/// by its whole balance, so that number is what the box holds when the deposit
+/// is done: nothing is started that asks for more than the ceiling.
+pub fn check_target(cap_sats: u64, target_sats: u64) -> Result<(), String> {
+    if target_sats > cap_sats {
+        return Err(format!("A deposit may bring your box to at most {}. Nothing was started.", amount(cap_sats.saturating_mul(1000))));
     }
     Ok(())
 }
 
-/// The balance or a deposit under way could not be read: no room is known.
+/// A new deposit for a box that holds `held_sats`: at the ceiling nothing is started.
+pub fn check_room(cap_sats: u64, held_sats: u64) -> Result<(), String> {
+    if held_sats >= cap_sats {
+        return Err("Your box has reached the ceiling. Nothing was started.".into());
+    }
+    Ok(())
+}
+
+/// The balance could not be read: no room is known.
 pub const UNREAD: &str = "The balance is not read yet, so the ceiling cannot be held. Nothing was started.";
 
 #[cfg(test)]
@@ -95,15 +96,17 @@ mod tests {
     }
 
     #[test]
-    fn a_deposit_is_held_to_the_room_that_is_left() {
-        assert_eq!(room_sats(50_000, 20_000, 0), 30_000);
-        assert_eq!(room_sats(50_000, 20_000, 25_000), 5_000, "a deposit on its way takes room");
-        assert_eq!(room_sats(50_000, 60_000, 0), 0);
-        assert_eq!(room_sats(50_000, 40_000, 40_000), 0);
-        assert!(check_deposit(30_000, 30_000).is_ok());
-        assert!(check_deposit(30_000, 1).is_ok());
-        let over = check_deposit(30_000, 30_001).unwrap_err();
-        assert!(over.contains("30\u{202f}000 sats") && over.ends_with("Nothing was started."), "{over}");
-        assert_eq!(check_deposit(0, 1).unwrap_err(), "Your box has reached the ceiling. Nothing was started.");
+    fn a_deposit_never_asks_the_box_to_hold_more_than_the_ceiling() {
+        assert!(check_target(50_000, 50_000).is_ok());
+        assert!(check_target(50_000, 1).is_ok());
+        assert!(check_target(50_000, 0).is_ok(), "ended with nothing in the box");
+        let over = check_target(50_000, 50_001).unwrap_err();
+        assert!(over.contains("50\u{202f}000 sats") && over.ends_with("Nothing was started."), "{over}");
+        assert!(check_target(50_000, u64::from(u32::MAX)).is_err());
+        assert!(check_room(50_000, 49_999).is_ok());
+        assert!(check_room(50_000, 0).is_ok());
+        for held in [50_000, 70_000] {
+            assert_eq!(check_room(50_000, held).unwrap_err(), "Your box has reached the ceiling. Nothing was started.");
+        }
     }
 }

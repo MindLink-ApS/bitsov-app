@@ -181,7 +181,7 @@ export const HOST_COPY_MONEY_DA: readonly (readonly [string, string])[] = [
   ["First say that your box's 24 words are on paper. Nothing was made.", 'Sig først, at boksens 24 ord står på papir. Intet blev lavet.'],
   ['First say that you want to remove the connection to your box. Nothing was removed.', 'Sig først, at du vil fjerne forbindelsen til din boks. Intet blev fjernet.'],
   ['Your box has reached the ceiling. Nothing was started.', 'Din boks har nået loftet. Intet blev startet.'],
-  ['Your box has room for at most {} under the ceiling. Nothing was started.', 'Din boks har plads til højst {0} under loftet. Intet blev startet.'],
+  ['A deposit may bring your box to at most {}. Nothing was started.', 'En indbetaling må højst bringe din boks op på {0}. Intet blev startet.'],
   ['The balance is not read yet, so the ceiling cannot be held. Nothing was started.', 'Saldoen er ikke læst endnu, så loftet kan ikke holdes. Intet blev startet.'],
   ['Your box did not answer in time. The connection is kept, and BitSov asks again.', 'Din boks svarede ikke i tide. Forbindelsen beholdes, og BitSov spørger igen.'],
   ['This call can take {}, and this app pays at most {} a day. Nothing was asked for or paid.', 'Opkaldet kan koste {0}, og appen betaler højst {1} i døgnet. Intet blev bedt om eller betalt.'],
