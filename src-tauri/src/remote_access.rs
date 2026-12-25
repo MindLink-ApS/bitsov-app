@@ -1243,11 +1243,7 @@ fn finish_confirmed_switch(app_data_dir: &Path) -> Result<(), RemoteError> {
     let note = private_file::read_private(&from.join(SWITCH_NOTE)).map_err(switch_io)?
         .and_then(|bytes| serde_json::from_slice::<SwitchNote>(&bytes).ok());
     if let Some(note) = note {
-        let mut left = left_boxes(app_data_dir)?;
-        if !left.contains(&note.old_node) {
-            left.push(note.old_node);
-            save_left_boxes(app_data_dir, &left)?;
-        }
+        list_left_box(app_data_dir, &note.old_node)?;
     }
     let store = app_data_dir.join(PAIRING_STORE_DIR);
     for (next, saved) in [
@@ -1269,6 +1265,14 @@ fn finish_confirmed_switch(app_data_dir: &Path) -> Result<(), RemoteError> {
 pub fn left_boxes(app_data_dir: &Path) -> Result<Vec<String>, RemoteError> {
     Ok(private_file::read_private(&app_data_dir.join(REMOTE_CONFIG_DIR).join(LEFT_BOXES)).map_err(switch_io)?
         .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default())
+}
+
+/// This box is left: its protected items are to go once no link names it.
+pub fn list_left_box(app_data_dir: &Path, node: &str) -> Result<(), RemoteError> {
+    let mut left = left_boxes(app_data_dir)?;
+    if left.iter().any(|one| one == node) { return Ok(()); }
+    left.push(node.into());
+    save_left_boxes(app_data_dir, &left)
 }
 
 pub fn save_left_boxes(app_data_dir: &Path, left: &[String]) -> Result<(), RemoteError> {

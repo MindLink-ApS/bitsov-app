@@ -4969,16 +4969,27 @@ fn link_dir(state: &NodeState, app_data_dir: &Path) -> PathBuf {
     if state.box_switching.load(Ordering::SeqCst) { remote_access::switch_dir(app_data_dir) } else { app_data_dir.to_path_buf() }
 }
 
+/// Where a no comes while a switch is being settled.
+#[cfg(test)]
+static NO_WHILE_SETTLING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
 /// The new box is confirmed: its link and record replace the old ones, and what was kept for the
 /// old box alone goes. An error means nothing was replaced.
 fn settle_switch(state: &NodeState, app_data_dir: &Path) -> Result<(), String> {
     if !state.box_switching.load(Ordering::SeqCst) { return Ok(()); }
-    // Held over the rename: a no that came first stops it, and one that comes later is told so.
-    let mut say = state.box_switch_say.lock().unwrap();
-    if say.refused || !say.agreed { return Err(NOT_COMPARED.into()); }
+    let not_agreed = |say: &SwitchSay| say.refused || !say.agreed;
+    if not_agreed(&state.box_switch_say.lock().unwrap()) { return Err(NOT_COMPARED.into()); }
     if let Some(pin) = state.box_switch_pins.lock().unwrap().as_ref().and_then(|pins| pins.held()) {
         remote_access::keep_new_pin(app_data_dir, &pin).map_err(|error| error.to_string())?;
     }
+    #[cfg(test)]
+    if NO_WHILE_SETTLING.lock().unwrap().iter().any(|dir| dir == app_data_dir) {
+        if let Ok(mut say) = state.box_switch_say.try_lock() { say.refused = true; }
+    }
+    // Asked again, and held over the rename alone: a no that came first stops it, one that comes later is
+    // told so, and neither waits for the pin to be written.
+    let mut say = state.box_switch_say.lock().unwrap();
+    if not_agreed(&say) { return Err(NOT_COMPARED.into()); }
     {
         // What is known of this device's key moves with it, in one step for whoever reads it.
         let _guard = state.device_lifecycle.lock().unwrap();
@@ -5440,7 +5451,16 @@ async fn remote_access_forget_at(state: &NodeState, app_data_dir: &Path) -> Resu
     // A box nobody has compared is left now, not at the next start.
     if compare_code(state).is_some() { leave_box(state, &mut *state.add_device.lock().await, true).await; }
     *state.box_switch_say.lock().unwrap() = SwitchSay::default();
+    // Listed before the link goes: from there on no stop loses which box's protected items are to go.
+    let leaving = remote_access::load_persisted(app_data_dir).ok().flatten().map(|link| link.node_id().to_owned()).filter(|node| !node.is_empty());
+    let list = || leaving.as_ref().map_or(Ok(()), |node| remote_access::list_left_box(app_data_dir, node)).map_err(|error| error.to_string());
+    list()?;
     remote_access::forget_persisted(app_data_dir).map_err(|error| error.to_string())?;
+    forget_left_boxes(state, app_data_dir);
+    // A connection that stays open may save the box's pin once more: asked again at the next start.
+    if state.remote_proxy.lock().unwrap().is_some() {
+        if let Err(error) = list() { eprintln!("[pairing] {error}"); }
+    }
     state.box_switch_undone.store(false, Ordering::SeqCst);
     *state.saved_box.lock().unwrap() = Some(None);
     // The next pairing is a new one: this device is registered nowhere until its box says so.

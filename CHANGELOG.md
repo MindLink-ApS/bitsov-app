@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Forgetting a box also removes its pin and what opens it from the device's protected store, as a change of box does. When the store cannot be changed just then, it is done at the next start.
+- "No" to a new box wins also while the app is writing down the new box's pin. It then waited, and the new box was taken.
 - What another box may already have paid is not paid again by this one. While an old box's payment has no final result, or its paid message is not delivered, the same message to the same contact, the same invoice, the same amount to the same payee, the same file and the same page are refused at the new box, and the refusal names the box that may have paid. Before, only an invoice was.
 - While a switch to another box is under way, no failure can write over what is kept for the old box. A record of the new box that was gone or unreadable, or a key that was refused, could replace or delete the old box's registration of this device; every place that writes there now refuses until the switch is settled or ended.
 - Until a switch to another box is settled, nothing of the new box can be used here, whatever rights it has given by then: no message, no payment, no read and no live feed goes to it, only the question who it is and this device's key there, which is how the four words come. What the old box knows of this device is not touched meanwhile; what the new box knows is kept beside its link and moves with it, so a switch that is not finished has nothing to put back.

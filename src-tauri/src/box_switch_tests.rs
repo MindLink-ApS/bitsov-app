@@ -20,6 +20,7 @@ impl bitsov_app::home_node::BoxPinStore for Left {
     }
     fn forget(&self, node: &str) -> Result<(), remote_access::RemoteError> {
         if self.1.load(Ordering::SeqCst) { return Err(remote_access::RemoteError::Local("locked".into())); }
+        self.2.lock().unwrap().retain(|pin| pin.node_id != node);
         self.0.lock().unwrap().push(node.into());
         Ok(())
     }
@@ -368,6 +369,80 @@ async fn protected_items_that_cannot_be_removed_now_are_removed_later() {
     // Back at a box that is still listed: it is in use, so nothing of it goes.
     remote_access::save_left_boxes(boxes.path(), &[node(NEW)]).unwrap();
     forget_left_boxes(&boxes.state(), boxes.path());
+    assert_eq!(*boxes.left.0.lock().unwrap(), [node(OLD)]);
+    boxes.close().await;
+}
+
+// "Forget this box": its pin and what opens it go from the protected store with the link.
+#[tokio::test]
+async fn a_forgotten_box_keeps_nothing_in_the_protected_store() {
+    use bitsov_app::home_node::{BoxPin, BoxPinStore};
+    for (connected, locked) in [(true, false), (false, false), (false, true)] {
+        let mut boxes = Boxes::paired(false).await;
+        let (key, signature) = box_proof_of(OLD);
+        let pin = BoxPin::verify(&node(OLD), "old.example:1", &key, &signature).unwrap();
+        boxes.left.save(&pin).unwrap();
+        if !connected { boxes.close().await; }
+        boxes.left.1.store(locked, Ordering::SeqCst);
+        remote_access_forget_at(&boxes.state(), boxes.path()).await.unwrap();
+        assert!(remote_access::load_persisted(boxes.path()).unwrap().is_none());
+        assert_eq!(boxes.left.read(&node(OLD)).unwrap().is_some(), locked, "connected={connected}, locked={locked}: its pin is still there");
+        // A connection that Forget leaves open may save the pin once more; a locked store could not let go of it.
+        boxes.left.1.store(false, Ordering::SeqCst);
+        if connected { boxes.left.save(&pin).unwrap(); }
+        if connected || locked {
+            boxes.close().await;
+            boxes.app = app_with_pins(boxes.left.clone());
+            undo_switch(&boxes.state(), boxes.path());
+            assert!(boxes.left.read(&node(OLD)).unwrap().is_none(), "connected={connected}, locked={locked}: gone at the next start");
+        }
+        assert!(remote_access::left_boxes(boxes.path()).unwrap().is_empty());
+        boxes.close().await;
+    }
+}
+
+// A no that comes while the new box's pin is being written comes before the yes is carried out: it wins.
+#[tokio::test]
+async fn a_no_while_the_pin_is_written_keeps_the_old_box() {
+    let boxes = Boxes::paired(true).await;
+    boxes.switch().await.unwrap();
+    until("the new box shows its words", || boxes.state().status_snapshot().ready).await;
+    drop(boxes.state().remote_recovery.lock().await);
+    boxes.new.provisional.store(false, Ordering::SeqCst);
+    boxes.yes(NEW).await.unwrap();
+    NO_WHILE_SETTLING.lock().unwrap().push(boxes.path().to_path_buf());
+    let settled = add_device::complete_second_join(&boxes.state()).await;
+    assert!(settled.is_err(), "the no came first");
+    assert_eq!(boxes.saved(), old_pair());
+    assert!(end_box_switch(boxes.app.handle(), &boxes.state(), boxes.path()).await.kept);
+    boxes.in_use(OLD).await;
+    boxes.no_trace_of(NEW);
+    boxes.close().await;
+}
+
+// The switch is decided, and the disk refuses a step after that. Until it is finished nothing is opened,
+// neither the old box nor a mix of the two.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_decided_switch_that_cannot_be_finished_opens_no_box() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut boxes = Boxes::paired(true).await;
+    boxes.switch().await.unwrap();
+    until("the new box shows its words", || boxes.state().status_snapshot().ready).await;
+    drop(boxes.state().remote_recovery.lock().await);
+    boxes.new.provisional.store(false, Ordering::SeqCst);
+    boxes.yes(NEW).await.unwrap();
+    std::fs::set_permissions(boxes.store(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    let _ = add_device::complete_second_join(&boxes.state()).await;
+    let link = remote_access::load_persisted(boxes.path());
+    std::fs::set_permissions(boxes.store(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(link.is_err(), "it opened {:?}", link.unwrap().map(|link| link.node_id().to_owned()));
+    // Finished at the next start: the new box, whole. The yes was not saved, so the code is compared again.
+    boxes.restart().await;
+    until("the code is to be compared", || boxes.state().status_snapshot().box_compare == Some(code(NEW))).await;
+    boxes.yes(NEW).await.unwrap();
+    boxes.in_use(NEW).await;
+    assert_eq!(boxes.saved(), new_pair());
     assert_eq!(*boxes.left.0.lock().unwrap(), [node(OLD)]);
     boxes.close().await;
 }
