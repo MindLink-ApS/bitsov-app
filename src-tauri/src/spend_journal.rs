@@ -511,7 +511,7 @@ impl Pending {
 const LET_GO: &str = "let-go.json";
 
 /// Something open at another box, and what it holds here.
-struct Elsewhere {
+struct OpenAtOtherBox {
     /// The record's id, or which fault it is.
     name: String,
     node_id: Option<String>,
@@ -523,14 +523,14 @@ struct Elsewhere {
 }
 
 /// All that holds at one other box: its records, and records that cannot be read or are missing.
-fn elsewhere(place: &Path) -> Vec<Elsewhere> {
+fn open_at_other_boxes(place: &Path) -> Vec<OpenAtOtherBox> {
     let slot = read_slot(place);
     let known = slot.as_ref().ok().cloned().flatten();
     let parked = read_parked_beside(place, known.clone(), None).ok();
     let damaged = slot.is_err() || parked.as_ref().is_none_or(|parked| parked.hold_all);
     let node_id = known.iter().chain(parked.iter().flat_map(|parked| &parked.records)).map(|p| p.node_id.clone()).find(|node| !node.is_empty());
-    let mut all: Vec<Elsewhere> = known.into_iter().filter(|p| !is_sentinel(p)).chain(parked.into_iter().flat_map(|parked| parked.records))
-        .map(|p| Elsewhere {
+    let mut all: Vec<OpenAtOtherBox> = known.into_iter().filter(|p| !is_sentinel(p)).chain(parked.into_iter().flat_map(|parked| parked.records))
+        .map(|p| OpenAtOtherBox {
             name: if p.id.is_empty() { p.request_hash.clone() } else { p.id.clone() },
             node_id: Some(p.node_id.clone()), pays: p.paid_for(), paid: p.undelivered.is_some(), request_hash: p.request_hash,
         }).collect();
@@ -538,7 +538,7 @@ fn elsewhere(place: &Path) -> Vec<Elsewhere> {
         // Named by what is there: another fault is another question to the person.
         let slot = read_file(place, &place.join("spend-pending.json")).map(|bytes| blake3::hash(&bytes).to_hex().to_string());
         let what = format!("{:?} {:?} {slot:?}", place.file_name(), parked_names(place).ok());
-        all.push(Elsewhere { name: mark("fault", &what), node_id, request_hash: String::new(), pays: vec![], paid: false });
+        all.push(OpenAtOtherBox { name: mark("fault", &what), node_id, request_hash: String::new(), pays: vec![], paid: false });
     }
     all
 }
@@ -553,7 +553,7 @@ fn let_go_at(place: &Path) -> Vec<String> {
     crate::app::device::read_private(&place.join(LET_GO)).ok().flatten().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
 }
 
-impl Elsewhere {
+impl OpenAtOtherBox {
     /// Refused: another box may have paid the same already. It names what holds, so that the person can let go of it.
     fn refused(&self) -> ActionError {
         let code = self.node_id.as_deref().and_then(|id| crate::control::node_id(id).ok())
@@ -578,7 +578,7 @@ fn not_at_another_box(dir: &Path, path: &str, body: &serde_json::Value) -> Resul
     let mut unknown = None;
     for place in other_places(dir)? {
         let let_go = let_go_at(&place);
-        for open in elsewhere(&place).into_iter().filter(|open| !let_go.contains(&open.name)) {
+        for open in open_at_other_boxes(&place).into_iter().filter(|open| !let_go.contains(&open.name)) {
             if open.request_hash == request || pays.as_ref().is_some_and(|pays| open.pays.contains(pays)) { return Err(open.refused()); }
             if open.pays.is_empty() { unknown = Some(open); }
         }
@@ -973,7 +973,7 @@ impl Journal {
     pub fn let_go(&self, name: &str) -> Result<(), ActionError> {
         for place in other_places(&self.dir)? {
             let mut let_go = let_go_at(&place);
-            if let_go.iter().any(|one| one == name) || !elsewhere(&place).iter().any(|open| open.name == name) { continue; }
+            if let_go.iter().any(|one| one == name) || !open_at_other_boxes(&place).iter().any(|open| open.name == name) { continue; }
             let_go.push(name.into());
             return crate::app::device::write_private(&place.join(LET_GO), &serde_json::to_vec(&let_go).map_err(unknown)?).map_err(unknown);
         }
