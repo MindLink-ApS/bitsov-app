@@ -30,7 +30,7 @@ import { dataUrlOf, fitPicture, isPicture, megabytes, placeLine, type PlaceLine 
 type ChosenPhoto = { smaller: boolean; placeLine: PlaceLine; preview: string | null; place: string };
 import { CallRepairs } from './CallRepairs';
 import { checkFacts, PAYMENT_UNKNOWN_FINAL, type PaymentFacts, provenUnpaid, sendFacts } from './paymentOutcome';
-import { HOST_APPROVE_CONTACT_FIRST, HOST_DELIVERED_BY_BOX, HOST_HOLDS, hostText, UPGRADE_FOR_ALL_IN } from './hostCopy';
+import { HOST_APPROVE_CONTACT_FIRST, HOST_CHECK_FAILED, HOST_DELIVERED_BY_BOX, HOST_HOLDS, hostText, UPGRADE_FOR_ALL_IN } from './hostCopy';
 import { AddDevice } from '../onboarding/AddDevice';
 import { PairWords } from '../onboarding/PairWords';
 import { CALL_STATE_WORD, OnCallPill } from './OnCallPill';
@@ -119,7 +119,7 @@ import { starterChannels, starterWaitLine } from './starterWait';
 import { plainDialFailure } from './dialFailure';
 import { ownMacOff, OWN_MAC_OFF_LINES, type OwnMacOff } from './ownMacOff';
 import { callAsks as callAsksFor } from './callAsks';
-import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymentCards, openPayments, rememberUsable, sameBox, settleCard, spendNow, updatePayment, type LoggedActivity, type SpendNow } from './wallet';
+import { artifactActivity, billOutcome, endPayment, endPaymentCard, logActivity, loggedActivity, menuSpendNow, ofBox, openBills, openPaymentCards, openPayments, rememberUsable, sameBox, settleCard, spendNow, updatePayment, type LoggedActivity, type SpendNow } from './wallet';
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
 import { bookRemaining, doorQuoteProblem, doorQuoteReader, firstContactWanted, gatedPay, leftToUse, liveGrantLeft, type GrantInput, meetMessageCost, messageCostMsat, messageSendPath, sendsViaBudget } from './sendPath';
 import { mobileQrScannerAvailable, scanCode, scanPairingLink } from '../pairingScanner';
@@ -2163,15 +2163,78 @@ export function ControlCenter(props: Props) {
     const boxAtStart = sourceMemo();
     for (const id of ids) {
       if (sourceMemo() !== boxAtStart) return;
-      const r = await act(() => source.paymentOutcome(id));
-      // A box changed while asking: its answer is about the old box, and moves nothing.
-      if (!r.ok || sourceMemo() !== boxAtStart) continue;
-      updatePayment(id, r.value.status);
-      for (const key of Object.keys(artifacts)) {
-        if (!(artifacts[key] ?? []).some((a) => settleCard(a, id, r.value.status))) continue;
-        setArtifacts(key, (old) => (old ?? []).map((a) => settleCard(a, id, r.value.status) ?? a));
-      }
+      await readLine(id, boxAtStart);
     }
+    await readBills(false);
+  };
+  /** One payment's line in the box's book, read now: a row and a card it says are settled move. Null when it did not answer for this box. */
+  const readLine = async (id: string, boxAtStart: Source): Promise<string | null> => {
+    const r = await act(() => source.paymentOutcome(id));
+    // A box changed while asking: its answer is about the old box, and moves nothing.
+    if (!r.ok || sourceMemo() !== boxAtStart) return null;
+    updatePayment(id, r.value.status);
+    for (const key of Object.keys(artifacts)) {
+      if (!(artifacts[key] ?? []).some((a) => settleCard(a, id, r.value.status))) continue;
+      setArtifacts(key, (old) => (old ?? []).map((a) => settleCard(a, id, r.value.status) ?? a));
+    }
+    return r.value.status;
+  };
+  /** A payment ended on proof: its row, and its chat card with it. */
+  const endLogged = (a: LoggedActivity, outcome: 'settled' | 'failed', msat?: number | null) => {
+    const of = { pendingId: a.pendingId, bolt11: a.bolt11 };
+    endPayment(a.id, outcome, msat);
+    for (const key of Object.keys(artifacts)) {
+      if (!(artifacts[key] ?? []).some((x) => endPaymentCard(x, of, outcome))) continue;
+      setArtifacts(key, (old) => (old ?? []).map((x) => endPaymentCard(x, of, outcome) ?? x));
+    }
+  };
+  /**
+   * This box's own record of the bills that payments logged here paid, for those not final yet (read only):
+   * one it says it sent and settled is paid. `checkFailed`: a check has just found the held payment failed.
+   */
+  const readBills = async (checkFailed: boolean) => {
+    const box = untrack(ownId);
+    const rows = openBills(ofBox(loggedActivity(), box)).flatMap((a) => { const hash = invoicePaymentHash(a.bolt11!); return hash ? [{ a, hash }] : []; }).slice(0, 50);
+    if (!rows.length) return;
+    const boxAtStart = sourceMemo();
+    const answers = await source.paymentRecords(rows.map(({ a }) => a.bolt11!)).catch(() => null);
+    const readAt = Date.now();
+    if (!answers || sourceMemo() !== boxAtStart || untrack(ownId) !== box) return;
+    const boxTime = answers.find((r) => typeof r?.box_now_ms === 'number' && r.box_now_ms > 0)?.box_now_ms;
+    rows.forEach(({ a, hash }, i) => {
+      // Only an answer for exactly this bill's hash.
+      const record = answers[i]?.payment_hash === hash ? answers[i] : undefined;
+      const outcome = billOutcome(a, record, { checkFailed, boxOffset: boxTime === undefined ? null : boxTime - readAt });
+      if (outcome) endLogged(a, outcome, record?.amount_msat);
+    });
+  };
+  /** The host's own word that the payment it held failed for good (its words, or translated). */
+  const failedWord = (r: Outcome<string>) => r.ok && ['en', 'da'].some((lang) => r.value === HOST_CHECK_FAILED || r.value === hostText(HOST_CHECK_FAILED, lang));
+  /** Payments logged at this box whose line in its book is open right now. Read only. */
+  const openLines = async (): Promise<LoggedActivity[]> => {
+    const open: LoggedActivity[] = [], boxAtStart = sourceMemo();
+    for (const a of openPayments(ofBox(loggedActivity(), untrack(ownId)))) {
+      const line = await readLine(a.pendingId!, boxAtStart);
+      if (sourceMemo() !== boxAtStart) return [];
+      if (line === 'open') open.push(a);
+    }
+    return open;
+  };
+  /**
+   * The rows follow a check's own answer. A check ends one record, the host's only one. When it answers that the
+   * payment failed for good, the row whose line was open before it and is closed at nothing after it is that
+   * payment: proven unpaid. A row without a line of its own is asked about at the box, by its bill.
+   */
+  const followCheck = async (r: Outcome<string>, openBefore: LoggedActivity[]) => {
+    const boxAtStart = sourceMemo();
+    await checkPaymentOutcomes();
+    if (!failedWord(r) || sourceMemo() !== boxAtStart) return;
+    for (const a of openBefore) {
+      const line = await readLine(a.pendingId!, boxAtStart);
+      if (sourceMemo() !== boxAtStart) return;
+      if (line === 'unknown') endLogged(a, 'failed');
+    }
+    await readBills(true);
   };
   // The Wallet's history of payments and invoices made here (the node lists neither).
   createEffect(() => {
@@ -3270,9 +3333,11 @@ export function ControlCenter(props: Props) {
     reconcile: async () => {
       const generation = paymentGeneration;
       const revision = pendingRevision();
+      // Which logged payments are open in the book before the check: asked only when there is one.
+      const openBefore = openPayments(ofBox(loggedActivity(), untrack(ownId))).length ? await openLines() : [];
       const r = await act(() => source.spendReconcile());
       // Whatever the check answered, the book may now know a payment logged here.
-      void checkPaymentOutcomes();
+      void followCheck(r, openBefore);
       // A delayed check of an older slot cannot clear a newer payment in any
       // card, including through Reconcile's local onChecked callback.
       if (generation !== paymentGeneration || revision !== pendingRevision()) {

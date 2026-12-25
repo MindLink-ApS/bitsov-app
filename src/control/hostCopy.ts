@@ -13,6 +13,8 @@ export const HOST_HOLDS: readonly string[] = [
 ];
 /** The host's word that the box delivered a paid, undelivered message by itself. */
 export const HOST_DELIVERED_BY_BOX = 'Delivered: your box delivered the paid message by itself. It was paid once; nothing was paid or sent again.';
+/** The host's answer to a check that found the payment it held failed for good (app.rs `do_spend_reconcile`). */
+export const HOST_CHECK_FAILED = 'Previous action failed. Nothing was dispatched again.';
 export const HOST_APPROVE_CONTACT_FIRST = 'Approve this contact at your node first. Nothing was sent.';
 
 /**

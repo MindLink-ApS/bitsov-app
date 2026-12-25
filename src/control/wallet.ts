@@ -8,7 +8,7 @@ import { t } from '../i18n';
 import { createRoot, createSignal } from 'solid-js';
 import { CALL_ANSWER, CALL_HANGUP, CALL_ICE, CALL_OFFER, isCallKind, isCallTrafficKind } from './call';
 import { amount as fmtAmount } from './format';
-import type { Artifact, Channel, InvoiceStatus, Message, WalletOverview } from './types';
+import type { Artifact, Channel, InvoiceStatus, Message, PaymentRecord, WalletOverview } from './types';
 
 // ---- balance -----------------------------------------------------------------
 
@@ -313,10 +313,11 @@ export function activityTotals(items: Activity[]): { in: number; out: number; un
 //
 // The node lists messages but not its Lightning payments, so the app keeps a
 // small local log of the ones made here: amounts and status only (an invoice we
-// issued keeps its text, so its status can be read). It never gates a payment.
+// issued keeps its text, so its status can be read; a bill paid here keeps its
+// text only until its result is known). It never gates a payment.
 
 export type LoggedActivity = Activity & {
-  /** Invoices we issued: the invoice itself, to read whether it was paid. */
+  /** Invoices we issued: the invoice itself, to read whether it was paid. A payment not final yet: the bill it paid, to read the box's own record of it. */
   bolt11?: string;
   expiresAt?: number;
   /** The box it was made at. Older entries have none. */
@@ -371,6 +372,7 @@ export function artifactActivity(a: Artifact, who: string | null): LoggedActivit
       who,
       label: r.method === 'invoice' ? 'Paid an invoice' : 'Paid a node directly',
       status: r.status,
+      ...(a.invoice && r.status !== 'settled' && r.status !== 'failed' ? { bolt11: a.invoice } : {}),
     };
   }
   if (a.type === 'invoice') {
@@ -407,9 +409,9 @@ export function logActivity(added: LoggedActivity[], box?: string | null) {
 /**
  * What the box's book now records about a payment logged while not final. Forward only:
  * a row not known yet becomes settled, never back, and only a row that carries its ledger
- * id (an older row stays as it is). Nothing else moves it: the book cannot tell a failure
- * from a second attempt at a payment already made, so "did not go through" comes only from
- * the send's own reply.
+ * id (an older row stays as it is). The book cannot tell a failure from a second attempt at
+ * a payment already made, so "did not go through" never comes from here: it comes from the
+ * send's own reply, or from a check that found the payment failed ({@link endPayment}).
  */
 export function updatePayment(pendingId: string, outcome: string) {
   if (outcome !== 'settled') return;
@@ -419,6 +421,45 @@ export function updatePayment(pendingId: string, outcome: string) {
   const next = [...items];
   next[i] = { ...items[i], status: outcome };
   saveLog(next);
+}
+
+const final = (a: Activity) => a.status === 'settled' || a.status === 'failed';
+
+/**
+ * A logged payment ends, on proof only: the box's own record of its bill, or a check that found it failed for
+ * good. Forward only: a row that is final stays as it is. Its bill is not kept past its end.
+ * `msat`: what the box says was sent, when it says.
+ */
+export function endPayment(id: string, outcome: 'settled' | 'failed', msat?: number | null) {
+  const items = log.items();
+  const i = items.findIndex((a) => a.kind === 'payment' && a.id === id);
+  if (i < 0 || final(items[i])) return;
+  const { bolt11: _bill, ...kept } = items[i];
+  const next = [...items];
+  next[i] = { ...kept, status: outcome, ...(outcome === 'settled' && typeof msat === 'number' && msat > 0 ? { msat } : {}) };
+  saveLog(next);
+}
+
+/**
+ * What the box's own record of a bill proves about the payment logged here (`record`: its answer for exactly this
+ * bill's hash). Paid: the box has a payment it sent under that hash, settled. Not paid: only when a check has just
+ * found the payment the host held failed for good (`checkFailed`), and the box dates its failure at or after this
+ * payment left, by its own clock (`boxOffset`: the box's clock minus this device's; not known, nothing is proven).
+ * Anything else proves nothing.
+ */
+export function billOutcome(a: LoggedActivity, record: PaymentRecord | undefined, o: { checkFailed: boolean; boxOffset: number | null }): 'settled' | 'failed' | null {
+  if (!record || record.direction !== 'sent') return null;
+  if (record.state === 'settled') return 'settled';
+  if (record.state !== 'failed' || !o.checkFailed || o.boxOffset === null || record.at_ms === null) return null;
+  // The box dates its records in whole seconds.
+  return record.at_ms >= Math.floor((a.at + o.boxOffset) / 1000) * 1000 ? 'failed' : null;
+}
+
+/** The chat card of a payment that ended on such proof, by its ledger id or by the bill it paid; null when this card is not it or is final. */
+export function endPaymentCard(a: Artifact, of: { pendingId?: string; bolt11?: string }, outcome: 'settled' | 'failed'): Artifact | null {
+  if (a.type !== 'payment' || a.receipt.status === 'settled' || a.receipt.status === 'failed') return null;
+  const same = (of.pendingId !== undefined && a.receipt.pending_id === of.pendingId) || (of.bolt11 !== undefined && a.invoice === of.bolt11);
+  return same ? { ...a, receipt: { ...a.receipt, status: outcome } } : null;
 }
 
 /**
@@ -439,6 +480,9 @@ export const openPaymentCards = (all: Artifact[]): string[] =>
 /** Payments logged here whose outcome the box's book can still tell. */
 export const openPayments = (items: LoggedActivity[]): LoggedActivity[] =>
   items.filter((a) => a.kind === 'payment' && !!a.pendingId && a.status !== 'settled' && a.status !== 'failed');
+
+/** Payments logged here that are not final and keep their bill: the box's own record of that bill can be read. */
+export const openBills = (items: LoggedActivity[]): LoggedActivity[] => items.filter((a) => a.kind === 'payment' && !!a.bolt11 && !final(a));
 
 /** What the node now says about an invoice we issued. */
 export function updateInvoice(id: string, status: InvoiceStatus) {

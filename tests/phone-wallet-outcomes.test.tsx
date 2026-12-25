@@ -1,0 +1,147 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { render } from 'solid-js/web';
+import { ControlCenter } from '../src/control/Shell';
+import { sampleBolt11, sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
+import { resetContactsForTests } from '../src/control/petnames';
+import { resetPaymentRecords } from '../src/control/paymentRecords';
+import { billOutcome, endPayment, logActivity, loggedActivity, resetActivityLog, type LoggedActivity } from '../src/control/wallet';
+import type { Source } from '../src/control/source';
+import type { PaymentRecord } from '../src/control/types';
+import { setLanguagePref } from '../src/i18n';
+
+// What a payment's row on the phone's wallet says once its result is known, and what it says while it is not.
+
+const HOUR = 3_600_000, HASH = 'ab'.repeat(32);
+const FAILED = 'Previous action failed. Nothing was dispatched again.', SETTLED = 'Previous action settled. Nothing was dispatched again.';
+let dispose: (() => void) | undefined;
+const $ = <T extends HTMLElement = HTMLElement>(s: string) => document.querySelector<T>(s);
+const settle = async () => { for (let i = 0; i < 200; i++) await Promise.resolve(); };
+beforeEach(() => { localStorage.clear(); resetContactsForTests(); resetActivityLog(); resetPaymentRecords(); setLanguagePref('en'); });
+afterEach(() => { dispose?.(); document.body.innerHTML = ''; vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+/** The box: what its book says of each ledger id, what its own record says of each bill, and what a check answers. */
+type Box = { open: number; lines: Record<string, 'open' | 'settled' | 'unknown'>; records: Record<string, Partial<PaymentRecord>>; check: () => string; pay: Source['pay'] };
+async function wallet(box: Partial<Box> = {}) {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPhone'); vi.stubGlobal('__TAURI_INTERNALS__', {});
+  vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
+  const b: Box = { open: 0, lines: {}, records: {}, check: () => 'No pending spend', pay: async () => { throw { code: 'invalid', message: 'x' }; }, ...box };
+  const source = sampleSource({ firstLiveMs: 1e9 });
+  const base = await source.wallet(), budget = source.budgetStatus, overview = source.nodeOverview;
+  source.nodeOverview = async () => ({ ...await overview(), network: 'signet', node_id: SAMPLE_OWN_ID, money_ready: true });
+  source.wallet = async () => ({ ...base, lightning_spendable_sats: 12_345 });
+  source.budgetStatus = async () => ({ ...await budget(), ceiling_msat: 5_000_000, spent_msat: 0, unsettled_msat: b.open, rows: [], node_grant: null, ...(b.open ? { open_record: 'cd'.repeat(16) } : {}) });
+  source.spendStatus = async () => ({ state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 600_000, pending: null, window_ms: 600_000 });
+  source.messages = async () => [];
+  source.invoiceAmount = async (bolt11) => ({ bolt11, amount_msat: 500_000, payee: '02' + 'ab'.repeat(32), description: null, expires_at_ms: Date.now() + HOUR, network: 'signet', payment_hash: HASH });
+  source.pay = (...a) => b.pay(...a);
+  source.paymentOutcome = async (id) => ({ status: b.lines[id] ?? 'unknown' });
+  source.paymentRecords = async (list) => list.map((): PaymentRecord => ({ payment_hash: HASH, direction: null, state: 'none', amount_msat: null, at_ms: null, box_now_ms: Date.now(), ...b.records[HASH] }));
+  source.spendReconcile = async () => b.check();
+  dispose = render(() => <ControlCenter source={source} active ready live phone remote localApproval spendScoped error={null} ownId={SAMPLE_OWN_ID} firstRun={null} onReconnect={async () => {}} />, document.body);
+  await settle();
+  $('[data-phone-tab="wallet"]')!.click(); await settle();
+  return b;
+}
+const payBill = async (bill: string) => {
+  $('[data-wallet-go="send"]')!.click(); await settle();
+  const field = $<HTMLTextAreaElement>('[data-send-to]')!; field.value = bill; field.dispatchEvent(new Event('input', { bubbles: true })); await settle();
+  field.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); await settle();
+  $('[data-wallet-confirm]')!.click(); await settle();
+  $('[data-ios-back="wallet"]')!.click(); await settle();
+};
+const row = (id: string) => $(`[data-wallet-recent] [data-activity-id="${id}"]`)?.textContent?.replace(/\s/g, ' ') ?? null;
+const paid = (id: string, more: Partial<LoggedActivity> = {}): LoggedActivity => ({ id, at: Date.now() - 60_000, kind: 'payment', direction: 'out', msat: 500_000, who: null, label: 'Paid an invoice', status: 'pending', ...more });
+const check = async () => { $('[data-wallet-not-done] [data-spend-reconcile]')!.click(); await settle(); };
+
+it('a payment that came back pending and then failed for good: the check’s answer ends its row as not paid', async () => {
+  const box: Partial<Box> = { lines: {} };
+  box.pay = async (_bolt11, msat) => { box.open = 505_000; box.lines!.L1 = 'open'; return { method: 'invoice', amount_msat: msat, status: 'pending', paid_at_ms: Date.now(), pending_id: 'L1' }; };
+  // The host proves it failed, closes its line at nothing and lets go of its record.
+  box.check = () => { box.open = 0; box.lines!.L1 = 'unknown'; return FAILED; };
+  const b = await wallet(box);
+  Object.assign(b, box);
+  await payBill('lnbc5u1bill');
+  expect($('[data-not-done="p:L1"]')!.textContent).toContain('Do not pay it again.');
+  await check();
+  expect($('[data-not-done="p:L1"]'), 'no card says maybe paid about a bill proven unpaid').toBeNull();
+  expect(document.body.textContent).not.toContain('Do not pay it again.');
+  expect(row('p:L1')).toMatch(/did not go through.*Nothing was paid/);
+  expect(loggedActivity().find((a) => a.id === 'p:L1')!.status).toBe('failed');
+  expect($<HTMLButtonElement>('[data-wallet-go="send"]')!.disabled, 'the bill can be paid again').toBe(false);
+});
+
+it('only the row the check itself ended is moved: not one whose line stays open, and not one that was closed before', async () => {
+  logActivity([paid('p:STILL', { pendingId: 'STILL' }), paid('p:OLD', { pendingId: 'OLD' })], SAMPLE_OWN_ID);
+  const box: Partial<Box> = { open: 505_000, lines: { STILL: 'open', OLD: 'unknown' } };
+  box.check = () => FAILED;
+  Object.assign(await wallet(box), box);
+  await check();
+  expect(loggedActivity().map((a) => [a.id, a.status]).sort()).toEqual([['p:OLD', 'pending'], ['p:STILL', 'pending']]);
+});
+
+it('a check that says settled never ends a row as not paid', async () => {
+  logActivity([paid('p:L2', { pendingId: 'L2' })], SAMPLE_OWN_ID);
+  const box: Partial<Box> = { open: 505_000, lines: { L2: 'open' } };
+  box.check = () => { box.open = 0; box.lines!.L2 = 'unknown'; return SETTLED; };
+  Object.assign(await wallet(box), box);
+  await check();
+  expect(loggedActivity()[0].status).toBe('pending');
+});
+
+it('a row without a ledger id follows the box’s own record of its bill: paid at any time, not paid only with the check’s own answer', async () => {
+  const bill = sampleBolt11(500_000, null, HASH, Date.now() - 60_000);
+  logActivity([paid('p:invoice:1:500000', { bolt11: bill })], SAMPLE_OWN_ID);
+  // An older failure of the same bill says nothing about this payment.
+  const box: Partial<Box> = { open: 505_000, records: { [HASH]: { direction: 'sent', state: 'failed', at_ms: Date.now() - HOUR } } };
+  box.check = () => FAILED;
+  const b = await wallet(box);
+  Object.assign(b, box);
+  await check();
+  expect(loggedActivity()[0].status, 'a failure from before this payment left').toBe('pending');
+  b.records[HASH] = { direction: 'sent', state: 'failed', at_ms: Date.now() };
+  await check();
+  expect(loggedActivity()[0].status).toBe('failed');
+});
+
+it('the box’s own record of a bill says paid: the row is paid, with what the box says it cost', async () => {
+  const bill = sampleBolt11(500_000, null, HASH, Date.now() - 60_000);
+  logActivity([paid('p:invoice:1:500000', { bolt11: bill })], SAMPLE_OWN_ID);
+  await wallet({ records: { [HASH]: { direction: 'sent', state: 'settled', amount_msat: 500_000, at_ms: Date.now(), fee_paid_msat: 2000 } } });
+  expect(loggedActivity()[0]).toMatchObject({ status: 'settled', msat: 500_000 });
+  expect(row('p:invoice:1:500000')).toMatch(/−500 sats/);
+});
+
+it('what the box’s record says of another payment, or of money that came in, moves nothing', async () => {
+  const bill = sampleBolt11(500_000, null, HASH, Date.now() - 60_000);
+  logActivity([paid('p:invoice:1:500000', { bolt11: bill })], SAMPLE_OWN_ID);
+  const b = await wallet({ records: { [HASH]: { direction: 'received', state: 'settled', amount_msat: 500_000, at_ms: Date.now() } } });
+  expect(loggedActivity()[0].status).toBe('pending');
+  b.records[HASH] = { payment_hash: 'ef'.repeat(32), direction: 'sent', state: 'settled', amount_msat: 500_000, at_ms: Date.now() };
+  $('[data-phone-tab="chats"]')!.click(); await settle(); $('[data-phone-tab="wallet"]')!.click(); await settle();
+  expect(loggedActivity()[0].status).toBe('pending');
+});
+
+it('a failure in the box’s record proves nothing without the check’s answer, the box’s clock, a time, or a payment that was sent', () => {
+  const at = 1_800_000_000_000, a = paid('p:x', { at });
+  const failed = (more: Partial<PaymentRecord> = {}): PaymentRecord => ({ payment_hash: HASH, direction: 'sent', state: 'failed', amount_msat: 500_000, at_ms: at + 5000, ...more });
+  const sure = { checkFailed: true, boxOffset: 0 };
+  expect(billOutcome(a, failed(), sure)).toBe('failed');
+  expect(billOutcome(a, failed(), { ...sure, checkFailed: false })).toBeNull();
+  expect(billOutcome(a, failed(), { ...sure, boxOffset: null })).toBeNull();
+  expect(billOutcome(a, failed({ at_ms: null }), sure)).toBeNull();
+  expect(billOutcome(a, failed({ direction: 'received' }), sure)).toBeNull();
+  expect(billOutcome(a, failed({ at_ms: at - 1000 }), sure), 'dated before it left').toBeNull();
+  // The box's clock runs an hour ahead: a failure it dates half an hour after this device's time is from before.
+  expect(billOutcome(a, failed({ at_ms: at + 1_800_000 }), { ...sure, boxOffset: HOUR })).toBeNull();
+  for (const state of ['open', 'none', 'unread', 'hidden'] as const) expect(billOutcome(a, failed({ state }), sure), state).toBeNull();
+  expect(billOutcome(a, undefined, sure)).toBeNull();
+});
+
+it('a row that ended stays as it ended, and does not keep its bill', () => {
+  logActivity([paid('p:x', { bolt11: 'lnbc1bill' })], SAMPLE_OWN_ID);
+  endPayment('p:x', 'failed');
+  expect(loggedActivity()[0]).toMatchObject({ status: 'failed' });
+  expect(loggedActivity()[0].bolt11).toBeUndefined();
+  endPayment('p:x', 'settled', 1);
+  expect(loggedActivity()[0]).toMatchObject({ status: 'failed', msat: 500_000 });
+});

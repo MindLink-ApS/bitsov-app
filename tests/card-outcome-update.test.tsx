@@ -142,12 +142,15 @@ it('the card’s check settles the book, then the card and the Activity row both
   expect(source.keysend).toHaveBeenCalledTimes(1);
 });
 
-it('the outcome check asks the box one thing only: the payment outcome', () => {
+it('the outcome check only reads: the payment outcome in the book, and the box’s own record of a bill', () => {
   const shell = readFileSync(join(__dirname, '../src/control/Shell.tsx'), 'utf8');
+  // From the check itself to the end of what follows a press on Check now.
   const start = shell.indexOf('const checkPaymentOutcomes = async');
-  const body = shell.slice(start, shell.indexOf('\n  };\n', start));
+  const last = shell.indexOf('const followCheck = async', start);
   expect(start).toBeGreaterThan(0);
-  expect(body.match(/source\.[a-zA-Z]+/g)).toEqual(['source.paymentOutcome']);
+  expect(last).toBeGreaterThan(start);
+  const body = shell.slice(start, shell.indexOf('\n  };\n', last));
+  expect([...new Set(body.match(/source\.[a-zA-Z]+/g))].sort()).toEqual(['source.paymentOutcome', 'source.paymentRecords']);
 });
 
 it('an answer that arrives after the box changed moves neither the card nor the row', async () => {
