@@ -459,7 +459,6 @@ export const NODE_WORDS: Record<string, number> = {
   'da:caPeersExtra774': 1,
   'da:caPreviousNodeKey': 1,
   'da:caPricesFromTheirSignedCardBeforeAnythingIsPaid': 1,
-  'da:caPriceUnavailableCouldNotReadPeerPrice': 1,
   'da:caReadAContactSProfileCardOrPagesStraight': 1,
   'da:caReadHereLiveFeedNodeWideTotalsAndHourly': 1,
   'da:caReadingYourNode': 1,

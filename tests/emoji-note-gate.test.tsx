@@ -86,10 +86,9 @@ it.each(['en', 'da'] as const)('%s: gated, first contact, a 👍 draft: the reas
   expect(send().disabled).toBe(true);
   expect($('[data-emoji-price]')).toBeNull();
   expect(document.body.textContent).not.toContain(NOTE[lang]);
-  // The chip is the message part; the total is behind the header's ⓘ, not in sight twice. The full reason is the screen reader's.
+  // A press that cannot be made shows no price: neither in the bar nor over Send. The full reason is the screen reader's.
   expect((onScreen().match(/5 sats/g) ?? []).length).toBe(0);
-  expect(document.querySelector('.track-head [data-head-chip]')?.textContent).toBe('2 sats');
-  expect(document.querySelector('.track-head [data-head-ceiling]')?.textContent).toMatch(/5 sats/);
+  expect($('[data-head-chip], [data-head-ceiling], [data-press-cost]')).toBeNull();
 });
 
 it.each(['en', 'da'] as const)('%s: gated, returning contact, a 👍 draft: the reason, and no emoji price line', async (lang) => {

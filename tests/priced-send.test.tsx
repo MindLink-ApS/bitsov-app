@@ -77,7 +77,7 @@ it.each(['loading', 'failed', 'missing', 'stale', 'fee'] as const)('disables sen
   const source = sourceForSend();
   source.priceQuote = () => state === 'loading' ? new Promise(() => {}) : state === 'failed' ? Promise.reject('price read failed') : Promise.resolve({ ...quote, ...(state === 'missing' ? { peer_msat: null } : state === 'stale' ? { peer_stale: true } : { max_routing_fee_msat: undefined }) });
   await open(source);
-  await vi.waitFor(() => expect(line()).toMatch(state === 'loading' ? /price loading/ : /price unavailable/));
+  await vi.waitFor(() => expect(line()).toMatch(state === 'loading' ? /price loading/ : state === 'failed' ? /price can’t be read right now/ : /price unavailable/));
   expect($<HTMLButtonElement>('[data-send]').disabled).toBe(true);
   enter(); expect(source.send).not.toHaveBeenCalled();
 });

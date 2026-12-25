@@ -19,6 +19,8 @@ import { LocalTrustDisclosure } from './onboarding/LocalTrustDisclosure';
 import { InitializationRepair } from './onboarding/InitializationRepair';
 import { restoreFailureKind } from './onboarding/restoreFailure';
 import { OfflineNode } from './control/OfflineNode';
+import { StoredChats } from './control/PhoneChats';
+import { savedPeople } from './control/petnames';
 import { followHelpBox } from './control/helpFacts';
 import { boxOffline, boxPage, boxRefused, boxRepairing } from './control/boxPage';
 import { HelpLink, HelpStatusLine } from './control/HelpPage';
@@ -281,8 +283,9 @@ function AppScreen() {
     && status().box_stopped !== true && !pairing().remote && lastRead()?.link_unreadable !== true;
   followHelpBox(boxNow, ownBoxConnected, () => status().node_id);
   onCleanup(() => followHelpBox(null));
+  const boxLastSeen = () => (!status().node_id || status().node_id === lastSeen()?.nodeId ? lastSeen()?.at ?? null : null);
   const offlineScreen = (level: () => 1 | 2 = () => 2) => <Show when={offline()}><OfflineNode remote={pairing().remote} level={level()}
-    lastSeen={!status().node_id || status().node_id === lastSeen()?.nodeId ? lastSeen()?.at : null}
+    lastSeen={boxLastSeen()}
     retryAfterSecs={status().retry_after_secs} onRetry={retryPairing} /></Show>;
   let timer: number | undefined;
   // The connection card's facts: when the status read last reached the node, and its round trip (display only).
@@ -443,6 +446,18 @@ function AppScreen() {
   const startCannotSucceed = () => pairing().refused === true || status().connection_error?.kind === 'secure_storage_unavailable';
   const returningStart = () => returning() === true && !startCannotSucceed() && !trustAck() && !showIdentityGate() && !repairing()
     && !networkRefused() && !status().locked && !offline() && !changeNode();
+  // A phone that starts while its box is away shows the people it has names for, not a page about the box.
+  // Only for a phone whose setup is done and whose box has not said no; the trust gate and the shell stay
+  // closed. It holds for a moment once the box answers, until the pairing read says who it is.
+  const storedNow = createMemo(() => onPhone && source().mode === 'node' && phoneSetup() === false && pairing().remote && !pairing().bootstrap && !pairing().refused
+    && !status().locked && !status().ready && !networkRefused() && !repairing() && !linkUnreadable() && !changeNode()
+    && (offline() || (starting() && !status().error)) && savedPeople().length > 0);
+  const [storedChats, setStoredChats] = createSignal(false);
+  createEffect(on([storedNow, statusReady], ([now, ready]) => {
+    if (now || !ready) { setStoredChats(now); return; }
+    const timer = window.setTimeout(() => setStoredChats(false), 2 * POLL_MS);
+    onCleanup(() => clearTimeout(timer));
+  }));
   const setupHidden = () => (offline() && !changeNode() && !repairing());
   const phoneOnboarding = () => <PhoneOnboarding
     status={status} pairing={pairing} device={device} platform={platform}
@@ -450,7 +465,7 @@ function AppScreen() {
     preview={link => source().remoteAccessPreview(link)}
     connect={async link => { try { return await source().remoteAccessImport(link); } finally { await poll(); } }}
     retry={retryPairing}
-    forget={async () => { await source().remoteAccessForget(); await poll(); }}
+    forget={async () => { await source().remoteAccessForget(status().node_id); await poll(); }}
     beginJoin={() => source().joinDevice({ action: 'start_second' })}
     join={input => source().joinDevice(input)}
     openSettings={() => invoke<void>('open_app_settings')}
@@ -492,7 +507,7 @@ function AppScreen() {
             onSetupIntent={setSetupIntent}
             device={device}
             joinDevice={input => source().joinDevice(input)}
-            onForgetRemote={() => source().remoteAccessForget()}
+            onForgetRemote={() => source().remoteAccessForget(status().node_id)}
             onPreviewRemote={(link) => source().remoteAccessPreview(link)}
             onImportRemote={(link) => source().remoteAccessImport(link)}
             onScanRemote={canScanPairingQr ? scanPairingLink : desktopScan ? scanPairingLinkWithCamera : undefined}
@@ -694,9 +709,9 @@ function AppScreen() {
     <Show when={!phoneFlow() && !phoneTrustFlow() && (!onPhone || phoneSetup() !== null)}>
     <Show
       when={trustAck()}
-      fallback={
+      fallback={<Show when={!storedChats()} fallback={<StoredChats lastSeen={boxLastSeen()} retryAfterSecs={status().retry_after_secs} onRetry={retryPairing} onChangeBox={() => setChangeNode(true)} />}>
         <ControlCenter localApproval={pairing().state === 'fallback'} spendScoped={pairing().scopes.includes('spend')} remote={pairing().remote} localOwner={status().local_owner === true && !pairing().remote} phone={onPhone} retryAfterSecs={status().retry_after_secs} onReconnect={retryPairing} source={source()} active={false} ready={status().ready} boxStopped={status().box_stopped === true} boxStartedHere={status().box_started_here} boxEnd={status().box_end} onStartBox={startBoxAgain} error={status().error} pillStatus={pillStatus()} ownId={status().node_id} firstRun={firstRun} />
-      }
+      </Show>}
     >
       <ControlCenter
         localApproval={pairing().state === 'fallback'}
@@ -705,6 +720,7 @@ function AppScreen() {
         phone={onPhone}
         hostedBy={pairing().hosted_by ?? null}
         offline={offlineScreen()}
+        lastSeen={boxLastSeen()}
         retryAfterSecs={status().retry_after_secs}
         onReconnect={retryPairing}
         source={source()}
