@@ -4427,6 +4427,7 @@ export function ControlCenter(props: Props) {
               onScan={mobileQrScannerAvailable() ? scanPairingLink : cameraQrScannerAvailable() ? scanPairingLinkWithCamera : undefined}
               mobile={isMobilePlatform()}
               phone={isMobilePlatform()}
+              remoteOnly={props.remoteOnly}
             /> : undefined} stuck={pill().stuck ? (props.boxStopped ? 'stopped' : props.remote ? 'remote' : 'local') : null} onQuit={() => source.appQuit()} boxEnd={props.boxEnd} onStartBox={startBox} overview={overview()} link={link()} peers={peers()} peersKnown={peersLoaded() && !errors.peers} now={now()} error={props.error ?? errors.overview ?? errors.peers} waiting={waiting.overview} onReconnect={async () => { await reconnect(); await loadOverview(); await loadPeers(); }} />
           </Match>
           <Match when={tab() === 'devices'}>

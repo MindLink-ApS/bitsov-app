@@ -518,7 +518,7 @@ function AppScreen() {
             onSetupIntent={setSetupIntent}
             device={device}
             joinDevice={input => source().joinDevice(input)}
-            onForgetRemote={() => source().remoteAccessForget()}
+            onForgetRemote={(asked) => source().remoteAccessForget(asked)}
             onPreviewRemote={(link) => source().remoteAccessPreview(link)}
             onImportRemote={importRemote}
             onScanRemote={canScanPairingQr ? scanPairingLink : desktopScan ? scanPairingLinkWithCamera : undefined}

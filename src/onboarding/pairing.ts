@@ -121,6 +121,18 @@ export type PairingView = {
  */
 export const CONNECT_BOX_FIRST = 'Connect this BitSov to your box on another computer to continue.';
 
+/** Host answer to a first link while a connection is live: nothing is saved. Read by its text; quitting alone changes nothing. */
+export const REPLACE_WHILE_CONNECTED = 'remote access is already active; quit BitSov before replacing its pairing link';
+
+/**
+ * The first link of a box that is not set up, given to an app that is connected to another box: the host's join
+ * path answers "unclaimed", and its path for a first link answers that a connection is live.
+ */
+export function firstLinkWhileConnected(error: unknown): boolean {
+  if (error && typeof error === 'object' && 'kind' in error) return error.kind === 'unclaimed';
+  return withoutErrorPrefix(String(error)) === REPLACE_WHILE_CONNECTED;
+}
+
 export type StepStatus = 'todo' | 'active' | 'done' | 'failed' | 'skipped' | 'blocked';
 export type Step = { id: 'node' | 'pair' | 'identity' | 'fund'; label: string; status: StepStatus };
 

@@ -144,6 +144,93 @@ it('this Mac is never offered as the box, and a refused box is said to be on ano
   expect($('[data-mainnet-beta]')?.dataset.mainnetBeta).toBe('other');
 });
 
+// As the host says it after pairing with a box on another network: the link is saved and connected, the box is not used.
+const REFUSED_LINE = 'This BitSov build works only with a box on Bitcoin mainnet.';
+function savedBoxNotUsed(over: Record<string, Reply> = {}) {
+  return boxElsewhere({
+    node_status: () => ({ ready: false, node_id: null, error: REFUSED_LINE, mainnet_beta: true, remote_only: true, network_refusal: 'not_mainnet' }),
+    pairing_status: () => ({ state: 'failed', scopes: [], short_code: null, code_from_node: false, reason: REFUSED_LINE, remote: true, bootstrap: null, trust_acknowledged_node_id: null }),
+    ...over,
+  });
+}
+
+it('a saved box this app will not use can be removed on the first page: it asks first, and the host is told that the person said yes', async () => {
+  const forgets: unknown[] = [];
+  savedBoxNotUsed({ remote_access_forget: (args) => { forgets.push(args ?? null); return null; } });
+  dispose = render(() => <App />, host);
+  await vi.waitFor(() => expect($('[data-remote-access]')).not.toBeNull());
+  await vi.waitFor(() => expect($('[data-first-run] [data-remove-connection]')).not.toBeNull());
+  expect($('[data-use-local]')).toBeNull();
+  $<HTMLButtonElement>('[data-remove-connection]')!.click();
+  await vi.waitFor(() => expect($('[data-remove-connection-asks]')).not.toBeNull());
+  expect(forgets).toEqual([]);
+  $<HTMLButtonElement>('[data-remove-connection-yes]')!.click();
+  await vi.waitFor(() => expect(forgets).toEqual([{ confirmed: true }]));
+  await vi.waitFor(() => expect($('[data-first-run] .local-node-switch')?.textContent).toContain('The saved link is removed.'));
+});
+
+it('after the removal, a new box\'s first link pasted in the same window is answered with the one step left: quit', async () => {
+  savedBoxNotUsed({
+    remote_access_forget: () => null,
+    remote_access_preview: () => ({ endpoint: 'new:4242', node_id_fingerprint: 'cdcdcdcd…cdcdcdcd', first_run: true }),
+    remote_access_connect: () => { throw { kind: 'unclaimed', detail: "This box isn't set up yet. Finish setup on a Mac, then add this phone." }; },
+    remote_access_import: () => { throw 'remote access is already active; quit BitSov before replacing its pairing link'; },
+  });
+  dispose = render(() => <App />, host);
+  await vi.waitFor(() => expect($('[data-first-run] [data-remove-connection]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-remove-connection]')!.click();
+  await vi.waitFor(() => expect($('[data-remove-connection-yes]')).not.toBeNull());
+  $<HTMLButtonElement>('[data-remove-connection-yes]')!.click();
+  await vi.waitFor(() => expect($('[data-first-run] .local-node-switch')?.textContent).toContain('The saved link is removed.'));
+  const input = $<HTMLInputElement>('#remote-pairing-link')!;
+  input.value = 'bitsov://pair/a-new-box';
+  input.dispatchEvent(new InputEvent('input', { bubbles: true }));
+  const form = $<HTMLFormElement>('[data-remote-access]')!;
+  form.requestSubmit();
+  await vi.waitFor(() => expect(form.querySelector('[data-pairing-preview]')).not.toBeNull());
+  form.requestSubmit();
+  await vi.waitFor(() => expect(form.querySelector('[data-soft-summary]')?.textContent).toBe('Quit BitSov, open it again, and paste this link.'));
+});
+
+it('before any link is saved there is nothing to remove', async () => {
+  boxElsewhere({
+    node_status: () => ({ ready: false, node_id: null, error: 'Connect this BitSov to your box on another computer to continue.', mainnet_beta: true, remote_only: true }),
+    pairing_status: () => ({ state: 'starting', scopes: [], short_code: null, code_from_node: false, reason: null, remote: true, bootstrap: null, trust_acknowledged_node_id: null }),
+  });
+  dispose = render(() => <App />, host);
+  await vi.waitFor(() => expect($('[data-remote-access]')).not.toBeNull());
+  expect($('[data-remove-connection]')).toBeNull();
+  expect($('[data-use-local]')).toBeNull();
+});
+
+it.each([
+  ['en', 'This BitSov is connected to another box. Remove that connection, quit BitSov, and paste this link again.'],
+  ['da', 'Denne BitSov er forbundet til en anden boks. Fjern den forbindelse, afslut BitSov, og indsæt linket igen.'],
+] as const)('the first link of a new box, while another box is connected, is answered with the way on (%s)', async (lang, said) => {
+  setLanguagePref(lang);
+  const { calls } = savedBoxNotUsed({
+    remote_access_preview: () => ({ endpoint: 'new:4242', node_id_fingerprint: 'cdcdcdcd…cdcdcdcd', first_run: true }),
+    // The host's two answers, as it gives them: the join path refuses a box that is not set up, and the path for
+    // a first link refuses while a connection is live.
+    remote_access_connect: () => { throw { kind: 'unclaimed', detail: "This box isn't set up yet. Finish setup on a Mac, then add this phone." }; },
+    remote_access_import: () => { throw 'remote access is already active; quit BitSov before replacing its pairing link'; },
+  });
+  dispose = render(() => <App />, host);
+  await vi.waitFor(() => expect($('#remote-pairing-link')).not.toBeNull());
+  const input = $<HTMLInputElement>('#remote-pairing-link')!;
+  input.value = 'bitsov://pair/a-new-box';
+  input.dispatchEvent(new InputEvent('input', { bubbles: true }));
+  const form = $<HTMLFormElement>('[data-remote-access]')!;
+  form.requestSubmit();
+  await vi.waitFor(() => expect(form.querySelector('[data-pairing-preview]')).not.toBeNull());
+  form.requestSubmit();
+  await vi.waitFor(() => expect(calls).toContain('remote_access_import'));
+  await vi.waitFor(() => expect(form.querySelector('[data-soft-summary]')?.textContent).toBe(said));
+  expect(form.textContent).not.toMatch(/already active|phone|telefon/i);
+  // The step it names is on this page.
+  expect($('[data-first-run] [data-remove-connection]')).not.toBeNull();
+});
+
 it('a missed status read never takes the line away', async () => {
   let fail = false;
   vi.useFakeTimers({ shouldAdvanceTime: true });
