@@ -1,6 +1,7 @@
 import { render } from 'solid-js/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
+import { keptCost, reloadCostsForTests, rememberCost } from '../src/control/messageCosts';
 import { setLanguagePref } from '../src/i18n';
 import { PairAnotherNode } from '../src/onboarding/PairAnotherNode';
 import { INITIAL_PAIRING, type ConnectionError } from '../src/onboarding/pairing';
@@ -68,15 +69,41 @@ async function host(agent: string, box_switch: 'pending' | 'compare' | 'refused'
   const count = (cmd: string) => calls.filter(([c]) => c === cmd).length;
   return { box, calls, count };
 }
+/** The page where another box is chosen: behind You on a phone, in the settings elsewhere. */
+async function openBoxPage() {
+  if (!document.querySelector('[data-phone-tab="you"]')) { document.querySelector<HTMLButtonElement>('[data-tab="node"]')!.click(); return tick(); }
+  for (const at of ['[data-phone-tab="you"]', '[data-you-row="box"]', '[data-you-row="change"]']) { document.querySelector<HTMLButtonElement>(at)!.click(); await tick(); }
+}
 async function scanAndSay() {
   scanner.scan.mockResolvedValue({ content: 'bitsov://pair/new' });
-  document.querySelector<HTMLButtonElement>('[data-tab="node"]')!.click(); await tick();
+  await openBoxPage();
   document.querySelector<HTMLButtonElement>('[data-pair-another-open]')!.click(); await tick();
   button('Scan koden med kameraet')!.click(); await tick();
   button('Skift boks')!.click(); await tick();
 }
 
 describe('a phone in the middle of a switch', () => {
+  it('what messages cost at the old box is kept until the new one is confirmed, and through a no', async () => {
+    localStorage.clear(); reloadCostsForTests();
+    const { box } = await host(IPHONE);
+    rememberCost(OLD, 'm', { amount_msat: 1000, fee_paid_msat: 5 });
+    rememberCost(NEW, 'n', { amount_msat: 2000, fee_paid_msat: 0 });
+    const kept = () => { reloadCostsForTests(); return [keptCost(OLD, 'm'), keptCost(NEW, 'n')]; };
+    await scanAndSay(); await wait(3000);
+    expect(screen()).toBe('words');
+    expect(kept()).toEqual([1005, 2000]);
+    button('De er ikke ens')!.click(); await tick(); await wait(3000);
+    expect(kept()[0]).toBe(1005);
+    button('Annuller')!.click(); await tick(); await wait(1500);
+    // Another try, and this time both say yes.
+    rememberCost(NEW, 'n', { amount_msat: 2000, fee_paid_msat: 0 });
+    await scanAndSay(); await wait(3000);
+    box.approved = true;
+    button('De er ens')!.click(); await tick(); await wait(3000);
+    expect(box.settled).toBe(true);
+    expect(kept()).toEqual([null, 2000]);
+  });
+
   it('words that differ go back to the old box and say so', async () => {
     const { count } = await host(IPHONE);
     await scanAndSay(); await wait(3000);
@@ -147,7 +174,7 @@ describe('the answers of outside reviewers', () => {
   it('the question names the box in use and the new one, by label and short code, with no address', async () => {
     await host(IPHONE);
     scanner.scan.mockResolvedValue({ content: 'bitsov://pair/new' });
-    document.querySelector<HTMLButtonElement>('[data-tab="node"]')!.click(); await tick();
+    await openBoxPage();
     document.querySelector<HTMLButtonElement>('[data-pair-another-open]')!.click(); await tick();
     button('Scan koden med kameraet')!.click(); await tick();
     const boxes = document.querySelector('[data-switch-boxes]')!;
@@ -158,7 +185,7 @@ describe('the answers of outside reviewers', () => {
   it('the box in use, scanned again, is not called a switch', async () => {
     const { count } = await host(IPHONE, null, 'aaaaaaaa…aaaaaaaa');
     scanner.scan.mockResolvedValue({ content: 'bitsov://pair/same' });
-    document.querySelector<HTMLButtonElement>('[data-tab="node"]')!.click(); await tick();
+    await openBoxPage();
     document.querySelector<HTMLButtonElement>('[data-pair-another-open]')!.click(); await tick();
     button('Scan koden med kameraet')!.click(); await tick();
     expect(h1()).toBe('Par denne boks igen?');
@@ -321,7 +348,7 @@ describe('the person on this phone decides, and the page says only what the host
 
 describe('the second round', () => {
   const openFlow = async () => {
-    document.querySelector<HTMLButtonElement>('[data-tab="node"]')!.click(); await tick();
+    await openBoxPage();
     document.querySelector<HTMLButtonElement>('[data-pair-another-open]')!.click(); await tick();
   };
 

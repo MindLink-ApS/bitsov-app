@@ -4,6 +4,21 @@ import { Dynamic } from 'solid-js/web';
 import { BoxIllustration } from '../onboarding/BoxIllustration';
 import { HelpLink, HelpStatusLine } from './HelpPage';
 
+/** One retry at a time, and whether the last one failed. */
+export function createRetry(onRetry: () => void | Promise<void>) {
+  const [busy, setBusy] = createSignal(false);
+  const [failed, setFailed] = createSignal(false);
+  const retry = async () => {
+    if (busy()) return;
+    setBusy(true);
+    setFailed(false);
+    try { await onRetry(); }
+    catch { setFailed(true); }
+    finally { setBusy(false); }
+  };
+  return { busy, failed, retry };
+}
+
 /** Connection recovery only; retry uses the existing host pairing path. */
 export function OfflineNode(props: {
   remote: boolean;
@@ -13,16 +28,7 @@ export function OfflineNode(props: {
   /** 1 when this card is the page (first run with setup hidden); 2 under another page heading. */
   level?: 1 | 2;
 }) {
-  const [busy, setBusy] = createSignal(false);
-  const [failed, setFailed] = createSignal(false);
-  const retry = async () => {
-    if (busy()) return;
-    setBusy(true);
-    setFailed(false);
-    try { await props.onRetry(); }
-    catch { setFailed(true); }
-    finally { setBusy(false); }
-  };
+  const { busy, failed, retry } = createRetry(() => props.onRetry());
   return <section class="node-offline" data-node-offline aria-label={tr('caNodeOffline')}>
     <BoxIllustration offline />
     <Dynamic component={props.level === 1 ? 'h1' : 'h2'} data-offline-title>{tr('caYourNodeIsOffline')}</Dynamic>

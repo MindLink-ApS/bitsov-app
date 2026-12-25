@@ -60,9 +60,14 @@ it('does not show a refusal for the product status', async () => {
 it.each(['en', 'da'] as const)('says a regtest-test build is a test build in %s', async lang => {
   setLanguagePref(lang);
   show('none', false, { regtest_test_build: true });
-  await vi.waitFor(() => expect(root.querySelector('[data-regtest-test-build]')?.textContent).toContain(
-    lang === 'en' ? 'Test build for a local regtest network.' : 'Testversion til et lokalt regtest-netværk.'));
-  expect(root.querySelector('[data-regtest-test-build]')?.getAttribute('role')).toBe('status');
+  // One thin line on every screen; what it means, and the network's name, behind a tap.
+  await vi.waitFor(() => expect(root.querySelector('[data-regtest-test-build]')?.textContent).toBe(lang === 'en' ? 'Test money' : 'Testpenge'));
+  root.querySelector<HTMLButtonElement>('[data-regtest-test-build]')!.click();
+  const sheet = document.querySelector('[data-sheet]')!;
+  expect(sheet.textContent).toContain(lang === 'en' ? 'This is a test version. It cannot use real money.' : 'Det her er en testversion. Den kan ikke bruge rigtige penge.');
+  expect(sheet.querySelector('details:not([open]) [data-regtest-test-build-more]')?.textContent).toContain(lang === 'en' ? 'Test build for a local regtest network.' : 'Testversion til et lokalt regtest-netværk.');
+  sheet.querySelector<HTMLButtonElement>('[data-sheet-close]')!.click();
+  expect(document.querySelector('[data-sheet]')).toBeNull();
   expect(root.querySelector('[data-network-refusal]')).toBeNull();
   // The root reserves a row for the note while it is shown (styles.css).
   expect(document.documentElement.dataset.regtestNote).toBe('true');

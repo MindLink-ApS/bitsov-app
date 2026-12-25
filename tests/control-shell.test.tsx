@@ -773,7 +773,7 @@ describe('control center shell', () => {
     // The chat list row: initials, the newest line in text, and its time.
     const row = mount.querySelector(`[data-track="peer:${A}"]`)!;
     expect(row.querySelector('[data-track-last] .track-last-text')?.textContent).toBe('hello Robin');
-    expect(row.querySelector('[data-track-last-time]')?.textContent).toMatch(/^\d\d:\d\d$/);
+    expect(row.querySelector('[data-track-last-time]')?.textContent).toMatch(lang === 'en' ? /^\d\d:\d\d$/ : /^\d\d\.\d\d$/);
     expect(row.querySelector('[data-track-avatar]')?.getAttribute('aria-hidden')).toBe('true');
     expect(row.querySelector('[data-track-avatar]')?.textContent).not.toBe('');
     // A tap on the ✓ says it in words; a second tap hides the word again.

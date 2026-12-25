@@ -29,6 +29,11 @@ const h1 = () => document.querySelector('[data-phone-face] h1')?.textContent;
 
 type Opts = { second?: boolean; refuse?: ConnectionError; preview?: ConnectionError; sameBox?: boolean; pending?: boolean };
 /** The app on a phone that is paired and trusted, with the pairing form's page open. */
+/** The page where another box is chosen: behind You on a phone, in the settings elsewhere. */
+async function openBoxPage() {
+  if (!document.querySelector('[data-phone-tab="you"]')) { document.querySelector<HTMLButtonElement>('[data-tab="node"]')!.click(); return tick(); }
+  for (const at of ['[data-phone-tab="you"]', '[data-you-row="box"]', '[data-you-row="change"]']) { document.querySelector<HTMLButtonElement>(at)!.click(); await tick(); }
+}
 async function pairedPhone(opts: Opts = {}) {
   vi.useFakeTimers();
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(IPHONE);
@@ -55,7 +60,7 @@ async function pairedPhone(opts: Opts = {}) {
   const root = document.createElement('div'); document.body.append(root);
   dispose = render(() => <App />, root);
   await tick(); await vi.advanceTimersByTimeAsync(1500); await tick();
-  document.querySelector<HTMLButtonElement>('[data-tab="node"]')!.click(); await tick();
+  await openBoxPage();
   const named = (cmd: string) => calls.filter(([c]) => c === cmd);
   return { box, calls, named };
 }

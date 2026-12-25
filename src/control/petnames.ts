@@ -196,6 +196,11 @@ export function petnameOf(nodeId: string): string | null {
 }
 
 /** The names the owner gave every other contact (for the self-chosen-name clash check). */
+/** Everybody the owner has given a name, as this phone keeps them: key and name. */
+export function savedPeople(): { id: string; name: string }[] {
+  return Object.values(store().byId).flatMap((c) => (c.petname ? [{ id: c.nodeKey, name: c.petname }] : [])).sort((a, b) => a.name.localeCompare(b.name));
+}
+
 export function petnamesOfOthers(nodeId: string): string[] {
   contactRevision();
   const key = normId(nodeId);

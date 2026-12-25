@@ -1075,9 +1075,7 @@ button.small:not(.primary) { font-size: var(--t-xs); padding: 4px 10px; backgrou
 /* The chain source in Settings → Node: a quiet fact, readable on the panel in both themes. */
 .chain-source { display: grid; gap: var(--s-1); margin: var(--s-3) 0; }
 .chain-source h3, .chain-source .hint, .chain-source summary { margin: 0; color: var(--ink); }
-/* Above the app: payments coming and going must not push the whole window down and back. */
-header > .money-notice { position: fixed; top: max(var(--s-2), env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); width: max-content; max-width: min(560px, calc(100vw - 32px)); z-index: 40; border: 1px solid var(--line-strong); border-radius: var(--r-control); box-shadow: 0 8px 24px rgba(0,0,0,.28); }
-/* Desktop: the same card, floating over the top of the message list only. StreamFrame puts the
+/* A card floating over the top of the message list only. StreamFrame puts the
    list and a note layer in one grid cell, so the layer is exactly the list's box: the card can
    never reach the bars above it or the composer below it, whatever their height, and the frame
    clips anything that still cannot fit. The layer lets the pointer through; only the card takes it.
@@ -1508,6 +1506,7 @@ input[type='checkbox'], input[type='radio'] { width: auto; flex: none; padding: 
 
 /* Debug `regtest-test` builds say so on every screen. The note owns its own
    row and the top safe area; the active screen gets the remaining height. */
+/* A note that is a banner in full: a build for real money uses it as it stands. */
 .regtest-test-build {
   margin: 0;
   padding: var(--s-2) max(var(--s-3), var(--safe-area-right, 0px)) var(--s-2) max(var(--s-3), var(--safe-area-left, 0px));
@@ -1516,6 +1515,17 @@ input[type='checkbox'], input[type='radio'] { width: auto; flex: none; padding: 
   color: #1a1405;
   font-size: var(--t-sm);
 }
+/* Test money: one thin line, never a banner. */
+.test-line.test-line {
+  position: relative; z-index: 1; display: block; width: 100%; margin: 0; border: 0; border-radius: 0; cursor: pointer;
+  padding: env(safe-area-inset-top, 0px) 0 0;
+  /* Between the warning colour and the ink, so that it can be read in both themes; it grows with the text. */
+  background: var(--bg); color: color-mix(in srgb, var(--warn) 72%, var(--ink)); text-align: center;
+  font-size: clamp(17px, 1rem, 34px); font-weight: 600; line-height: 1.4;
+}
+/* The colour is a thin strip under the status bar; the finger's area reaches a little past it. */
+.test-line > span { display: block; background: color-mix(in srgb, var(--warn) 16%, var(--bg)); }
+.test-line::after { content: ''; position: absolute; inset: auto 0 -10px; height: 44px; }
 html[data-regtest-note] #root { display: flex; flex-direction: column; }
 html[data-regtest-note] #root > * { flex-shrink: 0; }
 html[data-regtest-note] :is(#root > .cc, #root > .phone-flow-host, [data-app-screen] > .cc, [data-app-screen] > .phone-flow-host) {
@@ -1526,7 +1536,8 @@ html[data-regtest-note] :is(#root > .cc, #root > .phone-flow-host, [data-app-scr
 html[data-regtest-note] .phone-flow-host .phone-onboarding { padding-top: 28px; }
 /* Fixed full-screen wallet surfaces (desktop Wallet, the phone Starter layer)
    start below the note, so it stays readable over them. */
-html[data-regtest-note] .wallet-page { top: var(--regtest-note-h, 0px); }
+html[data-regtest-note] :is(.wallet-page, .context, .settings-modal) { top: var(--regtest-note-h, 0px); height: auto; }
+html[data-regtest-note][data-platform='ios'] :is(.context, .settings-modal) { top: calc(var(--visible-top) + var(--regtest-note-h, 0px)); }
 html[data-regtest-note][data-platform='ios'] .wallet-page { top: calc(var(--visible-top) + var(--regtest-note-h, 0px)); }
 html[data-regtest-note]:is([data-platform='ios'], [data-platform='android']) .cc[data-phone-shell='true'] .wallet-page[data-wallet-overlay='true'] {
   top: calc(var(--visible-top, 0px) + var(--regtest-note-h, 0px));
@@ -1971,7 +1982,7 @@ html[data-platform='ios'] :is(.info-modal, .qr-scan-box, .meeting-panel, .call-p
   max-height: calc(var(--visible-height, 100dvh) - max(var(--s-4), var(--safe-area-top)) - max(var(--s-4), var(--safe-area-bottom)));
   overflow-y: auto;
 }
-html[data-platform='ios'] :is(.call-panel, .toast) { bottom: calc(var(--keyboard-inset) + max(var(--s-6), var(--safe-area-bottom))); }
+html[data-platform='ios'] .call-panel { bottom: calc(var(--keyboard-inset) + max(var(--s-6), var(--safe-area-bottom))); }
 /* Cards are bottom-anchored at s-6, unlike centered info/QR modals. Reserve
    that same offset in their height budget, including at larger Dynamic Type. */
 html[data-platform='ios'] :is(.meeting-panel, .call-panel[data-call-panel]) {
@@ -2162,17 +2173,8 @@ html:is([data-platform='ios'], [data-platform='android']) .cc[data-phone-shell='
 }
 .cc[data-phone-shell='true'] [hidden] { display: none !important; }
 .phone-status { grid-area: status; max-height: 45vh; overflow-y: auto; min-width: 0; padding: var(--s-2) var(--s-4); border-bottom: 1px solid var(--line); background: var(--sunk); }
-.phone-status .node-pill { margin: 0; max-width: 100%; white-space: normal; }
-.phone-status .node-pill .what { white-space: normal; overflow-wrap: anywhere; }
-.phone-status .money-notice { margin: var(--s-1) 0 0; padding: 0; }
 .phone-chat-list, .phone-page { grid-area: content; min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--s-4); display: flex; flex-direction: column; gap: var(--s-4); }
 .phone-chat-list > *, .phone-page > * { flex-shrink: 0; }
-.phone-chat-list h1, .phone-page h1 { margin: 0; font-size: var(--t-xl); }
-.phone-chat-list .track-group { display: flex; flex-direction: column; gap: var(--s-1); }
-.phone-chat-list .track-group h2 { display: block; margin: 0 0 var(--s-1); font-size: var(--t-sm); color: var(--muted); }
-.phone-chat-list .track-link, .phone-page .track-link { width: 100%; min-height: 44px; white-space: normal; }
-.phone-chat-list .track-link .name, .phone-page .track-link .name { min-width: 0; white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
-.phone-chat-list .rail-foot { margin-top: 0; }
 .phone-tabs { grid-area: tabs; display: flex; align-items: stretch; min-width: 0; background: var(--sunk); border-top: 1px solid var(--line); padding: var(--s-1) max(var(--s-1), env(safe-area-inset-right)) max(var(--s-1), env(safe-area-inset-bottom)) max(var(--s-1), env(safe-area-inset-left)); }
 .phone-tabs button { flex: 1; min-width: 0; min-height: 44px; padding: var(--s-2) 2px; border: 0; border-radius: var(--r-control); background: transparent; color: var(--muted); font-size: clamp(15px, .941177rem, 20px); white-space: normal; overflow-wrap: anywhere; }
 .phone-tabs button[aria-current='page'] { color: var(--ink); background: var(--surface); box-shadow: inset 0 2px var(--accent); }
@@ -2320,7 +2322,7 @@ html:is([data-platform='ios'], [data-platform='android']) .call-confirm {
 html:is([data-platform='ios'], [data-platform='android']) .call-confirm > * { min-width: 0; max-width: 100%; }
 html:is([data-platform='ios'], [data-platform='android']) .call-confirm-actions { position: sticky; bottom: -12px; margin: 0 -12px -12px; padding: 8px 12px 12px; background: var(--surface); flex-wrap: wrap; max-width: none; }
 html:is([data-platform='ios'], [data-platform='android']) .call-confirm-actions button { flex: 1 1 auto; min-height: 44px; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
-/* iOS keeps the full layout height under the keyboard: sit on the keyboard and fit the visible area, like .call-panel and .toast. */
+/* iOS keeps the full layout height under the keyboard: sit on the keyboard and fit the visible area, like .call-panel. */
 html[data-platform='ios'] .call-confirm {
   bottom: calc(var(--keyboard-inset) + max(12px, var(--safe-area-bottom)));
   max-height: calc(var(--visible-height, 100dvh) - max(12px, var(--safe-area-top)) - max(12px, var(--safe-area-bottom)));
@@ -2399,90 +2401,216 @@ html[data-platform='ios'] .call-confirm {
    pushes the chat's message bar out of reach. */
 .cc[data-phone-shell='true'] .phone-status { padding: 0; border-bottom: 0; background: transparent; }
 .cc[data-phone-shell='true'] .phone-status > :not(:empty) { margin: var(--s-2) var(--s-4); }
-/* The box's state stays readable over a chat, Calls and Wallet as one quiet line, not a boxed bar.
-   On Chats and You it sits beside the title instead, so the header leaves it out there. */
-.cc[data-phone-shell='true'] .phone-status > .node-pill { width: auto; margin-block: 0; padding-inline: 0; border-color: transparent; background: none; color: var(--muted); }
-.cc[data-phone-shell='true']:is(:has(.phone-chat-list:not([hidden])), :has([data-phone-you])) .phone-status > .node-pill { display: none; }
 
-/* The box's state: beside the Chats title, and under Dig. */
-.phone-list-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); min-width: 0; }
-.cc[data-phone-shell='true'] .phone-chat-list h1, .cc[data-phone-shell='true'] .phone-page h1 { font-size: clamp(28px, 1.75rem, 36px); font-weight: 700; letter-spacing: -0.01em; }
-.phone-node-status { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 60%; min-height: 44px; padding: 0 2px; border: 0; background: none; color: var(--muted); font-size: clamp(13px, .8125rem, 17px); text-align: right; cursor: pointer; }
-.phone-node-status .what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.phone-node-status:not([data-pill='ok']) { color: var(--warn); }
-.phone-node-status:not([data-pill='ok']) .what { white-space: normal; }
-.phone-node-status.in-you { align-self: flex-start; max-width: 100%; margin-top: calc(-1 * var(--s-3)); text-align: left; }
+/* The phone's own pages speak in the phone's own typeface. */
+:is(.cc[data-phone-shell='true'], .sheet-scrim, .test-line) { --font-sans: -apple-system, system-ui, Roboto, sans-serif; --font-display: var(--font-sans); font-family: var(--font-sans); }
+.cc[data-phone-shell='true'] h1[tabindex='-1']:focus { outline: none; }
+/* A phone page's title: large, with the one line about the box beside it and the page's action at the far end. */
+.phone-title { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 10px; padding: 4px 60px 4px var(--s-4); background: var(--bg); }
+.phone-title h1 { margin: 0; font-family: var(--font-sans); font-size: clamp(28px, 1.75rem, 44px); font-weight: 700; line-height: max(44px, 1.2em); letter-spacing: -0.01em; }
+.phone-link { min-width: 0; color: var(--muted); font-size: clamp(15px, .882353rem, 30px); line-height: 1.3; }
+.phone-title .phone-link button { position: relative; display: inline; min-height: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; letter-spacing: inherit; text-align: left; cursor: pointer; }
+.phone-link button::after { content: ''; position: absolute; inset: -13px -10px; }
+.phone-new { position: absolute; top: 4px; right: 8px; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; background: none; color: var(--accent); cursor: pointer; }
+
+/* Chats: rows as in other messengers. Name and time on one line, the newest message and the count on the next. */
+.phone-chat-list { padding: 0 0 var(--s-4); gap: 0; }
+.phone-chat-list > :is(.soft-error, .mode-tag, .skeleton-rows) { margin-inline: var(--s-4); }
+/* A call that was not closed is settled here first: a part of the page, not a box that scrolls in it. */
+.phone-chat-list > .call-repairs { max-height: none; overflow: visible; }
+.chat-group h2 { margin: 0; padding: var(--s-5) var(--s-4) var(--s-1); font-family: var(--font-sans); font-size: clamp(15px, .882353rem, 30px); font-weight: 600; color: var(--muted); }
+.chat-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 72px; padding: 8px var(--s-4); border: 0; border-radius: 0; background: none; color: var(--ink); text-align: left; cursor: pointer; }
+.chat-row:active { background: var(--raised); }
+.chat-avatar, .cc[data-phone-in-chat='true'] .track-head .head-avatar { background: hsl(var(--hue) 32% 27%); color: hsl(var(--hue) 62% 86%); }
+html[data-theme='light'] :is(.chat-avatar, .cc[data-phone-in-chat='true'] .track-head .head-avatar) { background: hsl(var(--hue) 48% 87%); color: hsl(var(--hue) 60% 24%); }
+.chat-avatar { flex: none; display: grid; place-items: center; width: 52px; height: 52px; border-radius: 50%; font-size: 18px; font-weight: 600; letter-spacing: .02em; }
+.chat-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.chat-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.chat-line .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: clamp(17px, 1rem, 34px); font-weight: 600; line-height: 1.3; }
+.chat-last { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: clamp(15px, .882353rem, 30px); line-height: 1.35; }
+.chat-warn { flex: 1; min-width: 0; color: var(--warn); font-size: clamp(15px, .882353rem, 30px); line-height: 1.35; }
+.chat-time { flex: none; margin-left: auto; color: var(--faint); font-size: clamp(14px, .823529rem, 26px); font-variant-numeric: tabular-nums; }
+.chat-time.unread { color: var(--accent); }
+.chat-muted { flex: none; color: var(--faint); }
+.chat-row .badge { flex: none; min-width: 22px; margin-left: auto; padding: 0 6px; border-radius: var(--r-chip); background: var(--accent); color: var(--accent-ink); font-size: clamp(13px, .764706rem, 24px); font-weight: 600; line-height: 22px; text-align: center; font-variant-numeric: tabular-nums; }
+.phone-more-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); width: 100%; min-height: 52px; padding: 8px var(--s-4); border: 0; border-radius: 0; background: none; color: var(--ink); font-size: clamp(17px, 1rem, 34px); text-align: left; cursor: pointer; }
+.phone-more-row .meta { color: var(--faint); font-size: clamp(14px, .823529rem, 26px); }
+.phone-empty { display: flex; flex-direction: column; align-items: center; gap: var(--s-4); padding: 22vh var(--s-6) 0; color: var(--muted); text-align: center; }
+.phone-empty p { margin: 0; }
+.phone-page { padding-top: 0; gap: 0; }
+.phone-page > :is(.phone-title, .rail-advanced, .phone-more-row) { margin-inline: calc(-1 * var(--s-4)); }
+.phone-page > .rail-advanced > summary { padding: var(--s-3) var(--s-4); min-height: 44px; }
+.wallet-spend-now.stored { display: flex; flex-direction: column; align-items: center; color: var(--muted); }
+
+/* A sheet: what a quiet line stands for. From the bottom edge on a phone. */
+.sheet-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); }
+.sheet-head h2 { margin: 0; font-family: var(--font-sans); font-size: clamp(20px, 1.176471rem, 36px); font-weight: 700; }
+.sheet-close { position: relative; display: grid; place-items: center; flex: none; width: 44px; height: 44px; margin-right: -7px; padding: 0; border: 0; background: none; color: var(--muted); cursor: pointer; }
+.sheet-close::before { content: ''; position: absolute; inset: 7px; border-radius: 50%; background: var(--line); }
+.sheet-close svg { position: relative; }
+.sheet-head h2:focus { outline: none; }
+.info-modal.sheet p { margin: 0; }
+.info-modal .sheet-rows > :is(details, button.link) { border: 0; border-top: 1px solid var(--line); }
+.info-modal .sheet-rows > button.link, .info-modal .sheet-rows summary { display: flex; width: 100%; max-width: none; align-items: center; justify-content: space-between; min-height: 48px; padding: 10px 0; color: var(--ink); font-size: inherit; text-align: left; text-decoration: none; list-style: none; cursor: pointer; }
+.sheet-rows summary::-webkit-details-marker { display: none; }
+.info-modal .sheet-rows > button.link::after, .sheet-rows summary::after { content: ''; position: static; flex: none; width: 8px; height: 8px; margin-right: 4px; border: solid var(--faint); border-width: 2px 2px 0 0; transform: rotate(45deg); }
+.sheet-rows details[open] summary::after { transform: rotate(135deg); }
+.sheet-rows details p { padding-bottom: 12px; }
+.info-modal.sheet .facts-text { margin-top: -10px; max-width: 40ch; color: var(--muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; overflow-wrap: anywhere; }
+.fact-list { margin: 0; font-size: clamp(17px, 1rem, 34px); }
+.fact-list > div { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 48px; padding: 8px 0; border-top: 1px solid var(--line); }
+.fact-list dt { color: var(--ink); }
+.fact-list dd { flex: none; max-width: 65%; white-space: nowrap; }
+.fact-list dd small { white-space: normal; }
+.fact-list dd { margin: 0; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.fact-list dd small { display: block; font-size: clamp(14px, .823529rem, 26px); color: var(--faint); }
+html:is([data-platform='ios'], [data-platform='android']) .sheet-scrim { place-items: end center; padding: 0; z-index: 65; }
+/* The test line is never dimmed. */
+html[data-regtest-note]:is([data-platform='ios'], [data-platform='android']) .sheet-scrim { top: calc(var(--visible-top, 0px) + var(--regtest-note-h, 0px)); }
+html:is([data-platform='ios'], [data-platform='android']) .info-modal.sheet {
+  width: 100%; max-width: 640px; border-width: 1px 0 0; border-radius: 20px 20px 0 0;
+  padding: var(--s-3) max(var(--s-5), var(--safe-area-right)) max(var(--s-5), var(--safe-area-bottom)) max(var(--s-5), var(--safe-area-left));
+}
+
+/* What the owner can do about a silent box. */
+.box-silent { display: flex; flex-direction: column; gap: var(--s-4); font-size: clamp(17px, 1rem, 34px); }
+.box-silent ul { display: grid; gap: var(--s-2); margin: 0; padding-left: 1.2em; }
+.box-silent > .primary { align-self: stretch; min-height: 50px; }
 
 /* The nav bar inside a chat. The back chevron sits in the bar's own left column. */
 .cc[data-phone-shell='true'] > .track { position: relative; }
-.cc[data-phone-shell='true'] .track > .phone-back { position: absolute; top: 0; left: 0; z-index: 2; display: grid; place-items: center; width: 44px; height: 64px; min-height: 0; padding: 0; margin: 0; border: 0; border-radius: 0; background: none; color: var(--accent); }
+.cc[data-phone-shell='true'] .track > .phone-back { position: absolute; top: 0; left: 0; z-index: 2; display: grid; place-items: center; width: 44px; height: 52px; min-height: 0; padding: 0; margin: 0; border: 0; border-radius: 0; background: none; color: var(--accent); }
 /* The bar comes first in the chat, so the chevron pinned to the top of the track lines up with it;
    a banner above the chat (an intro notice, the notification offer) is drawn under the bar. */
 .cc[data-phone-shell='true'][data-phone-in-chat='true'] .track > .track-head { order: -1; }
 .cc[data-phone-shell='true'] .track > .phone-back:active { color: var(--accent-hi); background: var(--raised); }
 .cc[data-phone-shell='true'][data-phone-in-chat='true'] .track-head {
-  display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; grid-template-rows: auto auto; align-items: center;
-  column-gap: 10px; row-gap: 1px; min-height: 64px; padding: 7px var(--s-2) 7px 44px;
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: auto auto; align-content: center; align-items: center;
+  column-gap: 10px; row-gap: 0; min-height: 52px; padding: 4px 6px 4px 44px;
   background: color-mix(in srgb, var(--bg) 86%, transparent);
   -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px);
   border-bottom: 0.5px solid var(--line-strong);
 }
 .cc[data-phone-in-chat='true'] .track-head .head-avatar {
-  display: grid; place-items: center; grid-column: 1; grid-row: 1 / 3; width: 36px; height: 36px; border-radius: 50%;
-  background: var(--raised); color: var(--ink); font-size: 13px; font-weight: 600; letter-spacing: .02em;
+  display: grid; place-items: center; grid-column: 1; grid-row: 1 / 3; width: 40px; height: 40px; border-radius: 50%;
+  font-size: 15px; font-weight: 600; letter-spacing: .02em;
 }
-.cc[data-phone-in-chat='true'] .track-head > .track-title-btn { grid-column: 2; grid-row: 1; justify-self: start; min-width: 0; max-width: 100%; min-height: 0; padding: 0; }
-.cc[data-phone-in-chat='true'] .track-head > h1, .cc[data-phone-in-chat='true'] .track-head > .track-title-btn h1 { font-size: clamp(16px, 1.0625rem, 21px); font-weight: 600; line-height: 1.2; }
-/* A bare title (a room, a contact not loaded yet) spans both lines only when there is no price
-   line; with one, it keeps the first line above it. */
-.cc[data-phone-in-chat='true'] .track-head > h1 { grid-column: 2; grid-row: 1 / 3; }
-.cc[data-phone-in-chat='true'] .track-head:has(> .thread-meta) > h1 { grid-row: 1; }
-.cc[data-phone-in-chat='true'] .track-head > .thread-meta { grid-column: 2; grid-row: 2; justify-self: start; position: static; gap: 2px; min-width: 0; }
-/* The subtitle stays in its column: a long price ellipsizes, and its hit area is clipped there,
-   so it never reaches over the call buttons (a tap meant for Call must not open the price). */
-.cc[data-phone-in-chat='true'] .track-head > .thread-meta { max-width: 100%; overflow: hidden; }
-.cc[data-phone-in-chat='true'] .track-head .head-info { min-width: 0; max-width: 100%; }
-.cc[data-phone-in-chat='true'] .track-head .head-info > summary { max-width: 100%; }
-.cc[data-phone-in-chat='true'] .track-head .head-chip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc[data-phone-in-chat='true'] .track-head > .track-title-btn { grid-column: 2; grid-row: 1 / 3; justify-self: stretch; min-width: 0; min-height: 44px; padding: 0; text-align: left; }
+.cc[data-phone-in-chat='true'] .track-head > h1, .cc[data-phone-in-chat='true'] .track-head > .track-title-btn h1 { font-family: var(--font-sans); font-size: clamp(17px, 1rem, 34px); font-weight: 600; line-height: 1.25; }
+.cc[data-phone-in-chat='true'] .track-head > h1 { grid-column: 1 / 3; grid-row: 1 / 3; }
+/* With something to say about the box, the name takes the upper line and that the lower. */
+.cc[data-phone-in-chat='true'] .track-head:has(> .phone-link:not(:empty)) > .track-title-btn { grid-row: 1; min-height: 0; }
+.cc[data-phone-in-chat='true'] .track-head:has(> .phone-link:not(:empty)) > h1 { grid-row: 1; }
+.cc[data-phone-in-chat='true'] .track-head > .phone-link { grid-column: 2; grid-row: 2; line-height: 1.27; }
+.cc[data-phone-in-chat='true'] .track-head > h1 ~ .phone-link { grid-column: 1 / 3; }
+.cc[data-phone-in-chat='true'] .track-head > .phone-link:empty { display: none; }
+.phone-link.in-chat { color: var(--warn); }
+.phone-link.in-chat button { position: relative; display: inline-flex; align-items: center; gap: 8px; min-width: 0; min-height: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.phone-link.in-chat .phone-chevron { width: 6px; height: 6px; margin: 0; border-color: currentColor; }
 .cc[data-phone-in-chat='true'] .track-head > .sub:not(:has(.endpoint-badge)) { display: none; }
 .cc[data-phone-in-chat='true'] .track-head > .sub:has(.endpoint-badge) { grid-column: 1 / -1; grid-row: 3; }
 .cc[data-phone-in-chat='true'] .track-head > .call-buttons { grid-column: 3; grid-row: 1 / 3; margin-left: 0; }
-.cc[data-phone-in-chat='true'] .track-head > .context-toggle { grid-column: 4; grid-row: 1 / 3; }
-.cc[data-phone-in-chat='true'] .track-head :is(.call-buttons button, .context-toggle) { color: var(--accent); }
-/* The subtitle: "online · 2 sats". It opens the price and ⓘ; the hit area reaches past the text. */
-.cc[data-phone-in-chat='true'] .track-head .head-info > summary {
-  position: relative; height: auto; min-height: 0; min-width: 0; padding: 0; gap: 5px; border: 0; background: none;
-  color: var(--muted); font-size: clamp(12px, .75rem, 16px); line-height: 1.3;
-}
-.cc[data-phone-in-chat='true'] .track-head .head-info > summary::after { content: ''; position: absolute; inset: -8px -10px; }
-.cc[data-phone-in-chat='true'] .track-head .head-info[open] > summary { background: none; color: var(--ink); }
-.cc[data-phone-in-chat='true'] .head-status { order: 1; font-size: inherit; }
-.cc[data-phone-in-chat='true'] .head-status-word { display: inline; }
-.cc[data-phone-in-chat='true'] .head-chip { order: 2; font-size: inherit; font-weight: 400; color: var(--muted); }
-.cc[data-phone-in-chat='true'] .head-chip::before { content: '· '; color: var(--faint); }
-.cc[data-phone-in-chat='true'] .head-info-mark { order: 3; font-size: inherit; }
-.cc[data-phone-in-chat='true'] .head-info .head-panel { top: 100%; left: var(--s-3); right: var(--s-3); width: auto; }
-/* Refresh: a small spinner in the subtitle while connecting, a retry mark after a refusal, else gone. */
-.cc[data-phone-in-chat='true'] .track-head .head-refresh { position: relative; width: 16px; height: 16px; min-width: 0; min-height: 0; padding: 0; border: 0; color: var(--faint); }
-.cc[data-phone-in-chat='true'] .track-head .head-refresh svg { width: 13px; height: 13px; }
-.cc[data-phone-in-chat='true'] .track-head .head-refresh::after { content: ''; position: absolute; inset: -14px; }
-.cc[data-phone-in-chat='true'] .track-head .head-refresh[data-price-retry] { color: var(--warn); }
-.cc[data-phone-in-chat='true'] .track-head .head-refresh:not(.spinning):not([data-price-retry]) { display: none; }
+.cc[data-phone-in-chat='true'] .track-head .call-buttons > button { width: 44px; height: 44px; border: 0; background: none; color: var(--accent); }
+.cc[data-phone-in-chat='true'] .track-head .call-buttons > button > svg { width: 25px; height: 25px; }
+.cc[data-phone-in-chat='true'] .track-head .call-buttons > button:is(:disabled, [aria-disabled='true']) { opacity: 1; color: #6b655c; }
 
-/* On touch, the name and the subtitle are each a 44 px target of their own, in two 44 px rows:
-   the name in line with Call and settings, the subtitle under it across the bar's width (so the
-   price is not cut short beside the call buttons). The Back chevron spans the taller bar. */
-@media (pointer: coarse) {
-  .cc[data-phone-shell='true'][data-phone-in-chat='true'] .track-head { grid-template-rows: 44px 44px; row-gap: 0; padding-block: 0; }
-  .cc[data-phone-in-chat='true'] .track-head > .track-title-btn { min-width: 44px; min-height: 44px; align-self: stretch; }
-  .cc[data-phone-in-chat='true'] .track-head > .thread-meta { grid-column: 2 / -1; align-self: stretch; }
-  .cc[data-phone-in-chat='true'] .track-head > :is(.call-buttons, .context-toggle) { grid-row: 1; }
-  .cc[data-phone-in-chat='true'] .track-head .head-info > summary { min-width: 44px; min-height: 44px; align-items: flex-start; }
-  .cc[data-phone-in-chat='true'] .track-head .head-info > summary::after { content: none; }
-  .cc[data-phone-in-chat='true'] .track-head .head-refresh { min-width: 44px; min-height: 44px; }
-  .cc[data-phone-in-chat='true'] .track-head .head-refresh::after { content: none; }
-  .cc[data-phone-shell='true'][data-phone-in-chat='true'] .track > .phone-back { height: 88px; }
-}
+/* Rows on cards: You, and the pages behind it. */
+.phone-group { margin-top: var(--s-4); border-radius: 14px; background: var(--surface); overflow: hidden; }
+.phone-title + .phone-group { margin-top: 8px; }
+.phone-group > .phone-row { position: relative; display: flex; align-items: center; gap: 14px; width: 100%; min-height: 52px; padding: 8px var(--s-4); border: 0; border-radius: 0; background: none; color: var(--ink); font-size: clamp(17px, 1rem, 34px); font-weight: 400; line-height: 1.3; text-align: left; cursor: pointer; }
+.phone-group > .phone-row.says { cursor: default; }
+.phone-group > button.phone-row:active { background: var(--raised); }
+.phone-group > .phone-row:focus-visible { outline-offset: -2px; }
+.phone-row + .phone-row::before { content: ''; position: absolute; inset: 0 0 auto 16px; border-top: 1px solid var(--line); }
+.phone-group.icons .phone-row + .phone-row::before { left: 54px; }
+.phone-row > svg { flex: none; color: var(--muted); fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.phone-row > .phone-tick { color: var(--accent); stroke-width: 2.4; }
+/* A label that does not fit beside its value takes the line, and the value goes under it; a word is never cut, only parted at a soft hyphen. */
+.phone-row-words { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 14px; }
+.phone-row-label { flex: 1 1 auto; min-width: 0; overflow-wrap: break-word; }
+.phone-row-words > .phone-row-label { flex: 1 1 max-content; max-width: 100%; }
+.phone-row-label b { display: block; font-weight: 600; }
+.phone-row-label small { display: block; color: var(--muted); font-size: clamp(15px, .882353rem, 30px); }
+.phone-row-value { flex: none; max-width: 100%; color: var(--muted); text-align: right; }
+.phone-chevron { flex: none; width: 8px; height: 8px; margin: 0 4px 0 -4px; border: solid var(--faint); border-width: 2px 2px 0 0; transform: rotate(45deg); }
+.phone-group > .you-me { min-height: 80px; gap: 12px; }
+.phone-heading { margin: 22px 0 8px; font-family: var(--font-sans); font-size: clamp(15px, .882353rem, 30px); font-weight: 600; color: var(--muted); }
+.phone-note { margin: 8px 0 0; color: var(--muted); font-size: clamp(15px, .882353rem, 30px); line-height: 1.35; }
+.phone-heading + .phone-group { margin-top: 0; }
+/* A page behind You: its bar stays while the page scrolls. */
+.cc[data-phone-shell='true'] .settings-modal { padding: 0 var(--s-4) var(--s-6); gap: 0; background: var(--bg); }
+.cc[data-phone-shell='true'] .settings-modal > * { flex-shrink: 0; }
+.cc[data-phone-shell='true'] .settings-scrim { display: none; }
+html:is([data-platform='ios'], [data-platform='android']) .cc[data-phone-shell='true'] .settings-modal { bottom: var(--keyboard-inset, 0px); padding-bottom: calc(var(--s-6) + var(--safe-area-bottom)); }
+.cc[data-phone-shell='true'] .settings-modal .facts { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); }
+/* The bar says the page's name. */
+.cc[data-phone-shell='true'] .settings-modal > .help-page > h3:first-child { display: none; }
+.cc[data-phone-shell='true'] .settings-modal .row { flex-wrap: wrap; }
+.cc[data-phone-shell='true'] .settings-modal .row > button.soft { flex: none; max-width: 100%; }
+.cc[data-phone-shell='true'] .settings-modal .row > input { min-width: 0; }
+.cc[data-phone-shell='true'] .settings-modal > .panel { margin-top: var(--s-4); }
+.phone-bar { position: sticky; top: 0; z-index: 10; display: grid; place-items: center; min-height: 52px; margin-inline: calc(-1 * var(--s-4)); padding: 4px 52px; background: var(--bg); }
+.phone-bar h1 { margin: 0; font-family: var(--font-sans); font-size: clamp(17px, 1rem, 34px); font-weight: 600; text-align: center; }
+.phone-bar-back { position: absolute; top: 4px; left: 0; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; background: none; color: var(--accent); cursor: pointer; }
+
+/* In a chat the phone gives the whole foot to the message bar; Back leads to the tabs. */
+html:is([data-platform='ios'], [data-platform='android']) .cc[data-phone-in-chat='true']:has(> .track .composer) { grid-template-rows: auto minmax(0, 1fr); grid-template-areas: 'status' 'content'; }
+.cc[data-phone-in-chat='true']:has(> .track .composer) .phone-tabs { display: none; }
+
+/* The chat: bubbles that join when one person goes on, with the time in their corner. */
+.cc[data-phone-shell='true'] { --bubble-out-bg: #46301d; --bubble-time-in: #a0988e; --bubble-time-out: #cbb8a3; }
+html[data-theme='light'] .cc[data-phone-shell='true'] { --bubble-out-bg: #f6dcc0; --bubble-out-ink: #2b1a0b; --bubble-time-in: #635f57; --bubble-time-out: #6d5337; }
+.cc[data-phone-in-chat='true'] .stream { padding: 10px var(--s-4) 12px; }
+.cc[data-phone-in-chat='true'] .chat-column { gap: 0; min-height: 100%; justify-content: flex-end; }
+.cc[data-phone-in-chat='true'] .chat-column > *, .cc[data-phone-in-chat='true'] .row-holder > * { flex: none; }
+.cc[data-phone-in-chat='true'] .day { margin: 14px 0 4px; padding: 3px 10px; border-radius: 9px; background: var(--surface); color: var(--muted); font-size: clamp(13px, .764706rem, 26px); line-height: 1.4; }
+.cc[data-phone-in-chat='true'] .msg { max-width: min(82%, 520px); margin-top: 10px; gap: 0; }
+.cc[data-phone-in-chat='true'] .goes-on > .msg { margin-top: 3px; }
+.cc[data-phone-in-chat='true'] .bubble { padding: 8px 13px; border: 0; border-radius: 19px; font-size: clamp(17px, 1rem, 34px); line-height: 1.3; }
+.cc[data-phone-in-chat='true'] .msg.in .bubble { border-bottom-left-radius: 5px; }
+.cc[data-phone-in-chat='true'] .msg.out .bubble { border-bottom-right-radius: 5px; }
+.cc[data-phone-in-chat='true'] .followed > .msg .bubble { border-radius: 19px; }
+/* Pressable things that are no buttons: a phone makes a click of a tap only where it can see that something listens. */
+html:is([data-platform='ios'], [data-platform='android']) :is(.cc[data-phone-in-chat='true'] .bubble, .info-scrim, .settings-scrim, .avatar-scrim) { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.cc[data-phone-in-chat='true'] .bubble::after { content: ''; display: block; clear: both; }
+button.bubble-time.bubble-time { position: relative; float: right; min-width: 0; min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; margin: .55em -3px -2px 12px; color: var(--bubble-time-in); font-size: clamp(13px, .764706rem, 26px); line-height: 1.25; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.msg.out button.bubble-time.bubble-time { color: var(--bubble-time-out); }
+.bubble.file button.bubble-time.bubble-time, .stamp button.bubble-time.bubble-time { float: none; align-self: flex-end; margin: 2px -3px -2px 0; }
+.bubble-time::after { content: ''; position: absolute; inset: -16px -12px -14px; }
+.bubble-mark { display: inline-flex; }
+.bubble-mark svg { width: 1.3em; height: .92em; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.bubble-mark.refused { color: var(--err); }
+
+/* The message bar: one row, and everything there is to read before the press above it. */
+.cc[data-phone-in-chat='true'] .composer { padding: 6px var(--s-4) max(8px, var(--safe-area-bottom, 0px)); gap: 0; border-top: .5px solid var(--line-strong); }
+.cc[data-phone-in-chat='true'] .signal-bar { order: 10; flex: none; flex-wrap: nowrap; align-items: flex-end; gap: 0; width: calc(100% + 16px); margin-inline: -8px; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
+.cc[data-phone-in-chat='true'] .signal-bar > textarea { order: 0; flex: 1 1 0; min-width: 0; min-height: 44px; margin: 0 8px 0 4px; padding: 10px 16px; border: 1px solid var(--line-strong); border-radius: 22px; background: var(--surface); font-size: clamp(17px, 1rem, 34px); line-height: 1.3; max-height: 9.4em; }
+.cc[data-phone-in-chat='true'] .composer > :not(.signal-bar, .composer-meta, .sr-only, :empty), .cc[data-phone-in-chat='true'] .composer-meta :is(.press-cost, .send-price > :not(.sr-only)) { margin-bottom: 6px; }
+.cc[data-phone-in-chat='true'] .composer > .hint { align-self: flex-end; margin-top: 0; text-align: right; }
+.cc[data-phone-in-chat='true'] .signal-bar > textarea:focus { border-color: var(--faint); }
+.cc[data-phone-in-chat='true'] .signal-bar > .composer-plus-wrap { order: -1; }
+.cc[data-phone-in-chat='true'] .signal-bar > .composer-emoji-wrap { display: contents; }
+.cc[data-phone-in-chat='true'] .signal-bar .attach.soft { width: 44px; height: 44px; background: none; color: var(--ink); }
+.cc[data-phone-in-chat='true'] .signal-bar .attach.soft.recording { width: auto; background: var(--accent); color: var(--accent-ink); }
+.cc[data-phone-in-chat='true'] .signal-bar .attach svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; }
+.cc[data-phone-in-chat='true'] .signal-bar > .send-btn { margin: 0 8px 0 0; }
+.cc[data-phone-in-chat='true'] .send-btn.arrow { width: 44px; min-width: 44px; height: 44px; padding: 0 !important; border-radius: 50%; }
+.cc[data-phone-in-chat='true'] .send-btn.arrow svg { width: 24px; height: 24px; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.cc[data-phone-in-chat='true'] .send-btn.arrow:disabled { opacity: 1; background: #38322b; color: #857d72; }
+html[data-theme='light'] .cc[data-phone-in-chat='true'] .send-btn.arrow:disabled { background: var(--line); color: #77736a; }
+.cc[data-phone-in-chat='true'] .signal-bar:has(> .send-btn:not(.arrow):not([hidden])) { flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; }
+
+.cc[data-phone-in-chat='true'] .press-cost { position: relative; display: block; min-height: 0; margin-left: auto; padding: 0; border: 0; background: none; cursor: pointer; color: var(--ink); font-size: clamp(15px, .882353rem, 30px); line-height: 1.35; font-variant-numeric: tabular-nums; }
+.cc[data-phone-in-chat='true'] .press-cost::after { content: ''; position: absolute; inset: -18px -10px -6px; }
+.phone-pill.phone-pill { min-height: 44px; padding: 0 18px; border: 0; border-radius: 22px; background: var(--raised); color: var(--ink); font-size: clamp(17px, 1rem, 34px); font-weight: 600; text-decoration: none; cursor: pointer; }
+.phone-intro { display: grid; justify-items: center; gap: 14px; margin: var(--s-5) auto; padding: 0 var(--s-4); text-align: center; }
+.phone-intro p { margin: 0; color: var(--muted); font-size: clamp(15px, .882353rem, 30px); line-height: 1.35; }
+.phone-intro .phone-intro-clash { color: var(--warn); }
+.phone-intro .chat-avatar { width: 96px; height: 96px; font-size: 34px; }
+.phone-wide.phone-wide { flex: none; display: block; width: 100%; min-height: 52px; margin-top: var(--s-4); padding: 10px var(--s-4); border: 0; border-radius: 14px; background: var(--ink); color: var(--bg); font-size: clamp(17px, 1rem, 34px); font-weight: 600; cursor: pointer; }
+.phone-wide.phone-wide.quiet { margin-top: 4px; background: none; color: var(--err); }
+[data-card-answer-needs-invite] > .phone-pill { display: block; margin: 8px 0 0 auto; }
+.cc[data-phone-in-chat='true'] .price-again { align-self: flex-end; min-height: 44px; padding: 0; border: 0; background: none; color: var(--accent); font-size: clamp(15px, .882353rem, 30px); cursor: pointer; }
 
 /* The tab bar: icon over label, translucent, one hairline. */
 .cc[data-phone-shell='true'] .phone-tabs {

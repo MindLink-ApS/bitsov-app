@@ -1,7 +1,6 @@
 // Read-only native preview. Production components, sample data, no node or signing.
 import { render } from 'solid-js/web';
 import { ControlCenter } from '../../../../src/control/Shell';
-import { OfflineNode } from '../../../../src/control/OfflineNode';
 import { FirstSpendSheet } from '../../../../src/control/FirstSpendSheet';
 import { sampleSource, SAMPLE_OWN_ID, SAMPLE_PRESETS } from '../../../../src/control/sample';
 import { setLanguagePref, t } from '../../../../src/i18n';
@@ -43,7 +42,7 @@ const never = () => new Promise<never>(() => {});
 render(() => <>
   <Show when={regtest}><RegtestTestBuildNote /></Show>
   <Show when={scene === 'phone-onboarding'} fallback={
-    <ControlCenter source={source} active ready={scene !== 'offline'} live={scene !== 'offline'} offline={scene === 'offline' ? <OfflineNode remote onRetry={() => {}} /> : undefined} error={null} ownId={SAMPLE_OWN_ID} firstRun={null} />}>
+    <ControlCenter source={source} active ready={scene !== 'offline'} live={scene !== 'offline'} error={null} ownId={SAMPLE_OWN_ID} firstRun={null} />}>
     <div class="phone-flow-host">
       <PhoneOnboarding status={() => ({ ready: false, node_id: null, error: null, phone_setup: false })} pairing={() => INITIAL_PAIRING}
         device={() => null} platform="ios" preview={never} connect={never} retry={never} forget={never}
@@ -64,9 +63,9 @@ setTimeout(() => {
       onAllow={forbid} onCancel={() => {}} onPreset={() => {}} />, mount);
   }
   // Evidence shows the reachable recovery action after scrolling, without pressing it.
-  if (scene === 'offline' || scene === 'repair') {
+  if (scene === 'repair') {
     const pane = document.querySelector<HTMLElement>('[data-phone-status]');
-    const button = document.querySelector<HTMLElement>(scene === 'offline' ? '[data-node-offline] button' : '[data-call-repairs] button');
+    const button = document.querySelector<HTMLElement>('[data-call-repairs] button');
     if (pane && button) pane.scrollTop += Math.max(0, button.getBoundingClientRect().bottom - pane.getBoundingClientRect().bottom + 12);
   }
   if (scene === 'starter') setTimeout(() => click('[data-starter-entry]'), 400);

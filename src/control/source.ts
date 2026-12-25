@@ -11,6 +11,7 @@ import type { ApprovalRequest, ApprovalView, DeviceKeysView, PairedDevice } from
 import { isMobilePlatform } from '../platform';
 import { language } from '../i18n';
 import { invoke } from '@tauri-apps/api/core';
+import { forgetCosts } from './messageCosts';
 import { listen } from '@tauri-apps/api/event';
 import type { NodeStatus, PairingView } from '../onboarding/pairing';
 import type {
@@ -126,7 +127,8 @@ export interface Source {
   pairingStatus(): Promise<PairingView>;
   trustAcknowledge(nodeId: string, remote: boolean, legacy: boolean): Promise<boolean>;
   pairingRetry(): Promise<PairingView>;
-  remoteAccessForget(): Promise<void>;
+  /** `box`: the one forgotten, so that only what this device kept of it goes; without it, all of it does. */
+  remoteAccessForget(box?: string | null): Promise<void>;
   /** End a switch that is not confirmed. `kept` false: the new box was confirmed first, and is in use. */
   remoteAccessKeepOld(): Promise<{ kept: boolean }>;
   remoteAccessPreview(link: string): Promise<RemotePreviewView>;
@@ -398,7 +400,7 @@ export const hostSource: Source = {
   pairingStatus: () => invoke<PairingView>('pairing_status'),
   trustAcknowledge: (node_id, remote, legacy) => invoke<boolean>('trust_acknowledge', { node_id, remote, legacy }),
   pairingRetry: () => invoke<PairingView>('pairing_retry'),
-  remoteAccessForget: () => invoke<void>('remote_access_forget'),
+  remoteAccessForget: async (box) => { await invoke<void>('remote_access_forget'); forgetCosts(box); },
   remoteAccessKeepOld: () => invoke<{ kept: boolean }>('remote_access_keep_old'),
   remoteAccessConfirmBox: (seen) => invoke<void>('remote_access_confirm_box', { seen }),
   remoteAccessPreview: (link) => invoke<RemotePreviewView>('remote_access_preview', { link }),
@@ -416,6 +418,7 @@ export const hostSource: Source = {
       throw error;
     }
   },
+  // The old box is kept until the new one is confirmed, and so is what this device kept of it (`keepCostsOf`).
   remoteAccessReplace: (link, compared = null) => invoke<RemoteImportView>('remote_access_connect', { link, compared }),
   nodeSetupLocal: (confirmed) => invoke<void>('node_setup_local', { confirmed }),
   appQuit: () => invoke<void>('app_quit'),

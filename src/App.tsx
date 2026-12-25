@@ -18,6 +18,9 @@ import { LocalTrustDisclosure } from './onboarding/LocalTrustDisclosure';
 import { InitializationRepair } from './onboarding/InitializationRepair';
 import { restoreFailureKind } from './onboarding/restoreFailure';
 import { OfflineNode } from './control/OfflineNode';
+import { StoredChats } from './control/PhoneChats';
+import { keepCostsOf } from './control/messageCosts';
+import { savedPeople } from './control/petnames';
 import { followHelpBox } from './control/helpFacts';
 import { boxOffline, boxPage, boxRefused, boxRepairing } from './control/boxPage';
 import { HelpLink, HelpStatusLine } from './control/HelpPage';
@@ -284,8 +287,9 @@ function AppScreen() {
     && status().box_stopped !== true && !pairing().remote && lastRead()?.link_unreadable !== true;
   followHelpBox(boxNow, ownBoxConnected, () => status().node_id);
   onCleanup(() => followHelpBox(null));
+  const boxLastSeen = () => (!status().node_id || status().node_id === lastSeen()?.nodeId ? lastSeen()?.at ?? null : null);
   const offlineScreen = (level: () => 1 | 2 = () => 2) => <Show when={offline()}><OfflineNode remote={pairing().remote} level={level()}
-    lastSeen={!status().node_id || status().node_id === lastSeen()?.nodeId ? lastSeen()?.at : null}
+    lastSeen={boxLastSeen()}
     retryAfterSecs={status().retry_after_secs} onRetry={retryPairing} /></Show>;
   let timer: number | undefined;
   // The connection card's facts: when the status read last reached the node, and its round trip (display only).
@@ -444,6 +448,18 @@ function AppScreen() {
   const startCannotSucceed = () => pairing().refused === true || status().connection_error?.kind === 'secure_storage_unavailable';
   const returningStart = () => returning() === true && !startCannotSucceed() && !trustAck() && !showIdentityGate() && !repairing()
     && !networkRefused() && !status().locked && !offline() && !changeNode();
+  // A phone that starts while its box is away shows the people it has names for, not a page about the box.
+  // Only for a phone whose setup is done and whose box has not said no; the trust gate and the shell stay
+  // closed. It holds for a moment once the box answers, until the pairing read says who it is.
+  const storedNow = createMemo(() => onPhone && source().mode === 'node' && phoneSetup() === false && pairing().remote && !pairing().bootstrap && !pairing().refused
+    && !status().locked && !status().ready && !networkRefused() && !repairing() && !linkUnreadable() && !changeNode() && switchBox() === null
+    && (offline() || (starting() && !status().error)) && savedPeople().length > 0);
+  const [storedChats, setStoredChats] = createSignal(false);
+  createEffect(on([storedNow, statusReady], ([now, ready]) => {
+    if (now || !ready) { setStoredChats(now); return; }
+    const timer = window.setTimeout(() => setStoredChats(false), 2 * POLL_MS);
+    onCleanup(() => clearTimeout(timer));
+  }));
   const setupHidden = () => (offline() && !changeNode() && !repairing());
   // A phone that has a box chooses another one in its own flow, also from the page of a box that is away.
   const phoneHasBox = () => onPhone && (phoneSetup() === false || phoneDone());
@@ -467,7 +483,7 @@ function AppScreen() {
     setGoingBack(true);
     try {
       // No box before this one: a no leaves the one nobody compared.
-      if (boxSwitch() === null) { await source().remoteAccessForget(); await poll(); return; }
+      if (boxSwitch() === null) { await source().remoteAccessForget(status().node_id); await poll(); return; }
       setTooLate(!(await keepOld()).kept); setSwitchBox(null);
     } catch { /* The line and its button stay. */ } finally { setGoingBack(false); }
   };
@@ -488,6 +504,10 @@ function AppScreen() {
   const [undoneRead, setUndoneRead] = createSignal(false);
   const boxSwitch = createMemo(() => status().box_switch ?? null);
   createEffect(() => { if (boxSwitch() !== 'undone') setUndoneRead(false); });
+  // What this device kept of what messages cost goes with the old box, once the host has saved the new one.
+  // Until then the person can still go back, and the old box's sums with them.
+  const settledBox = createMemo(() => (boxSwitch() === null && !status().box_compare ? status().saved_box?.code ?? null : null));
+  createEffect(() => { const code = settledBox(); if (code && source().mode === 'node') keepCostsOf(box => short(box) === code); });
   const phoneOnboarding = () => <PhoneOnboarding
     status={status} pairing={pairing} device={device} platform={platform}
     scan={canScanPairingQr ? scanPairingLink : undefined} cancelScan={cancelPairingScan}
@@ -519,7 +539,7 @@ function AppScreen() {
       }
       try { return await source().remoteAccessImport(link, compared); } finally { await poll(); } }}
     retry={retryPairing}
-    forget={async () => { await source().remoteAccessForget(); await poll(); setSwitchBox(at => at === null ? null : 'fresh'); }}
+    forget={async () => { await source().remoteAccessForget(status().node_id); await poll(); setSwitchBox(at => at === null ? null : 'fresh'); }}
     beginJoin={() => source().joinDevice({ action: 'start_second' })}
     join={input => source().joinDevice(input)}
     openSettings={() => invoke<void>('open_app_settings')}
@@ -561,7 +581,7 @@ function AppScreen() {
             onSetupIntent={setSetupIntent}
             device={device}
             joinDevice={input => source().joinDevice(input)}
-            onForgetRemote={() => source().remoteAccessForget()}
+            onForgetRemote={() => source().remoteAccessForget(status().node_id)}
             onPreviewRemote={(link) => source().remoteAccessPreview(link)}
             onImportRemote={(link, compared) => source().remoteAccessImport(link, compared)}
             onPhoneFlow={phoneHasBox() ? openPhoneFlow : undefined}
@@ -756,9 +776,9 @@ function AppScreen() {
     <Show when={!phoneFlow() && !phoneTrustFlow() && (!onPhone || phoneSetup() !== null)}>
     <Show
       when={trustAck()}
-      fallback={
+      fallback={<Show when={!storedChats()} fallback={<StoredChats lastSeen={boxLastSeen()} retryAfterSecs={status().retry_after_secs} onRetry={retryPairing} onChangeBox={chooseBox} />}>
         <ControlCenter localApproval={pairing().state === 'fallback'} spendScoped={pairing().scopes.includes('spend')} remote={pairing().remote} localOwner={status().local_owner === true && !pairing().remote} phone={onPhone} retryAfterSecs={status().retry_after_secs} onReconnect={retryPairing} source={source()} active={false} ready={status().ready} boxStopped={status().box_stopped === true} boxStartedHere={status().box_started_here} boxEnd={status().box_end} onStartBox={startBoxAgain} error={status().error} pillStatus={pillStatus()} ownId={status().node_id} firstRun={firstRun} boxSwitch={boxSwitch()} openPayment={status().open_payment} onPairAnother={onPhone ? openPhoneFlow : undefined} />
-      }
+      </Show>}
     >
       <ControlCenter
         localApproval={pairing().state === 'fallback'}
@@ -770,6 +790,7 @@ function AppScreen() {
         openPayment={status().open_payment}
         onPairAnother={onPhone ? openPhoneFlow : undefined}
         offline={offlineScreen()}
+        lastSeen={boxLastSeen()}
         retryAfterSecs={status().retry_after_secs}
         onReconnect={retryPairing}
         source={source()}

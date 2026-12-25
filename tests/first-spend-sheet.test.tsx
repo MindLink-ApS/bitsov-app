@@ -102,7 +102,7 @@ describe.each(['en', 'da'] as const)('first spend sheet (%s)', (lang) => {
     expect(text(selected[0])).toContain(budget === 300_500 ? '300 500 msat' : '2 000 sats');
     const grant = mount.querySelector('[data-first-spend-grant]');
     expect(text(grant)).toContain('200 sats');
-    expect(text(grant)).toContain('14:30');
+    expect(text(grant)).toContain(lang === 'en' ? '14:30' : '14.30');
     expect(text(grant)).not.toContain('300 500');
     expect(grant?.closest('details')).toBeNull();
     // Clicking the already selected collapsed amount must not silently change

@@ -205,7 +205,7 @@ describe('the call button says why in one visible line', () => {
 
   it.each([
     ['en', false, 'The price can’t be read right now.'],
-    ['da', false, 'Prisen kan ikke hentes lige nu.'],
+    ['da', false, 'Prisen kan ikke læses lige nu.'],
     ['en', true, 'The price can’t be read right now.'],
   ] as const)('a failed price read is a plain visible line, never the host text (%s, phone %s)', async (lang, phone, words) => {
     setLanguagePref(lang);
