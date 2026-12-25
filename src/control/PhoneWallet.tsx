@@ -181,7 +181,8 @@ export function WalletRows(props: { wallet: WalletOverview | null; onLimits: () 
 
 /**
  * For someone whose box has just stopped: what to do first, what the saved words bring back, and what they do not.
- * Every line is what the box's own recovery guide says; nothing is promised that it does not.
+ * Nothing is promised that the account of the box's recovery kept in this repository does not hold: it names no
+ * time, and no other way to channel money than the box at the other end.
  */
 export function IfBoxBreaks() {
   return <div class="phone-guide" data-if-box-breaks>

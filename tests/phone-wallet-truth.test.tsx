@@ -82,3 +82,17 @@ it('the saved words do not bring everything back is also said for money in a cha
   await wallet((w) => ({ ...w, channels: [], closing_sats: 0, contested_sats: null }));
   expect($('[data-you-row="wallet-broken"]')!.textContent).not.toContain(line);
 });
+
+it('the page about a broken box says of channel money only what the recovery account holds: no time, no other way, no addresses', async () => {
+  // The only account of the box's recovery in this repository.
+  expect(readFileSync('docs/NODE_RC14_UPGRADE.md', 'utf8')).toContain('An unreachable hub has no backup force-close fallback.');
+  const says = { en: 'If that box cannot be reached, the recovery has no other way to fetch this money.', da: 'Hvis den boks ikke kan nås, har gendannelsen ingen anden vej til de penge.' };
+  for (const lang of ['en', 'da'] as const) {
+    setLanguagePref(lang);
+    await wallet(); $('[data-you-row="wallet-broken"]')!.click(); await settle();
+    const guide = $('[data-if-box-breaks]')!.textContent!;
+    expect(guide).toContain(says[lang]);
+    expect(guide).not.toMatch(/weeks|uger|run again|køres .* igen|address/i);
+    again();
+  }
+});
