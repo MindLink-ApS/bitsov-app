@@ -6,7 +6,7 @@ import { avatarHue, Group, PhoneBar, PhoneTitle, Row } from './phoneParts';
 import { SoftError } from './SoftError';
 import { TestMoneyFirst, TestMoneyMark } from './testMoney';
 import { initials } from './trackPreview';
-import { activityLabel, moneyMoved, onchainMore, spendNow, waitingMoney, type Activity, type Gathered, type LoggedActivity, type SpendNow } from './wallet';
+import { activityLabel, loggedActivity, moneyMoved, onchainMore, sameBox, spendNow, waitingMoney, type Activity, type Gathered, type LoggedActivity, type SpendNow } from './wallet';
 import type { WalletOverview } from './types';
 import type { WalletSeen } from './walletSeen';
 
@@ -165,13 +165,32 @@ export function NotDone(props: { items: Activity[]; now: number; held: boolean; 
   </section>;
 }
 
-/** The wallet of a phone that started while its box is away: the last figure with its time, nothing to send or get, and the page for a box that has stopped. */
-export function StoredWallet(props: { seen: WalletSeen; link: JSX.Element; onBroken: () => void }) {
+/**
+ * The wallet of a phone that started while its box is away: the last figure with its time, nothing to send or get,
+ * and the page for a box that has stopped. A payment of that box logged here whose result is not known, or that
+ * left after the figure was read, makes the figure untrue: it is not shown then, as on the live page.
+ */
+export function StoredWallet(props: { seen: WalletSeen; box: string | null; link: JSX.Element; onBroken: () => void }) {
+  const mine = () => (props.box ? loggedActivity().filter((a) => a.kind === 'payment' && sameBox(a.box, props.box!)) : []);
+  const open = () => mine().filter((a) => a.status !== 'settled' && a.status !== 'failed');
+  const after = () => mine().some((a) => a.status === 'settled' && a.at > props.seen.at);
   return <section class="phone-page phone-stored-wallet" data-phone-stored-wallet>
     <PhoneTitle title={t('uiWallet')} link={props.link} />
-    <section class="phone-balance"><p class="stored" data-wallet-spend-stored={props.seen.sats}>
-      <span class="phone-figure"><span>{sats(props.seen.sats * 1000, 'down')}</span><small>{satUnit(props.seen.sats * 1000, 'down')}</small></span>
-      <span class="phone-balance-say" data-wallet-seen-at>{seenAt(props.seen.at)}</span></p></section>
+    <section class="phone-balance">
+      <Show when={!open().length} fallback={<p class="phone-balance-words" role="status" data-wallet-spend-held>{t('walletSpendHeld')}</p>}>
+        <Show when={!after()} fallback={<p class="phone-balance-words" role="status" data-wallet-stored-stale>{t('walletStoredStale')}</p>}>
+          <p class="stored" data-wallet-spend-stored={props.seen.sats}>
+            <span class="phone-figure"><span>{sats(props.seen.sats * 1000, 'down')}</span><small>{satUnit(props.seen.sats * 1000, 'down')}</small></span>
+            <span class="phone-balance-say" data-wallet-seen-at>{seenAt(props.seen.at)}</span></p>
+        </Show>
+      </Show>
+    </section>
+    <Show when={open().length}><section class="phone-not-done">
+      <For each={open().slice(0, 5)}>{(a) => <div class="phone-group phone-not-done-card" data-not-done={a.id}>
+        <p><strong>{a.msat === null ? activityLabel(a) : t(a.label === 'Paid an invoice' ? 'sendBillFor' : 'notDonePayment', amount(a.msat, 'up'))}</strong></p>
+        <p><strong data-not-done-unknown>{t('notDoneUnknown')}</strong></p>
+      </div>}</For>
+    </section></Show>
     <WalletButtons away onSend={() => {}} onReceive={() => {}} />
     <BrokenRow onOpen={props.onBroken} />
   </section>;

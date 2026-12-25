@@ -4,12 +4,13 @@ import App from '../src/App';
 import { resetContactsForTests, setPetname } from '../src/control/petnames';
 import { setLanguagePref } from '../src/i18n';
 import { forgetSeen, lastSeenHere, rememberSeen } from '../src/control/walletSeen';
+import { logActivity, resetActivityLog } from '../src/control/wallet';
 
 const ME = 'ab'.repeat(32), MAJA = '1'.repeat(64);
 let dispose: (() => void) | undefined;
 let status: Record<string, unknown>, pairing: Record<string, unknown>, asked: string[];
 beforeEach(() => {
-  localStorage.clear(); resetContactsForTests(); setLanguagePref('en'); vi.useFakeTimers();
+  localStorage.clear(); resetActivityLog(); resetContactsForTests(); setLanguagePref('en'); vi.useFakeTimers();
   status = { ready: false, node_id: null, error: 'Remote node unavailable: timed out', retry_after_secs: 18, phone_setup: false };
   pairing = { remote: true, state: 'pending', scopes: [], short_code: null, code_from_node: false, reason: null, bootstrap: null, trust_acknowledged_node_id: null };
   asked = [];
@@ -116,5 +117,30 @@ it('the page for the day the box stops can be opened on that day: from the kept 
   $('[data-phone-stored-wallet] [data-you-row="wallet-broken"]')!.click();
   expect($('[data-phone-stored-broken] [data-if-box-breaks]')).not.toBeNull();
   $('[data-phone-stored-broken] [data-ios-back]')!.click();
+  expect($('[data-phone-stored-wallet] [data-wallet-spend-stored]')).not.toBeNull();
+});
+
+it('does not show the last figure as money when a payment of that box is not final, or left after the figure was read', async () => {
+  setPetname(MAJA, 'Maja');
+  rememberSeen(ME, { sats: 50_000, at: Date.now() - 3_600_000 });
+  const row = { id: 'p:open', at: Date.now() - 1_800_000, kind: 'payment' as const, direction: 'out' as const, msat: 40_000_000, who: null, label: 'Paid an invoice', status: 'pending' };
+  logActivity([row], ME);
+  await start();
+  $('[data-phone-tab="wallet"]')!.click();
+  expect($('[data-phone-stored-wallet] [data-wallet-spend-stored]'), 'not the figure from before it').toBeNull();
+  expect($('[data-phone-stored-wallet] [data-wallet-spend-held]')?.textContent).toBe('Nothing can be spent from this app until the last payment’s result is known.');
+  expect($('[data-phone-stored-wallet] [data-not-done="p:open"]')?.textContent).toMatch(/^Bill for 40,000 sats.*Result not known$/);
+  dispose!(); document.body.innerHTML = ''; resetActivityLog();
+  logActivity([{ ...row, id: 'p:done', status: 'settled' }], ME);
+  await start();
+  $('[data-phone-tab="wallet"]')!.click();
+  expect($('[data-phone-stored-wallet] [data-wallet-spend-stored]')).toBeNull();
+  expect($('[data-phone-stored-wallet] [data-wallet-stored-stale]')?.textContent).toBe('Money left after this figure was read, so it is not shown.');
+  dispose!(); document.body.innerHTML = ''; resetActivityLog();
+  // A payment of another box, or one before the figure, changes nothing.
+  logActivity([{ ...row, id: 'p:other' }], MAJA);
+  logActivity([{ ...row, id: 'p:old', status: 'settled', at: Date.now() - 7_200_000 }], ME);
+  await start();
+  $('[data-phone-tab="wallet"]')!.click();
   expect($('[data-phone-stored-wallet] [data-wallet-spend-stored]')).not.toBeNull();
 });

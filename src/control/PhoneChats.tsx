@@ -8,7 +8,7 @@ import { petnameOf, petnameTakenByOther, savedPeople, setPetname } from './petna
 import { BoxSilent, createPhoneLink, PhoneLinkLine } from './phoneLink';
 import { PhoneTabs } from './PhoneShell';
 import { BrokenRow, StoredBroken, StoredWallet } from './PhoneWallet';
-import { lastSeen as keptFigure, lastSeenHere } from './walletSeen';
+import { lastSeen as keptFigure, lastSeenBox, lastSeenHere } from './walletSeen';
 import { Sheet } from './sheet';
 import { avatarHue, PhoneTitle } from './phoneParts';
 import { shownSelfName, selfNameClash } from './selfName';
@@ -179,7 +179,7 @@ export function StoredChats(props: { box?: string | null; lastSeen?: number | nu
   const line = () => <PhoneLinkLine state={state()} pill={pill} cause="" lastSeen={props.lastSeen} retryAfterSecs={props.retryAfterSecs} onRetry={props.onRetry} onChangeBox={props.onChangeBox} />;
   return <div class="cc" data-phone-shell="true" data-phone-stored>
     <Show when={broken()}><StoredBroken onBack={() => setBroken(false)} /></Show>
-    <Show when={!broken() && tab() === 'wallet' ? seen() : null}>{(s) => <StoredWallet seen={s()} link={line()} onBroken={() => setBroken(true)} />}</Show>
+    <Show when={!broken() && tab() === 'wallet' ? seen() : null}>{(s) => <StoredWallet seen={s()} box={props.box ?? lastSeenBox()} link={line()} onBroken={() => setBroken(true)} />}</Show>
     <Show when={!broken() && tab() === 'chats'}>
     <PhoneChats behind={false} link={line()}
       peers={people()} boundRooms={[]} boundName={() => ''} nodeRooms={false} onNewRoom={ask} knocks={[]} DoorAdd={() => null} unread={{}} lastOf={() => null}

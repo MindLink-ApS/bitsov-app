@@ -40,7 +40,7 @@ const EXEMPT: Record<string, [number, string]> = {
   'control/ExactAmount.tsx AmountWithExact': [2, WORDS],
   'control/PhoneWallet.tsx NotDone': [2, INSIDE],
   'control/PhoneWallet.tsx RecentMoney': [1, INSIDE],
-  'control/PhoneWallet.tsx StoredWallet': [1, AWAY],
+  'control/PhoneWallet.tsx StoredWallet': [2, AWAY],
   'control/PhoneWallet.tsx WalletFigure': [1, INSIDE],
   'control/WalletPage.tsx ActivityAmount': [1, INSIDE],
   'control/Porch.tsx PorchPanel': [1, WORDS],

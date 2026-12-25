@@ -37,5 +37,9 @@ export function forgetSeen(box?: string | null): void {
  * read one from. Null when that was never noted, or when that box was left since.
  */
 export function lastSeenHere(): WalletSeen | null {
-  try { return lastSeen(localStorage.getItem(LAST)); } catch { return null; }
+  return lastSeen(lastSeenBox());
+}
+/** The box this device last read a figure from, while that figure is kept. */
+export function lastSeenBox(): string | null {
+  try { const id = localStorage.getItem(LAST); return id && localStorage.getItem(KEY + id) !== null ? id : null; } catch { return null; }
 }
