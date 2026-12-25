@@ -1,0 +1,11 @@
+/* A call that rings without sound says so, above the call card and clear of the status bar. */
+.ring-soundless {
+  position: fixed; z-index: 56; top: calc(max(var(--s-2), var(--safe-area-top, 0px)) + var(--s-3)); left: 50%; transform: translateX(-50%);
+  box-sizing: border-box; max-width: calc(100vw - 2 * var(--s-5)); width: max-content;
+  display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0 var(--s-2); padding: var(--s-1, 4px) var(--s-1, 4px) var(--s-1, 4px) var(--s-4);
+  border: 1px solid var(--line-strong); border-radius: 27px; background: var(--raised); color: var(--ink); font-size: var(--t-sm);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .3);
+}
+.ring-soundless > span { min-height: 44px; display: flex; align-items: center; padding-right: var(--s-2); }
+.ring-soundless > button { flex: none; min-height: 44px; border-radius: 999px; }
+html:is([data-platform='ios'], [data-platform='android']) .ring-soundless :is(span, button) { font-size: clamp(15px, .882353rem, 30px); }

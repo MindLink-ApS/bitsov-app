@@ -10,6 +10,7 @@ import { pollWatchBatch, statusWatchSamples, watchPoller, type WatchSamples, typ
 import type { AssistantId } from './control/assistants';
 import { createChatDrafts } from './control/chatDrafts';
 import { LockedNode, RememberUnlock } from './onboarding/LockedNode';
+import { unlockRemembered } from './onboarding/unlockMemory';
 import { RemoteOwnerCeremony } from './onboarding/RemoteOwnerCeremony';
 import { SetupWaiting } from './onboarding/SetupWait';
 import { ScreenSeen } from './onboarding/wordsCover';
@@ -331,7 +332,9 @@ function AppScreen() {
         setLastSeen({ nodeId: next.node_id, at: Date.now() });
         setNodeAnswer({ at: Date.now(), ms: Math.round(performance.now() - started) });
       }
-      setRememberOffer(!!next.remember_offer);
+      // The host offers after every typed unlock. A device that already holds the password is not asked:
+      // "Not now" there would leave it saved. The offer runs out in the host by itself.
+      setRememberOffer(!!next.remember_offer && !unlockRemembered());
     } catch (e) {
       const failed: NodeStatus = { ready: false, node_id: null, error: String(e) };
       setStatus(failed);

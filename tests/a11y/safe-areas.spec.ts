@@ -107,7 +107,9 @@ for (const geometry of [
       await page.goto(`/tests/fixtures/safe-areas.html?surface=${surface}`);
       await page.addStyleTag({ content: css.replace(/env\(safe-area-inset-(top|right|bottom|left)(?:,\s*0px)?\)/g,
         (_, edge: 'top' | 'right' | 'bottom' | 'left') => `${geometry[edge]}px`) });
-      for (const element of await page.locator('#root h2, #root button, #root [data-preview-content]').all()) {
+      // The provider's row is closed at first: open it, so its words are held to the same edges.
+      await page.locator('details[data-locked-hub]').evaluateAll(rows => rows.forEach(row => { (row as HTMLDetailsElement).open = true; }));
+      for (const element of await page.locator('#root h2, #root button, #root [data-preview-content]').filter({ visible: true }).all()) {
         const rect = (await element.boundingBox())!;
         expect(rect.x).toBeGreaterThanOrEqual(geometry.left);
         expect(rect.x + rect.width).toBeLessThanOrEqual(geometry.width - geometry.right);

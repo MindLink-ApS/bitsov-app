@@ -62,7 +62,6 @@ export const DANISH_LONGER: Record<string, number> = {
   obMatchBoxPage: 8,
   obPasswordSaved: 12,
   obPreviewUnavailable: 10,
-  obRememberedBefore: 10,
   obTrustSaveFailed: 7,
   obUseOwnerDevice: 20,
   uiApproveAgainToKeepSending: 8,

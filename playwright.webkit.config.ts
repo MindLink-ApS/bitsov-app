@@ -25,6 +25,7 @@ export default defineConfig({
     'emoji-keyboard.spec.ts',
     'emoji-search-enter.spec.ts',
     'inputs.spec.ts',
+    'lock-screen.spec.ts',
     'meeting.spec.ts',
     'money-notice-desktop.spec.ts',
     'pay-confirm-visible.spec.ts',
