@@ -362,6 +362,8 @@ describe('beta funding cap', () => {
   function boxWithDeposits(first: WalletOverview) {
     let wallet = first;
     let asked: number | null = null;
+    // What the box itself counts, when that is less than the page's figure (coins not yet confirmed).
+    let counted: number | null = null;
     const record = (received: number) => {
       const seen = asked! > 0 && received >= asked!;
       return { current_step: seen ? 'funding-seen' : 'funding', tier: 'full', funding_address: 'bc1qfromstart', funding_amount_sats_required: asked!,
@@ -369,14 +371,14 @@ describe('beta funding cap', () => {
     };
     const { source, calls } = stubSource(first);
     const walletRead = vi.fn(async () => wallet);
-    const fundState = vi.fn(async () => (asked ? record(heldSats(wallet)!) : null));
+    const fundState = vi.fn(async () => (asked ? record(counted ?? heldSats(wallet)!) : null));
     const fundStart = vi.fn(async (sats: number, _words?: boolean, end?: boolean) => {
       if (sats === 0 && !end) throw 'the funding amount must be at least 1 sat';
       asked = sats;
       return record(0);
     });
     const guarded = fundingSource(() => ({ ...source, wallet: walletRead, fundState, fundStart } as unknown as Source), () => ({ nodeId: NODE, exempt: false }), () => 50_000);
-    return { guarded, calls, fundStart, fundState, holds: (next: WalletOverview) => { wallet = next; } };
+    return { guarded, calls, fundStart, fundState, holds: (next: WalletOverview) => { wallet = next; }, counts: (sats: number) => { counted = sats; } };
   }
   const submitDeposit = () => host!.querySelector<HTMLFormElement>('form.panel')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
   const DEPOSIT_TAKES_DA = 'En indbetaling, du har startet, optager resten af loftet.';
@@ -560,6 +562,24 @@ describe('beta funding cap', () => {
     expect(gate()).toMatchObject({ full: false, roomMsat: 30_000_000, depositMsat: 0 });
     await box.guarded.invoiceCreate(40_000_000, 'the rest');
     expect(box.calls.invoiceCreate).toEqual([[30_000_000, 'the rest']]);
+  });
+
+  it('a deposit is stopped at what the box itself counts, so the box never waits for money the page counted ahead of it', async () => {
+    markWordsSaved(NODE);
+    // 20,000 sats are on their way on-chain: the page counts them, the box's own count is still nothing.
+    const wallet = walletOf(20_000, 20_000);
+    const box = boxWithDeposits(wallet);
+    box.counts(0);
+    await box.guarded.fundStart(30_000);
+    expect(box.fundStart.mock.calls[0][0]).toBe(50_000);
+    await box.guarded.fundStart(0, undefined, true);
+    // Asked to reach what the page counts, the box would wait for it and the deposit would stay open.
+    expect(box.fundStart.mock.calls[1]).toEqual([0, undefined, true]);
+    // The box counts part of it: the deposit is ended at that part.
+    await box.guarded.fundStart(30_000);
+    box.counts(12_000);
+    await box.guarded.fundStart(0, undefined, true);
+    expect(box.fundStart.mock.calls[3]).toEqual([12_000, undefined, true]);
   });
 
   it('a deposit of which nothing was sent is stopped, and the form is back with the whole room', async () => {
