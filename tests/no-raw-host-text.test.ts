@@ -16,7 +16,7 @@ const fromHost = (message: string, code = 'x') => asActionError({ code, message 
 describe('a host sentence with no Danish is never shown as it came', () => {
   it('in Danish: one honest general line, the sentence under Details', () => {
     setLanguagePref('da');
-    expect(softenError(fromHost(UNKNOWN))).toEqual({ summary: 'Det svar har appen ingen dansk tekst til endnu. Åbn Detaljer for at læse det.', detail: UNKNOWN });
+    expect(softenError(fromHost(UNKNOWN))).toEqual({ summary: 'Det gik ikke – se Detaljer.', detail: UNKNOWN });
     // A coded refusal with readable words is no exception.
     expect(softenError(fromHost(`invite_invalid: ${UNKNOWN}`)).summary).not.toContain(UNKNOWN);
   });
@@ -48,7 +48,7 @@ describe('a host sentence with no Danish is never shown as it came', () => {
 /** Every branch of `asActionError` that makes or joins a message, judged by its mark, not its words. */
 describe('what the app made or joined is shown; only the host\'s raw text is judged', () => {
   const opens = Date.UTC(2026, 11, 28, 9, 0);
-  const general = 'Det svar har appen ingen dansk tekst til endnu. Åbn Detaljer for at læse det.';
+  const general = 'Det gik ikke – se Detaljer.';
   it('a refusal the page words itself from its code', () => {
     setLanguagePref('da');
     const m = asActionError({ code: 'grant_messaging', message: UNKNOWN }).message;
@@ -174,7 +174,7 @@ describe('what the app wrote is shown as it stands; the host\'s raw pieces stay 
     const made = t('caCouldnTEndTheCall', hostPart(asActionError({ code: 'x', message: 'this call has ended; start a new call' }).message));
     expect(softenError(made).summary).toBe(made.text);
     const raw = t('caCouldnTEndTheCall', hostPart(UNKNOWN));
-    expect(softenError(raw)).toEqual({ summary: 'Det svar har appen ingen dansk tekst til endnu. Åbn Detaljer for at læse det.', detail: raw.text });
+    expect(softenError(raw)).toEqual({ summary: 'Det gik ikke – se Detaljer.', detail: raw.text });
   });
   it('a failed action with a figure in sats: whole in English and when the app made it; judged when it is raw host text in Danish', () => {
     const line = 'You have used 20,000 sats of your 25,000 sats weekly limit (rolling 7 days), and this costs 6,000 sats. Nothing was sent.';

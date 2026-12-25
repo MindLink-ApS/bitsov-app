@@ -17,7 +17,7 @@ const APP_KEYS = [...new Set([...source.matchAll(/recoveryRefused\(conn,\s*(?:[^
 const HELPER_KEYS = ['caHangingUpThisCallCostsMoreThanMessageMax', 'caHangingUpThisCallCostsMoreThanMessageCap'] as CopyKey[];
 const slots = (key: CopyKey) => (copy.da[key].match(/\{\d+\}/g) ?? []).map(() => '1.000 sats');
 const shown = (recoveryError: string) => softenError(callErrorLine({ phase: 'reconnecting', recoveryError, error: recoveryError }));
-const GENERAL = 'Det svar har appen ingen dansk tekst til endnu. Åbn Detaljer for at læse det.';
+const GENERAL = 'Det gik ikke – se Detaljer.';
 
 afterEach(() => setLanguagePref('en'));
 
