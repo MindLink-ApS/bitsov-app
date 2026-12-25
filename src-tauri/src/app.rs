@@ -6545,22 +6545,32 @@ fn do_first_contact_cancel_by_person(state: &NodeState, id: &str) {
     do_first_contact_cancel(state, id);
 }
 
+const SESSIONS_UNREAD: &str = "Your box could not say whether it already knows this person. Nothing was sent. Try again.";
+
 /// Our node already holds an active E2EE session with `recipient`: the node,
 /// not this client, admitted that contact, so a send there is no first contact
-/// at the node (it asks for a first-contact grant only without a session). An
-/// unreadable list counts as no session.
-async fn node_session_with(state: &NodeState, recipient: &str) -> bool {
-    get_json::<Vec<control::Session>>(state, "/sessions").await
-        .is_ok_and(|sessions| sessions.iter().any(|s| s.active && s.peer_id.eq_ignore_ascii_case(recipient)))
+/// at the node (it asks for a first-contact grant only without a session).
+/// None: the list could not be read, which says nothing either way.
+async fn node_session_with(state: &NodeState, recipient: &str) -> Option<bool> {
+    let sessions = get_json::<Vec<control::Session>>(state, "/sessions").await.ok()?;
+    Some(sessions.iter().any(|s| s.active && s.peer_id.eq_ignore_ascii_case(recipient)))
+}
+
+/// What a first paid message goes out under (`confirm_first_contact`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FirstOk {
+    /// The owner's single-use approval at the node, for exactly this total.
+    Approved,
+    /// The node holds a session: an ordinary message there, under its message cap. It only opens this app's own line.
+    Session,
+    /// No grant, or a node without the capability: nothing of the node's stands behind it, and its message cap stands.
+    Unasked,
 }
 
 /// A receipt only lets the app attempt compose; the node independently checks
 /// and consumes the actual single-use grant, under the reviewed budget.
 ///
-/// True when the send goes out under the owner's single-use approval for
-/// exactly `max_msat`; false when no approval is used (an admitted contact, no
-/// grant, or a node without the capability), where the message cap stands.
-async fn confirm_first_contact(state: &NodeState, recipient: &str, max_msat: u64, contact_budget_msat: u64, offered: bool) -> Result<bool, ActionError> {
+async fn confirm_first_contact(state: &NodeState, recipient: &str, max_msat: u64, contact_budget_msat: u64, offered: bool) -> Result<FirstOk, ActionError> {
     let guard = state.owner_contact.lock().unwrap().as_ref().and_then(|p| p.device_guard_id()).map(str::to_owned);
     let result = async {
     let matching = || state.owner_contact.lock().unwrap().as_ref().filter(|p| {
@@ -6572,12 +6582,13 @@ async fn confirm_first_contact(state: &NodeState, recipient: &str, max_msat: u64
     // This grants no authority: without a session, or for a re-admission the
     // grant does not budget, the node still demands its single-use grant and
     // pays nothing. An approval the owner gave for exactly these terms is used.
-    if matching().is_none() && node_session_with(state, recipient).await {
-        return Ok(false);
-    }
+    let session = if matching().is_none() { node_session_with(state, recipient).await } else { Some(false) };
+    if session == Some(true) { return Ok(FirstOk::Session); }
     if state.node_grant.lock().unwrap().is_none() || !offered {
-        return if state.remote_mode.load(Ordering::SeqCst) { Err(owner_contact::unavailable()) } else { Ok(false) };
+        return if state.remote_mode.load(Ordering::SeqCst) { Err(owner_contact::unavailable()) } else { Ok(FirstOk::Unasked) };
     }
+    // Nobody is told to approve someone the box may already know.
+    if session.is_none() && matching().is_none() { return Err(ActionError::new("node", SESSIONS_UNREAD)); }
     let id = matching().ok_or_else(|| ActionError::new("owner_only", "Approve this contact at your node first. Nothing was sent."))?;
     let view = do_first_contact_status(state, &id).await?;
     if !view.ready { return Err(ActionError::new("owner_only", "Waiting for your approval at the node. Nothing was sent.")); }
@@ -6591,7 +6602,7 @@ async fn confirm_first_contact(state: &NodeState, recipient: &str, max_msat: u64
     if first_contact_self::mark(state).is_some_and(|a| a.recipient.eq_ignore_ascii_case(recipient)) {
         first_contact_self::set_mark(state, None);
     }
-    Ok(true)
+    Ok(FirstOk::Approved)
     }.await;
     // Discard this attempt's device guard on every return; a newer handoff keeps its own id.
     if let Some(id) = guard { do_first_contact_cancel(state, &id); }
@@ -6977,6 +6988,10 @@ struct Charge {
     /// one-recipient send under it is capped by `PaymentCap::FirstContact`
     /// instead of the message cap.
     first_contact_total: Option<u64>,
+    /// The first budget goes to someone the node holds a session with, on no
+    /// approval of the owner's there: a send refused before it paid takes the
+    /// line it opened with it. An approved contact's line stands.
+    line_goes: bool,
 }
 
 /// When a new call's offer stops being started, on two clocks. The time of day
@@ -7098,6 +7113,7 @@ fn plan_manual_charge(state: &NodeState, target: &str, max_msat: u64) -> Result<
         call_window: false,
         not_after_ms: None,
         first_contact_total: None,
+        line_goes: false,
     })
 }
 
@@ -7133,6 +7149,7 @@ fn reserve(state: &NodeState, auth: Auth, charge: &Charge, id: &str, max_msat: u
             book.set_limit(&charge.target, charge.room, limit)?;
         }
         book.reserve(id, &charge.target, charge.room, max_msat, now);
+        if let Some(limit) = plan.confirm.filter(|_| charge.line_goes) { book.mark_opened(id, limit); }
         Ok(())
     })
 }
@@ -9538,6 +9555,7 @@ async fn require_conversation_ceiling(state: &NodeState, peer: &str, caps: &Send
 async fn read_conversation_quote(state: &NodeState, peer: Option<&str>) -> Result<control::PriceQuote, String> {
     let mut quote = read_price_quote(state, peer).await?;
     if let Some(peer) = peer {
+        quote.session = node_session_with(state, peer).await;
         let ceiling = match require_price_caps(state, false).await {
             Ok(caps) => require_conversation_ceiling(state, peer, &caps).await,
             Err(error) => Err(error),
@@ -9778,26 +9796,22 @@ async fn do_message_send_inner(
         // fees. A stale table or our ordinary fee estimate cannot replace it.
         max_msat
     } else {
-        let quote = read_price_quote(state, Some(recipient)).await?;
-        body["max_routing_fee_msat"] = serde_json::json!(quote.max_routing_fee_msat);
-        (if quote.peer_stale { quote.own_msat } else { quote.peer_msat.unwrap_or(quote.own_msat) })
-            .max(act::MIN_PAYMENT_MSAT).checked_add(quote.max_routing_fee_msat)
-            .ok_or_else(|| ActionError::invalid("The all-in quote overflows."))?
+        plain_all_in(state, recipient, &mut body).await?
     };
     ceiling(price, max_msat)?;
     let recipient = body["recipient"].as_str().unwrap_or_default().to_string();
     // A confirmed first paid message to a contact: the node backs that one OK
     // with a single-use grant for exactly this contact and this cap. The same
     // OK re-admits a known contact the node's grant does not budget yet.
-    let mut first_contact_total = None;
-    if let Some(contact_budget) = node_ok {
-        if confirm_first_contact(state, &recipient, max_msat, contact_budget, caps.readmission_possible).await? {
-            first_contact_total = Some(max_msat);
-        }
-    }
-    // The OK opened only this app's own line for a contact the box holds a session with: no approval of
-    // the box's stands behind it, so an entry fee asked again is said with its cost here too.
-    let line_only = node_ok.is_some() && first_contact_total.is_none() && caps.quoted_readmission && node_session_with(state, &recipient).await;
+    let first_ok = match node_ok {
+        Some(contact_budget) => Some(confirm_first_contact(state, &recipient, max_msat, contact_budget, caps.readmission_possible).await?),
+        None => None,
+    };
+    let first_contact_total = (first_ok == Some(FirstOk::Approved)).then_some(max_msat);
+    // Only this app's own line is opened, for a contact the box holds a session with: an ordinary message at
+    // the box, priced and bounded as one, and an entry fee asked again is said here as for a contact with a line.
+    let line_only = first_ok == Some(FirstOk::Session);
+    if line_only { ceiling(plain_all_in(state, &recipient, &mut body).await?, max_msat)?; }
     let quoted_readmission = !is_room && !room_leg && (node_ok.is_none() || line_only) && caps.quoted_readmission;
     // The owner approved the contact's re-admission quote (`readmission_quoted`):
     // that send carries its routing ceilings for both payments, under its total.
@@ -9806,7 +9820,7 @@ async fn do_message_send_inner(
             body["max_routing_fee_msat"] = serde_json::json!(ask.max_routing_fee_msat);
         }
     }
-    let charge = Charge { target: target.clone(), room: is_room, confirm: plan.confirm, readmission_possible, confirmed: node_ok.is_some(), operation: caps.operations && !is_room, envelope_ids: Some(caps.envelope_ids), failure_final_on: final_failure_node(&caps.status), call_window: false, not_after_ms: None, first_contact_total };
+    let charge = Charge { target: target.clone(), room: is_room, confirm: plan.confirm, readmission_possible, confirmed: node_ok.is_some(), operation: caps.operations && !is_room, envelope_ids: Some(caps.envelope_ids), failure_final_on: final_failure_node(&caps.status), call_window: false, not_after_ms: None, first_contact_total, line_goes: line_only };
     let sent = money_post(state, auth, "/messages/compose", body.clone(), max_msat, Some(charge)).await;
     let sent = match sent {
         // After a reconnect or restart the contact asks for admission again,
@@ -9814,7 +9828,7 @@ async fn do_message_send_inner(
         Err(e) if e.code == "readmission_capped" && quoted_readmission => {
             let operation_id = e.operation_id.clone();
             act::with_op(Active(operation_id.as_deref()),
-                readmit_under_quote(state, &target, body, max_msat, e, caps.readmission_possible).await)
+                readmit_under_quote(state, &target, body, max_msat, first_contact_msat.filter(|_| line_only), e, caps.readmission_possible).await)
         }
         Err(e) if e.code == "readmission_capped" && room_leg => Err(ActionError::new("readmission_capped", act::ROOM_LEG_READMISSION).for_operation(e.operation_id.as_deref())),
         other => other,
@@ -9823,7 +9837,7 @@ async fn do_message_send_inner(
         // After a reconnect the contact asks for admission again. The node pays
         // it from the budget only for a contact its grant budgets; this one it
         // does not, so the owner confirms once, on the door card.
-        Err(e) if e.code == "grant_first_contact" && node_ok.is_none() => {
+        Err(e) if e.code == "grant_first_contact" && (node_ok.is_none() || line_only) => {
             // A Mac that holds its own box's owner key, on a box that takes
             // none of its approvals locally: no OK can be given from here.
             if own_box_mac(state) {
@@ -9870,6 +9884,26 @@ fn send_receipt(text: MoneyReply, recipient: String, is_room: bool) -> Result<ac
     })
 }
 
+fn quoted_admission(quote: &control::FirstContactQuote) -> act::AdmissionView {
+    act::AdmissionView {
+        admission_msat: quote.admission_msat,
+        message_msat: quote.message_msat,
+        max_routing_fee_msat: quote.max_routing_fee_msat,
+        total_msat: quote.total_msat,
+        quoted: true,
+        total_only: false,
+    }
+}
+
+/// An ordinary message's all-in price now, with the routing ceiling it was reckoned with set on `body`.
+async fn plain_all_in(state: &NodeState, recipient: &str, body: &mut serde_json::Value) -> Result<u64, ActionError> {
+    let quote = read_price_quote(state, Some(recipient)).await?;
+    body["max_routing_fee_msat"] = serde_json::json!(quote.max_routing_fee_msat);
+    (if quote.peer_stale { quote.own_msat } else { quote.peer_msat.unwrap_or(quote.own_msat) })
+        .max(act::MIN_PAYMENT_MSAT).checked_add(quote.max_routing_fee_msat)
+        .ok_or_else(|| ActionError::invalid("The all-in quote overflows."))
+}
+
 /// Genome `quoted_readmission_v1`: the contact asked for admission again and
 /// the node refused this send's cap before paying anything, keeping the
 /// contact's fresh signed quote for this connection. The quote's total
@@ -9882,6 +9916,7 @@ async fn readmit_under_quote(
     target: &str,
     body: serde_json::Value,
     max_msat: u64,
+    first_contact_msat: Option<u64>,
     refused: ActionError,
     quote_offered: bool,
 ) -> Result<MoneyReply, ActionError> {
@@ -9891,17 +9926,10 @@ async fn readmit_under_quote(
     let Ok(quote) = read_first_contact_quote_with_cap(state, &recipient, quote_offered).await else { return Err(refused) };
     // A cap that already covered this quote was refused: never loop.
     if quote.total_msat <= max_msat { return Err(refused); }
-    let view = act::AdmissionView {
-        admission_msat: quote.admission_msat,
-        message_msat: quote.message_msat,
-        max_routing_fee_msat: quote.max_routing_fee_msat,
-        total_msat: quote.total_msat,
-        quoted: true,
-        total_only: false,
-    };
+    let view = quoted_admission(&quote);
     // Approval and budget limits still win over a price confirmation. Reading
     // a new quote is not permission to reserve or pay it.
-    let (auth, _) = plan_message(state, target, false, quote.total_msat, None)?;
+    let (auth, _) = plan_message(state, target, false, quote.total_msat, first_contact_msat.map(|m| m.max(quote.total_msat)))?;
     refuse_if_paused(state)?;
     check_auth(state, auth)?;
     check_node_grant(state, "/messages/compose", &body, quote.total_msat).await.map_err(|e| {
@@ -9982,12 +10010,12 @@ async fn call_answer_not_admitted(state: &NodeState, peer: &str) -> Option<Actio
 
 async fn answer_not_admitted(state: &NodeState, peer: &str) -> Option<ActionError> {
     // Only a node grant's message limit refuses an answer this way: without one, ask the box nothing.
-    if state.node_grant.lock().unwrap().is_none() || !node_session_with(state, peer).await {
+    if state.node_grant.lock().unwrap().is_none() || node_session_with(state, peer).await != Some(true) {
         return None;
     }
     let quote = read_first_contact_quote(state, peer).await.ok()?;
     let limit = read_grant(state).await.ok().flatten()?.per_payment_max(grant::PaymentCap::Grant)?;
-    (quote.total_msat > limit).then(reply_not_admitted)
+    (quote.total_msat > limit).then(|| ActionError { admission: Some(quoted_admission(&quote)), ..reply_not_admitted() })
 }
 
 fn readmission_needs_ok() -> ActionError {
@@ -10055,12 +10083,12 @@ async fn do_message_retry_with_approval(state: &NodeState, recipient: &str, plai
                 return Err(ActionError::new("owner_only", "Waiting for your approval at the node. Nothing was sent."));
             }
         }
-        if confirm_first_contact(state, &target, cap, contact_budget, caps.readmission_possible).await? {
+        if confirm_first_contact(state, &target, cap, contact_budget, caps.readmission_possible).await? == FirstOk::Approved {
             first_contact_total = Some(cap);
         }
     }
     // Nothing can be paid under a zero cap, re-admission included.
-    let charge = Charge { target: target.clone(), room: false, confirm: None, readmission_possible: readmission_possible && approved_msat.is_some(), confirmed: approved_msat.is_some(), operation: caps.operations, envelope_ids: Some(caps.envelope_ids), failure_final_on: None, call_window: false, not_after_ms: None, first_contact_total };
+    let charge = Charge { target: target.clone(), room: false, confirm: None, readmission_possible: readmission_possible && approved_msat.is_some(), confirmed: approved_msat.is_some(), operation: caps.operations, envelope_ids: Some(caps.envelope_ids), failure_final_on: None, call_window: false, not_after_ms: None, first_contact_total, line_goes: false };
     let text = match money_post_with(state, auth, "/messages/compose", body, cap, Some(charge), Some(&undelivered)).await {
         // The node pays re-admission under a cap that fits the contact's signed
         // quote: Retry delivery (zero cap) asks the owner for that price.
@@ -11373,6 +11401,7 @@ async fn do_call_block(state: &NodeState, peer: &str, call_id: &str, seq: u32) -
             call_window: false,
             not_after_ms: None,
             first_contact_total: None,
+            line_goes: false,
         };
         // Refused or ended while this minute was prepared: nothing is sent.
         consent_payable(state, &consent, hold.reserved_msat)?;
@@ -11667,6 +11696,7 @@ async fn do_call_signal_started(
         call_window: !continuity && (kind == act::KIND_CALL_ANSWER || (kind == act::KIND_CALL_OFFER && minutes.is_some())),
         not_after_ms,
         first_contact_total: None,
+        line_goes: false,
     };
     Ok::<_, ActionError>((auth, body, charge, target, signal_node_id))
     };
@@ -11992,6 +12022,7 @@ async fn do_porch_read(state: &NodeState, peer: &str, path: &str, max_msat: u64)
         call_window: false,
         not_after_ms: None,
         first_contact_total: None,
+        line_goes: false,
     };
     let (text, accounted) = porch_post(state, auth, body, max_msat, charge).await?;
     porch::project(&text, &target, &path, accounted, now_unix().max(0) as u64).map_err(|e| {
@@ -12198,9 +12229,10 @@ async fn do_file_send(
     let principal = quote.price_msat.max(act::MIN_PAYMENT_MSAT);
     ceiling(act::payment_quote(principal)?.total_msat, max_msat)?;
     let node_ok = plan.confirm.or(first_contact_msat);
+    let mut line_goes = false;
     if let Some(contact_budget) = node_ok {
         first_contact_self::refuse_file(state, &recipient)?;
-        confirm_first_contact(state, &recipient, max_msat, contact_budget, caps.readmission_possible).await?;
+        line_goes = confirm_first_contact(state, &recipient, max_msat, contact_budget, caps.readmission_possible).await? == FirstOk::Session;
     }
     let charge = Charge {
         target: recipient.clone(),
@@ -12214,6 +12246,7 @@ async fn do_file_send(
         call_window: false,
         not_after_ms: None,
         first_contact_total: None,
+        line_goes,
     };
     let text = money_post(
         state,
@@ -19997,7 +20030,7 @@ mod control_act_tests {
             // A minute reaches the node only under an admitted, confirmed consent.
             if kind == 404 { admit_minutes(&node.state, A, CALL_ID); }
             let charge = Charge { target: A.into(), room, confirm: None, readmission_possible: false,
-                confirmed: false, operation: true, envelope_ids: Some(true), failure_final_on: None, call_window: false, not_after_ms: None, first_contact_total: None };
+                confirmed: false, operation: true, envelope_ids: Some(true), failure_final_on: None, call_window: false, not_after_ms: None, first_contact_total: None, line_goes: false };
             let err = money_post_with(&node.state, Auth::Window(approval_generation(&node.state).unwrap()), path,
                 serde_json::json!({"recipient": A, "is_room": room, "kind": kind, "plaintext": OFFER}),
                 15000, Some(charge), None).await.unwrap_err();
@@ -20134,7 +20167,7 @@ mod control_act_tests {
             spend_advance(&node.state, true).await.unwrap();
             if kind == 404 { admit_minutes(&node.state, A, CALL_ID); }
             let charge = Charge { target: A.into(), room: false, confirm: None, readmission_possible: false,
-                confirmed: false, operation: true, envelope_ids: Some(true), failure_final_on: None, call_window: false, not_after_ms: None, first_contact_total: None };
+                confirmed: false, operation: true, envelope_ids: Some(true), failure_final_on: None, call_window: false, not_after_ms: None, first_contact_total: None, line_goes: false };
             let err = money_post_with(&node.state, Auth::Window(approval_generation(&node.state).unwrap()), "/messages/compose",
                 serde_json::json!({"recipient": A, "is_room": false, "kind": kind, "plaintext": OFFER}),
                 15000, Some(charge), None).await.unwrap_err();
@@ -20197,7 +20230,7 @@ mod control_act_tests {
             journal.save(&prior).unwrap();
             drop(journal);
             let charge = Charge { target: A.into(), room: false, confirm: None, readmission_possible: false,
-                confirmed: false, operation: has_operation_id, envelope_ids: Some(true), failure_final_on: None, call_window: false, not_after_ms: None, first_contact_total: None };
+                confirmed: false, operation: has_operation_id, envelope_ids: Some(true), failure_final_on: None, call_window: false, not_after_ms: None, first_contact_total: None, line_goes: false };
             let err = money_post_with(&node.state, Auth::Window(approval_generation(&node.state).unwrap()),
                 "/messages/compose", body, 15000, Some(charge), prior.undelivered.as_ref()).await.unwrap_err();
             if has_operation_id && (kind == 400 || !delivery_retry) {
@@ -20906,7 +20939,7 @@ mod control_act_tests {
         let mut body = act::compose_body(ROOM, true, "hi").unwrap();
         body["max_total_msat"] = serde_json::json!(13000);
         body["max_recipient_msat"] = serde_json::json!({A: 7000, C: 6000});
-        let charge = Charge { target: ROOM.into(), room: true, confirm: plan.confirm, readmission_possible: false, confirmed: false, operation: true, envelope_ids: None, failure_final_on: None, call_window: false, not_after_ms: None, first_contact_total: None };
+        let charge = Charge { target: ROOM.into(), room: true, confirm: plan.confirm, readmission_possible: false, confirmed: false, operation: true, envelope_ids: None, failure_final_on: None, call_window: false, not_after_ms: None, first_contact_total: None, line_goes: false };
         money_post(&ops.state, auth, "/messages/compose", body, 13000, Some(charge)).await.unwrap();
         assert_eq!(op_ids(&node), [None]);
         assert_eq!(op_ids(&ops), [None], "genome refuses operation_id for rooms (slice 4)");
@@ -21611,7 +21644,7 @@ mod control_act_tests {
                     else if command == "porch" {
                         porch_post(&node.state, Auth::Window(0), serde_json::json!({}), 6000,
                             Charge { target: A.into(), room: false, confirm: None,
-                                readmission_possible: false, confirmed: false, operation: false, envelope_ids: None, failure_final_on: None, call_window: false, not_after_ms: None, first_contact_total: None }).await.map(|_| ())
+                                readmission_possible: false, confirmed: false, operation: false, envelope_ids: None, failure_final_on: None, call_window: false, not_after_ms: None, first_contact_total: None, line_goes: false }).await.map(|_| ())
                     }
                     else { money_post_with(&node.state, Auth::Window(0), "/messages/compose",
                         serde_json::json!({}), 7000, None, None).await.map(|_| ()) }
@@ -22504,7 +22537,7 @@ mod control_act_tests {
             match expected {
                 Some(code) => assert_eq!(result.unwrap_err().code, code, "{case}"),
                 // No owner approval backs the send: the node keeps the message cap.
-                None => assert!(!result.unwrap(), "{case}"),
+                None => assert_eq!(result.unwrap(), if case == "admitted" { FirstOk::Session } else { FirstOk::Unasked }, "{case}"),
             }
             assert!(node.state.owner_contact.lock().unwrap().is_none(), "{case}: the stored guard must be discarded");
             *node.state.node_grant.lock().unwrap() = grant;
@@ -26133,7 +26166,7 @@ mod control_act_tests {
         spend_advance(&node.state, true).await.unwrap();
         let now = now_ms();
         let row = |id: &str, msat: u64, settled: bool, paid: Option<budget::Paid>| budget::Entry {
-            id: id.into(), at_ms: now, target: A.into(), room: false, msat, settled, paid,
+            id: id.into(), at_ms: now, target: A.into(), room: false, msat, settled, paid, opened_msat: None,
         };
         let zero = Some(budget::Paid { msat: 0, fee_unknown: false });
         let settled = vec![
@@ -30170,7 +30203,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             journal.record_outcome(&prior, spend_journal::OperationState::Unpaid, None).unwrap();
         }
         let charge = Charge { target: A.into(), room: false, confirm: None, readmission_possible: false,
-            confirmed: false, operation: true, envelope_ids: Some(true), failure_final_on: None, call_window: false, not_after_ms: None, first_contact_total: None };
+            confirmed: false, operation: true, envelope_ids: Some(true), failure_final_on: None, call_window: false, not_after_ms: None, first_contact_total: None, line_goes: false };
         let err = money_post_with(&node.state, Auth::Window(approval_generation(&node.state).unwrap()),
             "/messages/compose", body, 15000, Some(charge), None).await.unwrap_err();
         assert_eq!(err.code, "not_dispatched");
@@ -32779,7 +32812,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         spend_advance(&node.state, true).await.unwrap();
         let (auth, plan) = plan_message(&node.state, A, false, 5000, None).unwrap();
         let charge = Charge { target: A.into(), room: false, confirm: plan.confirm, readmission_possible: false,
-            confirmed: false, operation: false, envelope_ids: None, failure_final_on: None, call_window: false, not_after_ms: None, first_contact_total: None };
+            confirmed: false, operation: false, envelope_ids: None, failure_final_on: None, call_window: false, not_after_ms: None, first_contact_total: None, line_goes: false };
         reserve(&node.state, auth, &charge, "charge-1", 5000).unwrap();
         reserve(&node.state, auth, &charge, "charge-1", 5000).unwrap();
         let rows = with_book(&node.state, false, |b| Ok(b.ledger.iter().filter(|e| e.id == "charge-1").count())).unwrap();
@@ -32964,7 +32997,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         do_payment_pay(&node.state, act::TEST_INVOICE_1000, 1000, 7000).await.unwrap();
         with_book(&node.state, true, |b| {
             b.ledger.extend((0..budget::LEDGER_MAX).map(|i| budget::Entry {
-                id: format!("other-{i}"), at_ms: now_ms(), target: A.into(), room: false, msat: 1, settled: true, paid: Some(budget::Paid { msat: 1, fee_unknown: false }),
+                id: format!("other-{i}"), at_ms: now_ms(), target: A.into(), room: false, msat: 1, settled: true, paid: Some(budget::Paid { msat: 1, fee_unknown: false }), opened_msat: None,
             }));
             b.prune(now_ms());
             assert_eq!(b.ledger.len(), 2, "settled rows compacted by target");
@@ -33670,6 +33703,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
                 if status != 0 { return (status, body); }
             }
             let v = match path {
+                "/sessions" => serde_json::json!([]),
                 "/messages/first-contact/quote" if quote.lock().unwrap().is_some() => quote.lock().unwrap().clone().unwrap(),
                 "/status" if first_contact.lock().unwrap().is_some() => serde_json::json!({"api_capabilities": [
                     "paid_send_caps_v1", "room_terminal_outcomes_v1", "spend_budget_grant_v1", "first_contact_grant_v1"]}),
@@ -35391,6 +35425,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             let answers = readmit_routes(readmit.clone());
             let route: Routes = Arc::new(move |m, p, b| {
                 if p == "/sessions" { return (200, serde_json::json!([{"peer_id": A, "active": true}]).to_string()); }
+                if p == "/pricing/peers" { return (200, one_sat_from_a()); }
                 answers(m, p, b)
             });
             let (node, _dir, g1) = g1_node_with(&["read", "receive"], Some(route));
@@ -35404,11 +35439,111 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             assert_eq!(readmit.lock().unwrap().pays, 0, "{limit}: nothing was paid");
             assert_eq!(with_book(&node.state, false, |b| Ok(b.spent(A, false, now_ms()))).unwrap(), 0);
             assert!(!node.posts().iter().any(|(p, _)| p == "/pair/first-contact-grant" || p == "/pair/approval-request"), "{limit}: nothing asked");
+            assert_eq!(with_book(&node.state, false, |b| Ok(b.limit(A, false))).unwrap(), None, "{limit}: a refused send opens no line");
             if fits {
-                do_message_send(&node.state, A, false, "gm", total_msat, None).await.unwrap();
+                do_message_send_with(&node.state, A, false, "gm", total_msat, None, Some(50_000)).await.unwrap();
                 assert_eq!(compose_bodies(&node)[1]["max_routing_fee_msat"], max_routing_fee_msat, "the quote's ceilings for both payments");
                 assert_eq!(readmit.lock().unwrap().pays, 2, "the entry fee once, the message once");
             }
+        }
+    }
+
+    /// A's own price table: 1 sat a message, so the all-in price is the box's real limit, 6 sats.
+    fn one_sat_from_a() -> String {
+        serde_json::json!([{"peer_id": A, "prices": {"communication": 1000}, "age_secs": 3, "stale": false}]).to_string()
+    }
+
+    /// A box that holds a session with A, takes 1 sat a message, and answers `compose` with this refusal.
+    fn known_a(compose: (u16, serde_json::Value), sessions: (u16, &'static str), price: u64) -> Routes {
+        Arc::new(move |_m, p, b| match p {
+            "/sessions" => (sessions.0, sessions.1.into()),
+            "/pricing/peers" => (200, one_sat_from_a().replace("1000", &price.to_string())),
+            "/status" => (200, serde_json::json!({"api_capabilities": ["paid_send_caps_v1", "room_terminal_outcomes_v1",
+                "spend_budget_grant_v1", "first_contact_grant_v1", "message_operations_v1", "quoted_readmission_v1"]}).to_string()),
+            "/messages/first-contact/quote" => (200, serde_json::json!({"recipient": A, "admission_msat": 1000, "message_msat": 1000,
+                "max_routing_fee_msat": 10_000, "total_msat": 12_000, "expires_at": now_unix() + 60}).to_string()),
+            "/messages/compose" if compose.0 != 0 => (compose.0, compose.1.to_string()),
+            "/messages/compose" => (200, serde_json::json!({"operation_id": serde_json::from_str::<serde_json::Value>(b).unwrap()["operation_id"],
+                "state": "acked", "accepted": true, "payment_hash": OP_HASH, "retry_allowed": false, "message_id": "m1", "delivered": true,
+                "amount_msat": 1000, "max_routing_fee_msat": 0}).to_string()),
+            _ => (0, String::new()),
+        })
+    }
+    const A_SESSION: (u16, &str) = (200, r#"[{"peer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "active": true}]"#);
+
+    /// The other answer a box gives to an entry fee its grant does not budget (`budget_exceeded`, `first_contact`):
+    /// the first send from this app says the same as any later one, with the cost, and opens no line.
+    #[tokio::test]
+    async fn a_known_contacts_first_send_reads_the_boxes_first_contact_refusal_as_an_entry_fee() {
+        let refusal = serde_json::json!({"error": "first contact needs the owner", "code": "budget_exceeded", "reason": "first_contact"});
+        for (limit, want) in [(6000, "reply_not_admitted"), (12_000, "grant_readmission")] {
+            for lined in [false, true] {
+                let (node, _dir, g1) = g1_node_with(&["read", "receive"], Some(known_a((409, refusal.clone()), A_SESSION, 1000)));
+                g1.grant.lock().unwrap()["message_per_payment_max_msat"] = limit.into();
+                g1_approved(&node, 500_000).await;
+                if lined { with_book(&node.state, true, |b| b.set_limit(A, false, 50_000)).unwrap(); }
+                let e = do_message_send_with(&node.state, A, false, "gm", 6000, None, (!lined).then_some(50_000)).await.unwrap_err();
+                assert_eq!(e.code, want, "{limit} {lined}: {}", e.message);
+                assert_eq!(e.admission.map(|a| a.total_msat), (limit == 6000).then_some(12_000), "{limit} {lined}: the cost is said where nothing can be approved");
+                assert_eq!(with_book(&node.state, false, |b| Ok((b.limit(A, false), b.spent(A, false, now_ms())))).unwrap(), (lined.then_some(50_000), 0), "{limit} {lined}");
+                assert!(!node.posts().iter().any(|(p, _)| p == "/pair/first-contact-grant" || p == "/pair/approval-request"), "nothing asked");
+            }
+        }
+    }
+
+    /// An entry fee over the box's limit, for a contact who has a line: the same words and cost.
+    #[tokio::test]
+    async fn an_entry_fee_over_the_limit_is_said_with_its_cost_for_a_contact_with_a_line_too() {
+        let refusal: serde_json::Value = serde_json::from_str(&readmission_coded_reply().1).unwrap();
+        let (node, _dir, g1) = g1_node_with(&["read", "receive"], Some(known_a((409, refusal), A_SESSION, 1000)));
+        g1.grant.lock().unwrap()["message_per_payment_max_msat"] = 6000.into();
+        g1_approved(&node, 500_000).await;
+        with_book(&node.state, true, |b| b.set_limit(A, false, 50_000)).unwrap();
+        let e = do_message_send(&node.state, A, false, "gm", 6000, None).await.unwrap_err();
+        assert_eq!((e.code, e.admission.map(|a| a.total_msat)), ("reply_not_admitted", Some(12_000)), "{}", e.message);
+        assert_eq!(with_book(&node.state, false, |b| Ok((b.limit(A, false), b.spent(A, false, now_ms())))).unwrap(), (Some(50_000), 0));
+    }
+
+    /// The first send to a known contact is an ordinary message: the box is given the routing ceiling the cap was
+    /// reckoned with, and a price that went up is refused here, before anything is posted.
+    #[tokio::test]
+    async fn a_known_contacts_first_send_is_priced_and_bounded_as_any_message() {
+        for (price, sent) in [(1000, true), (2000, false)] {
+            let (node, _dir, g1) = g1_node_with(&["read", "receive"], Some(known_a((0, serde_json::Value::Null), A_SESSION, price)));
+            g1.grant.lock().unwrap()["message_per_payment_max_msat"] = 6000.into();
+            g1_approved(&node, 500_000).await;
+            let r = do_message_send_with(&node.state, A, false, "gm", 6000, None, Some(50_000)).await;
+            if sent {
+                r.unwrap();
+                assert_eq!((compose_bodies(&node)[0]["max_total_msat"].as_u64(), compose_bodies(&node)[0]["max_routing_fee_msat"].as_u64()), (Some(6000), Some(5000)));
+                assert_eq!(with_book(&node.state, false, |b| Ok(b.limit(A, false))).unwrap(), Some(50_000), "a paid send keeps the line");
+            } else {
+                assert_eq!(r.unwrap_err().code, "price_changed");
+                assert!(compose_bodies(&node).is_empty());
+                assert_eq!(with_book(&node.state, false, |b| Ok(b.limit(A, false))).unwrap(), None);
+            }
+        }
+    }
+
+    /// The price read names the session, also for someone who is no contact ("at your door").
+    #[tokio::test]
+    async fn the_conversation_quote_says_whether_the_box_holds_a_session() {
+        for (sessions, want) in [(A_SESSION, Some(true)), ((200, "[]"), Some(false)), ((500, "no"), None)] {
+            let (node, _dir, _g1) = g1_node_with(&["read", "receive"], Some(known_a((0, serde_json::Value::Null), sessions, 1000)));
+            g1_approved(&node, 500_000).await;
+            assert_eq!(read_conversation_quote(&node.state, Some(A)).await.unwrap().session, want, "{sessions:?}");
+        }
+    }
+
+    /// A session list that cannot be read says nothing about the contact: no approval is told to be given.
+    #[tokio::test]
+    async fn an_unreadable_session_list_is_not_read_as_a_stranger() {
+        for (sessions, want) in [((500, "no"), "node"), ((200, "[]"), "owner_only")] {
+            let (node, _dir, _g1) = g1_node_with(&["read", "receive"], Some(known_a((0, serde_json::Value::Null), sessions, 1000)));
+            g1_approved(&node, 500_000).await;
+            let e = do_message_send_with(&node.state, A, false, "gm", 6000, None, Some(50_000)).await.unwrap_err();
+            assert_eq!(e.code, want, "{sessions:?}: {}", e.message);
+            assert!(compose_bodies(&node).is_empty());
         }
     }
 

@@ -570,6 +570,9 @@ pub struct PriceQuote {
     pub peer_msat: Option<u64>,
     pub peer_age_secs: Option<u64>,
     pub peer_stale: bool,
+    /// Whether the node holds a session with this peer, a contact or not. Absent: it could not be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<bool>,
 }
 
 /// `first_contact_quote`: a stranger's own signed price before anything is
@@ -863,6 +866,7 @@ pub fn price_quote(own: KindPrice, tables: &[PeerPrice], peer: Option<&str>) -> 
         peer_msat,
         peer_age_secs: peer_msat.and(table.map(|t| t.age_secs)),
         peer_stale: peer_msat.is_some() && table.is_some_and(|t| t.stale),
+        session: None,
     }
 }
 
