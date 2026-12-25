@@ -4669,6 +4669,7 @@ export function ControlCenter(props: Props) {
             starter={{ nodeId: ownId(), ...starterReadFor(ownId(), overview()),
               api: { current: () => source.starterCurrent(ownId()), request: id => source.starterRequest(ownId(), id) } }}
             pendingResult={<Reconcile actions={actions} hasPending={(budget()?.unsettled_msat ?? 0) > 0 || queue.blocked() !== null} />}
+            onAskPayments={checkPaymentOutcomes}
             walletError={errors.wallet}
             walletWaiting={waiting.wallet}
             moneyBlocked={moneyBlocked()}

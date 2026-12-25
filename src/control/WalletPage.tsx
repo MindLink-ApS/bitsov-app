@@ -191,6 +191,8 @@ export function WalletPage(props: {
   /** The one tap that opens the ten-minute window (the composer's SpendBar). */
   spendGate: JSX.Element;
   pendingResult?: JSX.Element;
+  /** Asks the box again about the payments made here whose result is not known. Reads only. */
+  onAskPayments?: () => Promise<void>;
   starter?: StarterBalanceProps;
   now: number;
   ownId: string;
@@ -435,7 +437,7 @@ export function WalletPage(props: {
         <Show when={!starterOpen()}>
         <Show when={!phone() || props.tab === 'send'}>{props.pendingResult}</Show>
         <Show when={home()}>
-          <NotDone items={openItems()} now={props.now} held={!!props.spendHeld} open={!!props.paymentOpen} check={props.pendingResult}
+          <NotDone items={openItems()} now={props.now} held={!!props.spendHeld} open={!!props.paymentOpen} check={props.pendingResult} onAsk={props.onAskPayments}
             unread={(a) => { const c = invoiceCheck((a as LoggedActivity).bolt11); return c === 'unknown' ? tr('caInvoiceStateUnknown') : c === 'unread' ? tr('caInvoiceNotChecked') : null; }} />
           <RecentMoney rows={activity.gathered().filter((g) => !g.item || !notDone(g.item, props.now)).slice(0, RECENT)} now={props.now} nameOf={props.personName ?? props.nameOf} incomplete={!activity.loading() && activity.incomplete()}
             status={(a) => invoiceWords(a, props.now, invoiceCheck((a as LoggedActivity).bolt11))} amount={(a) => <ActivityAmount a={a} />} onAll={() => setBehind('all')} />

@@ -99,26 +99,49 @@ export function RecentMoney(props: {
 export const notDone = (a: Activity, now: number): boolean => a.kind === 'payment' ? a.status !== 'settled' && a.status !== 'failed'
   : a.kind === 'invoice' && a.status === 'waiting' && ((a as LoggedActivity).expiresAt ?? 0) > now;
 
-/** What is not done yet, above what moved: an unknown payment is said as one that may be paid, with the way to check. */
-export function NotDone(props: { items: Activity[]; now: number; held: boolean; unread: (a: Activity) => string | null; check: JSX.Element; open: boolean }) {
+/** The press that asks the box again about payments whose result is not known, and one line when it had no answer. */
+function AskAgain(props: { onAsk: () => Promise<void> }) {
+  const [busy, setBusy] = createSignal(false), [said, setSaid] = createSignal(false);
+  const ask = async () => {
+    if (busy()) return;
+    setBusy(true); setSaid(false);
+    // The card is gone when the box did answer: the line is only for when it did not.
+    try { await props.onAsk(); } catch { /* no answer */ } finally { setBusy(false); setSaid(true); }
+  };
+  return <div class="phone-not-done-check">
+    <button type="button" data-not-done-check disabled={busy()} onClick={() => void ask()}>{t('uiCheckPendingResult390')}</button>
+    <Show when={said()}><p class="phone-note" role="status" data-not-done-said>{t('notDoneNoAnswer')}</p></Show>
+  </div>;
+}
+
+/**
+ * What is not done yet, above what moved. A payment whose result is not known is said as one that may be paid
+ * only while the box still holds something open, and the check stands beside it. With nothing open it says that
+ * its result is not known, with a press that asks the box again: it never says "do not pay again" for good.
+ * The check itself stays on the page, so its answer is not lost at the moment it is final.
+ */
+export function NotDone(props: { items: Activity[]; now: number; held: boolean; unread: (a: Activity) => string | null; check: JSX.Element; open: boolean; onAsk?: () => Promise<void> }) {
   const at = (ms: number) => t('notDoneAt', dayWord(ms, props.now), clock(ms));
-  return <Show when={props.items.length || props.open}>
-    <section class="phone-not-done" data-wallet-not-done>
-      <h2 class="phone-heading">{t('notDone')}</h2>
-      <For each={props.items.filter((a) => a.kind === 'payment')}>{(a) => <div class="phone-group phone-not-done-card" data-not-done={a.id}>
+  const shown = () => props.items.length > 0 || props.open;
+  return <section class="phone-not-done" data-wallet-not-done={shown() ? '' : undefined}>
+      <Show when={shown()}><h2 class="phone-heading">{t('notDone')}</h2></Show>
+      <For each={props.items.filter((a) => a.kind === 'payment')}>{(a) => <><div class="phone-group phone-not-done-card" data-not-done={a.id}>
         <p><strong>{a.msat === null ? activityLabel(a) : t(a.label === 'Paid an invoice' ? 'sendBillFor' : 'notDonePayment', amount(a.msat, 'up'))}</strong><span>{at(a.at)}</span></p>
-        <p><strong class="warn">{t('notDoneMaybe')}</strong>{t('notDoneNotAgain')}</p>
-      </div>}</For>
+        <Show when={props.open} fallback={<p><strong data-not-done-unknown>{t('notDoneUnknown')}</strong></p>}>
+          <p><strong class="warn">{t('notDoneMaybe')}</strong>{t('notDoneNotAgain')}</p>
+        </Show>
+      </div>
+      <Show when={!props.open && props.onAsk}><AskAgain onAsk={props.onAsk!} /></Show></>}</For>
       <Show when={props.held && !props.items.some((a) => a.kind === 'payment')}><div class="phone-group phone-not-done-card" data-not-done="some">
         <p><strong>{t('notDoneSome')}</strong></p>
         <p><strong class="warn">{t('notDoneMaybe')}</strong>{t('notDoneNotAgain')}</p>
       </div></Show>
-      <Show when={props.open}><Show when={props.held}><p class="phone-note">{t('notDoneHeld')}</p></Show><div class="phone-not-done-check">{props.check}</div></Show>
+      <Show when={props.open && props.held}><p class="phone-note">{t('notDoneHeld')}</p></Show>
+      <div class="phone-not-done-check">{props.check}</div>
       <For each={props.items.filter((a) => a.kind === 'invoice')}>{(a) => <p class="phone-not-done-ask" data-not-done={a.id}>
         <strong>{t('notDoneAsked', a.msat === null ? '' : amount(a.msat, 'down'))}</strong>
         <span>{props.unread(a) ?? t('notDoneUntil', clock((a as LoggedActivity).expiresAt!))}</span></p>}</For>
-    </section>
-  </Show>;
+  </section>;
 }
 
 /** The wallet of a phone that started while its box is away: the last figure with its time, and nothing to press but Retry. */

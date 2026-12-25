@@ -121,7 +121,9 @@ it('names people as the lists do, and never calls a payment that failed or is no
   await settle();
   const row = (id: string) => $(`[data-wallet-recent] [data-activity-id="${id}"], [data-not-done="${id}"]`)!.textContent!;
   expect(row('failed')).toContain('Nothing was paid');
-  expect(row('open')).toContain('Maybe paid');
+  // The box holds nothing open here: such a row says that its result is not known, and never "do not pay again".
+  expect(row('open')).toContain('Result not known');
+  expect(row('open')).not.toMatch(/Maybe paid|Do not pay/);
   expect($('[data-wallet-recent] [data-activity-id="open"]')).toBeNull();
   for (const id of ['failed', 'open']) expect(row(id)).not.toMatch(/−|Paid an invoice/);
   const names = [...document.querySelectorAll('[data-wallet-recent] li strong')].map((n) => n.textContent);

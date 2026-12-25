@@ -145,3 +145,43 @@ it('a row that ended stays as it ended, and does not keep its bill', () => {
   endPayment('p:x', 'settled', 1);
   expect(loggedActivity()[0]).toMatchObject({ status: 'failed', msat: 500_000 });
 });
+
+it('the answer to Check now stays in sight when it is final, also when no row is left to tell it', async () => {
+  // A bill whose reply was lost: the host holds its record, and the check proves it paid.
+  const box: Partial<Box> = {};
+  box.pay = async () => { box.open = 505_000; throw { code: 'payment_unknown', message: 'x' }; };
+  box.check = () => { box.open = 0; return SETTLED; };
+  Object.assign(await wallet(box), box);
+  await payBill('lnbc5u1bill');
+  expect($('[data-wallet-not-done]')!.textContent).toContain('Maybe paid');
+  await check();
+  expect(document.body.textContent).not.toContain('Maybe paid');
+  expect($('[data-wallet-page] [data-reconciliation]')?.textContent).toBe(SETTLED);
+  expect($('[data-wallet-page] [data-spend-reconcile]'), 'nothing is left to check').toBeNull();
+});
+
+it('a payment that is not final while the box holds nothing open: result not known with a check beside it, never do not pay again', async () => {
+  logActivity([paid('p:OLD', { pendingId: 'OLD' })], SAMPLE_OWN_ID);
+  const b = await wallet({ lines: { OLD: 'unknown' } });
+  const card = () => $('[data-not-done="p:OLD"]');
+  expect(card()!.textContent).toContain('Bill for 500 sats');
+  expect(card()!.textContent).toContain('Result not known');
+  expect($('[data-wallet-not-done]')!.textContent).not.toMatch(/Do not pay it again|Maybe paid/);
+  const ask = $<HTMLButtonElement>('[data-wallet-not-done] [data-not-done-check]')!;
+  expect(ask.textContent).toBe('Check now');
+  ask.click(); await settle();
+  expect($('[data-not-done-said]')!.textContent).toBe('Your box has no answer yet.');
+  expect(card()).not.toBeNull();
+  b.lines.OLD = 'settled';
+  $<HTMLButtonElement>('[data-wallet-not-done] [data-not-done-check]')!.click(); await settle();
+  expect(card()).toBeNull();
+  expect(row('p:OLD')).toMatch(/Paid.*−500 sats/);
+});
+
+it('while the box still holds something open, the card says maybe paid and the check stands beside it', async () => {
+  logActivity([paid('p:NOW', { pendingId: 'NOW' })], SAMPLE_OWN_ID);
+  await wallet({ open: 505_000, lines: { NOW: 'open' } });
+  expect($('[data-not-done="p:NOW"]')!.textContent).toMatch(/Maybe paid.*Do not pay it again\./);
+  expect($('[data-wallet-not-done] [data-spend-reconcile]')).not.toBeNull();
+  expect($('[data-not-done-check]')).toBeNull();
+});
