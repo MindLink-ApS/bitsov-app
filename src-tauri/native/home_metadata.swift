@@ -8,6 +8,7 @@ struct HomeMetadata {
     var copy: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemCopyMatching
     var add: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemAdd
     var update: (CFDictionary, CFDictionary) -> OSStatus = SecItemUpdate
+    var remove: (CFDictionary) -> OSStatus = SecItemDelete
 
     static func valid(_ service: String) -> Bool {
         let profile = "tech.mindlink.bitsov.remotetest."
@@ -55,6 +56,20 @@ struct HomeMetadata {
         data = bytes
         return errSecSuccess
     }
+
+    func forget(_ service: String) -> OSStatus {
+        guard Self.valid(service) else { return errSecParam }
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        defer { context.invalidate() }
+        return remove(query(service, context) as CFDictionary)
+    }
+}
+
+@_cdecl("bitsov_home_delete")
+public func bitsov_home_delete(_ service: UnsafePointer<CChar>?) -> Int32 {
+    guard let service = service else { return errSecParam }
+    return autoreleasepool { HomeMetadata().forget(String(cString: service)) }
 }
 
 @_cdecl("bitsov_home_store")

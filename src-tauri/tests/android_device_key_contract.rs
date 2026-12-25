@@ -267,7 +267,17 @@ fn android_home_unlock_failures_never_delete_keys_or_records() {
     ));
 
     for path in ["src/home_keychain.rs", "src/device_key_mobile.rs"] {
-        let rust = project_file(path);
+        let mut rust = project_file(path);
+        // The one exception: a box this app has left for good, after another one was confirmed.
+        // It is reached from there only, never from an unlock that failed.
+        if path == "src/home_keychain.rs" {
+            let erase = block_after(&rust, "\nfn erase(").to_owned();
+            rust = rust.replace(&erase, "");
+            assert_eq!(rust.matches("erase(").count(), 2, "its definition and `BoxPinStore::forget`");
+            assert_eq!(project_file("src/app.rs").matches("remote_pins.forget(").count(), 1);
+            assert!(block_after(&project_file("src/app.rs"), "\nfn forget_left_boxes(").contains("remote_pins.forget("));
+            assert!(!project_file("src/home_unlock.rs").contains("remote_pins.forget("));
+        }
         for forbidden in ["delete", "remove"] {
             assert!(
                 !rust.contains(forbidden),
@@ -749,7 +759,12 @@ fn android_at_rest_key_is_hardware_bound_and_opening_never_creates_it() {
 #[test]
 fn apple_keychain_home_paths_keep_their_keychain_calls() {
     let keychain = project_file("src/home_keychain.rs");
-    assert_eq!(keychain.matches(APPLE_HOME_KEYCHAIN_CFG).count(), 2);
+    assert_eq!(keychain.matches(APPLE_HOME_KEYCHAIN_CFG).count(), 3);
+    let remove = normalized(block_after(
+        block_after(&keychain, "\nfn erase("),
+        APPLE_HOME_KEYCHAIN_CFG,
+    ));
+    assert!(remove.contains("bitsov_ffi::home_keychain::forget(&name)"));
 
     let store = normalized(block_after(
         block_after(&keychain, "\nfn store("),

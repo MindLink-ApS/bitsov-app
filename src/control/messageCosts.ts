@@ -1,3 +1,5 @@
+import { shortId } from './format';
+
 /**
  * What a sent message cost in all, for messages sent from this device with the fee proven by the box.
  *
@@ -45,16 +47,16 @@ export function rememberCost(box: string, messageId: string, r: Parameters<typeo
 }
 export const keptCost = (box: string, messageId: string): number | null => read(box).get(messageId) ?? null;
 
-/** A box is forgotten on this device: so is every sum kept of it. Without a box, every box's are. */
+/** A box is forgotten on this device: so is every sum kept of it. Named by its id or by the short code the
+ *  host shows; when it is not known which box it was, nothing goes, since it could be any box's. */
 export function forgetCosts(box?: string | null): void {
-  const id = (box ?? '').trim().toLowerCase();
-  if (id) {
+  const named = (box ?? '').trim().toLowerCase();
+  if (!named) return;
+  for (const id of costBoxes()) {
+    if (id !== named && shortId(id) !== named) continue;
     kept.delete(id);
     try { localStorage.removeItem(KEY + id); } catch { /* nothing to delete */ }
-    return;
   }
-  kept.clear();
-  try { for (const key of Object.keys(localStorage)) if (key.startsWith(KEY)) localStorage.removeItem(key); } catch { /* nothing to delete */ }
 }
 
 /** The boxes this device keeps sums for. */
@@ -63,6 +65,11 @@ export const costBoxes = (): string[] => {
   try { for (const key of Object.keys(localStorage)) if (key.startsWith(KEY)) ids.add(key.slice(KEY.length)); } catch { /* none can be read */ }
   return [...ids];
 };
+
+/** One box is saved here now and no change of box is open: what was kept of any other goes. */
+export function keepCostsOf(isThis: (box: string) => boolean): void {
+  for (const box of costBoxes()) if (!isThis(box)) forgetCosts(box);
+}
 
 /** Test seam: what a new start reads. */
 export function reloadCostsForTests(): void { kept.clear(); }

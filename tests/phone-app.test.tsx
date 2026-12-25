@@ -6,7 +6,9 @@ import { setLanguagePref } from '../src/i18n';
 
 let dispose: (() => void) | undefined;
 afterEach(() => { dispose?.(); dispose = undefined; document.body.innerHTML = ''; vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); setLanguagePref('system'); });
-const tick = async () => { for (let i = 0; i < 70; i++) await Promise.resolve(); };
+const settle = async () => { for (let i = 0; i < 70; i++) await Promise.resolve(); };
+/** Lets the page settle; a link opened on the phone is offered, and the person taps it. */
+const tick = async () => { await settle(); document.querySelector<HTMLButtonElement>('[data-phone-incoming] button')?.click(); await settle(); };
 const button = (text: string) => [...document.querySelectorAll('button')].find(b => b.textContent?.includes(text))!;
 type PhoneState = { connected: boolean; approved: boolean; trusted: boolean; locked: boolean; inbox: string | null };
 type Extra = Record<string, (args: any, state: PhoneState) => unknown>;
@@ -110,7 +112,11 @@ it.each(['iPhone', 'Android'])('%s resumes a saved second-device enrollment with
     if (cmd === 'remote_access_connect') imports++;
     throw new Error('unavailable');
   } });
-  dispose = render(() => <App />, document.body); await tick();
+  dispose = render(() => <App />, document.body); await settle();
+  expect(document.querySelector('[data-phone-onboarding="words"]')).not.toBeNull();
+  // Offered on the page, and never taken without a tap.
+  expect(document.querySelector('[data-phone-incoming] button')).not.toBeNull();
+  await vi.advanceTimersByTimeAsync(3000); await settle();
   expect(document.querySelector('[data-phone-onboarding="words"]')).not.toBeNull();
   expect(imports).toBe(0);
   expect(document.querySelector('[data-pairing-link-banner]')).toBeNull();

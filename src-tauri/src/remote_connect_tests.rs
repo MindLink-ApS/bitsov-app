@@ -455,7 +455,7 @@ async fn failed_import_replaces_surviving_proxy_and_finishes_auth() {
 async fn connect_reports_the_sealed_window_rejection() {
     let app = app();
     let window = tauri::WebviewWindowBuilder::new(&app, "assistant", Default::default()).build().unwrap();
-    let error = remote_access_connect(window, app.handle().clone(), app.state::<NodeState>(), "".into()).await.unwrap_err();
+    let error = remote_access_connect(window, app.handle().clone(), app.state::<NodeState>(), "".into(), None).await.unwrap_err();
     assert_eq!(error.detail, "this command is only available to the main window");
 }
 
@@ -548,13 +548,27 @@ struct BoxControl {
     lock_status: std::sync::atomic::AtomicU16,
     /// Hold each authentication reply this long, so other tunnels queue.
     auth_delay_ms: std::sync::atomic::AtomicU64,
+    /// The id this box gives the app; the fixture's usual one when unset.
+    client_id: std::sync::Mutex<Option<String>>,
+    /// Paired without rights until its owner approves (a four-word pairing).
+    provisional: std::sync::atomic::AtomicBool,
+    /// Hold each identity reply this long.
+    identity_delay_ms: std::sync::atomic::AtomicU64,
+    /// Its box static key and the node's signature over it, when it sends them.
+    box_proof: std::sync::Mutex<Option<(String, String)>>,
+    /// Requests for anything but a login, what the box is, and a device key.
+    other_requests: std::sync::Mutex<Vec<String>>,
+    /// The keys the box lists for this app, when it does.
+    device_keys: std::sync::Mutex<Option<serde_json::Value>>,
 }
 
 /// The box static a locked box presents, and the node's signature over it.
 const BOX_STATIC_SECRET: [u8; 32] = [45; 32];
 
-fn box_proof() -> (String, String) {
-    let node = SigningKey::from_bytes(&[42; 32]);
+fn box_proof() -> (String, String) { box_proof_of(42) }
+
+fn box_proof_of(seed: u8) -> (String, String) {
+    let node = SigningKey::from_bytes(&[seed; 32]);
     let node_id = hex::encode(node.verifying_key().as_bytes());
     let key = hex::encode(x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(BOX_STATIC_SECRET)).as_bytes());
     let signature = node.sign(format!("bitsov-box-transport-v1:{node_id}:{key}").as_bytes());
@@ -631,7 +645,13 @@ async fn controlled_box_session(mut stream: tokio::net::TcpStream, node_id: Stri
     } else {
         br#"{"v":1,"status":"ok","client_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","scopes":["read"]}"#.to_vec()
     };
-    let reply = reply.as_slice();
+    let mut reply = String::from_utf8(reply).unwrap();
+    if let Some(id) = control.client_id.lock().unwrap().as_ref() { reply = reply.replace(&"a".repeat(32), id); }
+    if control.provisional.load(Ordering::SeqCst) { reply = reply.replace(r#"["read"]"#, "[]"); }
+    if let Some((key, signature)) = control.box_proof.lock().unwrap().as_ref().filter(|_| !locked && reply.contains(r#""status":"ok""#)) {
+        reply = format!(r#"{},"box_transport_pubkey":"{key}","box_transport_signature":"{signature}"}}"#, reply.trim_end_matches('}'));
+    }
+    let reply = reply.as_bytes();
     encrypted_write(&mut stream, &mut noise, reply).await?;
     if !reply.starts_with(br#"{"v":1,"status":"ok""#) { return Ok(()); }
     let mut request = Vec::new();
@@ -655,13 +675,25 @@ async fn controlled_box_session(mut stream: tokio::net::TcpStream, node_id: Stri
                 refusal(&control.challenge_status).unwrap_or((200, serde_json::json!({"challenge":"bitsov-pair-token-v1:test"})))
             } else if path == "/api/v1/pair/token" {
                 control.token_requests.fetch_add(1, Ordering::SeqCst);
+                // Named as a box names it, for the binding that a box with a known pin is remembered by.
+                let claims = serde_json::json!({"cid": control.client_id.lock().unwrap().clone().unwrap_or_else(|| "a".repeat(32)),
+                    "epc": 1, "idf": bitsov_app::home_node::identity_fingerprint(&node_id)}).to_string();
+                let token = format!("h.{}.s", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims));
                 refusal(&control.token_status).unwrap_or((200,
-                    serde_json::json!({"token":"fixture.token", "expires_at":now_unix()+600, "scopes":["read"]})))
+                    serde_json::json!({"token":token, "expires_at":now_unix()+600,
+                        "scopes": if control.provisional.load(Ordering::SeqCst) { vec![] } else { vec!["read"] }})))
             } else if path == "/api/v1/node/lock" {
                 (control.lock_status.load(Ordering::SeqCst), serde_json::json!({"error":"unavailable"}))
             } else if path == "/api/v1/identity" {
+                let delay = control.identity_delay_ms.load(Ordering::SeqCst);
+                if delay > 0 { tokio::time::sleep(Duration::from_millis(delay)).await; }
                 (200, serde_json::json!({"node_id":node_id,"network":"regtest"}))
-            } else { (404, serde_json::json!({"error":"not found"})) };
+            } else if path == "/api/v1/pair/device-keys" && control.device_keys.lock().unwrap().is_some() {
+                (200, control.device_keys.lock().unwrap().clone().unwrap())
+            } else {
+                if !path.starts_with("/api/v1/pair/device-key") && !["/api/v1/status", "/api/v1/bootstrap/state"].contains(&path) { control.other_requests.lock().unwrap().push(path.into()); }
+                (404, serde_json::json!({"error":"not found"}))
+            };
             let body = body.to_string();
             let response = format!("HTTP/1.1 {status} Response\r\nContent-Length: {}\r\n\r\n{body}", body.len());
             encrypted_write(&mut stream, &mut noise, response.as_bytes()).await?;
@@ -670,9 +702,13 @@ async fn controlled_box_session(mut stream: tokio::net::TcpStream, node_id: Stri
 }
 
 async fn controlled_box(link: impl FnOnce(String) -> String) -> (String, Arc<BoxControl>, tokio::task::JoinHandle<()>) {
+    controlled_box_of(42, link).await
+}
+
+async fn controlled_box_of(seed: u8, link: impl FnOnce(String) -> String) -> (String, Arc<BoxControl>, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let link = link(listener.local_addr().unwrap().to_string());
-    let id = hex::encode(SigningKey::from_bytes(&[42; 32]).verifying_key().as_bytes());
+    let id = hex::encode(SigningKey::from_bytes(&[seed; 32]).verifying_key().as_bytes());
     let control = Arc::new(BoxControl::default());
     let task = {
         let control = control.clone();
@@ -1043,3 +1079,6 @@ async fn a_queued_bootstrap_resumes_auth_left_unfinished_behind_a_proxy() {
     state.remote_proxy.lock().unwrap().take().unwrap().stop_and_wait().await;
     task.abort();
 }
+
+#[path = "box_switch_tests.rs"]
+mod box_switch_tests;

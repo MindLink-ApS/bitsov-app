@@ -89,35 +89,26 @@ describe('app shell pairing wiring', () => {
     const review = () => mount!.querySelector<HTMLButtonElement>('[data-review-pairing]')!;
     review().click();
     await vi.advanceTimersByTimeAsync(1);
-    const dialog = mount.querySelector<HTMLElement>('[data-pairing-link-screen]')!;
-    expect(dialog.contains(document.activeElement)).toBe(true);
-    const input = dialog.querySelector<HTMLInputElement>('input')!;
-    expect(mount.querySelectorAll(`[id="${input.id}"]`)).toHaveLength(1);
-    expect(input.value).toBe('bitsov://pair/first-ticket');
-    const form = mount.querySelector<HTMLFormElement>('[data-pairing-link-screen] form')!;
-    form.requestSubmit();
+    // The one pairing flow, over the same screen, with the link this tap chose. Nothing is sent yet.
+    const flow = mount.querySelector<HTMLElement>('[data-switch-box]')!;
     await vi.advanceTimersByTimeAsync(1);
-    expect(mount.querySelector('[data-pairing-preview]')?.textContent).toContain('home:4242');
+    expect(flow.querySelector('[data-phone-onboarding="replace"]')).not.toBeNull();
+    expect(flow.contains(document.activeElement)).toBe(true);
+    expect(mount.innerHTML).not.toContain('first-ticket');
     expect(imports).toEqual([]);
     pending = 'bitsov://pair/second-ticket';
     await vi.advanceTimersByTimeAsync(750);
-    expect(mount.textContent).toContain('queued');
-    expect(input.value).toBe('bitsov://pair/first-ticket');
-    expect(review().disabled).toBe(true);
-    form.requestSubmit();
-    await vi.advanceTimersByTimeAsync(1);
+    // Another link opened meanwhile changes nothing here and waits.
+    expect(flow.querySelector('[data-phone-onboarding="replace"]')).not.toBeNull();
+    const press = async (text: string) => { [...flow.querySelectorAll('button')].find(b => b.textContent === text)!.click(); await vi.advanceTimersByTimeAsync(1); };
+    await press('Switch box'); await press('They match');
     expect(imports).toEqual(['bitsov://pair/first-ticket']);
-    expect(mount.querySelector<HTMLButtonElement>('[data-close-pairing]')!.disabled).toBe(true);
     pending = 'bitsov://pair/newest-ticket';
     await vi.advanceTimersByTimeAsync(750);
-    finishImport({ endpoint: 'home:4242', node_id_fingerprint: 'ab…cd', restart_required: true });
+    expect(imports).toHaveLength(1);
+    finishImport({ endpoint: 'home:4242', node_id_fingerprint: 'ab…cd', restart_required: false });
     await vi.advanceTimersByTimeAsync(1);
-    expect(mount.querySelector('[data-import-result]')?.textContent).toContain('home:4242');
     expect(mount.querySelector('[data-app-screen]')).toBe(screen);
-    expect(mount.querySelector('[data-pairing-link-screen] input')).toBe(input);
-    mount.querySelector<HTMLButtonElement>('[data-close-pairing]')!.click();
-    review().click();
-    expect(mount.querySelector<HTMLInputElement>('[data-pairing-link-screen] input')!.value).toBe('bitsov://pair/newest-ticket');
     expect(imports).toHaveLength(1);
   });
 
@@ -149,7 +140,7 @@ describe('app shell pairing wiring', () => {
     expect(mount.querySelector('[data-pairing-link-screen]')).toBeNull();
   });
 
-  it.each(['paste', 'restore', 'unlock', 'unlock-no-password'] as const)('queues an incoming link until the current %s review closes', async (kind) => {
+  it.each(['restore', 'unlock', 'unlock-no-password'] as const)('queues an incoming link until the current %s review closes', async (kind) => {
     vi.useFakeTimers();
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Android');
     let pending: string | null = null;
@@ -168,28 +159,24 @@ describe('app shell pairing wiring', () => {
     if (kind === 'restore') expect(mount.querySelector('[data-phrase-brings-back]')?.textContent).toBe('Your phrase brings back your account and your wallet. Money in open payment channels needs a helper to run the recovery. That takes days.');
     // Typed password is the default until one is remembered; open it only if collapsed.
     if (kind === 'unlock') mount.querySelector<HTMLButtonElement>('[data-unlock-type-open]')?.click();
-    const input = mount.querySelector<HTMLInputElement>(kind === 'paste' ? '#remote-pairing-link' : kind === 'restore' ? '#restore-phrase' : '#node-unlock-password')!;
-    input.value = kind === 'paste' ? 'bitsov://pair/original' : 'private input';
+    const input = mount.querySelector<HTMLInputElement>(kind === 'restore' ? '#restore-phrase' : '#node-unlock-password')!;
+    input.value = 'private input';
     input.dispatchEvent(new InputEvent('input', { bubbles: true }));
-    if (kind === 'paste') {
-      input.closest('form')!.requestSubmit();
-      await vi.advanceTimersByTimeAsync(1);
-    }
     pending = 'bitsov://pair/hostile';
     await vi.advanceTimersByTimeAsync(750);
     expect(mount.textContent).toContain('queued');
     expect(input.isConnected).toBe(true);
-    expect(input.value).toBe(kind === 'paste' ? 'bitsov://pair/original' : 'private input');
+    expect(input.value).toBe('private input');
     const review = () => mount!.querySelector<HTMLButtonElement>('[data-review-pairing]')!;
     expect(review().disabled).toBe(true);
-    expect(mount.querySelector('[data-pairing-link-screen]')).toBeNull();
-    const cancel = kind === 'paste'
-      ? mount.querySelector<HTMLButtonElement>('[data-cancel-pairing-review]')!
-      : [...input.closest('form')!.querySelectorAll('button')].find(button => button.textContent === 'Cancel')!;
+    expect(mount.querySelector('[data-switch-box]')).toBeNull();
+    const cancel = [...input.closest('form')!.querySelectorAll('button')].find(button => button.textContent === 'Cancel')!;
     cancel.click();
     expect(review().disabled).toBe(false);
     review().click();
-    expect(mount.querySelector<HTMLInputElement>('[data-pairing-link-screen] input')!.value).toBe('bitsov://pair/hostile');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mount.querySelector('[data-phone-onboarding="replace"]')).not.toBeNull();
+    expect(mount.innerHTML).not.toContain('hostile');
   });
 
   it.each([false, true])('forgetting a remote link requires restart and preserves actual trust (failure=%s)', async (fails) => {
@@ -395,9 +382,11 @@ describe('app shell pairing wiring', () => {
     pendingLink = 'bitsov://pair/incoming';
     await vi.advanceTimersByTimeAsync(750);
     mount.querySelector<HTMLButtonElement>('[data-review-pairing]')!.click();
-    expect(mount.querySelector('[data-pairing-link-screen]')).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mount.querySelector('[data-switch-box]')).not.toBeNull();
     expect(mount.querySelector('[data-composer-bar]')).toBe(composer);
-    mount.querySelector<HTMLButtonElement>('[data-close-pairing]')!.click();
+    [...mount.querySelectorAll<HTMLButtonElement>('[data-switch-box] button')].find(b => /^(Cancel|Fortryd|Annuller)$/.test(b.textContent!))!.click();
+    expect(mount.querySelector('[data-switch-box]')).toBeNull();
     expect(mount.querySelector('[data-composer-bar]')).toBe(composer);
     let onboardingMounted = false;
     const observer = new MutationObserver(() => { onboardingMounted ||= !!mount!.querySelector('[data-ob-head]'); });

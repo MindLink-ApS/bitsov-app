@@ -78,6 +78,7 @@ import { DelayedSkeletonRows, DelayedSpinner } from './DelayedSpinner';
 import { StreamFrame, StreamNoteContext } from './StreamFrame';
 import { isChainUnavailable, MONEY_NOT_READY, readinessLine, readinessSource } from './readiness';
 import { PhoneChats, PhoneIntro } from './PhoneChats';
+import { HeldElsewhere, heldElsewhere } from './HeldElsewhere';
 import { avatarHue, FactsSheet, InPhone, PhoneBar, PhoneTitle } from './phoneParts';
 import { BoxPage, LanguagePage, LookPage, PhoneYou, RemoveBox, TechnicalRows, youParent, youTitle, type YouPage } from './PhoneYou';
 import { keptCost, rememberCost, wholeCost } from './messageCosts';
@@ -293,6 +294,12 @@ type Props = {
   phone?: boolean;
   /** The remote node's display label from its pairing link, if any. */
   hostedBy?: string | null;
+  /** A phone pairs another box in its own full-page flow, kept by the app above this shell. */
+  onPairAnother?: () => void;
+  /** The host's word on a switch to another box (`box_switch`). */
+  boxSwitch?: 'pending' | 'compare' | 'refused' | 'undone' | null;
+  /** The host's word that a payment without a final result is open here. */
+  openPayment?: boolean;
   retryAfterSecs?: number | null;
   offline?: JSX.Element;
   /** When this box last answered (unix ms); null when not known. */
@@ -2213,6 +2220,8 @@ export function ControlCenter(props: Props) {
       ? { ...error, message: tr('ownMacContactMessageFirst') }
       : error;
   };
+  const [held, setHeld] = createSignal<ActionError | null>(null);
+  const noteHeld = (error: ActionError) => { if (heldElsewhere(error) && !held()) setHeld(error); };
   const act = async <T,>(run: () => Promise<T>, about?: TrackRef): Promise<Outcome<T>> => {
     const asked = askNow();
     setPairingBlockingActions(n => n + 1);
@@ -2221,6 +2230,7 @@ export function ControlCenter(props: Props) {
     } catch (e) {
       const error = ownMacContactWords(e, asActionError(e));
       // Sent to them, so it is news about them whatever chat is open now: a card about it stays in theirs.
+      noteHeld(error);
       if (about && recipientOffline(error)) sawOffline(about, asked);
       if (needsApproval(error) || error.code === 'spend_refused' || error.code === 'grant_ended') void loadSpend();
       // Only the box's own refusal holds Send. spend_locked is this app's local approval
@@ -3862,10 +3872,13 @@ export function ControlCenter(props: Props) {
     currentNodeId={() => overview()?.node_id ?? props.ownId}
     currentHostedBy={() => props.hostedBy}
     onPreview={link => source.remoteAccessPreview(link)}
-    onReplace={link => source.remoteAccessReplace(link)}
+    onReplace={(link, compared) => source.remoteAccessReplace(link, compared)}
     onScan={mobileQrScannerAvailable() ? scanPairingLink : cameraQrScannerAvailable() ? scanPairingLinkWithCamera : undefined}
     mobile={isMobilePlatform()}
     phone={isMobilePlatform()}
+    onPhoneFlow={props.onPairAnother}
+    undone={() => props.boxSwitch === 'undone'}
+    openPayment={() => props.openPayment === true}
   /> : undefined;
   const [streamFrames, setStreamFrames] = createSignal(0);
   const streamNote = { show: () => moneyBlocked() && !phoneShell(), note: moneyNotice, frame: (d: 1 | -1) => setStreamFrames((n) => n + d) };
@@ -4207,6 +4220,7 @@ export function ControlCenter(props: Props) {
                     nodeReads={overview()?.capabilities?.some((c) => c === 'porch_quote_v1' || c === 'porch_read_v1') === true}
                     known={overview() !== null && (peersLoaded() || !!errors.peers)}
                     peersFailed={!!errors.peers}
+                    onRefused={noteHeld}
                     moneyBlocked={moneyBlocked()}
                     spend={spend()}
                     spendGate={<SpendBar spend={spend()} error={errors.spend ?? errors.spendPoll} now={now()} actions={actions} />}
@@ -4385,11 +4399,11 @@ export function ControlCenter(props: Props) {
             <Show when={phoneShell()}><TechnicalRows open={openPhoneSettings} /></Show>
             <NodePanel connection={<ConnectionCard remote={props.remote === true} link={link()} live={live()} locked={props.nodeLocked} answer={props.nodeAnswer ?? null}
               stun={stunSource()} lastCall={lastCall() && { connected: lastCall()!.connected, route: lastCall()!.route }} onCheck={props.onCheckNode} checking={props.checkingNode} />} deviceApprovals={phoneShell() ? undefined : ownerDevicePart()} ownMac={ownMac()} onForgetRemote={props.remote && !phoneShell() ? removeBox : undefined} pairAnother={phoneShell() ? undefined : pairAnother()} stuck={pill().stuck ? (props.boxStopped ? 'stopped' : props.remote ? 'remote' : 'local') : null} onQuit={() => source.appQuit()} boxEnd={props.boxEnd} onStartBox={startBox} overview={overview()} link={link()} peers={peers()} peersKnown={peersLoaded() && !errors.peers} now={now()} error={props.error ?? errors.overview ?? errors.peers} waiting={waiting.overview} onReconnect={async () => { await reconnect(); await loadOverview(); await loadPeers(); }} />
-            <Show when={phoneShell() && props.remote}><RemoveBox onRemove={removeBox} /></Show>
+            <Show when={phoneShell() && props.remote}><RemoveBox onRemove={removeBox} openPayment={props.openPayment} /></Show>
           </Match>
           <Match when={tab() === 'devices'}>
             {/* The host offers Add a device only to a remote node (add_device::supported checks remote mode). */}
-            <AddDevice api={input => afterDeviceChange(source.addDevice(input))} mobile={isMobilePlatform()} local={props.remote !== true} />
+            <AddDevice api={input => afterDeviceChange(source.addDevice(input))} mobile={isMobilePlatform()} local={props.remote !== true} code={props.remote === true && ownId() ? shortId(ownId()) : null} />
             <DeviceApprovals device={actions.device()} remote={props.remote === true} mobile={isMobilePlatform()} showRegistered
               joinDevice={input => afterDeviceChange(source.joinDevice(input))}
               onRegister={async () => setDevice(await source.deviceKeyRegister())}
@@ -4529,6 +4543,7 @@ export function ControlCenter(props: Props) {
         // Only where the box can make a call longer (`call_hold_renew_v1`): elsewhere there is no button that cannot work.
         goOnMinutes={holdRenewal(overview()?.capabilities) ? () => { if (!moneyBlocked()) void calls.goOnMinutes(); } : undefined}
       />
+      <HeldElsewhere held={held()} letGo={(name) => source.letGoElsewhere(name)} onClose={() => setHeld(null)} />
       <Show when={quitGuard.asking()}>
         {(name) => <QuitConfirm name={name()} keepRunning={keepRunning} others={missedOnHide(callView(), waitingCalls(), meetingOn()).length} onStay={() => quitGuard.stay()} onClose={() => quitGuard.quit()} />}
       </Show>

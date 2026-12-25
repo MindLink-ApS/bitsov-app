@@ -47,8 +47,13 @@ it('says where the messages are when a person or another tab is pressed, with Re
   asked = []; $('[data-sheet] [data-offline-retry]')!.click(); await vi.advanceTimersByTimeAsync(0);
   expect(asked).toContain('pairing_retry');
   $('[data-sheet] [data-offline-change]')!.click(); await vi.advanceTimersByTimeAsync(0);
-  expect($('[data-phone-stored]')).toBeNull();
-  expect($('[data-setup-steps]')?.hidden).toBe(false);
+  // The one pairing flow, with nothing left open over it; Cancel gives the list back.
+  expect($('[data-switch-box]')?.hidden).toBe(false);
+  expect($('[data-phone-stored], [data-sheet]')).toBeNull();
+  expect(asked).not.toContain('remote_access_connect');
+  [...document.querySelectorAll<HTMLButtonElement>('[data-switch-box] button')].find((b) => b.textContent === 'Cancel')!.click(); await vi.advanceTimersByTimeAsync(0);
+  expect($('[data-switch-box]')).toBeNull();
+  expect($('[data-phone-stored]')).not.toBeNull();
 });
 
 it.each([

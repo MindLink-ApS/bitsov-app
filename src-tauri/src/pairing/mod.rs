@@ -303,14 +303,16 @@ pub fn save_remote_record(
 /// Repair the narrow crash window after the remote one-time code was durably
 /// removed but before its pairing record was saved. Ordinary returning
 /// connections only validate the existing owner-only record and perform no
-/// disk write.
+/// disk write. A record with another client id is the one of a box paired
+/// before (a switch that stopped in that same window): the box that answered
+/// behind its pin says which id is its own.
 pub fn save_remote_record_once(
     store: &Path,
     key: &ClientKey,
     client_id: String,
     scopes: Vec<String>,
 ) -> Result<(), PairError> {
-    if load_record(store, key)?.is_some() {
+    if load_record(store, key)?.is_some_and(|record| record.client_id == client_id) {
         return Ok(());
     }
     save_remote_record(store, key, client_id, scopes)

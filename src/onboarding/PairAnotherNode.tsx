@@ -1,6 +1,6 @@
 import { t } from '../i18n';
 import { usePairingActivity } from '../pairingActivity';
-import { createSignal, onCleanup, Show } from 'solid-js';
+import { createEffect, createSignal, onCleanup, Show } from 'solid-js';
 import { Onboarding } from './Onboarding';
 import { INITIAL_PAIRING } from './pairing';
 import type { RemoteImportView, RemotePreviewView } from '../control/source';
@@ -12,15 +12,23 @@ export function PairAnotherNode(props: {
   currentNodeId: () => string | null | undefined;
   currentHostedBy?: () => string | null | undefined;
   onPreview: (link: string) => Promise<RemotePreviewView>;
-  onReplace: (link: string) => Promise<RemoteImportView>;
+  onReplace: (link: string, compared: string) => Promise<RemoteImportView>;
   onScan?: () => Promise<string>;
   mobile?: boolean;
   phone?: boolean;
+  /** A phone goes on in its own pairing flow, which asks before it switches. */
+  onPhoneFlow?: () => void;
+  /** A payment of the box in use has no final result yet. */
+  openPayment?: () => boolean;
+  /** A switch ended before the new box was confirmed: the old one is in use again. */
+  undone?: () => boolean;
 }) {
   const [open, setOpen] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   usePairingActivity(busy);
   const [saved, setSaved] = createSignal<RemoteImportView | null>(null);
+  const [stillOld, setStillOld] = createSignal(false);
+  createEffect(() => { if (props.undone?.()) setSaved(null); });
   const [pending, setPending] = createSignal<{ view: RemotePreviewView; answer: (ok: boolean) => void } | null>(null);
   const answer = (ok: boolean) => {
     const asked = pending();
@@ -43,14 +51,13 @@ export function PairAnotherNode(props: {
   const currentLabel = () => {
     const id = props.currentNodeId();
     const host = props.currentHostedBy?.();
-    // Consent prompt text stays verbatim in this round, including its inserted label.
-    const name = id ? `Node ${shortId(id)}` : 'Your current node';
-    return host ? `${name} (hosted by ${host})` : name;
+    const name = id ? t('obSwitchNamed', shortId(id)) : t('obSwitchCurrent');
+    return host ? `${name} ${t('obHostedByParenthesis')} ${host})` : name;
   };
 
   return <div class="pair-another-node" data-pair-another>
     <Show when={open()} fallback={<>
-      <button type="button" class="quiet" data-pair-another-open disabled={saved() !== null} onClick={() => setOpen(true)}>{t('obPairAnother')}</button>
+      <button type="button" class="quiet" data-pair-another-open disabled={saved() !== null} onClick={() => { if (props.onPhoneFlow) props.onPhoneFlow(); else setOpen(true); }}>{t('obPairAnother')}</button>
       <Show when={saved()} fallback={<p class="hint">{t('obSwitchNodeHint')}</p>}>
         <p class="hint" role="status" data-pair-another-saved>{t('obNewNodeSaved')}</p>
       </Show>
@@ -65,26 +72,31 @@ export function PairAnotherNode(props: {
         pairingInputId="pair-another-link"
         onPreviewRemote={link => props.onPreview(link)}
         confirmImport={confirm}
-        onImportRemote={async link => {
-          const result = await props.onReplace(link);
-          setSaved(result);
-          return result;
+        onImportRemote={async (link, compared) => {
+          setStillOld(false);
+          try {
+            const result = await props.onReplace(link, compared);
+            setSaved(result);
+            return result;
+          } catch (error) { setStillOld(true); throw error; }
         }}
         onBusyChange={setBusy}
         onScanRemote={props.onScan}
         mobile={props.mobile}
         phone={props.phone}
       />
+      <Show when={stillOld() && !pending()}><p class="hint" role="status" data-pair-another-still-old>{t('obSwitchStill')}</p></Show>
       <Show when={pending()}>{asked => (
         <div class="panel pairing" role="alertdialog" aria-labelledby="pair-another-title" data-pair-another-confirm>
-          <h2 id="pair-another-title">Replace this app’s node?</h2>
-          <p><bdi data-pair-another-current>{currentLabel()}</bdi> will no longer be this app’s node.</p>
-          <p>New node: <bdi>{asked().view.endpoint}</bdi>, fingerprint <bdi>{asked().view.node_id_fingerprint}</bdi>.</p>
-          <p>Funds and contacts stay on the old node. You can pair back later with a new ticket from that node.</p>
-          <p class="hint">Nothing changes until you confirm.</p>
+          <h2 id="pair-another-title">{t('switchTitle')}</h2>
+          <p><bdi data-pair-another-current>{currentLabel()}</bdi>{' '}{t('obSwitchStops')}</p>
+          <p>{t('obSwitchNew')}{' '}<bdi>{asked().view.endpoint}</bdi>{t('obSwitchFingerprint')}{' '}<bdi>{asked().view.node_id_fingerprint}</bdi>.</p>
+          <p>{t('obSwitchStays')}</p>
+          <Show when={props.openPayment?.()}><p data-switch-open-payment>{t('obSwitchOpenPayment')}</p></Show>
+          <p class="hint">{t('obSwitchNothingYet')}</p>
           <div class="form-actions">
-            <button type="button" class="primary" data-pair-another-confirm-yes onClick={() => answer(true)}>Replace node</button>
-            <button type="button" class="quiet" data-pair-another-confirm-no onClick={() => answer(false)}>Cancel</button>
+            <button type="button" class="primary" data-pair-another-confirm-yes onClick={() => answer(true)}>{t('switchYes')}</button>
+            <button type="button" class="quiet" data-pair-another-confirm-no onClick={() => answer(false)}>{t('switchNo')}</button>
           </div>
         </div>
       )}</Show>

@@ -31,6 +31,10 @@ fn bound_node(data_dir: &Path) -> Result<Option<String>, String> {
     bytes.map(|bytes| serde_json::from_slice::<String>(&bytes).map_err(|_| "Invalid seed-password binding.".into())).transpose()
 }
 
+/// The box of this computer itself, whose password is in the same store. Its items are never another
+/// box's to take. An unreadable binding is an error, not an absence.
+pub fn own_node(data_dir: &Path) -> Result<Option<String>, String> { bound_node(data_dir) }
+
 /// Called only after the live node identity and owner device were verified.
 /// Verify the exact biometric copy before publishing the launcher binding, and
 /// retire the legacy item last. A failed step preserves a recoverable copy.

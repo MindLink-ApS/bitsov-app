@@ -49,6 +49,16 @@ pub fn read(
     read_in(pairing_store()?, node, suffix, secret, device_blob)
 }
 
+/// Only the two public records are ever kept here.
+pub fn remove(node: &str, suffix: &str) -> Result<(), String> {
+    let Ok((_, file)) = record(pairing_store()?, node, suffix, false, None) else { return Ok(()) };
+    match std::fs::remove_file(file) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound =>
+            Err("Could not remove the home-node item from private storage.".into()),
+        _ => Ok(()),
+    }
+}
+
 /// The record's folder and file, or the usual refusal for anything that is
 /// not one of the two public records.
 fn record(

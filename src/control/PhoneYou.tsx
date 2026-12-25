@@ -130,7 +130,7 @@ export function TechnicalRows(props: { open: (page: YouPage) => void }) {
 }
 
 /** The phone forgets the way to its box. It asks first, and says that the money stays on the box. */
-export function RemoveBox(props: { onRemove: () => Promise<void> }) {
+export function RemoveBox(props: { onRemove: () => Promise<void>; openPayment?: boolean }) {
   const [asking, setAsking] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [done, setDone] = createSignal(false);
@@ -149,6 +149,7 @@ export function RemoveBox(props: { onRemove: () => Promise<void> }) {
     <Show when={asking()}>
       <Sheet title={t('removeBoxAsks')} onClose={close}>
         <p>{t('removeBoxMoneyStays')}</p>
+        <Show when={props.openPayment}><p data-remove-box-open-payment>{t('obSwitchOpenPayment')}</p></Show>
         <Show when={error()}>{(e) => <SoftError message={e()} />}</Show>
         <button type="button" class="phone-wide" data-remove-box-keep disabled={busy()} onClick={close}>{t('removeBoxKeep')}</button>
         <button type="button" class="phone-wide quiet" data-remove-box-yes disabled={busy()} onClick={() => void remove()}>{t(busy() ? 'obForgettingLink' : 'removeBoxYes')}</button>

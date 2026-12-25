@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { COSTS_KEPT, forgetCosts, keptCost, reloadCostsForTests, rememberCost, wholeCost } from '../src/control/messageCosts';
+import { COSTS_KEPT, keepCostsOf, keptCost, reloadCostsForTests, rememberCost, wholeCost } from '../src/control/messageCosts';
 import { hostSource } from '../src/control/source';
 
 const BOX = 'ab'.repeat(32), OTHER = 'cd'.repeat(32);
@@ -42,12 +42,14 @@ it('is deleted when the box is forgotten, and only then', async () => {
   expect(keptCost(OTHER, 'b')).toBe(1007);
   reloadCostsForTests();
   expect([keptCost(BOX, 'a'), keptCost(OTHER, 'b')]).toEqual([null, 1007]);
-  // Without a word of which box it was, everything goes: nothing of it may stay behind.
-  await hostSource.remoteAccessForget();
+  // Without a word of which box it was, nothing goes: it could be any box's.
+  for (const none of [undefined, null, '', '  ']) await hostSource.remoteAccessForget(none);
+  expect(keptCost(OTHER, 'b')).toBe(1007);
+  // The short code the host shows names a box too.
+  await hostSource.remoteAccessForget('cdcdcdcd…cdcdcdcd');
   vi.unstubAllGlobals();
   expect(keptCost(OTHER, 'b')).toBeNull();
   expect(Object.keys(localStorage)).toEqual(['other']);
-  forgetCosts();
 });
 
 it('keeps the newest, and reads nothing out of a damaged store', () => {
@@ -60,22 +62,15 @@ it('keeps the newest, and reads nothing out of a damaged store', () => {
   expect([keptCost(BOX, 'x'), keptCost(BOX, 'y'), keptCost(BOX, 'z')]).toEqual([null, null, 2000]);
 });
 
-it('deletes every box’s when all of them are to go', () => {
-  for (const box of [BOX, OTHER]) rememberCost(box, 'a', { amount_msat: 1000, fee_paid_msat: 5 });
-  forgetCosts();
+it('a change of box takes nothing by itself: the old box can still be gone back to', async () => {
+  const OLD = '11'.repeat(32), NEW = '22'.repeat(32);
+  vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async () => ({ endpoint: 'x', node_id_fingerprint: '22222222…22222222', restart_required: false }) });
+  for (const box of [OLD, NEW]) rememberCost(box, 'm', { amount_msat: 1000, fee_paid_msat: 0 });
+  await hostSource.remoteAccessReplace('link');
+  vi.unstubAllGlobals();
+  expect([keptCost(OLD, 'm'), keptCost(NEW, 'm')]).toEqual([1000, 1000]);
+  // Once the new one is the saved one (App.tsx), only its own stay.
+  keepCostsOf((box) => box === NEW);
   reloadCostsForTests();
-  expect([keptCost(BOX, 'a'), keptCost(OTHER, 'a')]).toEqual([null, null]);
-});
-
-it('a change of box takes what this device kept of the old one, once the host has taken the new', async () => {
-  const OLD = '11'.repeat(32), NEW = '22'.repeat(32); let fail = true;
-  vi.doMock('@tauri-apps/api/core', () => ({ isTauri: () => false, invoke: async () => { if (fail) throw new Error('no'); return { endpoint: 'x', node_id_fingerprint: `${NEW.slice(0, 8)}…${NEW.slice(-8)}`, restart_required: false }; } }));
-  vi.resetModules();
-  const { hostSource } = await import('../src/control/source'), costs = await import('../src/control/messageCosts');
-  for (const box of [OLD, NEW]) costs.rememberCost(box, 'm', { amount_msat: 1000, fee_paid_msat: 0 });
-  await expect(hostSource.remoteAccessReplace('link')).rejects.toThrow('no');
-  expect(costs.keptCost(OLD, 'm')).toBe(1000);
-  fail = false; await hostSource.remoteAccessReplace('link');
-  expect([costs.keptCost(OLD, 'm'), costs.keptCost(NEW, 'm')]).toEqual([null, 1000]);
-  vi.doUnmock('@tauri-apps/api/core'); vi.resetModules();
+  expect([keptCost(OLD, 'm'), keptCost(NEW, 'm')]).toEqual([null, 1000]);
 });

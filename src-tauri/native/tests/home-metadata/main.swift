@@ -33,16 +33,25 @@ var store = HomeMetadata(copy: { query, output in
     precondition(c[kSecAttrAccessible] as? String == kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String)
     database = c[kSecValueData] as? Data
     return errSecSuccess
+}, remove: { query in
+    policy(query)
+    if database == nil { return errSecItemNotFound }
+    database = nil
+    return errSecSuccess
 })
 var output = Data()
 precondition(store.read(service, &output) == errSecItemNotFound)
 precondition(store.store(service, Data([1, 2])) == errSecSuccess)
 precondition(store.store(service, Data([3, 4])) == errSecSuccess)
 precondition(store.read(service, &output) == errSecSuccess && output == Data([3, 4]))
+precondition(store.forget(service) == errSecSuccess && database == nil)
+precondition(store.forget(service) == errSecItemNotFound)
+precondition(store.store(service, Data([3, 4])) == errSecSuccess)
 let priorCalls = calls
 for invalid in ["", service + "extra", "bitsov.node." + String(repeating: "AB", count: 32) + ".box-transport", service.replacingOccurrences(of: "box-transport", with: "seed-password")] {
     precondition(store.store(invalid, Data([1])) == errSecParam)
     precondition(store.read(invalid, &output) == errSecParam)
+    precondition(store.forget(invalid) == errSecParam)
 }
 precondition(store.store(service, Data()) == errSecParam)
 precondition(store.store(service, Data(repeating: 0, count: 16385)) == errSecParam)

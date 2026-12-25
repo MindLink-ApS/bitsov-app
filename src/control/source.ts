@@ -11,7 +11,7 @@ import type { ApprovalRequest, ApprovalView, DeviceKeysView, PairedDevice } from
 import { isMobilePlatform } from '../platform';
 import { language } from '../i18n';
 import { invoke } from '@tauri-apps/api/core';
-import { costBoxes, forgetCosts } from './messageCosts';
+import { forgetCosts } from './messageCosts';
 import { listen } from '@tauri-apps/api/event';
 import type { NodeStatus, PairingView } from '../onboarding/pairing';
 import type {
@@ -127,12 +127,17 @@ export interface Source {
   pairingStatus(): Promise<PairingView>;
   trustAcknowledge(nodeId: string, remote: boolean, legacy: boolean): Promise<boolean>;
   pairingRetry(): Promise<PairingView>;
-  /** `box`: the one forgotten, so that only what this device kept of it goes; without it, all of it does. */
+  /** `box`: the id or short code of the one forgotten. What this device kept of it goes; without it, nothing does. */
   remoteAccessForget(box?: string | null): Promise<void>;
+  /** End a switch that is not confirmed. `kept` false: the new box was confirmed first, and is in use. */
+  remoteAccessKeepOld(): Promise<{ kept: boolean }>;
   remoteAccessPreview(link: string): Promise<RemotePreviewView>;
-  remoteAccessImport(link: string): Promise<RemoteImportView>;
+  /** `compared`: the short code the person compared for this link before saying yes, if they did. */
+  remoteAccessImport(link: string, compared?: string | null): Promise<RemoteImportView>;
   /** Remote only: replace the saved link with a reviewed, confirmed ticket for another node and attach immediately. */
-  remoteAccessReplace(link: string): Promise<RemoteImportView>;
+  remoteAccessReplace(link: string, compared?: string | null): Promise<RemoteImportView>;
+  /** The person here compared the code or the four words `seen` with the new box and said yes. */
+  remoteAccessConfirmBox(seen: string): Promise<void>;
   identityRestore(mnemonic: string): Promise<RestoreOutcome>;
   fundState(): Promise<FundState | null>;
   fundStart(sats: number): Promise<FundState>;
@@ -301,6 +306,8 @@ export interface Source {
   retry(recipient: string, plaintext: string, approvedMsat?: number): Promise<SendReceipt>;
   /** Stop retrying the paid, undelivered message `pendingId` names. Dispatches nothing. */
   dismissUndelivered(pendingId: string): Promise<string>;
+  /** Let go of a payment another box holds here, by the name the refusal gave. Dispatches nothing. */
+  letGoElsewhere(name: string): Promise<void>;
   /** Read-only: what the box's budget book records about one payment. Moves no money. */
   paymentOutcome(pendingId: string): Promise<PaymentOutcome>;
   // budgets (B2): numbers the host keeps; the approval itself stays in host memory
@@ -386,8 +393,6 @@ export type PaySettled = ({ ok: true; value: string } | { ok: false; error: Acti
   node_id?: string | null;
 };
 
-/** A box's id as the host writes it when it only names it (`node_id_fingerprint`). */
-const boxFingerprint = (id: string) => `${id.slice(0, 8)}…${id.slice(-8)}`;
 export const hostSource: Source = {
   mode: 'node',
   nodeStatus: () => invoke<NodeStatus>('node_status'),
@@ -398,9 +403,11 @@ export const hostSource: Source = {
   trustAcknowledge: (node_id, remote, legacy) => invoke<boolean>('trust_acknowledge', { node_id, remote, legacy }),
   pairingRetry: () => invoke<PairingView>('pairing_retry'),
   remoteAccessForget: async (box) => { await invoke<void>('remote_access_forget'); forgetCosts(box); },
+  remoteAccessKeepOld: () => invoke<{ kept: boolean }>('remote_access_keep_old'),
+  remoteAccessConfirmBox: (seen) => invoke<void>('remote_access_confirm_box', { seen }),
   remoteAccessPreview: (link) => invoke<RemotePreviewView>('remote_access_preview', { link }),
-  remoteAccessImport: async (link) => {
-    try { return await invoke<RemoteImportView>('remote_access_connect', { link }); }
+  remoteAccessImport: async (link, compared = null) => {
+    try { return await invoke<RemoteImportView>('remote_access_connect', { link, compared }); }
     catch (error) {
       // Preserve desktop first-owner setup and the next-start switch away
       // from a local sidecar. Live remote replacement always uses connect.
@@ -413,13 +420,8 @@ export const hostSource: Source = {
       throw error;
     }
   },
-  // Once the host has taken the new box, the old one can only be used after being paired anew: what this
-  // device kept of it goes. Before that, or when it is the same box paired again, everything stays.
-  remoteAccessReplace: async (link) => {
-    const now = await invoke<RemoteImportView>('remote_access_connect', { link });
-    for (const box of costBoxes()) if (boxFingerprint(box) !== now.node_id_fingerprint) forgetCosts(box);
-    return now;
-  },
+  // The old box is kept until the new one is confirmed, and so is what this device kept of it (`keepCostsOf`).
+  remoteAccessReplace: (link, compared = null) => invoke<RemoteImportView>('remote_access_connect', { link, compared }),
   nodeSetupLocal: (confirmed) => invoke<void>('node_setup_local', { confirmed }),
   appQuit: () => invoke<void>('app_quit'),
   boxStartAgain: () => invoke<void>('box_start_again'),
@@ -526,6 +528,7 @@ export const hostSource: Source = {
     invoke<SendReceipt>('message_send', { recipient, is_room: isRoom, plaintext, max_msat: maxMsat, max_recipient_msat: maxRecipientMsat ?? null, first_contact_msat: firstContactMsat ?? null }),
   retry: (recipient, plaintext, approvedMsat) => invoke<SendReceipt>('message_retry', { recipient, plaintext, approved_msat: approvedMsat ?? null }),
   dismissUndelivered: (pendingId) => invoke<string>('spend_dismiss_undelivered', { pending_id: pendingId }),
+  letGoElsewhere: (name) => invoke<void>('spend_let_go', { name }),
   paymentOutcome: (pendingId) => invoke<PaymentOutcome>('payment_outcome', { pending_id: pendingId }),
   budgetStatus: () => invoke<BudgetView>('budget_status'),
   // Approval responses include request_id; forward the complete view unchanged.

@@ -123,6 +123,10 @@ pub struct Pending {
     /// settles the attempt, also one that never reached the wallet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_op: Option<String>,
+    /// What this attempt pays for, by hash ([`pays`]): the same at any box, whatever key, fee or file id it
+    /// goes with. Older records have none, and are known by what else they hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pays: Option<String>,
 }
 
 /// A cleanup's saved decision: release the reservation, record the outcome,
@@ -321,6 +325,8 @@ pub fn unknown(detail: impl std::fmt::Display) -> ActionError {
 
 /// Paid, booked, undelivered records that hold only their own contact, in `parked/`.
 const PARKED: &str = "parked";
+/// Open records of the boxes this app is not signed in to, one folder for each.
+const OTHER_BOXES: &str = "other-boxes";
 /// At most this many; one more stays in the slot and holds everything, as before.
 pub const MAX_PARKED: usize = 6;
 const SENTINEL: &str = "parked-v2:";
@@ -390,7 +396,10 @@ impl Parked {
 }
 
 pub fn read_parked(dir: &Path, node_id: Option<&str>) -> Result<Parked, ActionError> {
-    let slot = read_slot(dir)?;
+    read_parked_beside(dir, read_slot(dir)?, node_id)
+}
+
+fn read_parked_beside(dir: &Path, slot: Option<Pending>, node_id: Option<&str>) -> Result<Parked, ActionError> {
     let mut parked = Parked { records: Vec::new(), hold_all: false, unreadable: false };
     let names = parked_names(dir)?;
     for name in &names {
@@ -425,6 +434,9 @@ fn sentinel_count(p: &Pending) -> Option<usize> {
 pub fn fence_for(dir: &Path, node_id: &str, path: &str, body: &serde_json::Value) -> Result<(), ActionError> {
     let parked = read_parked(dir, Some(node_id))?;
     if parked.hold_all { return Err(ActionError::new("not_dispatched", parked.held(node_id))); }
+    // This box's own open records are not back yet: what they hold is not known here.
+    if waits_for(dir, node_id) { return Err(ActionError::new("not_dispatched", HELD_MISSING)); }
+    not_at_another_box(dir, path, body)?;
     if parked.records.is_empty() { return Ok(()); }
     let to = (path == "/messages/compose" && body["is_room"].as_bool() != Some(true))
         .then(|| body["recipient"].as_str().and_then(|r| crate::control::node_id(r).ok())).flatten();
@@ -434,6 +446,167 @@ pub fn fence_for(dir: &Path, node_id: &str, path: &str, body: &serde_json::Value
         Some(_) => Ok(()),
         None => Err(ActionError::new("not_dispatched", HELD_BY_UNDELIVERED)),
     }
+}
+
+/// Where the open records of one box wait while another is in use. Laid out as the journal folder.
+fn own_place(dir: &Path, node_id: &str) -> PathBuf {
+    dir.join(OTHER_BOXES).join(blake3::hash(node_id.as_bytes()).to_hex().as_str())
+}
+
+/// Whether open records of this box still wait in their own place. An unreadable place counts.
+pub fn waits_for(dir: &Path, node_id: &str) -> bool {
+    !crate::pairing::key::nothing_at(&own_place(dir, node_id))
+}
+
+/// Whether another box's open records are here, or this box's are elsewhere.
+pub fn needs_own_records(dir: &Path, node_id: &str) -> bool {
+    waits_for(dir, node_id)
+        || read_slot(dir).map_or(true, |slot| slot.is_some_and(|p| p.node_id != node_id))
+        || read_parked(dir, Some(node_id)).map_or(true, |parked| parked.records.iter().any(|p| p.node_id != node_id))
+}
+
+/// Whether a payment without a final result is open here.
+pub fn has_open_payment(dir: &Path) -> bool {
+    read_pending(dir).map_or(true, |p| p.is_some_and(|p| !p.resumable))
+        || parked_names(dir).map_or(true, |names| !names.is_empty())
+}
+
+fn mark(kind: &str, what: &str) -> String {
+    blake3::hash(format!("{kind}\n{what}").as_bytes()).to_hex().to_string()
+}
+
+/// What a money request pays for: the message, the invoice, the amount to a payee, the file or the page.
+/// A request for the same at another box is the same payment again.
+pub fn pays(path: &str, body: &serde_json::Value) -> Option<String> {
+    let text = |name: &str| body[name].as_str().map(str::to_ascii_lowercase);
+    match path {
+        "/messages/compose" => Some(mark("message", &operation(body))),
+        "/payments/pay" => text("bolt11").map(|bolt11| mark("invoice", &crate::act::invoice_amount(&bolt11).map_or(bolt11, |invoice| invoice.payment_hash))),
+        "/payments/keysend" => Some(mark("keysend", &format!("{} {}", text("dest_pubkey")?, body["amount_msat"].as_u64()?))),
+        crate::porch::ROUTE => Some(mark("page", &format!("{} {}", text("node_id")?, body["path"].as_str()?))),
+        // The file id is the box's own; the app names the content.
+        _ if path.starts_with("/files/") => Some(mark("file", &format!("{} {}", text("recipient")?, text(HOST_FILE)?))),
+        _ => None,
+    }
+}
+
+/// The content of a file, by hash. Kept in the journal's view of a file send only, never sent.
+pub const HOST_FILE: &str = "host_file";
+
+impl Pending {
+    /// Everything this record is known to pay for, also when an older version wrote it.
+    fn paid_for(&self) -> Vec<String> {
+        let message = |op: &String| (!op.is_empty()).then(|| mark("message", op));
+        [
+            self.pays.clone(),
+            self.direct.as_ref().and_then(|direct| pays(&direct.path, &direct.body)),
+            self.op.as_ref().and_then(message),
+            self.undelivered.as_ref().and_then(|undelivered| message(&undelivered.op)),
+            match &self.target { Some(Target::Payment { hash }) => Some(mark("invoice", &hash.to_ascii_lowercase())), _ => None },
+        ].into_iter().flatten().collect()
+    }
+}
+
+/// What the person has let go of at another box ([`Journal::let_go`]), by name, beside its records.
+const LET_GO: &str = "let-go.json";
+
+/// Something open at another box, and what it holds here.
+struct OpenAtOtherBox {
+    /// The record's id, or which fault it is.
+    name: String,
+    node_id: Option<String>,
+    request_hash: String,
+    /// What it pays for. Empty: not known, so it may be anything.
+    pays: Vec<String>,
+    /// Known to be paid; that box still has to deliver it.
+    paid: bool,
+}
+
+/// All that holds at one other box: its records, and records that cannot be read or are missing.
+fn open_at_other_boxes(place: &Path) -> Vec<OpenAtOtherBox> {
+    let slot = read_slot(place);
+    let known = slot.as_ref().ok().cloned().flatten();
+    let parked = read_parked_beside(place, known.clone(), None).ok();
+    let damaged = slot.is_err() || parked.as_ref().is_none_or(|parked| parked.hold_all);
+    let node_id = known.iter().chain(parked.iter().flat_map(|parked| &parked.records)).map(|p| p.node_id.clone()).find(|node| !node.is_empty());
+    let mut all: Vec<OpenAtOtherBox> = known.into_iter().filter(|p| !is_sentinel(p)).chain(parked.into_iter().flat_map(|parked| parked.records))
+        .map(|p| OpenAtOtherBox {
+            name: if p.id.is_empty() { p.request_hash.clone() } else { p.id.clone() },
+            node_id: Some(p.node_id.clone()), pays: p.paid_for(), paid: p.undelivered.is_some(), request_hash: p.request_hash,
+        }).collect();
+    if damaged {
+        // Named by what is there: another fault is another question to the person.
+        let slot = read_file(place, &place.join("spend-pending.json")).map(|bytes| blake3::hash(&bytes).to_hex().to_string());
+        let what = format!("{:?} {:?} {slot:?}", place.file_name(), parked_names(place).ok());
+        all.push(OpenAtOtherBox { name: mark("fault", &what), node_id, request_hash: String::new(), pays: vec![], paid: false });
+    }
+    all
+}
+
+/// The places of the other boxes.
+fn other_places(dir: &Path) -> Result<Vec<PathBuf>, ActionError> {
+    Ok(read_entries(dir, &dir.join(OTHER_BOXES))?.into_iter().filter(|e| !e.file_name().to_string_lossy().starts_with('.')).map(|e| e.path()).collect())
+}
+
+/// What cannot be read was not let go of.
+fn let_go_at(place: &Path) -> Vec<String> {
+    crate::app::device::read_private(&place.join(LET_GO)).ok().flatten().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+impl OpenAtOtherBox {
+    /// Refused: another box may have paid the same already. It names what holds, so that the person can let go of it.
+    fn refused(&self) -> ActionError {
+        let code = self.node_id.as_deref().and_then(|id| crate::control::node_id(id).ok())
+            .map_or_else(|| "?".into(), |id| crate::remote_access::node_id_fingerprint(&id));
+        let words = if self.pays.is_empty() {
+            format!("A payment at another box you used on this device ({code}) has no known result, and the app cannot tell what it was for, so nothing is sent or paid. To see how it ended, pair with that box again with a new code from it.")
+        } else if self.paid {
+            format!("This was already paid at another box you used on this device ({code}), and that box may still deliver it. Nothing was sent or paid now.")
+        } else {
+            format!("Another box you used on this device ({code}) may already have paid this. Nothing was sent or paid now. To see how it ended, pair with that box again with a new code from it.")
+        };
+        ActionError { reason: Some("another_box".into()), ..ActionError::new("not_dispatched", words).for_pending(&self.name) }
+    }
+}
+
+/// One thing is paid by one box only: not here while its outcome at another box is open, or while that box
+/// still has to deliver what it was paid for. A record of something unknown holds everything. Until the
+/// person lets go of it.
+fn not_at_another_box(dir: &Path, path: &str, body: &serde_json::Value) -> Result<(), ActionError> {
+    let pays = pays(path, body);
+    let request = blake3::hash(format!("{path}\n{body}").as_bytes()).to_hex().to_string();
+    let mut unknown = None;
+    for place in other_places(dir)? {
+        let let_go = let_go_at(&place);
+        for open in open_at_other_boxes(&place).into_iter().filter(|open| !let_go.contains(&open.name)) {
+            if open.request_hash == request || pays.as_ref().is_some_and(|pays| open.pays.contains(pays)) { return Err(open.refused()); }
+            if open.pays.is_empty() { unknown = Some(open); }
+        }
+    }
+    unknown.map_or(Ok(()), |open| Err(open.refused()))
+}
+
+/// A private folder below the journal folder, made level by level.
+fn private_place(place: &Path, root: &Path) -> Result<(), ActionError> {
+    let mut levels: Vec<&Path> = place.ancestors().take_while(|level| *level != root).collect();
+    levels.reverse();
+    for level in levels {
+        #[cfg(windows)]
+        crate::private_fs::ensure_dir(level).map_err(|_| storage_refused())?;
+        #[cfg(not(windows))]
+        crate::pairing::key::restrict_dir(level).map_err(unknown)?;
+    }
+    Ok(())
+}
+
+/// One record file to another folder of the journal, whole or not at all.
+fn move_record(from: &Path, to: &Path) -> Result<(), ActionError> {
+    std::fs::rename(from, to).map_err(unknown)?;
+    #[cfg(unix)]
+    for folder in [to.parent(), from.parent()].into_iter().flatten() {
+        File::open(folder).and_then(|f| f.sync_all()).map_err(unknown)?;
+    }
+    Ok(())
 }
 
 /// Read the atomic journal snapshot for accounting evidence. Spending and
@@ -550,7 +723,7 @@ impl Journal {
             max_msat, target: None, over_budget: false, accounting_msat: None, evidence_reservation_msat: None, paid: None, undelivered: None, charge_id: None, budgeted: false, all_in: false,
             peer: None, operation_id: None, dispatched_at: None, op: None, resumable: false, non_dispatch_proven: false, admission_resume: false,
             compose_fee_msat: body["max_routing_fee_msat"].as_u64(), first_contact_msat: None, failure_final_on: None, operation_record: None,
-            direct: None, unpaid_release: None, approval_op: None,
+            direct: None, unpaid_release: None, approval_op: None, pays: pays(path, body),
         })
     }
 
@@ -570,7 +743,7 @@ impl Journal {
             max_msat, target: None, over_budget: false, accounting_msat: None, evidence_reservation_msat: None, paid: None, undelivered: None, charge_id: None, budgeted: false, all_in: false,
             peer: operation_id.as_ref().and(body["recipient"].as_str()).map(str::to_string),
             operation_id, dispatched_at: None, op, resumable: false, non_dispatch_proven: false, admission_resume: false, compose_fee_msat: body["max_routing_fee_msat"].as_u64(), first_contact_msat: None, failure_final_on: None, operation_record: None,
-            direct: None, unpaid_release: None, approval_op: None,
+            direct: None, unpaid_release: None, approval_op: None, pays: pays(path, body),
         };
         if let Some(id) = &pending.operation_id {
             let signal_kind = body["kind"].as_u64().unwrap_or(0);
@@ -743,6 +916,68 @@ impl Journal {
         stop_at("parked_slot")?;
         if file { remove_durably(&copy)?; }
         stop_at("parked_ended")
+    }
+
+    /// The open records here become those of `node_id`, the box the app has just signed in to. Another
+    /// box's go to that box's own place, as they are: never ended, never sent again, and back when that
+    /// box is in use again. One that holds no payment is dropped, as a new action here would replace it.
+    ///
+    /// The parked ones move first and the slot last, both ways. Until the slot has moved it holds
+    /// everything, so a stop in between refuses, and the next sign-in goes on from there. What cannot
+    /// be read stays and holds.
+    pub fn keep_for(&self, node_id: &str) -> Result<(), ActionError> {
+        let slot = self.dir.join("spend-pending.json");
+        for name in parked_names(&self.dir)? {
+            let copy = self.dir.join(PARKED).join(&name);
+            let Some(p) = read_file(&self.dir, &copy).ok().and_then(|b| serde_json::from_slice::<Pending>(&b).ok()) else { continue };
+            if p.node_id == node_id { continue; }
+            let place = own_place(&self.dir, &p.node_id).join(PARKED);
+            private_place(&place, &self.dir)?;
+            move_record(&copy, &place.join(&name))?;
+            stop_at("aside_parked")?;
+        }
+        if let Some(p) = read_slot(&self.dir)?.filter(|p| p.node_id != node_id) {
+            // One that is free only because time passed may still be carried out there, under its operation.
+            if p.resumable && (p.operation_id.is_none() || p.non_dispatch_proven) && p.accounting_msat.is_none() && p.paid.is_none() && p.undelivered.is_none() && p.evidence_reservation_msat.is_none() {
+                self.remove_slot()?;
+            } else {
+                let place = own_place(&self.dir, &p.node_id);
+                private_place(&place, &self.dir)?;
+                // Never over another open record of that box.
+                if !absent(&place.join("spend-pending.json")) { return Err(unknown("Two open records of one box. Nothing was changed.")); }
+                move_record(&slot, &place.join("spend-pending.json"))?;
+            }
+            stop_at("aside_slot")?;
+        }
+        let place = own_place(&self.dir, node_id);
+        if !absent(&place) {
+            for name in parked_names(&place)? {
+                private_place(&self.dir.join(PARKED), &self.dir)?;
+                move_record(&place.join(PARKED).join(&name), &self.dir.join(PARKED).join(&name))?;
+                stop_at("back_parked")?;
+            }
+            if !absent(&place.join("spend-pending.json")) {
+                if !absent(&slot) { return Err(unknown("Two open records of one box. Nothing was changed.")); }
+                move_record(&place.join("spend-pending.json"), &slot)?;
+                stop_at("back_slot")?;
+            }
+            std::fs::remove_dir_all(&place).map_err(unknown)?;
+        }
+        // Parked records are never without the mark that holds an older app.
+        if absent(&slot) { self.free_slot()?; }
+        Ok(())
+    }
+
+    /// The person lets go of what another box holds here, knowing that it may then be paid twice. That one
+    /// thing only, and only here: its record stays as it is, for that box, and sends or ends nothing.
+    pub fn let_go(&self, name: &str) -> Result<(), ActionError> {
+        for place in other_places(&self.dir)? {
+            let mut let_go = let_go_at(&place);
+            if let_go.iter().any(|one| one == name) || !open_at_other_boxes(&place).iter().any(|open| open.name == name) { continue; }
+            let_go.push(name.into());
+            return crate::app::device::write_private(&place.join(LET_GO), &serde_json::to_vec(&let_go).map_err(unknown)?).map_err(unknown);
+        }
+        Err(ActionError::new("retry_unavailable", "This is no longer held for another box. Nothing was changed."))
     }
 
     /// Whether the parked copy of `id` is still there.
@@ -3436,7 +3671,7 @@ mod tests {
     #[test]
     fn reconciliation_needs_exact_terminal_outgoing_evidence() {
         let p = Pending { id: "attempt".into(), rollback_charge_id: None, node_id:"node".into(), request_hash:"hash".into(), max_msat:2000,
-            target:Some(Target::Payment { hash:"abc".into() }), over_budget:false, accounting_msat: None, evidence_reservation_msat: None, failure_final_on: None, paid: None, undelivered: None, charge_id: None, budgeted: false, all_in: false, operation_id: None, dispatched_at: None, op: None, peer: None, resumable: false, non_dispatch_proven: false, admission_resume: false, compose_fee_msat: None, first_contact_msat: None, operation_record: None, direct: None, unpaid_release: None, approval_op: None };
+            target:Some(Target::Payment { hash:"abc".into() }), over_budget:false, accounting_msat: None, evidence_reservation_msat: None, failure_final_on: None, paid: None, undelivered: None, charge_id: None, budgeted: false, all_in: false, operation_id: None, dispatched_at: None, op: None, peer: None, resumable: false, non_dispatch_proven: false, admission_resume: false, compose_fee_msat: None, first_contact_msat: None, operation_record: None, direct: None, unpaid_release: None, approval_op: None, pays: None };
         assert_eq!(terminal(&p, &[]), None);
         assert_eq!(terminal(&p, &[json!({"payment_hash":"other", "amount_msat":2000, "direction":"outgoing", "status":"settled"})]), None);
         for status in ["pending", "inflight", "expired", "unknown"] {
@@ -3452,7 +3687,7 @@ mod tests {
     #[test]
     fn message_reconciliation_rejects_other_sender_and_recipient() {
         let p = Pending { id: "attempt".into(), rollback_charge_id: None, node_id:"node".into(), request_hash:"hash".into(), max_msat:2000,
-            target:Some(Target::Message { id:"abc".into(), peer:"peer".into() }), over_budget:false, accounting_msat: None, evidence_reservation_msat: None, failure_final_on: None, paid: None, undelivered: None, charge_id: None, budgeted: false, all_in: false, operation_id: None, dispatched_at: None, op: None, peer: None, resumable: false, non_dispatch_proven: false, admission_resume: false, compose_fee_msat: None, first_contact_msat: None, operation_record: None, direct: None, unpaid_release: None, approval_op: None };
+            target:Some(Target::Message { id:"abc".into(), peer:"peer".into() }), over_budget:false, accounting_msat: None, evidence_reservation_msat: None, failure_final_on: None, paid: None, undelivered: None, charge_id: None, budgeted: false, all_in: false, operation_id: None, dispatched_at: None, op: None, peer: None, resumable: false, non_dispatch_proven: false, admission_resume: false, compose_fee_msat: None, first_contact_msat: None, operation_record: None, direct: None, unpaid_release: None, approval_op: None, pays: None };
         let mut row = json!({"id":"abc", "sender":"other", "recipient":"peer", "payment_amount_msat":2000});
         assert_eq!(terminal(&p, &[row.clone()]), None);
         row["sender"] = json!("node");

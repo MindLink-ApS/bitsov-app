@@ -26,7 +26,16 @@ phone, Mac, or Windows.
 second-device ticket. Start returns `waiting` with four words and the node's
 five-minute deadline; `poll` waits for registration. Waiting and done responses
 also carry `second_device`, so remounting never restores claim-code instructions. `cancel` withdraws the
-pending operation. There is no joining-device “They match” action.
+pending operation; it answers `done` when the approval came first. A first pairing has no
+joining-device “They match” action.
+
+A device that switches from one box to another does have it. The old pairing is replaced only
+after a yes on this device to what it was shown (`remote_access_confirm_box` with the four words
+or the new box's short code), besides the approval at the box. A box that gives access without
+words is compared by its code (`box_compare` in `node_status`), in a first pairing too: there the no is
+`remote_access_forget`. The code shown when a four-word link is entered never counts as the yes, and
+`cancel` during a switch is a no (`box_switch: "refused"`). `remote_access_keep_old` is the no: it is
+final from the moment it is given, and answers which box is in use.
 
 `DeviceView.second_device` exposes the selected flow to existing screens.
 `DeviceApprovals` continues using `JoinDevice`; the renderer only selects the

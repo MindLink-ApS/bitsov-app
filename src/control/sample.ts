@@ -827,6 +827,8 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
     pairingStatus: () => ok(pairing),
     trustAcknowledge: () => ok(true),
     pairingRetry: () => ok(pairing),
+    remoteAccessKeepOld: () => ok({ kept: true }),
+    remoteAccessConfirmBox: () => ok(undefined),
     remoteAccessForget: () => Promise.reject(tr('caRemoteAccessIsNotAvailableWithSampleData')),
     remoteAccessPreview: () => Promise.reject(tr('caRemoteAccessIsNotAvailableWithSampleData')),
     remoteAccessImport: () => Promise.reject(tr('caRemoteAccessIsNotAvailableWithSampleData')),
@@ -1202,6 +1204,7 @@ export function sampleSource(opts: { liveEveryMs?: number; firstLiveMs?: number;
     // The sample never leaves a payment settled but undelivered.
     retry: () => refuse('retry_unavailable', tr('caNothingToRetry')),
     dismissUndelivered: () => refuse('retry_unavailable', tr('caNothingIsWaitingForDelivery')),
+    letGoElsewhere: () => refuse('retry_unavailable', tr('caNothingIsWaitingForDelivery')),
     // The sample's payments are final at once: nothing to read later.
     paymentOutcome: async () => ({ status: 'unknown' as const }),
     send: async (recipient, isRoom, plaintext, maxMsat, _caps, firstContactMsat) => {

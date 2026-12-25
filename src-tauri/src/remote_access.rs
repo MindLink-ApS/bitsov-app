@@ -19,6 +19,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch, Semaphore};
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
 
+use crate::app::device as private_file;
 use crate::at_rest::{self, Sealer};
 use crate::pairing::{self, ClientKey};
 use crate::home_node::{BoxPin, BoxPinStore};
@@ -37,6 +38,21 @@ pub const REMOTE_CONFIG_FILE: &str = "descriptor.json";
 // already in flight must not resurrect a link the user has just forgotten.
 static REMOTE_CONFIG_LOCK: Mutex<()> = Mutex::new(());
 const LOCAL_PAIRING_RESET: &str = "local-pairing-reset";
+/// The app's pairing record, client key and device record, under the app data dir.
+pub const PAIRING_STORE_DIR: &str = "app-client";
+// A switch to another box. The new link and its record are kept apart in
+// `switch-next` until the new box is confirmed: a start before that opens the
+// old box. Renaming that folder to `switch-confirmed` is the one step that
+// decides; what follows it can be done again, and is, until it is finished.
+const SWITCH_NEXT: &str = "switch-next";
+const SWITCH_CONFIRMED: &str = "switch-confirmed";
+const SWITCH_NOTE: &str = "switch.json";
+/// The new box's pin, beside its link until the protected store has it. Public data, signed by its node.
+const BOX_PIN: &str = "box-pin.json";
+/// What the box in use knows of this device's key (`device::RECORD_FILE`).
+pub const DEVICE_RECORD: &str = "device-key.json";
+/// Boxes left for good whose protected items are still to be removed.
+const LEFT_BOXES: &str = "left-boxes.json";
 pub const MAX_NOISE_PLAINTEXT: usize = 16 * 1024;
 pub const MAX_TRANSPORT_FRAME: usize = MAX_NOISE_PLAINTEXT + 2 + 16;
 pub const MAX_HANDSHAKE_FRAME: usize = 65_535;
@@ -219,6 +235,9 @@ impl RemoteDescriptor {
         self.node_id.is_empty() || self.enrollment_commitment.is_some()
             || self.code.as_deref().is_some_and(|code| code.starts_with("second_") || code.starts_with("owner_"))
     }
+
+    /// A pairing that was completed, not a link still waiting for its box.
+    pub fn is_established(&self) -> bool { !self.has_code() && !self.pending_phone_enrollment() }
 
     pub fn enrollment_commitment(&self) -> Option<[u8; 32]> { self.enrollment_commitment }
     pub fn ticket_id(&self) -> Option<String> {
@@ -426,6 +445,8 @@ pub enum ConnectionErrorKind {
     DeviceUnavailable,
     /// No Secure Enclave on this Mac. Permanent; never the passcode message.
     SecureStorageUnavailable,
+    /// The person closed the Face ID, fingerprint or passcode question.
+    BiometryCancelled,
     Other,
 }
 
@@ -1098,12 +1119,178 @@ pub fn import_pairing_link(
     let descriptor = parse_pairing_link(link)?;
     let _config = REMOTE_CONFIG_LOCK.lock().unwrap();
     persist_at(&config_path(app_data_dir), &descriptor)?;
-    Ok(RemoteImportView {
+    Ok(import_view(&descriptor))
+}
+
+fn import_view(descriptor: &RemoteDescriptor) -> RemoteImportView {
+    RemoteImportView {
         endpoint: descriptor.endpoint.clone(),
         node_id_fingerprint: node_id_fingerprint(descriptor.bootstrap_box_key().unwrap_or(&descriptor.node_id)),
         hosted_by: descriptor.hosted_by.clone(),
         restart_required: true,
-    })
+    }
+}
+
+/// What a switch needs to be finished later. Public data only.
+#[derive(Serialize, Deserialize)]
+pub struct SwitchNote {
+    /// The box in use until the switch is confirmed.
+    pub old_node: String,
+}
+
+/// Holds the new link and its record until the switch is confirmed; laid out as the app data dir.
+pub fn switch_dir(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join(REMOTE_CONFIG_DIR).join(SWITCH_NEXT)
+}
+
+fn switch_io(error: impl fmt::Display) -> RemoteError {
+    RemoteError::Local(format!("cannot save the switch to the new box: {error}"))
+}
+
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    std::fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+fn remove_tree(dir: &Path) -> Result<(), RemoteError> {
+    match std::fs::remove_dir_all(dir) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(switch_io(error)),
+        _ => Ok(()),
+    }
+}
+
+/// Keep a reviewed link beside the one in use, which is not touched.
+pub fn stage_switch(app_data_dir: &Path, link: &str, note: &SwitchNote) -> Result<RemoteImportView, RemoteError> {
+    let descriptor = parse_pairing_link(link)?;
+    finish_confirmed_switch(app_data_dir)?;
+    let _config = REMOTE_CONFIG_LOCK.lock().unwrap();
+    let next = switch_dir(app_data_dir);
+    remove_tree(&next)?;
+    let saved = (|| {
+        pairing::key::restrict_dir(&app_data_dir.join(REMOTE_CONFIG_DIR)).map_err(switch_io)?;
+        pairing::key::restrict_dir(&next).map_err(switch_io)?;
+        private_file::write_private(&next.join(SWITCH_NOTE), &serde_json::to_vec(note).map_err(switch_io)?).map_err(switch_io)?;
+        persist_at(&config_path(&next), &descriptor)
+    })();
+    if let Err(error) = saved {
+        let _ = remove_tree(&next);
+        return Err(error);
+    }
+    Ok(import_view(&descriptor))
+}
+
+/// An unconfirmed switch on disk. `Some(None)`: it stopped before anything was changed for it.
+pub fn pending_switch(app_data_dir: &Path) -> Result<Option<Option<SwitchNote>>, RemoteError> {
+    let next = switch_dir(app_data_dir);
+    if pairing::key::nothing_at(&next) { return Ok(None); }
+    let note = private_file::read_private(&next.join(SWITCH_NOTE)).map_err(switch_io)?;
+    Ok(Some(note.and_then(|bytes| serde_json::from_slice(&bytes).ok())))
+}
+
+/// Forget the new link. The one in use was never changed.
+pub fn drop_switch(app_data_dir: &Path) -> Result<(), RemoteError> {
+    let _config = REMOTE_CONFIG_LOCK.lock().unwrap();
+    remove_tree(&switch_dir(app_data_dir))
+}
+
+/// Put the new box's pin beside its link, before the switch is confirmed: from there on no stop loses it.
+pub fn keep_new_pin(app_data_dir: &Path, pin: &BoxPin) -> Result<(), RemoteError> {
+    private_file::write_private(&switch_dir(app_data_dir).join(BOX_PIN), &serde_json::to_vec(pin).map_err(switch_io)?).map_err(switch_io)
+}
+
+/// The pin of the box in use that the protected store has not taken yet, held to its node's signature
+/// again. One of another box is of no use any more.
+pub fn unsaved_pin(app_data_dir: &Path) -> Option<BoxPin> {
+    // The link first: reading it finishes a decided switch, and that brings the pin.
+    let link = load_persisted(app_data_dir).ok()?;
+    let bytes = private_file::read_private(&app_data_dir.join(REMOTE_CONFIG_DIR).join(BOX_PIN)).ok()??;
+    let pin = serde_json::from_slice::<BoxPin>(&bytes).ok()
+        .filter(|pin| link.as_ref().is_some_and(|link| link.node_id == pin.node_id && link.endpoint == pin.endpoint))
+        .and_then(|pin| BoxPin::verify(&pin.node_id, &pin.endpoint, &pin.public_key, &pin.signature).ok());
+    if pin.is_none() { pin_is_saved(app_data_dir); }
+    pin
+}
+
+pub fn pin_is_saved(app_data_dir: &Path) {
+    let _ = std::fs::remove_file(app_data_dir.join(REMOTE_CONFIG_DIR).join(BOX_PIN));
+}
+
+/// The new box is confirmed: its link and record replace the old ones.
+pub fn confirm_switch(app_data_dir: &Path) -> Result<(), RemoteError> {
+    finish_confirmed_switch(app_data_dir)?;
+    {
+        let _config = REMOTE_CONFIG_LOCK.lock().unwrap();
+        let dir = app_data_dir.join(REMOTE_CONFIG_DIR);
+        std::fs::rename(dir.join(SWITCH_NEXT), dir.join(SWITCH_CONFIRMED)).map_err(switch_io)?;
+        // Decided from here on. A start that does not find it opens the old box, whole.
+        let _ = sync_dir(&dir);
+    }
+    // Not finished now: the next read of the link finishes it first.
+    if let Err(error) = finish_confirmed_switch(app_data_dir) { eprintln!("[pairing] {error}"); }
+    Ok(())
+}
+
+/// Finish a decided switch. Every step may already have been done.
+fn finish_confirmed_switch(app_data_dir: &Path) -> Result<(), RemoteError> {
+    let _config = REMOTE_CONFIG_LOCK.lock().unwrap();
+    let dir = app_data_dir.join(REMOTE_CONFIG_DIR);
+    let from = dir.join(SWITCH_CONFIRMED);
+    if pairing::key::nothing_at(&from) { return Ok(()); }
+    // First, so that no stop can lose which box's items are to go.
+    let note = private_file::read_private(&from.join(SWITCH_NOTE)).map_err(switch_io)?
+        .and_then(|bytes| serde_json::from_slice::<SwitchNote>(&bytes).ok());
+    if let Some(note) = note {
+        list_left_box(app_data_dir, &note.old_node)?;
+    }
+    let store = app_data_dir.join(PAIRING_STORE_DIR);
+    for (next, saved) in [
+        (from.join(BOX_PIN), dir.join(BOX_PIN)),
+        (from.join(PAIRING_STORE_DIR).join(pairing::RECORD_FILE), store.join(pairing::RECORD_FILE)),
+        (from.join(PAIRING_STORE_DIR).join(DEVICE_RECORD), store.join(DEVICE_RECORD)),
+        (config_path(&from), config_path(app_data_dir)),
+    ] {
+        match std::fs::rename(&next, &saved) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound || !pairing::key::nothing_at(&next) => return Err(switch_io(error)),
+            _ => {}
+        }
+    }
+    sync_dir(&store).and_then(|()| sync_dir(&dir)).map_err(switch_io)?;
+    remove_tree(&from)
+}
+
+/// Boxes this app has left whose protected items are not removed yet.
+pub fn left_boxes(app_data_dir: &Path) -> Result<Vec<String>, RemoteError> {
+    Ok(private_file::read_private(&app_data_dir.join(REMOTE_CONFIG_DIR).join(LEFT_BOXES)).map_err(switch_io)?
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default())
+}
+
+/// This box is left: its protected items are to go once no link names it.
+pub fn list_left_box(app_data_dir: &Path, node: &str) -> Result<(), RemoteError> {
+    let mut left = left_boxes(app_data_dir)?;
+    if left.iter().any(|one| one == node) { return Ok(()); }
+    left.push(node.into());
+    save_left_boxes(app_data_dir, &left)
+}
+
+/// The boxes the links on disk name, also a link this version cannot read whole, and the new one of a switch.
+pub fn linked_boxes(app_data_dir: &Path) -> Vec<String> {
+    [config_path(app_data_dir), config_path(&switch_dir(app_data_dir))].iter()
+        .filter_map(|link| serde_json::from_slice::<serde_json::Value>(&read_descriptor_file(link).ok()?).ok())
+        .filter_map(|link| crate::control::node_id(link["node_id"].as_str()?).ok()).collect()
+}
+
+pub fn save_left_boxes(app_data_dir: &Path, left: &[String]) -> Result<(), RemoteError> {
+    let path = app_data_dir.join(REMOTE_CONFIG_DIR).join(LEFT_BOXES);
+    if !left.is_empty() {
+        return private_file::write_private(&path, &serde_json::to_vec(left).map_err(switch_io)?).map_err(switch_io);
+    }
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(switch_io(error)),
+        _ => Ok(()),
+    }
 }
 
 /// The identity a descriptor pins: its node id, or the box key of an
@@ -1119,6 +1306,9 @@ pub fn replaces_another_node(current: &RemoteDescriptor, next: &RemoteDescriptor
 
 /// Forget only the startup link. Local keys, identity and live transport are untouched.
 pub fn forget_persisted(app_data_dir: &Path) -> Result<(), RemoteError> {
+    finish_confirmed_switch(app_data_dir)?;
+    drop_switch(app_data_dir)?;
+    pin_is_saved(app_data_dir);
     let _config = REMOTE_CONFIG_LOCK.lock().unwrap();
     let descriptor = config_path(app_data_dir);
     if descriptor.exists() {
@@ -1166,6 +1356,8 @@ pub fn prepare_local_pairing(app_data_dir: &Path, pairing_store: &Path) -> Resul
 }
 
 pub fn load_persisted(app_data_dir: &Path) -> Result<Option<RemoteDescriptor>, RemoteError> {
+    // A decided switch is finished before anything reads the link or its record.
+    finish_confirmed_switch(app_data_dir)?;
     let sealer = at_rest::installed();
     // A one-time migration rewrites the file; never race an import or forget.
     let _config = sealer.map(|_| REMOTE_CONFIG_LOCK.lock().unwrap());
@@ -2402,6 +2594,9 @@ pub async fn authenticate_pinned_transport_and_save_record(
             _ => descriptor,
         }
     } else { descriptor };
+    // Rights for a four-word code before anybody compared words: the link stays one that waits, until the
+    // person here has compared the box's code. Only an owner_ ticket may be the older read-scoped ceremony.
+    let unproven = descriptor.code.as_deref().map_or(descriptor.enrollment_commitment.is_some(), |code| code.starts_with("second_"));
     let current = Mutex::new(descriptor);
     let retire = || -> Result<(), RemoteError> {
         let mut current = current.lock().unwrap();
@@ -2447,7 +2642,7 @@ pub async fn authenticate_pinned_transport_and_save_record(
         }
         // An owner_ ticket may be the legacy read-scoped ceremony. Only an
         // authenticated provisional response selects SAS v2.
-        if !scopes.is_empty() { descriptor.enrollment_commitment = None; persist_at(&path, &descriptor)?; }
+        if !scopes.is_empty() && !unproven { descriptor.enrollment_commitment = None; persist_at(&path, &descriptor)?; }
         pairing::save_remote_record(pairing_store, key, client_id, scopes).map_err(|e| RemoteError::Local(e.to_string()))?;
         return Ok(descriptor);
     }
@@ -2493,10 +2688,9 @@ struct AuthenticatedLocal {
 async fn serve_connection(
     local: AuthenticatedLocal,
     descriptor: Arc<Mutex<RemoteDescriptor>>,
-    config_path: PathBuf,
+    files: Arc<Mutex<LinkFiles>>,
     key: Arc<ClientKey>,
     client_name: Arc<str>,
-    pairing_store: PathBuf,
     retry: Arc<RemoteRetry>,
 ) -> Result<(), RemoteError> {
     let AuthenticatedLocal {
@@ -2538,14 +2732,11 @@ async fn serve_connection(
         write_proxy_error(&mut local, "503 Service Unavailable", "node_locked", "Node is locked after restart").await;
         return Ok(());
     }
-    finalize_authenticated_pairing(
-        &descriptor,
-        &config_path,
-        &pairing_store,
-        &key,
-        client_id,
-        scopes,
-    )?;
+    {
+        // Held through the write, so a switch is never confirmed in the middle of it.
+        let files = files.lock().map_err(|_| RemoteError::Local("remote link files lock is poisoned".into()))?;
+        finalize_authenticated_pairing(&descriptor, &files.config, &files.records, &key, client_id, scopes)?;
+    }
     // Established streams may close normally (HTTP keep-alive expiry or a
     // cancelled local consumer). Only failed connection/authentication attempts
     // incur the shared retry debt; the next handshake detects an actual outage.
@@ -2558,13 +2749,28 @@ async fn serve_connection(
 /// listener and asks all accepted connection tasks to close.
 pub struct RemoteProxy {
     descriptor: Arc<Mutex<RemoteDescriptor>>,
+    files: Arc<Mutex<LinkFiles>>,
     local_addr: SocketAddr,
     shutdown: watch::Sender<bool>,
     stopped: Option<tokio::sync::oneshot::Receiver<()>>,
     last_error: Arc<Mutex<Option<String>>>,
 }
 
+/// Where the link a proxy serves, and its pairing record, are kept.
+struct LinkFiles {
+    config: PathBuf,
+    records: PathBuf,
+}
+
 impl RemoteProxy {
+    /// Confirm the switch to the box this proxy serves; from here on it keeps its files in the usual place.
+    pub fn confirm_switch(&self, app_data_dir: &Path) -> Result<(), RemoteError> {
+        let mut files = self.files.lock().map_err(|_| RemoteError::Local("remote link files lock is poisoned".into()))?;
+        confirm_switch(app_data_dir)?;
+        *files = LinkFiles { config: config_path(app_data_dir), records: app_data_dir.join(PAIRING_STORE_DIR) };
+        Ok(())
+    }
+
     /// Keep the listener and app credential while replacing the verified
     /// bootstrap pins after finalize. Existing tunnels die with the old node.
     pub fn finish_bootstrap(&self, descriptor: RemoteDescriptor) -> Result<(), RemoteError> {
@@ -2724,7 +2930,7 @@ pub async fn start_proxy(
         .local_addr()
         .map_err(|e| RemoteError::Local(format!("cannot inspect remote proxy address: {e}")))?;
     let descriptor = Arc::new(Mutex::new(descriptor));
-    let config_path = config_path(app_data_dir);
+    let files = Arc::new(Mutex::new(LinkFiles { config: config_path(app_data_dir), records: pairing_store }));
     let client_name: Arc<str> = Arc::from(client_name);
     let (shutdown, mut stopped) = watch::channel(false);
     let (closed, closed_rx) = tokio::sync::oneshot::channel();
@@ -2738,6 +2944,7 @@ pub async fn start_proxy(
 
     tokio::spawn({
         let descriptor = descriptor.clone();
+        let files = files.clone();
         let key = key.clone();
         let last_error = last_error.clone();
         async move {
@@ -2781,10 +2988,9 @@ pub async fn start_proxy(
                             continue;
                         };
                         let descriptor = descriptor.clone();
-                        let config_path = config_path.clone();
+                        let files = files.clone();
                         let key = key.clone();
                         let client_name = client_name.clone();
-                        let pairing_store = pairing_store.clone();
                         let local_auth = local_auth.clone();
                         let last_error = last_error.clone();
                         let tunnel_permits = tunnel_permits.clone();
@@ -2836,10 +3042,9 @@ pub async fn start_proxy(
                                         initial: initial_local,
                                     },
                                     descriptor,
-                                    config_path,
+                                    files,
                                     key,
                                     client_name,
-                                    pairing_store,
                                     retry,
                                 ) => {
                                     if let Err(error) = result {
@@ -2867,6 +3072,7 @@ pub async fn start_proxy(
 
     Ok(RemoteProxy {
         descriptor,
+        files,
         local_addr: actual_addr,
         shutdown,
         stopped: Some(closed_rx),

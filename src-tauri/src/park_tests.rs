@@ -105,7 +105,7 @@ async fn every_sender_path_hits_fence_for() {
         }
     }
     drop(journal);
-    let held = pay_once::before_asking(&node.state).err().expect("pay once is held before anything is asked");
+    let held = pay_once::before_asking(&node.state, "x").err().expect("pay once is held before anything is asked");
     assert_eq!(ActionError::from(held).message, spend_journal::HELD_BY_UNDELIVERED);
 }
 
@@ -686,4 +686,76 @@ async fn clearing_a_sentinel_or_nothing_is_not_success() {
     do_spend_dismiss_undelivered(&node.state, &record.id).unwrap();
     assert!(slot_raw(&node).is_none());
     assert!(spend_journal(&node.state).unwrap().clear().is_err(), "clearing nothing is not success");
+}
+
+/// The open record becomes one of another box, and this one is signed in to its own.
+fn moved_to_another_box(node: &Fake) -> String {
+    let other = "e7".repeat(32);
+    let file = journal_file(node);
+    let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    record["node_id"] = serde_json::json!(other);
+    std::fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
+    let journal = spend_journal(&node.state).unwrap();
+    journal.keep_for(OWN).unwrap();
+    assert!(journal.pending().unwrap().is_none());
+    remote_access::node_id_fingerprint(&other)
+}
+
+// Through the app's own commands: the answer was lost at another box, and the same press here sends nothing.
+#[tokio::test]
+async fn what_another_box_may_have_paid_is_not_sent_again_by_this_one() {
+    let mut wrong = vec![];
+    for what in ["message", "room", "keysend", "file"] {
+        let inner = happy();
+        let uploads = AtomicUsize::new(0);
+        let node = fake(AuthMode::Local, Arc::new(move |m, p, b| {
+            if m == "POST" && p == "/files" {
+                // Every upload gets an id of its own, as at another box.
+                let id = format!("0f8e2b7a-1c3d-4e5f-8a9b-{:012}", uploads.fetch_add(1, Ordering::SeqCst));
+                return (200, serde_json::json!({"file_id": id, "size_bytes": 2, "blake3_hash": "bb"}).to_string());
+            }
+            if m == "POST" && (p == "/messages/compose" || p == "/payments/keysend" || p.ends_with("/send")) {
+                return (502, r#"{"error":"payment unresolved; do not retry automatically","code":502}"#.into());
+            }
+            inner(m, p, b)
+        }));
+        all_in_node(&node);
+        spend_advance(&node.state, true).await.unwrap();
+        let ln = format!("02{}", "ab".repeat(32));
+        let press = || async { match what {
+            "message" => do_message_send(&node.state, A, false, "hi", 8_000, None).await.map(|_| ()),
+            "room" => do_message_send(&node.state, ROOM, true, "hi", 13_000, Some(std::collections::HashMap::from([(A.into(), 7_000), (C.into(), 6_000)]))).await.map(|_| ()),
+            "keysend" => do_payment_keysend(&node.state, &ln, 2_000, None, 7_000).await.map(|_| ()),
+            _ => do_file_send(&node.state, A, "hi.txt", "text/plain", "aGk=", 8_000, None).await.map(|_| ()),
+        } };
+        let uploaded = || node.posts().iter().filter(|(p, _)| p == "/files").count();
+        let paid = || node.posts().iter().filter(|(p, _)| p == "/messages/compose" || p == "/payments/keysend" || p.ends_with("/send")).count();
+        let first = press().await.unwrap_err();
+        assert!(["spend_unknown", "payment_unknown"].contains(&first.code), "{what}: {} {}", first.code, first.message);
+        assert_eq!(paid(), 1, "{what}");
+        assert!(node.posts().iter().all(|(_, b)| !b.to_string().contains("host_")), "{what}: what only the app keeps is not sent");
+        let other = moved_to_another_box(&node);
+        let again = press().await.unwrap_err();
+        if paid() != 1 { wrong.push(format!("{what}: sent {} times", paid())); }
+        else if !again.message.contains(&other) { wrong.push(format!("{what}: held, but not said why: {} {}", again.code, again.message)); }
+        if uploaded() > 1 { wrong.push(format!("{what}: sent to the box before the no")); }
+        // The person lets it go: the next press is a new payment, and no press before that.
+        if let Err(e) = do_spend_let_go(&node.state, again.pending_id.as_deref().unwrap_or("none")) { wrong.push(format!("{what}: cannot be let go: {}", e.message)); continue; }
+        assert_eq!(paid(), 1, "{what}: letting go sends nothing");
+        let _ = press().await;
+        if paid() != 2 { wrong.push(format!("{what}: still held")); }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// The same invoice, open at another box, is refused before the box is asked or the person is prompted.
+#[tokio::test]
+async fn an_invoice_another_box_may_have_paid_is_refused_before_the_prompt() {
+    let node = fake(AuthMode::Local, happy());
+    let journal = locked_spend_journal(&node.state).unwrap();
+    journal.begin("02cd", "/payments/pay", &serde_json::json!({"bolt11": act::TEST_INVOICE_1000}), 5).unwrap();
+    journal.keep_for(OWN).unwrap();
+    drop(journal);
+    let held = ActionError::from(pay_once::before_asking(&node.state, act::TEST_INVOICE_1000).err().unwrap());
+    assert_eq!(held.reason.as_deref(), Some("another_box"), "{}", held.message);
 }

@@ -29,6 +29,18 @@ export function normalizePairingLink(input: string): string {
   return link;
 }
 
+/** Why a scan gave no link, in the few causes a person can act on. */
+export type ScanProblem = 'cancelled' | 'camera' | 'not_bitsov' | 'unread';
+
+/** Reads the cause only; scanner text may hold what the camera saw, so none of it is passed on. */
+export function scanProblem(error: unknown): ScanProblem {
+  if (error instanceof PairingLinkFormatError) return 'not_bitsov';
+  const e = error && typeof error === 'object' ? error as { kind?: unknown; message?: unknown } : { message: error };
+  if (e.kind === 'camera') return 'camera';
+  // The native scanner's own fixed word for a scan that was closed.
+  return e.kind === 'cancelled' || e.message === 'cancelled' ? 'cancelled' : 'unread';
+}
+
 /** Structured host failures; detail belongs in connection diagnostics. */
 export type ConnectionError = {
   kind: 'unclaimed' | 'local_network' | 'unreachable' | 'busy' | 'expired' | 'clock' | 'used' | 'tailscale' | 'claim_mismatch' | 'device_unavailable' | 'secure_storage_unavailable' | 'other';
@@ -43,6 +55,18 @@ export type LiveStoreBackup = 'excluded' | 'not_yet' | 'failed';
 export type NodeStatus = {
   /** Host has inspected the saved descriptor; null means startup is unresolved. */
   phone_setup?: boolean | null;
+  /** `pending`: a new box is in use and not confirmed, the old one is kept. `compare`: it waits for the person
+   * here to compare its code. `refused`: they said no. `undone`: the old one is in use again. */
+  box_switch?: 'pending' | 'compare' | 'refused' | 'undone' | null;
+  /** The short code to compare with the box now, on a switch or in a first pairing. */
+  box_compare?: string | null;
+  /** The four words of a switch this device has not confirmed yet. */
+  box_switch_words?: string | null;
+  /** A payment without a final result is open here, for the box in use. */
+  open_payment?: boolean;
+  /** The box of the completed pairing on disk, whether or not it answers; null when there is none, absent
+   * while that is not known. */
+  saved_box?: { code: string; name: string | null } | null;
   connection_error?: ConnectionError | null;
   locked?: boolean;
   typed_unlock_supported?: boolean;

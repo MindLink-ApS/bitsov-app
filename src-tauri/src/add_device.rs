@@ -106,6 +106,10 @@ pub struct Setup {
 }
 
 impl Setup {
+    /// The four words on this device's screen, as one line.
+    pub fn second_words(&self) -> Option<String> {
+        self.join.as_ref().filter(|join| join.second_device).map(|join| join.words.join(" "))
+    }
     pub fn is_active(&self) -> bool { self.ticket.is_some() || self.second.as_ref().is_some_and(second::Session::is_active) || self.join.is_some() }
 }
 
@@ -498,6 +502,8 @@ pub enum JoinView {
         second_device: bool,
         words: [&'static str; 4],
         expires_at: i64,
+        /// The box says it is approved there; only the yes on this device is missing.
+        approved: bool,
     },
     Done { second_device: bool },
 }
@@ -516,7 +522,11 @@ impl Joining {
             second_device: self.second_device,
             words: self.words,
             expires_at: expiry_deadline(self.expires_at),
+            approved: false,
         }
+    }
+    fn approved(&self) -> JoinView {
+        match self.view() { JoinView::Waiting { second_device, words, expires_at, .. } => JoinView::Waiting { second_device, words, expires_at, approved: true }, other => other }
     }
 }
 
@@ -603,7 +613,7 @@ fn accept_enrollment_version(state: &NodeState, store: &Path, record: &mut devic
     });
     {
         let _guard = state.device_lifecycle.lock().unwrap();
-        device::save_record(store, record)?;
+        device::save_record(&registration_dir(state, store), record)?;
         state.device_lapsed.store(false, Ordering::SeqCst);
     }
     let pending: Enrollment = serde_json::from_slice(bytes).map_err(|_| {
@@ -636,7 +646,7 @@ fn accept_enrollment_version(state: &NodeState, store: &Path, record: &mut devic
     });
     {
         let _guard = state.device_lifecycle.lock().unwrap();
-        device::save_record(store, record)?;
+        device::save_record(&registration_dir(state, store), record)?;
         state.device_lapsed.store(false, Ordering::SeqCst);
     }
     Ok(pending)
@@ -658,6 +668,7 @@ pub fn second_completion_pending(state: &NodeState) -> bool {
 /// device-status polling. The renderer must never observe completion first.
 pub async fn complete_second_join(state: &NodeState) -> Result<(), ActionError> {
     if !second_completion_pending(state) { return Ok(()); }
+    if !switch_agreed(state) { return Err(invalid("The four words are not confirmed on this device yet.")); }
     refresh_paired(state).await.map_err(|_| invalid("Device approved. Reconnect to refresh its access."))?;
     if is_second_join(state) { return Err(invalid("The node has not granted this device access yet.")); }
     let dir = state.pairing.lock().unwrap().as_ref().map(|c| c.data_dir.clone()).ok_or_else(|| refusal(403))?;
@@ -665,13 +676,22 @@ pub async fn complete_second_join(state: &NodeState) -> Result<(), ActionError> 
     if state.error.lock().unwrap().is_some() || !*state.ready.lock().unwrap() {
         return Err(invalid("Device approved. Reconnect to finish setup."));
     }
+    // Approved, and the box answers with the new access: now it replaces the old one.
+    settle_switch(state, &dir).map_err(|_| invalid("Device approved. Reconnect to finish setup."))?;
+    let node = state.node_id.lock().unwrap().clone().ok_or_else(|| refusal(403))?;
+    home_unlock::remember_binding(state, &node).map_err(|_| invalid("Device approved. Reconnect to finish setup."))?;
+    own_open_records(state, &node).and_then(|()| end_second_ticket(state, &dir)).map_err(|_| invalid("Device approved. Reconnect to finish setup."))
+}
+
+/// The pairing no longer waits for anybody: from here on it is the completed one of this app.
+pub fn end_second_ticket(state: &NodeState, dir: &Path) -> Result<(), String> {
     {
         let mut descriptor = state.remote_descriptor.lock().unwrap();
-        let descriptor = descriptor.as_mut().ok_or_else(|| refusal(403))?;
-        remote_access::clear_enrollment_commitment(&dir, descriptor)
-            .map_err(|_| invalid("Device approved. Reconnect to finish setup."))?;
+        let descriptor = descriptor.as_mut().ok_or("Missing box descriptor.")?;
+        remote_access::clear_enrollment_commitment(&link_dir(state, dir), descriptor).map_err(|e| e.to_string())?;
     }
     state.second_join_complete.store(true, Ordering::SeqCst);
+    note_saved_box(state, dir);
     Ok(())
 }
 
@@ -679,7 +699,24 @@ pub async fn join(state: &NodeState, input: JoinInput) -> Result<JoinView, Actio
     join_on_platform(state, input, std::env::consts::OS).await
 }
 
+/// "They differ" and Cancel, wherever they are pressed, are the person's no: taken before this waits
+/// for whatever is completing the join.
+fn say_no(state: &NodeState, input: &JoinInput) {
+    if matches!(input, JoinInput::Cancel) && state.box_switching.load(Ordering::SeqCst) {
+        state.box_switch_say.lock().unwrap().refused = true;
+    }
+}
+
 pub(super) async fn join_on_platform(state: &NodeState, input: JoinInput, platform: &str) -> Result<JoinView, ActionError> {
+    say_no(state, &input);
+    let view = join_step(state, input, platform).await;
+    if let Ok(JoinView::Waiting { second_device: true, words, .. }) = &view {
+        state.box_switch_say.lock().unwrap().words = Some(words.join(" "));
+    }
+    view
+}
+
+async fn join_step(state: &NodeState, input: JoinInput, platform: &str) -> Result<JoinView, ActionError> {
     let _connection = state.remote_recovery.lock().await;
     let mut setup = state.add_device.lock().await;
     if !state.remote_mode.load(Ordering::SeqCst) {
@@ -687,18 +724,29 @@ pub(super) async fn join_on_platform(state: &NodeState, input: JoinInput, platfo
     }
     let store = device_store(state)?;
     if matches!(input, JoinInput::Cancel) {
-        do_device_key_cancel(state).await?;
+        let view = do_device_key_cancel(state).await?;
         setup.join = None;
+        // Approved before this Cancel: there is nothing left to withdraw, and the box has this device.
+        if view.state == device::DeviceState::Registered {
+            return Ok(JoinView::Done { second_device: has_second_ticket(state) });
+        }
         return Ok(JoinView::Idle { second_device: has_second_ticket(state) });
     }
     let view = do_device_key_status_local(state).await?;
     if view.state == device::DeviceState::Registered {
+        // The box says yes. Before the person here has too, the words stay; without words, the code is compared.
+        if second_completion_pending(state) && !switch_agreed(state) {
+            return Ok(match &setup.join {
+                Some(join) => join.approved(),
+                None => { ask_comparison(state); JoinView::Idle { second_device: true } }
+            });
+        }
         complete_second_join(state).await?;
         setup.join = None;
         return Ok(JoinView::Done { second_device: state.second_join_complete.load(Ordering::SeqCst) || has_second_ticket(state) });
     }
     if let Some(j) = &setup.join {
-        let same_record = device::load_record(&store).is_some_and(|r| {
+        let same_record = device::load_record(&registration_dir(state, &store)).is_some_and(|r| {
             r.public_key == j.public_key && r.pending.as_ref().is_some_and(|p| p.op_id == j.op_id)
         });
         if store != j.store
@@ -714,7 +762,7 @@ pub(super) async fn join_on_platform(state: &NodeState, input: JoinInput, platfo
         }
         return Err(invalid("Compare or cancel the current enrollment first."));
     }
-    if device::load_record(&store).is_some_and(|r| r.pending.is_some()) {
+    if device::load_record(&registration_dir(state, &store)).is_some_and(|r| r.pending.is_some()) {
         return Err(ActionError::new("enrollment_restart",
             "A previous enrollment is pending. Cancel it before starting a new comparison.",
         ));
@@ -758,7 +806,7 @@ pub(super) async fn join_on_platform(state: &NodeState, input: JoinInput, platfo
             };
             let _guard = state.device_lifecycle.lock().unwrap();
             device::save_blob(&store, &blob)?;
-            device::save_record(&store, &record)?;
+            device::save_record(&registration_dir(state, &store), &record)?;
             (device_signing_key(&store, &record, blob)?, record)
         }
     };
@@ -1040,5 +1088,14 @@ mod tests {
         assert!(enrollment_lost(true)
             .message
             .contains("may still be approved"));
+    }
+}
+
+#[cfg(test)]
+impl Setup {
+    /// Words on the screen, without the hardware key a real comparison starts with.
+    pub fn showing(words: [&'static str; 4]) -> Self {
+        Self { join: Some(Joining { op_id: "0".repeat(24), store: PathBuf::new(), public_key: String::new(), words,
+            expires_at: now_unix() + 300, deadline: Instant::now() + Duration::from_secs(300), second_device: true }), ..Self::default() }
     }
 }

@@ -166,6 +166,7 @@ pub async fn unlock_typed(
 /// a cancelled or failed save keeps the offer until it expires.
 #[cfg(any(target_os = "android", all(target_os = "macos", desktop, not(feature = "mobile"))))]
 pub async fn remember(state: &NodeState, remember: bool) -> Result<(), String> {
+    not_before_comparison(state)?;
     let offer = state
         .home_remember
         .lock()
@@ -254,6 +255,8 @@ async fn unlock_with(
     state: &NodeState,
     typed: Option<zeroize::Zeroizing<String>>,
 ) -> Result<(), String> {
+    // No password for a box whose code nobody here has compared.
+    not_before_comparison(state)?;
     let _operation = state
         .remote_recovery
         .try_lock()

@@ -84,10 +84,13 @@ describe.each([['iPhone', IPHONE], ['Android', ANDROID]])('%s pairing links', (_
     mount?.remove(); mount = undefined;
   });
 
+  const previews: string[] = [];
   const start = (userAgent: string, inbox: { pending: string | null }, calls: string[]) => {
+    previews.length = 0;
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent);
-    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: (cmd: string) => {
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: (cmd: string, args?: { link: string }) => {
       calls.push(cmd);
+      if (cmd === 'remote_access_preview') previews.push(args!.link);
       if (cmd === 'pairing_link_take') { const link = inbox.pending; inbox.pending = null; return Promise.resolve(link); }
       if (cmd === 'node_status') return Promise.resolve({ ready: true, node_id: 'fa'.repeat(32), error: null });
       if (cmd === 'pairing_status') return Promise.resolve(paired);
@@ -106,18 +109,17 @@ describe.each([['iPhone', IPHONE], ['Android', ANDROID]])('%s pairing links', (_
     await vi.advanceTimersByTimeAsync(100);
     expect(mount!.querySelector('[data-pairing-link-banner]')).not.toBeNull();
     // Opening a link only queues it: no review screen until the owner asks.
-    expect(mount!.querySelector('[data-pairing-link-screen]')).toBeNull();
+    expect(mount!.querySelector('[data-switch-box]')).toBeNull();
     inbox.pending = 'bitsov://pair/newest-ticket';
     await vi.advanceTimersByTimeAsync(750);
     mount!.querySelector<HTMLButtonElement>('[data-review-pairing]')!.click();
     await vi.advanceTimersByTimeAsync(1);
-    const input = mount!.querySelector<HTMLInputElement>('[data-pairing-link-screen] input')!;
-    expect(input.value).toBe('bitsov://pair/newest-ticket');
+    expect(mount!.querySelector('[data-phone-onboarding="replace"]')).not.toBeNull();
+    expect(previews).toEqual(['bitsov://pair/newest-ticket']);
     await vi.advanceTimersByTimeAsync(750 * 4);
-    expect(calls).not.toContain('remote_access_import');
-    expect(calls).not.toContain('remote_access_replace');
-    mount!.querySelector<HTMLButtonElement>('[data-close-pairing]')!.click();
-    expect(mount!.querySelector('[data-pairing-link-screen]')).toBeNull();
+    expect(calls).not.toContain('remote_access_connect');
+    [...mount!.querySelectorAll('button')].find(b => b.textContent === 'Cancel' && b.closest('[data-switch-box]'))!.click();
+    expect(mount!.querySelector('[data-switch-box]')).toBeNull();
     expect(mount!.querySelector('[data-pairing-link-banner]')).toBeNull();
   });
 
@@ -141,21 +143,15 @@ describe.each([['iPhone', IPHONE], ['Android', ANDROID]])('%s pairing links', (_
     await vi.advanceTimersByTimeAsync(100);
     mount!.querySelector<HTMLButtonElement>('[data-review-pairing]')!.click();
     await vi.advanceTimersByTimeAsync(1);
-    const form = mount!.querySelector<HTMLFormElement>('[data-pairing-link-screen] form')!;
-    form.requestSubmit();
-    await vi.advanceTimersByTimeAsync(1);
-    form.requestSubmit();
-    await vi.advanceTimersByTimeAsync(1500);
+    const press = async (text: string) => { [...mount!.querySelectorAll('button')].find(b => b.textContent === text && b.closest('[data-switch-box]'))!.click(); await vi.advanceTimersByTimeAsync(1); };
+    await press('Switch box'); await press('They match');
     expect(inbox.pending).toBeNull();
-    expect(mount!.textContent).toContain('Try again shortly.');
-    expect(mount!.querySelector('[data-pairing-preview]')).not.toBeNull();
-    expect(mount!.querySelector<HTMLInputElement>('[data-pairing-link-screen] input')!.value).toBe(link);
+    expect(mount!.querySelector('h1[tabindex]')?.textContent).toBe('Your box is busy');
     expect(attempts).toEqual([link]);
-    form.requestSubmit();
-    await vi.advanceTimersByTimeAsync(1);
+    // The box was never reached, so its code is still good: the same link goes again, with no new scan.
+    await press('Try again');
     expect(attempts).toEqual([link, link]);
-    expect(mount!.querySelector('[data-import-result]')).not.toBeNull();
-    expect(mount!.querySelector<HTMLInputElement>('[data-pairing-link-screen] input')!.value).toBe('');
+    expect(mount!.innerHTML).not.toContain('retry-ticket');
   });
 
   it('a dismissed link is gone; the desktop app never polls the inbox', async () => {

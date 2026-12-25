@@ -1049,13 +1049,13 @@ async fn the_hosts_own_checks_before_asking_prove_nothing_was_sent() {
     open.dispatched_at = Some(now_ms());
     journal.save(&open).unwrap();
     drop(journal);
-    let err = ActionError::from(before_asking(&state).map(|_| ()).unwrap_err());
+    let err = ActionError::from(before_asking(&state, "x").map(|_| ()).unwrap_err());
     assert!(not_sent_code(err.code), "{} ({})", err.code, err.message);
     // Said as what it is: this payment never left, an earlier one holds it. Never "outcome unknown".
     assert_eq!(err.message, spend_journal::HELD_BY_PAYMENT);
     // Not paired: not sent.
     let unpaired = NodeState::for_api("http://127.0.0.1:9/api/v1");
-    let err = ActionError::from(before_asking(&unpaired).map(|_| ()).unwrap_err());
+    let err = ActionError::from(before_asking(&unpaired, "x").map(|_| ()).unwrap_err());
     assert!(not_sent_code(err.code), "{} ({})", err.code, err.message);
 }
 
@@ -1413,7 +1413,7 @@ async fn while_a_payment_is_open_nothing_paid_leaves_and_each_refusal_says_why()
     held("a message", money_post_with(&state, Auth::Window(0), "/messages/compose", message, 10, None, None).await.map(|_| ()).unwrap_err());
     let ring = json!({"kind": 400, "recipient": peer, "plaintext": "{}", "is_room": false});
     held("a Ring", money_post_with(&state, Auth::Window(0), "/messages/compose", ring, 10, None, None).await.map(|_| ()).unwrap_err());
-    held("another payment", ActionError::from(before_asking(&state).map(|_| ()).unwrap_err()));
+    held("another payment", ActionError::from(before_asking(&state, "x").map(|_| ()).unwrap_err()));
     held("a new record", spend_journal(&state).unwrap().begin("02cd", "/messages/compose", &json!({}), 5).unwrap_err());
     held("the fence", no_pending_spend(&state).unwrap_err());
     assert_eq!(seen.lock().unwrap().len(), asked, "something was sent");
@@ -1529,7 +1529,7 @@ async fn a_payment_in_flight_settled_on_the_third_ask_frees_everything_without_a
     assert_eq!(book(&state), vec![(1_012, true)]);
     assert!(no_pending_spend(&state).is_ok(), "a message would wait still");
     // (No device key in this test: a new payment stops later, never at the open one.)
-    let next = before_asking(&state).err().map(|e| ActionError::from(e).message);
+    let next = before_asking(&state, "x").err().map(|e| ActionError::from(e).message);
     assert_ne!(next.as_deref(), Some(spend_journal::HELD_BY_PAYMENT), "a new payment would wait still");
 }
 
