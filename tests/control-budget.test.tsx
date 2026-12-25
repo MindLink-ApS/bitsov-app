@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { waitFor } from './helpers/fake-clock';
 import { setLanguagePref } from '../src/i18n';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -2683,6 +2684,105 @@ describe('invisible payments in the composer and the context panel', () => {
       expect(host.used('message_send')[0].args).toMatchObject({ max_msat: 6000 });
       expect(host.used('first_contact_request')).toHaveLength(0);
     }, 25_000);
+
+    it('the box could not say at the press whether it knows them: the words are back, nothing is held, and a second press sends', async () => {
+      // The host's own words and code, so that what it answers is what this page is shown to handle.
+      const app = readFileSync('src-tauri/src/app.rs', 'utf8');
+      const said = /const SESSIONS_UNREAD: &str = "([^"]+)"/.exec(app)![1];
+      const code = /ActionError::new\("(\w+)", SESSIONS_UNREAD\)/.exec(app)![1];
+      let works = false;
+      const host = knownHost({ messages_list: () => [], message_send: (args) => {
+        if (!works) throw { code, message: said };
+        return { message_id: 'sent-1', recipient: args!.recipient, is_room: false, delivered: true, amount_msat: 1000, sent_at_ms: Date.now() };
+      } }, allowed());
+      await openShell('6000');
+      type('[data-composer] textarea', 'gm Robin');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
+      await waitFor(() => expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('gm Robin'));
+      expect(text('[data-composer]')).toContain(said);
+      expect(mount.textContent).not.toContain('Not sure this message was sent');
+      expect(mount.textContent).not.toContain('Check pending result');
+      works = true;
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(sentTexts(host)).toEqual(['gm Robin', 'gm Robin']));
+      expect(host.used('first_contact_request')).toHaveLength(0);
+    }, 25_000);
+
+    /** The contacts as the box lists them, with this answer to "a session with Robin?"; null: the session list could not be read. */
+    const listed = (session: boolean | null) => knownPeers(false)().map((p) => (session === null || p.node_id === ROBIN ? { ...p, session } : p));
+
+    it.each([
+      ['never read, the price read knows', () => null, true],
+      ['read before, the price read does not say', (n: number) => (n === 0 ? true : null), null],
+    ] as const)('a contacts read without the session list never prices a known friend by their door (%s)', async (_name, says, quoted) => {
+      let n = 0;
+      const host = knownHost({ peers_list: () => listed(says(n++)), price_quote: (args) => ({ ...price(), session: args!.peer === ROBIN ? quoted : null }), messages_list: () => [] }, allowed());
+      await openShell('6000');
+      type('[data-composer] textarea', 'gm Robin');
+      const before = n;
+      await waitFor(() => expect(n).toBeGreaterThan(before + 1), { timeout: 60_000 });
+      expect(cost()).toBe('6000');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(sentTexts(host)).toEqual(['gm Robin']));
+      expect(host.used('message_send')[0].args).toMatchObject({ max_msat: 6000 });
+      expect(host.used('first_contact_quote')).toHaveLength(0);
+      expect(host.used('first_contact_request')).toHaveLength(0);
+    }, 80_000);
+
+    it('neither read could say: no price and no door, asked again by itself until one of them does', async () => {
+      let says: boolean | null = null;
+      const host = knownHost({ peers_list: () => listed(null), price_quote: () => ({ ...price(), session: says }), messages_list: () => [] }, allowed());
+      await openShell(null);
+      type('[data-composer] textarea', 'gm Robin');
+      await nextRead(host);
+      expect(cost()).toBeUndefined();
+      expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
+      expect(host.used('first_contact_quote')).toHaveLength(0);
+      says = true;
+      await waitFor(() => expect(cost()).toBe('6000'), { timeout: 30_000 });
+      expect(host.used('first_contact_quote')).toHaveLength(0);
+    }, 40_000);
+
+    it('their session ended while the chat stood open: the refusal reads the price again, and the next press asks for the approval it needs', async () => {
+      let held = true;
+      const host = knownHost({
+        peers_list: () => listed(null), price_quote: () => ({ ...price(), session: held }), messages_list: () => [],
+        message_send: () => { held = false; throw { code: 'owner_only', message: 'Approve this contact at your node first. Nothing was sent.' }; },
+        first_contact_request: () => { throw { code: 'owner_only', message: 'Approve this contact at your node first. Nothing was sent.' }; },
+      }, { ...allowed(), node_grant: { ...GRANT, message_per_payment_max_msat: 6000 } });
+      await openShell('6000');
+      type('[data-composer] textarea', 'gm Robin');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
+      await waitFor(() => expect(cost()).toBe('12000'));
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(host.used('first_contact_request')).toHaveLength(1));
+      expect(host.used('message_send')).toHaveLength(1);
+    }, 25_000);
+
+    it('a price read slower than the clock that asks again still counts, and the failure stays said meanwhile', async () => {
+      let works = false;
+      knownHost({ price_quote: (args) => {
+        if (args!.peer !== ROBIN) return price();
+        if (!works) throw new Error('no answer');
+        return new Promise((ok) => { setTimeout(() => ok(price()), 20_000); });
+      } }, allowed());
+      await openShell(null);
+      type('[data-composer] textarea', 'gm Robin');
+      await vi.advanceTimersByTimeAsync(1000);
+      const said = text('[data-composer]');
+      works = true;
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(text('[data-composer]')).toBe(said);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(cost()).toBe('6000');
+    }, 60_000);
 
     /**
      * 'one' is under way when payments close; 'two' waits for its approval. 'one' is then refused for its price

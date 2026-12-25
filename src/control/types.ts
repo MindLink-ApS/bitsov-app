@@ -18,8 +18,8 @@ export type Peer = {
   meetings?: boolean;
   /** Their node checks room bindings (connected, advertising `room_binding_v1`). */
   rooms?: boolean;
-  /** Our node holds an E2EE session with them (`GET /sessions`). */
-  session?: boolean;
+  /** Our node holds an E2EE session with them (`GET /sessions`). `null`: the list could not be read, which says neither. */
+  session?: boolean | null;
   /** Their node answers porch reads (connected, advertising `porch_read_v1`). */
   porch?: boolean;
   /** Their node takes a free answer or declined hangup to its ringing call (connected, advertising `call_reply_free_v1`). */
@@ -62,8 +62,8 @@ export type RoomCopy = { recipient: string; id: string; payment_amount_msat: num
 export type PriceQuote = {
   /** Host refuses to promise an all-in message cap on an older node. */
   send_unavailable?: string | null;
-  /** Whether the box holds a session with this peer, a contact or not. Absent: not known (an older host, or it could not be read). */
-  session?: boolean;
+  /** Whether the box holds a session with this peer, a contact or not. `null`: it could not be read, which says neither. */
+  session?: boolean | null;
   max_routing_fee_msat?: number;
   kind: number;
   own_msat: number;

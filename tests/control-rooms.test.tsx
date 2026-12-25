@@ -146,6 +146,8 @@ describe('room cost preview', () => {
   });
   it('no total while a price is still being read', () => {
     expect(planTotal(planLegs([OWN, A, B], OWN, () => ok, { [A]: quote(2000) }))).toBeNull();
+    // Whether the box holds a session could not be read: waited for, never "write to them once first".
+    expect(planLegs([OWN, A], OWN, () => ({ ...ok, session: null }), { [A]: quote(2000) })).toEqual([{ peer: A, state: 'reading' }]);
   });
 });
 

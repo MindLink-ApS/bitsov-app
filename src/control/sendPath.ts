@@ -164,8 +164,8 @@ export type MessagePrice = { msat: number; problem: null } | { msat: null; probl
 
 /** Whether their price could be read at all. Until it could, no figure counts, their door's least of all. */
 export function priceReadProblem(quote: PriceQuote | null, error: { error: unknown } | undefined, name: string, reach?: Reach): PriceProblem | null {
-  // Someone who is offline is asked again when they are back, not on a clock.
-  const words = (text: string, why: unknown): PriceProblem => ({ text, ...(recipientOffline(why) ? {} : { retry: true as const }) });
+  // Someone who is offline is asked again when they are back, not on a clock; one the contacts list never saw leave, on the clock.
+  const words = (text: string, why: unknown): PriceProblem => ({ text, ...(recipientOffline(why) && !reach?.connected ? {} : { retry: true as const }) });
   if (error) {
     const known = quoteProblemMessage(error.error, name, reach);
     return known ? words(known, error.error) : { text: t('caPriceUnavailableCouldNotReadPeerPrice'), unread: true, retry: true };
@@ -190,6 +190,8 @@ export function messagePrice(i: {
   quote: PriceQuote | null; error?: { error: unknown };
   /** The box holds a session with them: their plain price is the one that counts, and one not in yet is waited for. */
   session: boolean;
+  /** Whether it does could not be read, and it decides the price: no figure of either kind, asked for again. */
+  sessionUnread?: boolean;
   doorWanted: boolean;
   /** Their door as last read; null: not asked. */
   door: (DoorRead & { loading?: boolean }) | null;
@@ -200,6 +202,7 @@ export function messagePrice(i: {
   const no = (problem: PriceProblem): MessagePrice => ({ msat: null, problem });
   const unread = priceReadProblem(i.quote, i.error, i.name, i.reach);
   if (unread) return no(unread);
+  if (i.sessionUnread) return no({ text: t('caPriceCannotBeReadNow'), retry: true });
   if (i.doorWanted && i.door) {
     if (i.door.loading) return no({ text: t('uiPriceLoading'), reading: true });
     const problem = doorQuoteProblem(i.door, i.name, i.reach);

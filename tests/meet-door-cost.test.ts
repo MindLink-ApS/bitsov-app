@@ -138,6 +138,14 @@ describe('one decision for the message box and the page', () => {
     expect(at({ doorWanted: true, door: { quote: null } }).msat).toBe(null);
     expect(at({ doorWanted: true, door: D, doorRefused: (t) => t <= 5_000 }).problem?.text).toBe('Their node refused this total before anything was paid. Get a fresh price to send.');
   });
+  it('whether the box knows them could not be read: no figure of either kind, asked for again', () => {
+    expect(at({ sessionUnread: true, door: D })).toMatchObject({ msat: null, problem: { retry: true } });
+  });
+  it('someone offline is asked again when they are back, and on the clock when they already are', () => {
+    const offline = { quote: null, error: { error: new Error('/messages/first-contact/quote failed (503): Recipient is offline. Nothing was paid.') } };
+    expect(at({ ...offline, reach: { connected: false, reached: true } }).problem?.retry).toBeUndefined();
+    expect(at({ ...offline, reach: { connected: true, reached: true } }).problem?.retry).toBe(true);
+  });
   it('else the plain price with its fee ceiling, and none that is missing, stale or broken', () => {
     expect(at({ door: D })).toEqual({ msat: PLAIN, problem: null });
     for (const no of [{ peer_msat: null }, { peer_stale: true }, { peer_msat: -1 }, { max_routing_fee_msat: undefined }]) {

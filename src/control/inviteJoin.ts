@@ -223,13 +223,15 @@ export function knownUndecided(box: string, key: string): boolean {
 }
 
 /** The contacts list of `box`, asked for at `asked`: settles the acts made before it was asked for. */
-export function decideKnownFrom(box: string, list: readonly { node_id: string; connected?: boolean; session?: boolean }[], asked: number) {
+export function decideKnownFrom(box: string, list: readonly { node_id: string; connected?: boolean; session?: boolean | null }[], asked: number) {
   let changed = false;
   for (const [id, act] of undecided) {
     if (act.box !== norm(box) || asked < act.asked) continue;
+    const listed = list.find((p) => norm(p.node_id) === act.key);
+    // Neither connected nor known: the box could not say, so the next list does.
+    if (listed && listed.connected !== true && listed.session === null) continue;
     undecided.delete(id);
     changed = true;
-    const listed = list.find((p) => norm(p.node_id) === act.key);
     // Both acts put the person on the list themselves (an older box lists someone invited after its
     // next start), so being listed says nothing: only a connection or a session shows contact.
     const known = listed?.connected === true || listed?.session === true;

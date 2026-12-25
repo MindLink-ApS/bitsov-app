@@ -489,7 +489,7 @@ export type Actions = {
   ownerRequest: (peer: string, cap: number, budget: number) => Promise<Outcome<OwnerContactApproval | null>>;
   ownerStatus: (id: string, recipient?: string, maxMsat?: number) => Promise<Outcome<OwnerContactApproval>>;
   /** Our node already holds an E2EE session with this contact: it admitted them, so a new client needs no first-contact approval. */
-  /** Undefined: no contact, so only the price read of their chat says it (`PriceQuote.session`). */
+  /** Undefined: no contact, or the contacts read could not say, so the price read of their chat does (`PriceQuote.session`). */
   knownAtNode?: (peer: string) => boolean | undefined;
   /** Owner approval v1 (requester side): ask for an approval on the owner's other device, and read it back. */
   approvalRequest: (request: ApprovalRequest) => Promise<Outcome<ApprovalView>>;
@@ -848,10 +848,14 @@ export function ControlCenter(props: Props) {
   /** Why the price read failed, as it came: the words are worked out when they are shown. */
   const [quoteError, setQuoteError] = createSignal<{ error: unknown } | undefined>();
   let quoteRead = 0;
+  /** The read that asked again by itself and is still out, if any: the clock does not start another over it, or a slow answer never counts. */
+  let quietRead = 0;
   /** `quiet`: asked again by itself. What is shown stays until an answer replaces it, and a failure changes nothing. */
   const loadPrice = async (t: TrackRef, quiet = false) => {
     if (!track() || trackKey(track()!) !== trackKey(t)) return;
+    if (quiet && quietRead !== 0 && quietRead === quoteRead) return;
     const read = ++quoteRead;
+    if (quiet) quietRead = read;
     const asked = askNow();
     if (!quiet) { setQuote(null); setQuoteError(undefined); }
     try {
@@ -864,6 +868,8 @@ export function ControlCenter(props: Props) {
       if (read !== quoteRead || !track() || trackKey(track()!) !== trackKey(t)) return;
       if (!quiet) setQuoteError({ error });
       if (recipientOffline(error)) sawOffline(t, asked);
+    } finally {
+      if (quietRead === read) quietRead = 0;
     }
   };
   const [roomQuote, setRoomQuote] = createSignal<RoomQuote | null>(null);
@@ -1088,7 +1094,7 @@ export function ControlCenter(props: Props) {
   const missedCalls = createMissedCalls(ownId);
   const peerById = createMemo(() => new Map(peers().map((p) => [p.node_id.toLowerCase(), p])));
   /** Whether the box holds a session with this contact now; undefined for someone who is no contact. */
-  const knownAtNode = (peer: string): boolean | undefined => { const p = peerById().get(peer.toLowerCase()); return p && p.session === true; };
+  const knownAtNode = (peer: string): boolean | undefined => { const p = peerById().get(peer.toLowerCase()); return p && p.session !== null ? p.session === true : undefined; };
   const caps = createMemo(() => organismCaps(overview()), undefined, { equals: (a, b) => a.energy === b.energy && a.membrane === b.membrane });
   /** First contacts at the door this session (never added to peers), newest first. */
   const knocks = createMemo(() => {
@@ -1130,7 +1136,7 @@ export function ControlCenter(props: Props) {
   const neverReached = (key: string): boolean => {
     const id = key.toLowerCase();
     const peer = peerById().get(id);
-    return peersKnown() && !peer?.connected && peer?.session !== true
+    return peersKnown() && !peer?.connected && peer?.session !== true && peer?.session !== null
       && !(threads.t[trackKey({ kind: 'peer', id })]?.length) && notReachedSinceInvite(ownId(), id);
   };
   const reach = (key: string): Reach => ({ connected: peersKnown() && refusedSince()[key.toLowerCase()] === undefined && connectedNow(key), reached: !neverReached(key) });
@@ -1303,10 +1309,13 @@ export function ControlCenter(props: Props) {
     refusalReadAt = Date.now();
     void loadPeers();
   };
-  const loadPeers = (): Promise<void> => { const asked = askNow(); const from = untrack(ownId); return attempt('peers', () => source.peers(), (value) => {
+  const loadPeers = (): Promise<void> => { const asked = askNow(); const from = untrack(ownId); return attempt('peers', () => source.peers(), (read) => {
     // An older read that answers late does not replace a newer list.
     if (asked < listAsked) return;
     listAsked = asked;
+    // The box could not read its session list this time: a session this list showed before still counts.
+    const before = untrack(() => (from && sameBox(from, peersFrom()) ? peerById() : null));
+    const value = read.map((p) => (p.session === null && before?.get(p.node_id.toLowerCase())?.session === true ? { ...p, session: true } : p));
     // A contact that was on this box's list and no longer is: their unsent words go too.
     if (from && sameBox(from, ownId())) drafts.onContacts(value.map((p) => trackKey({ kind: 'peer', id: p.node_id })));
     setPeers(value);
@@ -3436,6 +3445,8 @@ export function ControlCenter(props: Props) {
           if (track() && trackKey(track()!) === trackKey(t)) setRoomQuote(q);
         });
       }
+      // The box took them for someone else than this page did: the price read says whether it holds a session now.
+      else if (!r.ok && t.kind === 'peer' && ['owner_only', 'grant_per_call'].includes(r.error.code)) void loadPrice(t, true);
       return batch(() => {
         // The receipt names this send's message: echoes claimed by another
         // bubble give it back, and echoes this bubble claimed that are not it
@@ -3729,7 +3740,7 @@ export function ControlCenter(props: Props) {
   const moneyTrackKeyName = (key: string) => (key.startsWith('peer:') ? moneyNameOf(key.slice(5)) : trackKeyName(key));
   const roomContacts = () => peers().map((p) => ({
     id: p.node_id.toLowerCase(), name: peerName(p, p.node_id),
-    contact: true, connected: p.connected, rooms: p.rooms === true, session: p.session === true,
+    contact: true, connected: p.connected, rooms: p.rooms === true, session: p.session === null ? null : p.session === true,
   }));
   // The Wallet pays only through the composer's own actions; its receipts go to the `wallet` key.
   const WALLET: TrackRef = { kind: 'wallet' };
@@ -9100,7 +9111,15 @@ function Composer(props: {
   const [askInviteCopied, setAskInviteCopied] = createSignal<'ok' | 'fail' | null>(null);
   const readmit = () => !room() && readmitFor() === target();
   /** The box holds a session with this contact: a message to them is no first contact there. */
-  const session = () => !room() && (props.actions.knownAtNode?.(target()) ?? props.quote?.session) === true;
+  const known = createMemo<{ peer: string; held: boolean | null | undefined }>((was) => {
+    const peer = target();
+    // While the price is read again, or could not say, what it said last about them stands.
+    const held = props.actions.knownAtNode?.(peer) ?? props.quote?.session ?? (was?.peer === peer && was.held === true ? true : props.quote?.session);
+    return { peer, held };
+  });
+  const session = () => !room() && known().held === true;
+  /** Neither the contacts nor the price read could say, and it decides whose price counts: then none does yet. */
+  const sessionUnread = () => known().held === null && !readmit() && !pendingDoor() && firstContactWanted(budget(), target(), room(), false, !!props.admissionResume, props.firstContact);
   // Genome quoted_readmission_v1: after a reconnect or restart the contact
   // asks for admission again and the node kept their signed quote. The
   // owner sees it here, inside the all-in cost, and sends
@@ -9116,7 +9135,7 @@ function Composer(props: {
   // does not open their door for us (merge-gate finding 7). Otherwise, when
   // we have never sent to them. (A cost-free stand: `shown` depends on this.)
   // Someone the box holds a session with is none, whether or not their plain price is in yet.
-  const doorWanted = () => firstContactWanted(budget(), target(), room(), readmit(), !!props.admissionResume, props.firstContact, session());
+  const doorWanted = () => !sessionUnread() && firstContactWanted(budget(), target(), room(), readmit(), !!props.admissionResume, props.firstContact, session());
   // Build flag VITE_TOUCH_SEND_FIRST (default off): first-message Touch ID on
   // a node whose confirmed overview names relation_envelope_id_v1, before any
   // grant exists yet.
@@ -9337,7 +9356,7 @@ function Composer(props: {
   const reachNow = () => (room() ? undefined : props.actions.reach?.(target()));
   /** One message's price to this contact, by the one decision the page after an accept uses too. */
   const peerPrice = (): MessagePrice => messagePrice({
-    quote: props.quote, error: props.quoteError, session: session(), doorWanted: doorWanted(), door: door()?.peer === target() ? door() : null, name: moneyWho(), reach: reachNow(),
+    quote: props.quote, error: props.quoteError, session: session(), sessionUnread: sessionUnread(), doorWanted: doorWanted(), door: door()?.peer === target() ? door() : null, name: moneyWho(), reach: reachNow(),
     doorRefused: (total) => { const refused = refusedFor(target()); return refused !== null && total <= refused && !passFitsHere(target(), total); },
   });
   /** Only for a refusal shown as the generic line: the host's own words, folded behind ⓘ. */
@@ -10415,7 +10434,7 @@ function Composer(props: {
       } else if (!r.ok && unchanged && r.error.code === 'owner_contact_expired') {
         setOwnerExpired(true);
         setNote(r.error.message);
-      } else if (!r.ok && unchanged && (isBudgetStop(r.error) || ['owner_only', 'owner_contact_unavailable'].includes(r.error.code))) setNote(r.error.message);
+      } else if (!r.ok && unchanged && (isBudgetStop(r.error) || ['owner_only', 'owner_contact_unavailable', 'price_quote_unavailable'].includes(r.error.code))) setNote(r.error.message);
       // A file whose card could not be dialled never reached the file send, so no
       // card says why: say it here. The file stays chosen for another try.
       else if (!r.ok && unchanged && submittedMode === 'file' && unreachable) setNote(r.error);
