@@ -10014,7 +10014,8 @@ fn call_not_admitted() -> ActionError {
 
 /// `answer_not_admitted` for a call: the same check, the call's words.
 async fn call_answer_not_admitted(state: &NodeState, peer: &str) -> Option<ActionError> {
-    answer_not_admitted(state, peer).await.map(|e| if e.code == "reply_not_admitted" { call_not_admitted() } else { e })
+    // An unreadable session list changes nothing here: a call needs a line, so trying again could not place it.
+    answer_not_admitted(state, peer).await.filter(|e| e.code == "reply_not_admitted").map(|_| call_not_admitted())
 }
 
 async fn answer_not_admitted(state: &NodeState, peer: &str) -> Option<ActionError> {
@@ -35580,7 +35581,29 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         with_book(&node.state, true, |b| b.set_limit(A, false, 50_000)).unwrap();
         let e = do_message_send(&node.state, A, false, "gm", 6000, None).await.unwrap_err();
         assert_eq!((e.code, e.message.as_str()), ("price_quote_unavailable", SESSIONS_UNREAD));
-        assert_eq!(call_answer_not_admitted(&node.state, A).await.unwrap().code, "price_quote_unavailable");
+        assert!(call_answer_not_admitted(&node.state, A).await.is_none(), "a call keeps its own words: it needs a line, not another try");
+    }
+
+    /// A file as the first send to someone the box knows: refused, it takes the line it opened with it; a file
+    /// price that cannot be read, before or after the upload, is unpaid and never reaches the send.
+    #[tokio::test]
+    async fn a_known_contacts_first_file_leaves_no_line_and_an_unread_file_price_is_unpaid() {
+        let send = format!("/files/{FILE_ID}/send");
+        for fails_at in [None, Some(0), Some(1)] {
+            let known = known_a((0, serde_json::Value::Null), A_SESSION, 1000);
+            let (path, reads) = (send.clone(), AtomicUsize::new(0));
+            let route: Routes = Arc::new(move |m, p, b| {
+                if p == "/payments/price/200" && Some(reads.fetch_add(1, Ordering::SeqCst)) == fails_at { return (500, "no".into()); }
+                if p == path { return (409, serde_json::json!({"code": "price_cap_exceeded"}).to_string()); }
+                known(m, p, b)
+            });
+            let (node, _dir, _g1) = g1_node_with(&["read", "receive"], Some(route));
+            g1_approved(&node, 500_000).await;
+            let e = do_file_send(&node.state, A, "a.txt", "text/plain", "aGk=", 8000, Some(50_000)).await.unwrap_err();
+            assert_eq!(e.code, if fails_at.is_some() { "price_quote_unavailable" } else { "price_cap_exceeded" }, "{fails_at:?}: {}", e.message);
+            assert_eq!(node.posts().iter().filter(|(p, _)| *p == send).count(), usize::from(fails_at.is_none()), "{fails_at:?}");
+            assert_eq!(with_book(&node.state, false, |b| Ok((b.limit(A, false), b.ledger.len()))).unwrap(), (None, 0), "{fails_at:?}");
+        }
     }
 
     /// The plain price read right before a send, for a contact with a line and for a first send: unpaid, and said so.
