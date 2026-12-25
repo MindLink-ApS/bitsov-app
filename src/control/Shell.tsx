@@ -8612,6 +8612,16 @@ export function moneyName(nameOf: (id: string) => string | null, id: string): st
   return nameOf(id) === tr('uiYou') ? tr('uiYou') : peerPlainName(id);
 }
 
+/**
+ * A person on the page where a limit is saved for them: the owner's own name for them, and without one the
+ * short key beside the plain words, so that no two rows read the same. The other side's own name is not used:
+ * it is their text, and a limit is money.
+ */
+export function limitName(nameOf: (id: string) => string | null, id: string): string {
+  const name = moneyName(nameOf, id);
+  return name === tr('uiYou') || petnameShownOf(id) ? name : `${name} · ${shortId(id)}`;
+}
+
 export function paidWaitingOf(all: Record<string, Artifact[] | undefined>, current: string | null): PaidWaiting | null {
   // Only the host's current record holds: a stale card (another id, or none once the host cleared it)
   // never blocks Send, so the host's own answer decides and Deliver again / Stop never name a dead id.
@@ -12941,7 +12951,7 @@ function BudgetPanel(props: {
                 return (
                   <div class="budget-row" data-budget-row={row.target}>
                     <div class="row" style={{ 'justify-content': 'space-between', gap: 'var(--s-2)' }}>
-                      <span class="who">{directPaymentName(row.target) ?? (row.room ? props.nameOf(row.target, row.room) : moneyName((id) => props.nameOf(id, false), row.target))}</span>
+                      <span class="who">{directPaymentName(row.target) ?? (row.room ? props.nameOf(row.target, row.room) : limitName((id) => props.nameOf(id, false), row.target))}</span>
                       <span class="sats" data-row-tally>
                         {fmtAmount(row.spent_msat, 'up')}
                         <span class="unit">{row.limit_msat === null ? tr('caApprovedByHand') : `/ ${fmtAmount(row.limit_msat, 'down')}`}</span>
@@ -12961,7 +12971,7 @@ function BudgetPanel(props: {
                         }
                       >
                         <form class="row" onSubmit={(e) => { e.preventDefault(); void save(row); }}>
-                          <input inputmode="decimal" value={value()} onInput={(e) => setValue(e.currentTarget.value)} aria-label={tr('budgetDailySats', row.room ? props.nameOf(row.target, row.room) : moneyName((id) => props.nameOf(id, false), row.target))} data-budget-input />
+                          <input inputmode="decimal" value={value()} onInput={(e) => setValue(e.currentTarget.value)} aria-label={tr('budgetDailySats', row.room ? props.nameOf(row.target, row.room) : limitName((id) => props.nameOf(id, false), row.target))} data-budget-input />
                           <button type="submit" class="small" data-budget-save disabled={props.actions.moneyBlocked()}>{tr('budgetSave')}</button>
                           <button type="button" class="link" onClick={() => setEditing(null)}>{tr('uiCancel')}</button>
                           <span class="hint" data-budget-zero-hint>{tr('caBudgetZeroHint')}</span>

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { render } from 'solid-js/web';
 import { ControlCenter } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
-import { resetContactsForTests } from '../src/control/petnames';
+import { resetContactsForTests, setPetname } from '../src/control/petnames';
 import { logActivity, resetActivityLog, type LoggedActivity } from '../src/control/wallet';
 import type { Source } from '../src/control/source';
 import { setLanguagePref } from '../src/i18n';
@@ -95,4 +95,18 @@ it('the page about a broken box says of channel money only what the recovery acc
     expect(guide).not.toMatch(/weeks|uger|run again|køres .* igen|address/i);
     again();
   }
+});
+
+it('spending limits tell two people without a name of your own apart, on the row and on the field that changes the limit', async () => {
+  const A = 'a1'.repeat(32), B = 'b2'.repeat(32), MAJA = 'c3'.repeat(32);
+  setPetname(MAJA, 'Maja');
+  await wallet((w) => w, (s) => {
+    const budget = s.budgetStatus;
+    s.budgetStatus = async () => ({ ...await budget(), rows: [A, B, MAJA].map((target) => ({ target, room: false, limit_msat: 2_500_000, spent_msat: 1000, unsettled_msat: 0 })) });
+  });
+  $('[data-you-row="wallet-limits"]')!.click(); await settle();
+  const names = [...document.querySelectorAll<HTMLElement>('[data-budget-row] .who')].map((n) => n.textContent);
+  expect(names).toEqual(['New contact · a1a1a1a1…a1a1a1a1', 'New contact · b2b2b2b2…b2b2b2b2', 'Maja']);
+  $<HTMLButtonElement>(`[data-budget-row="${B}"] [data-budget-edit]`)!.click(); await settle();
+  expect($(`[data-budget-row="${B}"] [data-budget-input]`)!.getAttribute('aria-label')).toBe('Sats a day for New contact · b2b2b2b2…b2b2b2b2');
 });
