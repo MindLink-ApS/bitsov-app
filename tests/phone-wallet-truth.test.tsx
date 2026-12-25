@@ -4,7 +4,7 @@ import { render } from 'solid-js/web';
 import { ControlCenter } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import { resetContactsForTests, setPetname } from '../src/control/petnames';
-import { logActivity, resetActivityLog, type LoggedActivity } from '../src/control/wallet';
+import { logActivity, readRecipient, resetActivityLog, type LoggedActivity } from '../src/control/wallet';
 import type { Source } from '../src/control/source';
 import { setLanguagePref } from '../src/i18n';
 
@@ -109,4 +109,14 @@ it('spending limits tell two people without a name of your own apart, on the row
   expect(names).toEqual(['New contact · a1a1a1a1…a1a1a1a1', 'New contact · b2b2b2b2…b2b2b2b2', 'Maja']);
   $<HTMLButtonElement>(`[data-budget-row="${B}"] [data-budget-edit]`)!.click(); await settle();
   expect($(`[data-budget-row="${B}"] [data-budget-input]`)!.getAttribute('aria-label')).toBe('Sats a day for New contact · b2b2b2b2…b2b2b2b2');
+});
+
+it('a code that carries both an address on the chain and a bill is read as the bill', () => {
+  const bill = 'lnbc10u1p3unifiedbillxyz';
+  expect(readRecipient(`bitcoin:bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4?amount=0.00001&lightning=${bill}`)).toEqual({ kind: 'invoice', text: bill });
+  expect(readRecipient(`BITCOIN:BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4?LIGHTNING=${bill.toUpperCase()}`)).toEqual({ kind: 'invoice', text: bill.toUpperCase() });
+  // Without a bill, or with something there that is no bill, it is still an address on the chain.
+  expect(readRecipient('bitcoin:bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4?amount=0.00001')).toEqual({ kind: 'onchain' });
+  expect(readRecipient('bitcoin:bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4?lightning=')).toEqual({ kind: 'onchain' });
+  expect(readRecipient('bitcoin:bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4?lightning=https://x.example/pay')).toEqual({ kind: 'onchain' });
 });

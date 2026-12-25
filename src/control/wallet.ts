@@ -191,12 +191,22 @@ export type Recipient =
   | { kind: 'onchain' }
   | { kind: 'unknown' };
 
+const BILL = /^(lightning:)?ln[a-z0-9]+$/i;
 /** Which way a pasted recipient pays. Only the host's decode is trusted for an invoice. */
 export function readRecipient(input: string): Recipient {
   const v = input.trim();
   if (!v) return { kind: 'unknown' };
-  if (/^(lightning:)?ln[a-z0-9]+$/i.test(v)) return { kind: 'invoice', text: v };
+  if (BILL.test(v)) return { kind: 'invoice', text: v };
   if (/^0[23][0-9a-f]{64}$/i.test(v)) return { kind: 'node', pubkey: v.toLowerCase() };
+  // A code with both an address on the chain and a bill: the bill is the part this app can pay.
+  const both = /^bitcoin:[^?]*\?(.*)$/i.exec(v);
+  for (const part of both ? both[1].split('&') : []) {
+    const at = part.indexOf('=');
+    if (at < 0 || part.slice(0, at).toLowerCase() !== 'lightning') continue;
+    let bill = part.slice(at + 1);
+    try { bill = decodeURIComponent(bill); } catch { /* as written */ }
+    if (BILL.test(bill)) return { kind: 'invoice', text: bill };
+  }
   if (/^(bitcoin:)?(bc1|tb1|bcrt1|[13mn2])[a-z0-9]{20,90}(\?.*)?$/i.test(v)) return { kind: 'onchain' };
   return { kind: 'unknown' };
 }
@@ -394,7 +404,9 @@ const billOf = (bolt11: string | undefined, open: boolean): Pick<LoggedActivity,
  */
 export function lostBill(bolt11: string, msat: number, who: string | null, at: number): LoggedActivity | null {
   const hash = invoicePaymentHash(bolt11);
-  return hash ? { id: `p:lost:${at}:${hash.slice(0, 16)}`, at, kind: 'payment', direction: 'out', msat, who, label: 'Paid an invoice', status: 'unknown', bolt11, hash, unproven: true } : null;
+  // Made as every other row of a bill is, then marked: no answer, so its result is not known and it is not shown.
+  const row = hash ? artifactActivity({ id: '', at, type: 'payment', invoice: bolt11, receipt: { method: 'invoice', amount_msat: msat, status: 'pending', paid_at_ms: at } }, who) : null;
+  return row && hash ? { ...row, id: `p:lost:${at}:${hash.slice(0, 16)}`, status: 'unknown', unproven: true } : null;
 }
 
 /** A payment or invoice card, as one log entry. `who`: the contact it was made with. */
