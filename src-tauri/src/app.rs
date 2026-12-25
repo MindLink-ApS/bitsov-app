@@ -399,6 +399,10 @@ struct NodeState {
     home_attempts_left: Mutex<Option<u32>>,
     /// Since when the box has been locked, as its own lock status says (unix seconds).
     home_locked_since: Mutex<Option<i64>>,
+    /// When the box itself last answered this app, on this device's clock (unix seconds), and
+    /// which box that was. Written only when an answer arrives (`note_box_answered`),
+    /// never from what the host remembers of an earlier one.
+    box_answered: Mutex<Option<(Option<String>, i64)>>,
     /// A typed password the node just accepted, held for the owner's
     /// "Remember on this device" choice. Memory only, single use.
     #[cfg(any(target_os = "android", all(target_os = "macos", desktop, not(feature = "mobile"))))]
@@ -1165,6 +1169,8 @@ impl NodeState {
         let keychain_protected = bitsov_ffi::client_keychain::data_protection_available();
         #[cfg(not(all(not(test), target_os = "macos", desktop, not(feature = "mobile"))))]
         let keychain_protected = false;
+        // Read before the status is put together: the locks its fields take are held to its end.
+        let box_answered_at = self.box_answered_at();
         Status {
             phone_setup: *self.phone_setup.lock().unwrap(),
             typed_unlock_supported: cfg!(any(target_os = "android", all(target_os = "macos", desktop, not(feature = "mobile")))),
@@ -1175,6 +1181,7 @@ impl NodeState {
             locked: self.home_locked.load(Ordering::SeqCst),
             locked_since: self.home_locked_since.lock().unwrap().filter(|_| self.home_locked.load(Ordering::SeqCst)),
             paired_box: self.expected_remote_node_id.lock().unwrap().clone(),
+            box_answered_at,
             local_owner,
             owner_warning,
             owner_no_touch_id,
@@ -1201,6 +1208,27 @@ impl NodeState {
             error: if restarting { None } else { self.error.lock().unwrap().clone() },
             connection_error: self.remote_retry.connection_error(),
         }
+    }
+
+    /// The box this app talks to now: the one signed in to, else the one a saved link names.
+    fn box_now(&self) -> Option<String> {
+        // One lock at a time: the first is let go before the second is taken.
+        let signed_in = self.node_id.lock().unwrap().clone();
+        signed_in.or_else(|| self.expected_remote_node_id.lock().unwrap().clone())
+    }
+
+    /// An answer from the box itself arrived now.
+    fn note_box_answered(&self) {
+        *self.box_answered.lock().unwrap() = Some((self.box_now(), now_unix()));
+    }
+
+    /// When the box this app talks to now last answered; an answer from another box is not its.
+    fn box_answered_at(&self) -> Option<i64> {
+        let now = self.box_now()?;
+        let answered = self.box_answered.lock().unwrap();
+        let (from, at) = answered.as_ref()?;
+        let same_box = from.as_deref().is_some_and(|from| from.eq_ignore_ascii_case(&now));
+        same_box.then_some(*at)
     }
 
     fn for_api(api_base: impl Into<String>) -> Self {
@@ -1258,6 +1286,7 @@ impl NodeState {
             home_unlock_state: Mutex::new("ready"),
             home_attempts_left: Mutex::new(None),
             home_locked_since: Mutex::new(None),
+            box_answered: Mutex::new(None),
             #[cfg(any(target_os = "android", all(target_os = "macos", desktop, not(feature = "mobile"))))]
             home_remember: Arc::new(Mutex::new(None)),
             remote_descriptor: Mutex::new(None),
@@ -1393,6 +1422,12 @@ struct Status {
     /// answer, so the page can find what it wrote down about that box.
     #[serde(skip_serializing_if = "Option::is_none")]
     paired_box: Option<String>,
+    /// When this box itself last answered the app: unix seconds on this device's clock.
+    /// `ready` is only what the host remembers (it asks a box that answers once a minute at
+    /// most, and not at all while the computer sleeps), so the page counts a silent day from
+    /// this. Absent until the box named here has answered in this run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    box_answered_at: Option<i64>,
     local_owner: bool,
     owner_warning: Option<String>,
     /// The owner setup runs without Touch ID: this Mac cannot approve spending.
@@ -3957,6 +3992,9 @@ async fn call_api_gated(
             .map_err(|e| format!("{path} request failed: {e}"))?;
         if !still() { return Err(changed()); }
         let status = response.status();
+        // Only the box answers with success: what the link in between writes when the box
+        // cannot be reached is a refusal (`remote_access`), and that is no answer from it.
+        if status.is_success() { state.note_box_answered(); }
         let date = response.headers().get(reqwest::header::DATE).and_then(|v| v.to_str().ok()).and_then(http_date_ms);
         let _ = BOX_TIME.try_with(|t| if date.is_some() { t.set(date) });
 

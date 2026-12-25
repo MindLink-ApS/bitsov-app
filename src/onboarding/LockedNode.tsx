@@ -89,7 +89,8 @@ export function LockedNode(props: {
   let passwordField: HTMLInputElement | undefined;
   const canUnlockHere = () => props.state !== 'not-enrolled' && props.state !== 'pending-approval';
   const unlockFromWarning = () => {
-    if (typedFirst() || typing()) { setError(null); setTyping(true); queueMicrotask(() => passwordField?.focus()); }
+    // The field is only there where a password can be typed. Elsewhere the press is the device's own check, every time.
+    if (canType() && (typedFirst() || typing())) { setError(null); setTyping(true); queueMicrotask(() => passwordField?.focus()); }
     else void unlock();
   };
   return <div class="locked-node">

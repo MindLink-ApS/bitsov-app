@@ -1009,6 +1009,50 @@ async fn the_status_says_since_when_the_box_has_been_locked() {
     task.abort();
 }
 
+// The page counts a silent day from when the box itself last answered. "Ready" is only what
+// the host remembers of an earlier answer (it asks a box that answers once a minute at most,
+// and not at all while the computer sleeps), so the status carries the time of the last real
+// answer: a read the box answered, or its lock status. A status read that asks nobody, and a
+// request the box did not answer with success, leave the time where it was.
+#[tokio::test]
+// Teardown keeps the proxy guard held across stop_and_wait, as before.
+#[allow(clippy::await_holding_lock)]
+async fn the_status_says_when_the_box_itself_last_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, control, task) = connected_pinned_box(dir.path()).await;
+    let state = app.state::<NodeState>();
+    let said = |state: &NodeState| serde_json::to_value(state.status_snapshot()).unwrap();
+    let box_id = state.remote_descriptor.lock().unwrap().clone().unwrap().node_id().to_string();
+    let recent = |at: &serde_json::Value| at.as_i64().is_some_and(|at| (now_unix() - at).abs() <= 30);
+    // Signing in was answered by the box.
+    assert!(recent(&said(&state)["box_answered_at"]), "{}", said(&state));
+    // Long ago, as after a night asleep: the host still remembers "ready", and no box is asked.
+    let long_ago = now_unix() - 3 * 86_400;
+    *state.box_answered.lock().unwrap() = Some((Some(box_id.clone()), long_ago));
+    assert_eq!(said(&state)["ready"], true);
+    assert_eq!(said(&state)["box_answered_at"], long_ago, "what the host remembers is not an answer");
+    // A request that comes back without success is not counted either.
+    assert!(get_json::<serde_json::Value>(&state, "/payments/balance").await.is_err());
+    assert_eq!(said(&state)["box_answered_at"], long_ago);
+    // An answer for another box is not this box's answer.
+    *state.box_answered.lock().unwrap() = Some((Some("another-box".into()), now_unix()));
+    assert!(said(&state).get("box_answered_at").is_none(), "{}", said(&state));
+    *state.box_answered.lock().unwrap() = Some((Some(box_id.clone()), long_ago));
+    // A read the box answers moves it to now.
+    fetch_node_id(&state).await.unwrap();
+    assert!(recent(&said(&state)["box_answered_at"]), "{}", said(&state));
+    // A locked box that says so is on: its lock status is an answer too.
+    *state.box_answered.lock().unwrap() = Some((Some(box_id), long_ago));
+    control.locked.store(true, Ordering::SeqCst);
+    control.lock_status.store(200, Ordering::SeqCst);
+    status_poll(&state).await;
+    let locked = said(&state);
+    assert_eq!(locked["locked"], true, "{locked}");
+    assert!(recent(&locked["box_answered_at"]), "{locked}");
+    state.remote_proxy.lock().unwrap().take().unwrap().stop_and_wait().await;
+    task.abort();
+}
+
 // Several tunnels (live feed, API polling) open at once against a box that
 // refuses this app. They queue behind the first handshake; once it is refused,
 // the queued ones answer 403 without dialing.

@@ -53,6 +53,11 @@ export type NodeStatus = {
   locked_since?: number | null;
   /** The box a saved link connects this app to (its id), also while that box does not answer. */
   paired_box?: string | null;
+  /**
+   * When that box itself last answered the host in this run (unix seconds): a reply to a request,
+   * or its lock status. Absent while it has not answered. `ready` alone is not an answer.
+   */
+  box_answered_at?: number | null;
   remember_offer?: boolean;
   local_owner?: boolean;
   owner_warning?: string | null;

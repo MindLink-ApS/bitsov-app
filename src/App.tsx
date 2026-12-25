@@ -9,7 +9,8 @@ import { appPlatform, deviceWord, isMobilePlatform } from './platform';
 import { pollWatchBatch, statusWatchSamples, watchPoller, type WatchSamples, type WatchUpdates } from './control/watches';
 import type { AssistantId } from './control/assistants';
 import { createChatDrafts } from './control/chatDrafts';
-import { aDayOrMore, boxLastAnswered, boxLockedSince, noteBoxAnswered, noteBoxLocked, noteBoxUnlocked } from './control/boxWatch';
+import { aDayOrMore, askedInVain, boxLastAnswered, boxLockedSince, boxSilentSince, noteBoxAnswered, noteBoxLocked, noteBoxUnlocked } from './control/boxWatch';
+import { macSaysOffline } from './control/macOnline';
 import { LockedNode, RememberUnlock } from './onboarding/LockedNode';
 import { RemoteOwnerCeremony } from './onboarding/RemoteOwnerCeremony';
 import { SetupWaiting } from './onboarding/SetupWait';
@@ -272,13 +273,25 @@ function AppScreen() {
   const [lastSeen, setLastSeen] = createSignal<{ nodeId: string; at: number } | null>(null);
   // The box this app is paired with, also while it does not answer or is locked.
   const pairedBox = () => status().node_id ?? status().paired_box ?? null;
-  // When it last answered: this run's own sight, else what this device wrote down in an earlier run.
+  // When the box itself last answered, as the host saw it and this device wrote it down (boxWatch.ts).
+  const boxAnswered = () => boxLastAnswered(pairedBox());
+  // For "Last seen": that answer where there is one, else this run's own sight of the box as ready.
   const lastAnswered = () => {
+    const answered = boxAnswered();
+    if (answered !== null) return answered;
     const seen = lastSeen();
-    if (seen && (!status().node_id || status().node_id === seen.nodeId)) return seen.at;
-    return boxLastAnswered(pairedBox());
+    return seen && (!status().node_id || status().node_id === seen.nodeId) ? seen.at : null;
   };
   const offline = () => boxOffline(status());
+  // How long this run has itself asked the box in vain without a break (boxWatch.ts); null while it answers or is locked.
+  const [askedInVainMs, setAskedInVainMs] = createSignal<number | null>(null);
+  let askedAt = Date.now();
+  const noteAsked = (read: NodeStatus) => {
+    const now = Date.now();
+    const sinceLastRead = now - askedAt;
+    askedAt = now;
+    setAskedInVainMs(prev => askedInVain(prev, boxOffline(read), macSaysOffline(), sinceLastRead));
+  };
   // Help says what these pages say: it reads this one answer, never a copy of the status.
   const boxNow = createMemo(() => boxPage({ status: status(), lastRead: lastRead(), held: setupHeld(), remote: pairing().remote }));
   // The host's positive fact that the box connected now is the one this app started itself:
@@ -291,6 +304,7 @@ function AppScreen() {
   onCleanup(() => followHelpBox(null));
   const offlineScreen = (level: () => 1 | 2 = () => 2) => <Show when={offline()}><OfflineNode remote={pairing().remote} level={level()}
     lastSeen={lastAnswered()}
+    silentSince={boxSilentSince(boxAnswered(), askedInVainMs(), macSaysOffline())} deviceOffline={macSaysOffline()}
     retryAfterSecs={status().retry_after_secs} onRetry={retryPairing} /></Show>;
   let timer: number | undefined;
   // The connection card's facts: when the status read last reached the node, and its round trip (display only).
@@ -328,10 +342,15 @@ function AppScreen() {
         setStatus(next);
       });
       notePillStatus(next);
+      noteAsked(next);
       // A locked box watches nothing and an off box answers nothing: the app keeps count itself (boxWatch.ts).
       if (next.locked) noteBoxLocked(next.node_id ?? next.paired_box);
+      // Only what the host saw the box itself answer is written down, at the time the host gives.
+      // That the host still says "ready" is no answer: a computer that slept says it of a box that went off.
+      if (typeof next.box_answered_at === 'number' && Number.isSafeInteger(next.box_answered_at) && next.box_answered_at > 0) {
+        noteBoxAnswered(next.node_id ?? next.paired_box, next.box_answered_at * 1000);
+      }
       if (next.ready && !next.locked && !next.retry_after_secs && next.node_id) {
-        noteBoxAnswered(next.node_id);
         noteBoxUnlocked(next.node_id);
         setLastSeen({ nodeId: next.node_id, at: Date.now() });
         setNodeAnswer({ at: Date.now(), ms: Math.round(performance.now() - started) });
@@ -341,6 +360,7 @@ function AppScreen() {
       const failed: NodeStatus = { ready: false, node_id: null, error: String(e) };
       setStatus(failed);
       notePillStatus(failed);
+      noteAsked(failed);
     }
   };
   // The mainnet beta says so once; a missed status read never takes the mark away.
