@@ -8015,6 +8015,7 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
         body.remove("host_expected_node_id");
         body.remove("host_admission_op");
         body.remove("host_call_snapshot");
+        body.remove(spend_journal::HOST_FILE);
     }
     pending.all_in = true;
     let charged = match &charge {
@@ -12654,6 +12655,7 @@ async fn do_file_send(
     // top of a cap, so no file goes through one, as for a conversation's message.
     require_conversation_ceiling(state, &recipient, &caps).await?;
     let body = act::file_upload_body(filename, mime_type, data_b64)?;
+    let content = blake3::hash(data_b64.as_bytes()).to_hex().to_string();
     let filename = body["filename"].as_str().unwrap_or_default().to_string();
     let quote: control::KindPrice = get_json(state, &control::price_path(act::KIND_FILE_REF)).await?;
     ceiling(act::payment_quote(quote.price_msat.max(act::MIN_PAYMENT_MSAT))?.total_msat, max_msat)?;
@@ -12690,6 +12692,7 @@ async fn do_file_send(
             "recipient": recipient,
             "max_total_msat": max_msat,
             "max_routing_fee_msat": act::routing_fee(principal),
+            (spend_journal::HOST_FILE): content,
         }),
         max_msat,
         Some(charge),

@@ -80,7 +80,7 @@ export const HOST_COPY_MONEY_DA: readonly (readonly [string, string])[] = [
   ['A budget of {} does not cover this message ({}).', 'Et budget på {0} dækker ikke denne besked ({1}).'],
   ["This device's approval key is not changed while you switch to another box.", 'Enhedens godkendelsesnøgle ændres ikke, mens du skifter til en anden boks.'],
   ['An action is still running.', 'En handling er stadig i gang.'],
-  ['This invoice may already be paid by another box you used on this device. Connect to that box again to see how it ended. Nothing was paid now.', 'Fakturaen er måske allerede betalt af en anden boks, du har brugt på denne enhed. Forbind til den boks igen for at se, hvordan det endte. Intet blev betalt nu.'],
+  ['Another box you used on this device ({}) may already have paid this. Connect to that box again to see how it ended. Nothing was sent or paid now.', 'En anden boks, du har brugt på denne enhed ({0}), har måske allerede betalt dette. Forbind til den boks igen for at se, hvordan det endte. Intet blev sendt eller betalt nu.'],
   ['Two open records of one box. Nothing was changed.', 'Der er to åbne registreringer for én boks. Intet blev ændret.'],
   ['Check the previous action first.', 'Tjek den forrige handling først.'],
   ['Invalid operation id in the spend journal.', 'Ugyldigt handlings-id i betalingsloggen.'],

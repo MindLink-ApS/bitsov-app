@@ -687,3 +687,50 @@ async fn clearing_a_sentinel_or_nothing_is_not_success() {
     assert!(slot_raw(&node).is_none());
     assert!(spend_journal(&node.state).unwrap().clear().is_err(), "clearing nothing is not success");
 }
+
+/// The open record becomes one of another box, and this one is signed in to its own.
+fn moved_to_another_box(node: &Fake) -> String {
+    let other = "e7".repeat(32);
+    let file = journal_file(node);
+    let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    record["node_id"] = serde_json::json!(other);
+    std::fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
+    let journal = spend_journal(&node.state).unwrap();
+    journal.keep_for(OWN).unwrap();
+    assert!(journal.pending().unwrap().is_none());
+    remote_access::node_id_fingerprint(&other)
+}
+
+// Through the app's own commands: the answer was lost at another box, and the same press here sends nothing.
+#[tokio::test]
+async fn what_another_box_may_have_paid_is_not_sent_again_by_this_one() {
+    let mut wrong = vec![];
+    for what in ["message", "room", "keysend", "file"] {
+        let inner = happy();
+        let node = fake(AuthMode::Local, Arc::new(move |m, p, b| {
+            if m == "POST" && (p == "/messages/compose" || p == "/payments/keysend" || p.ends_with("/send")) {
+                return (502, r#"{"error":"payment unresolved; do not retry automatically","code":502}"#.into());
+            }
+            inner(m, p, b)
+        }));
+        all_in_node(&node);
+        spend_advance(&node.state, true).await.unwrap();
+        let ln = format!("02{}", "ab".repeat(32));
+        let press = || async { match what {
+            "message" => do_message_send(&node.state, A, false, "hi", 8_000, None).await.map(|_| ()),
+            "room" => do_message_send(&node.state, ROOM, true, "hi", 13_000, Some(std::collections::HashMap::from([(A.into(), 7_000), (C.into(), 6_000)]))).await.map(|_| ()),
+            "keysend" => do_payment_keysend(&node.state, &ln, 2_000, None, 7_000).await.map(|_| ()),
+            _ => do_file_send(&node.state, A, "hi.txt", "text/plain", "aGk=", 8_000, None).await.map(|_| ()),
+        } };
+        let paid = || node.posts().iter().filter(|(p, _)| p == "/messages/compose" || p == "/payments/keysend" || p.ends_with("/send")).count();
+        let first = press().await.unwrap_err();
+        assert!(["spend_unknown", "payment_unknown"].contains(&first.code), "{what}: {} {}", first.code, first.message);
+        assert_eq!(paid(), 1, "{what}");
+        assert!(node.posts().iter().all(|(_, b)| !b.to_string().contains("host_")), "{what}: what only the app keeps is not sent");
+        let other = moved_to_another_box(&node);
+        let again = press().await.unwrap_err();
+        if paid() != 1 { wrong.push(format!("{what}: sent {} times", paid())); }
+        else if !again.message.contains(&other) { wrong.push(format!("{what}: held, but not said why: {} {}", again.code, again.message)); }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

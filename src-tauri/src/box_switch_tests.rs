@@ -929,10 +929,94 @@ fn an_invoice_open_at_the_old_box_is_not_paid_by_the_new_one() {
         journal.save(&old).unwrap();
         journal.keep_for(&node(NEW)).unwrap();
         let error = journal.begin(&node(NEW), "/payments/pay", &body, 6000).unwrap_err();
-        assert_eq!(error.message, spend_journal::HELD_AT_OTHER_BOX, "{how}");
+        assert!(error.message.contains(&code(OLD)), "{how}: {}", error.message);
         assert!(spend_journal::read_pending(&dir).unwrap().is_none(), "{how}: nothing begun");
         drop(journal);
         assert!(may_send(&dir, &node(NEW)), "{how}: everything else goes");
+    }
+}
+
+// The same for everything else that costs money: whatever the new box would pay a second time, asked for
+// again with another key, another fee or another file id, is refused, and the box that may have paid is named.
+#[test]
+fn nothing_open_at_the_old_box_is_paid_again_by_the_new_one() {
+    use serde_json::json;
+    let (to, ln, file) = ("cd".repeat(32), format!("02{}", "ab".repeat(32)), |id: &str| format!("/files/{id}/send"));
+    let text = |room: bool, text: &str, fee: u64| json!({"recipient": to, "is_room": room, "kind": 1, "plaintext": text, "max_routing_fee_msat": fee});
+    let keysend = |sat: u64, id: &str| json!({"dest_pubkey": ln, "amount_msat": sat * 1000, "memo": null, "request_id": id});
+    let page = |path: &str, fee: u64| json!({"node_id": to, "path": path, "max_total_msat": fee});
+    let sent = |hash: &str, fee: u64| json!({"recipient": to, "host_file": hash, "max_total_msat": fee});
+    let bill = |id: &str| json!({"bolt11": act::TEST_INVOICE_1000, "request_id": id});
+    let (compose, pay) = ("/messages/compose".to_string(), "/payments/keysend".to_string());
+    // What it is, its route and body at the old box, the same again at the new one, and something else that goes.
+    let cases = [
+        ("a message", compose.clone(), text(false, "hi", 5), compose.clone(), text(false, "hi", 6), text(false, "hello", 5)),
+        ("a room message", compose.clone(), text(true, "hi", 5), compose.clone(), text(true, "hi", 6), text(true, "hello", 5)),
+        ("a keysend", pay.clone(), keysend(5, "a"), pay.clone(), keysend(5, "b"), keysend(6, "b")),
+        ("an invoice", "/payments/pay".into(), bill("a"), "/payments/pay".into(), bill("b"), json!({"bolt11": "another", "request_id": "b"})),
+        ("a file", file("1"), sent("aa", 5), file("2"), sent("aa", 6), sent("bb", 5)),
+        ("a page", "/browse/fetch".into(), page("/a", 5), "/browse/fetch".into(), page("/a", 6), page("/b", 5)),
+    ];
+    let mut wrong = vec![];
+    for (what, path, first, path_again, again, other) in &cases {
+        // As a send with an operation of its box, without one, saved by a version before this one, and paid but not delivered.
+        for how in ["plain", "with an operation", "of the version before", "undelivered"] {
+            let operation = match how {
+                "plain" => None,
+                "of the version before" if ["a file", "a page", "a room message"].contains(what) => continue, // it kept nothing to know them by
+                "undelivered" | "with an operation" if *what != "a message" => continue,
+                _ if *what == "a message" => Some((spend_journal::new_operation_id().unwrap(), spend_journal::operation(first))),
+                _ => None,
+            };
+            let folder = tempfile::tempdir().unwrap();
+            let dir = folder.path().join("app-spend");
+            let journal = Journal::open(&dir).unwrap();
+            let mut old = journal.begin_operation(&node(OLD), path, first, 6000, operation.clone()).unwrap();
+            if how == "of the version before" {
+                let mut value = serde_json::to_value(&old).unwrap();
+                value.as_object_mut().unwrap().remove("pays");
+                old = serde_json::from_value(value).unwrap();
+                if operation.is_none() { old.direct = Some(spend_journal::DirectRequest { request_id: "a".into(), path: path.clone(), body: first.clone() }); }
+                journal.save(&old).unwrap();
+            }
+            if how == "undelivered" {
+                old.undelivered = Some(serde_json::from_value(json!({"peer": to, "retry": true, "in_flight": false, "paid_msat": 1000, "op": old.op})).unwrap());
+                journal.park(&old).unwrap();
+            }
+            journal.keep_for(&node(NEW)).unwrap();
+            let operation = operation.map(|(_, op)| (spend_journal::new_operation_id().unwrap(), op));
+            match journal.begin_operation(&node(NEW), path_again, again, 6000, operation) {
+                Err(e) if e.code == "not_dispatched" && e.message.contains(&code(OLD)) => {}
+                Err(e) => wrong.push(format!("{what}, {how}: refused, but not said why: {}", e.message)),
+                Ok(_) => { wrong.push(format!("{what}, {how}: paid again")); journal.clear().unwrap(); }
+            }
+            if spend_journal::read_pending(&dir).unwrap().is_some() { wrong.push(format!("{what}, {how}: something was begun")); continue; }
+            match journal.begin(&node(NEW), path_again, other, 6000) {
+                Ok(_) => journal.clear().unwrap(),
+                Err(e) => wrong.push(format!("{what}, {how}: something else is held too: {}", e.message)),
+            }
+            // The box that may have paid holds it as before.
+            journal.keep_for(&node(OLD)).unwrap();
+            assert_eq!(serde_json::to_value(journal.pending().unwrap().or_else(|| journal.parked(&node(OLD)).unwrap().records.pop()).unwrap()).unwrap()["id"], old.id.as_str());
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// A record of another box that cannot be read may be of anything.
+#[test]
+fn an_unreadable_record_of_another_box_holds_every_payment() {
+    for parked in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path().join("app-spend");
+        open_payments(&dir, &node(OLD));
+        let journal = Journal::open(&dir).unwrap();
+        journal.keep_for(&node(NEW)).unwrap();
+        let place = std::fs::read_dir(dir.join("other-boxes")).unwrap().next().unwrap().unwrap().path();
+        let file = if parked { std::fs::read_dir(place.join("parked")).unwrap().next().unwrap().unwrap().path() } else { place.join("spend-pending.json") };
+        std::fs::write(file, b"broken").unwrap();
+        assert!(journal.begin(&node(NEW), "/messages/compose", &message(&"ef".repeat(32)), 1000).is_err(), "parked={parked}");
+        assert!(journal.pending().unwrap().is_none());
     }
 }
 

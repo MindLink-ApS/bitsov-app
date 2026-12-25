@@ -123,6 +123,10 @@ pub struct Pending {
     /// settles the attempt, also one that never reached the wallet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_op: Option<String>,
+    /// What this attempt pays for, by hash ([`pays`]): the same at any box, whatever key, fee or file id it
+    /// goes with. Older records have none, and are known by what else they hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pays: Option<String>,
 }
 
 /// A cleanup's saved decision: release the reservation, record the outcome,
@@ -464,20 +468,61 @@ pub fn has_open_payment(dir: &Path) -> bool {
         || parked_names(dir).map_or(true, |names| !names.is_empty())
 }
 
-/// Refused because this very invoice is in an open payment of another box.
-pub const HELD_AT_OTHER_BOX: &str = "This invoice may already be paid by another box you used on this device. Connect to that box again to see how it ended. Nothing was paid now.";
+fn mark(kind: &str, what: &str) -> String {
+    blake3::hash(format!("{kind}\n{what}").as_bytes()).to_hex().to_string()
+}
 
-/// An invoice is paid by one box only: not here while the outcome at another box is open.
+/// What a money request pays for: the message, the invoice, the amount to a payee, the file or the page.
+/// A request for the same at another box is the same payment again.
+pub fn pays(path: &str, body: &serde_json::Value) -> Option<String> {
+    let text = |name: &str| body[name].as_str().map(str::to_ascii_lowercase);
+    match path {
+        "/messages/compose" => Some(mark("message", &operation(body))),
+        "/payments/pay" => text("bolt11").map(|bolt11| mark("invoice", &crate::act::invoice_amount(&bolt11).map_or(bolt11, |invoice| invoice.payment_hash))),
+        "/payments/keysend" => Some(mark("keysend", &format!("{} {}", text("dest_pubkey")?, body["amount_msat"].as_u64()?))),
+        crate::porch::ROUTE => Some(mark("page", &format!("{} {}", text("node_id")?, body["path"].as_str()?))),
+        // The file id is the box's own; the app names the content.
+        _ if path.starts_with("/files/") => Some(mark("file", &format!("{} {}", text("recipient")?, text(HOST_FILE)?))),
+        _ => None,
+    }
+}
+
+/// The content of a file, by hash. Kept in the journal's view of a file send only, never sent.
+pub const HOST_FILE: &str = "host_file";
+
+impl Pending {
+    /// Everything this record is known to pay for, also when an older version wrote it.
+    fn paid_for(&self) -> Vec<String> {
+        let message = |op: &String| (!op.is_empty()).then(|| mark("message", op));
+        [
+            self.pays.clone(),
+            self.direct.as_ref().and_then(|direct| pays(&direct.path, &direct.body)),
+            self.op.as_ref().and_then(message),
+            self.undelivered.as_ref().and_then(|undelivered| message(&undelivered.op)),
+            match &self.target { Some(Target::Payment { hash }) => Some(mark("invoice", &hash.to_ascii_lowercase())), _ => None },
+        ].into_iter().flatten().collect()
+    }
+}
+
+/// Refused because another box may have paid the same already.
+fn held_at_another_box(node_id: &str) -> ActionError {
+    let code = crate::control::node_id(node_id).map_or_else(|_| "?".into(), |id| crate::remote_access::node_id_fingerprint(&id));
+    ActionError::new("not_dispatched", format!("Another box you used on this device ({code}) may already have paid this. Connect to that box again to see how it ended. Nothing was sent or paid now."))
+}
+
+/// One thing is paid by one box only: not here while its outcome at another box is open, or while that box
+/// still has to deliver what it was paid for.
 fn not_at_another_box(dir: &Path, path: &str, body: &serde_json::Value) -> Result<(), ActionError> {
-    let Some(bolt11) = body["bolt11"].as_str().filter(|_| path == "/payments/pay") else { return Ok(()) };
-    let hash = crate::act::invoice_amount(bolt11).ok().map(|invoice| invoice.payment_hash);
+    let pays = pays(path, body);
     let request = blake3::hash(format!("{path}\n{body}").as_bytes()).to_hex().to_string();
     for place in read_entries(dir, &dir.join(OTHER_BOXES))?.into_iter().filter(|e| !e.file_name().to_string_lossy().starts_with('.')) {
-        let Some(open) = read_slot(&place.path())? else { continue };
-        let same = open.request_hash == request
-            || open.direct.as_ref().and_then(|d| d.body["bolt11"].as_str()).is_some_and(|other| other.eq_ignore_ascii_case(bolt11))
-            || matches!((&open.target, &hash), (Some(Target::Payment { hash: other }), Some(hash)) if other.eq_ignore_ascii_case(hash));
-        if same { return Err(ActionError::new("not_dispatched", HELD_AT_OTHER_BOX)); }
+        let parked = read_parked(&place.path(), None)?;
+        if parked.unreadable { return Err(ActionError::new("not_dispatched", HELD_UNREADABLE)); }
+        for open in read_slot(&place.path())?.into_iter().chain(parked.records) {
+            if open.request_hash == request || pays.as_ref().is_some_and(|pays| open.paid_for().contains(pays)) {
+                return Err(held_at_another_box(&open.node_id));
+            }
+        }
     }
     Ok(())
 }
@@ -619,7 +664,7 @@ impl Journal {
             max_msat, target: None, over_budget: false, accounting_msat: None, evidence_reservation_msat: None, paid: None, undelivered: None, charge_id: None, budgeted: false, all_in: false,
             peer: None, operation_id: None, dispatched_at: None, op: None, resumable: false, non_dispatch_proven: false, admission_resume: false,
             compose_fee_msat: body["max_routing_fee_msat"].as_u64(), first_contact_msat: None, failure_final_on: None, operation_record: None,
-            direct: None, unpaid_release: None, approval_op: None,
+            direct: None, unpaid_release: None, approval_op: None, pays: pays(path, body),
         })
     }
 
@@ -639,7 +684,7 @@ impl Journal {
             max_msat, target: None, over_budget: false, accounting_msat: None, evidence_reservation_msat: None, paid: None, undelivered: None, charge_id: None, budgeted: false, all_in: false,
             peer: operation_id.as_ref().and(body["recipient"].as_str()).map(str::to_string),
             operation_id, dispatched_at: None, op, resumable: false, non_dispatch_proven: false, admission_resume: false, compose_fee_msat: body["max_routing_fee_msat"].as_u64(), first_contact_msat: None, failure_final_on: None, operation_record: None,
-            direct: None, unpaid_release: None, approval_op: None,
+            direct: None, unpaid_release: None, approval_op: None, pays: pays(path, body),
         };
         if let Some(id) = &pending.operation_id {
             let signal_kind = body["kind"].as_u64().unwrap_or(0);
@@ -3554,7 +3599,7 @@ mod tests {
     #[test]
     fn reconciliation_needs_exact_terminal_outgoing_evidence() {
         let p = Pending { id: "attempt".into(), rollback_charge_id: None, node_id:"node".into(), request_hash:"hash".into(), max_msat:2000,
-            target:Some(Target::Payment { hash:"abc".into() }), over_budget:false, accounting_msat: None, evidence_reservation_msat: None, failure_final_on: None, paid: None, undelivered: None, charge_id: None, budgeted: false, all_in: false, operation_id: None, dispatched_at: None, op: None, peer: None, resumable: false, non_dispatch_proven: false, admission_resume: false, compose_fee_msat: None, first_contact_msat: None, operation_record: None, direct: None, unpaid_release: None, approval_op: None };
+            target:Some(Target::Payment { hash:"abc".into() }), over_budget:false, accounting_msat: None, evidence_reservation_msat: None, failure_final_on: None, paid: None, undelivered: None, charge_id: None, budgeted: false, all_in: false, operation_id: None, dispatched_at: None, op: None, peer: None, resumable: false, non_dispatch_proven: false, admission_resume: false, compose_fee_msat: None, first_contact_msat: None, operation_record: None, direct: None, unpaid_release: None, approval_op: None, pays: None };
         assert_eq!(terminal(&p, &[]), None);
         assert_eq!(terminal(&p, &[json!({"payment_hash":"other", "amount_msat":2000, "direction":"outgoing", "status":"settled"})]), None);
         for status in ["pending", "inflight", "expired", "unknown"] {
@@ -3570,7 +3615,7 @@ mod tests {
     #[test]
     fn message_reconciliation_rejects_other_sender_and_recipient() {
         let p = Pending { id: "attempt".into(), rollback_charge_id: None, node_id:"node".into(), request_hash:"hash".into(), max_msat:2000,
-            target:Some(Target::Message { id:"abc".into(), peer:"peer".into() }), over_budget:false, accounting_msat: None, evidence_reservation_msat: None, failure_final_on: None, paid: None, undelivered: None, charge_id: None, budgeted: false, all_in: false, operation_id: None, dispatched_at: None, op: None, peer: None, resumable: false, non_dispatch_proven: false, admission_resume: false, compose_fee_msat: None, first_contact_msat: None, operation_record: None, direct: None, unpaid_release: None, approval_op: None };
+            target:Some(Target::Message { id:"abc".into(), peer:"peer".into() }), over_budget:false, accounting_msat: None, evidence_reservation_msat: None, failure_final_on: None, paid: None, undelivered: None, charge_id: None, budgeted: false, all_in: false, operation_id: None, dispatched_at: None, op: None, peer: None, resumable: false, non_dispatch_proven: false, admission_resume: false, compose_fee_msat: None, first_contact_msat: None, operation_record: None, direct: None, unpaid_release: None, approval_op: None, pays: None };
         let mut row = json!({"id":"abc", "sender":"other", "recipient":"peer", "payment_amount_msat":2000});
         assert_eq!(terminal(&p, &[row.clone()]), None);
         row["sender"] = json!("node");
