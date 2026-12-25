@@ -61,14 +61,18 @@ export function WalletFigure(props: {
   </section>;
 }
 
-/** What is waiting or held back, part by part, in the box's own figures. */
+/** What is waiting or held back, part by part, in the box's own figures. While the box is away it says that instead. */
 export function WaitingMoney(props: { wallet: WalletOverview | null; blocked: boolean }) {
-  const name = { pending: 'walletWaitingChain', closing: 'walletWaitingClosing', reserve: 'walletWaitingReserve', contested: 'uiContested' } as const;
+  const name = { pending: 'walletWaitingChain', closing: 'walletWaitingClosing', reserve: 'walletWaitingReserve', channel: 'walletWaitingChannel' } as const;
+  const parts = () => waitingMoney(props.wallet, props.blocked);
   return <section data-wallet-waiting>
     <TestMoneyMark />
-    <ul class="phone-group phone-waiting">
-      <For each={waitingMoney(props.wallet, props.blocked)}>{(p) => <li data-waiting={p.what}><span>{t(name[p.what])}</span><strong>{amount(p.sats * 1000, 'down')}</strong></li>}</For>
-    </ul>
+    <Show when={!props.blocked} fallback={<p class="phone-note" role="status" data-waiting-away>{t('walletWaitingAway')}</p>}>
+      <ul class="phone-group phone-waiting">
+        <For each={parts()}>{(p) => <li data-waiting={p.what}><span>{t(name[p.what])}</span><strong>{amount(p.sats * 1000, 'down')}</strong></li>}</For>
+      </ul>
+      <Show when={parts().length > 1}><p class="phone-note" data-waiting-overlap>{t('walletWaitingNotSum')}</p></Show>
+    </Show>
   </section>;
 }
 

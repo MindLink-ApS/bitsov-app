@@ -471,7 +471,7 @@ export function WalletPage(props: {
         </div></Show>
 
         <Switch>
-          <Match when={props.tab === 'activity' && !home() && !broken()}>
+          <Match when={props.tab === 'activity' && !home() && !broken() && behind() !== 'waiting'}>
             <ActivityView activity={activity} nameOf={props.personName ?? props.nameOf} now={props.now} invoiceCheck={invoiceCheck} onReceive={() => props.onTab('receive')} />
           </Match>
           <Match when={props.tab === 'channels' && !phone()}>

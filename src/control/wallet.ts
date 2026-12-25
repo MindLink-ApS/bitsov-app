@@ -136,13 +136,15 @@ export function onchainMore(w: WalletOverview | null, moneyBlocked: boolean): nu
 
 /**
  * Money the box holds that cannot be used now, each part as the box names it: coming in on the chain, in a
- * channel that is closing, held back for channel fees, or in dispute. Only parts above 0; they are not added
- * up, because the box's parts can overlap. Nothing while the figures are not from now.
+ * channel that is closing, held back for channel fees, or in a channel of ours that cannot be used this moment
+ * (still opening, or its other end away). Only parts above 0; they are not added up, because the box's parts can
+ * overlap. A disputed claim is not one of them: it may never come. Nothing while the figures are not from now.
  */
-export type WaitingPart = { what: 'pending' | 'closing' | 'reserve' | 'contested'; sats: number };
+export type WaitingPart = { what: 'pending' | 'closing' | 'reserve' | 'channel'; sats: number };
 export function waitingMoney(w: WalletOverview | null, moneyBlocked: boolean): WaitingPart[] {
   if (!w || moneyBlocked) return [];
-  const parts: [WaitingPart['what'], number | null | undefined][] = [['pending', w.onchain_pending_sats], ['closing', w.closing_sats], ['reserve', w.anchor_reserve_sats], ['contested', w.contested_sats]];
+  const idle = w.channels.filter((c) => !c.active && Number.isSafeInteger(c.local_balance_msat) && c.local_balance_msat > 0).reduce((n, c) => n + c.local_balance_msat, 0);
+  const parts: [WaitingPart['what'], number | null | undefined][] = [['pending', w.onchain_pending_sats], ['closing', w.closing_sats], ['reserve', w.anchor_reserve_sats], ['channel', Math.floor(idle / 1000)]];
   return parts.flatMap(([what, n]) => (typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? [{ what, sats: n }] : []));
 }
 
