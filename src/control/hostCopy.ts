@@ -15,6 +15,8 @@ export const HOST_HOLDS: readonly string[] = [
 export const HOST_DELIVERED_BY_BOX = 'Delivered: your box delivered the paid message by itself. It was paid once; nothing was paid or sent again.';
 /** The host's answer to a check that found the payment it held failed for good (app.rs `do_spend_reconcile`). */
 export const HOST_CHECK_FAILED = 'Previous action failed. Nothing was dispatched again.';
+/** The host's refusal while it still holds an earlier send whose result is not known: nothing was sent (app.rs `no_pending_spend`). */
+export const HOST_STILL_OUT = 'Check the pending result before starting another action.';
 export const HOST_APPROVE_CONTACT_FIRST = 'Approve this contact at your node first. Nothing was sent.';
 
 /**

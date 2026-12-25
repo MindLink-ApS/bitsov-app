@@ -116,47 +116,62 @@ export function RecentMoney(props: {
   </Show>;
 }
 
-/** A payment whose result is not known, or a request still open: neither is money that moved. */
-export const notDone = (a: Activity, now: number): boolean => a.kind === 'payment' ? a.status !== 'settled' && a.status !== 'failed'
-  : a.kind === 'invoice' && a.status === 'waiting' && ((a as LoggedActivity).expiresAt ?? 0) > now;
+/**
+ * A payment whose result is not known and that can still be asked about, or a request still open: neither is money
+ * that moved. A payment its box cannot tell the end of, or that keeps nothing to ask by, is in the list instead.
+ */
+export const notDone = (a: Activity, now: number): boolean => {
+  const l = a as LoggedActivity;
+  return a.kind === 'payment' ? a.status !== 'settled' && a.status !== 'failed' && !l.untold && (!!l.pendingId || !!l.bolt11)
+    : a.kind === 'invoice' && a.status === 'waiting' && (l.expiresAt ?? 0) > now;
+};
 
-/** The press that asks the box again about payments whose result is not known, and one line when it had no answer. */
-function AskAgain(props: { onAsk: () => Promise<void> }) {
-  const [busy, setBusy] = createSignal(false), [said, setSaid] = createSignal(false);
+/** What the box answered when a payment beside it was asked about again. */
+export type AskAnswer = 'ended' | 'untold' | 'open' | 'none';
+const ASKED = { untold: 'notDoneUntold', open: 'notDoneNoResult', none: 'notDoneNoAnswer' } as const;
+
+/** The press that asks the box again about one payment whose result is not known. What it answered is said by the list. */
+function AskAgain(props: { onAsk: () => Promise<AskAnswer>; onSaid: (a: AskAnswer) => void }) {
+  const [busy, setBusy] = createSignal(false);
   const ask = async () => {
     if (busy()) return;
-    setBusy(true); setSaid(false);
-    // The card is gone when the box did answer: the line is only for when it did not.
-    try { await props.onAsk(); } catch { /* no answer */ } finally { setBusy(false); setSaid(true); }
+    setBusy(true);
+    let said: AskAnswer = 'none';
+    try { said = await props.onAsk(); } catch { /* no answer */ } finally { setBusy(false); props.onSaid(said); }
   };
   return <div class="phone-not-done-check">
     <button type="button" data-not-done-check disabled={busy()} onClick={() => void ask()}>{t('uiCheckPendingResult390')}</button>
-    <Show when={said()}><p class="phone-note" role="status" data-not-done-said>{t('notDoneNoAnswer')}</p></Show>
   </div>;
 }
 
 /**
- * What is not done yet, above what moved. A payment whose result is not known is said as one that may be paid
- * only while the box still holds something open, and the check stands beside it. With nothing open it says that
- * its result is not known, with a press that asks the box again: it never says "do not pay again" for good.
- * The check itself stays on the page, so its answer is not lost at the moment it is final.
+ * What is not done yet, above what moved. A payment is said as one that may be paid only when its own line in the
+ * box's book is open or it is the one this app holds (`maybe`); every other one says that its result is not known,
+ * with a press that asks the box again. While this app holds a payment that no listed row is, a card says so.
+ * The check itself stays on the page, so its answer is not lost at the moment it is final, and so does what the
+ * last press was answered, also when its row has left for the list.
  */
-export function NotDone(props: { items: Activity[]; now: number; held: boolean; unread: (a: Activity) => string | null; check: JSX.Element; open: boolean; onAsk?: () => Promise<void> }) {
+export function NotDone(props: { items: Activity[]; now: number; held: boolean; unread: (a: Activity) => string | null; check: JSX.Element; open: boolean; maybe: (a: Activity) => boolean; onAsk?: (id: string) => Promise<AskAnswer> }) {
   const at = (ms: number) => t('notDoneAt', dayWord(ms, props.now), clock(ms));
-  const shown = () => props.items.length > 0 || props.open;
+  const [said, setSaid] = createSignal<AskAnswer | null>(null);
+  const payments = () => props.items.filter((a) => a.kind === 'payment');
+  const told = () => { const s = said(); return s === null || s === 'ended' ? null : s; };
+  const shown = () => props.items.length > 0 || props.open || told() !== null;
   return <section class="phone-not-done" data-wallet-not-done={shown() ? '' : undefined}>
       <Show when={shown()}><h2 class="phone-heading">{t('notDone')}</h2></Show>
-      <For each={props.items.filter((a) => a.kind === 'payment')}>{(a) => <><div class="phone-group phone-not-done-card" data-not-done={a.id}>
+      <For each={payments()}>{(a) => <><div class="phone-group phone-not-done-card" data-not-done={a.id}>
         <p><strong>{a.msat === null ? activityLabel(a) : t(a.label === 'Paid an invoice' ? 'sendBillFor' : 'notDonePayment', amount(a.msat, 'up'))}</strong><span>{at(a.at)}</span></p>
-        <Show when={props.open} fallback={<p><strong data-not-done-unknown>{t('notDoneUnknown')}</strong></p>}>
+        <Show when={props.maybe(a)} fallback={<p><strong data-not-done-unknown>{t('notDoneUnknown')}</strong></p>}>
           <p><strong class="warn">{t('notDoneMaybe')}</strong>{t('notDoneNotAgain')}</p>
         </Show>
       </div>
-      <Show when={!props.open && props.onAsk}><AskAgain onAsk={props.onAsk!} /></Show></>}</For>
-      <Show when={props.held && !props.items.some((a) => a.kind === 'payment')}><div class="phone-group phone-not-done-card" data-not-done="some">
+      {/* A card that says maybe paid while the box holds it open has the check beside it; every other one asks again. */}
+      <Show when={!(props.maybe(a) && props.open) && props.onAsk}><AskAgain onAsk={() => props.onAsk!(a.id)} onSaid={setSaid} /></Show></>}</For>
+      <Show when={props.held && !payments().some((a) => props.maybe(a))}><div class="phone-group phone-not-done-card" data-not-done="some">
         <p><strong>{t('notDoneSome')}</strong></p>
         <p><strong class="warn">{t('notDoneMaybe')}</strong>{t('notDoneNotAgain')}</p>
       </div></Show>
+      <Show when={told()}>{(w) => <p class="phone-note" role="status" data-not-done-said>{t(ASKED[w()])}</p>}</Show>
       <Show when={props.open && props.held}><p class="phone-note">{t('notDoneHeld')}</p></Show>
       <div class="phone-not-done-check">{props.check}</div>
       <For each={props.items.filter((a) => a.kind === 'invoice')}>{(a) => <p class="phone-not-done-ask" data-not-done={a.id}>
@@ -171,7 +186,7 @@ export function NotDone(props: { items: Activity[]; now: number; held: boolean; 
  * left after the figure was read, makes the figure untrue: it is not shown then, as on the live page.
  */
 export function StoredWallet(props: { seen: WalletSeen; box: string | null; link: JSX.Element; onBroken: () => void }) {
-  const mine = () => (props.box ? loggedActivity().filter((a) => a.kind === 'payment' && sameBox(a.box, props.box!)) : []);
+  const mine = () => (props.box ? loggedActivity().filter((a) => a.kind === 'payment' && !a.twin && sameBox(a.box, props.box!)) : []);
   const open = () => mine().filter((a) => a.status !== 'settled' && a.status !== 'failed');
   const after = () => mine().some((a) => a.status === 'settled' && a.at > props.seen.at);
   return <section class="phone-page phone-stored-wallet" data-phone-stored-wallet>

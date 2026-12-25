@@ -124,7 +124,8 @@ it('names people as the lists do, and never calls a payment that failed or is no
   // The box holds nothing open here: such a row says that its result is not known, and never "do not pay again".
   expect(row('open')).toContain('Result not known');
   expect(row('open')).not.toMatch(/Maybe paid|Do not pay/);
-  expect($('[data-wallet-recent] [data-activity-id="open"]')).toBeNull();
+  // It kept neither its ledger id nor its bill: nothing can ask about it again, so it stands in the list, not above it.
+  expect($('[data-not-done="open"]')).toBeNull();
   for (const id of ['failed', 'open']) expect(row(id)).not.toMatch(/−|Paid an invoice/);
   const names = [...document.querySelectorAll('[data-wallet-recent] li strong')].map((n) => n.textContent);
   expect(names).toContain('Maja');

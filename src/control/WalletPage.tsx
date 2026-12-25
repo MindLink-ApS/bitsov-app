@@ -7,7 +7,7 @@ import { t } from '../i18n';
 import { StripIsMark, TestMoneyFirst, TestMoneyMark, testStripShown } from './testMoney';
 import { shortPayee } from './bolt11';
 import { Group, PhoneBar, PhoneTitle, Row } from './phoneParts';
-import { IfBoxBreaks, NotDone, notDone, RECENT, ShareCode, RecentMoney, WalletButtons, WaitingMoney, WalletFigure, WalletRows } from './PhoneWallet';
+import { IfBoxBreaks, NotDone, notDone, RECENT, type AskAnswer, ShareCode, RecentMoney, WalletButtons, WaitingMoney, WalletFigure, WalletRows } from './PhoneWallet';
 import { SettledPayment } from './SettledPayment';
 import { NodeText, plainLine, SoftError } from './SoftError';
 import { DelayedSpinner } from './DelayedSpinner';
@@ -197,7 +197,11 @@ export function WalletPage(props: {
   spendGate: JSX.Element;
   pendingResult?: JSX.Element;
   /** Asks the box again about the payments made here whose result is not known. Reads only. */
-  onAskPayments?: () => Promise<void>;
+  onAskPayment?: (id: string) => Promise<AskAnswer>;
+  /** Whether a payment may have been paid and must not be paid again: its own line is open, or it is the one held. */
+  maybePaid?: (a: LoggedActivity) => boolean;
+  /** The payment this app holds its sends for is known by now: no card says it may be paid. */
+  heldKnown?: boolean;
   starter?: StarterBalanceProps;
   now: number;
   ownId: string;
@@ -445,7 +449,7 @@ export function WalletPage(props: {
         <Show when={!starterOpen()}>
         <Show when={!phone() || props.tab === 'send'}>{props.pendingResult}</Show>
         <Show when={home()}>
-          <NotDone items={openItems()} now={props.now} held={!!props.spendHeld} open={!!props.paymentOpen} check={props.pendingResult} onAsk={props.onAskPayments}
+          <NotDone items={openItems()} now={props.now} held={!!props.spendHeld && !props.heldKnown} open={!!props.paymentOpen} check={props.pendingResult} onAsk={props.onAskPayment} maybe={(a) => props.maybePaid?.(a as LoggedActivity) ?? false}
             unread={(a) => { const c = invoiceCheck((a as LoggedActivity).bolt11); return c === 'unknown' ? tr('caInvoiceStateUnknown') : c === 'unread' ? tr('caInvoiceNotChecked') : null; }} />
           <RecentMoney rows={activity.gathered().filter((g) => !g.item || !notDone(g.item, props.now)).slice(0, RECENT)} now={props.now} nameOf={props.personName ?? props.nameOf} incomplete={!activity.loading() && activity.incomplete()}
             status={(a) => invoiceWords(a, props.now, invoiceCheck((a as LoggedActivity).bolt11))} amount={(a) => <ActivityAmount a={a} />} onAll={() => setBehind('all')} />

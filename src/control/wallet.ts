@@ -358,6 +358,10 @@ export type LoggedActivity = Activity & {
    * sum until the box's own record of the bill says that it did; forgotten after {@link UNPROVEN_KEEP_MS}.
    */
   unproven?: true;
+  /** A payment its box was asked about and cannot tell the end of: its book no longer holds its line, and no bill was kept to ask by. */
+  untold?: true;
+  /** A row that turned out to tell a payment another row of the same bill tells: it is in no list and no sum. */
+  twin?: true;
 };
 /** How long a try that nothing proves is kept to be asked about. */
 export const UNPROVEN_KEEP_MS = 14 * 86_400_000;
@@ -448,9 +452,9 @@ export function artifactActivity(a: Artifact, who: string | null): LoggedActivit
 }
 
 /** Entries made at this box. A try that nothing proves is not one of them. */
-export const ofBox = (items: LoggedActivity[], box: string): LoggedActivity[] => items.filter((a) => sameBox(a.box, box) && !a.unproven);
+export const ofBox = (items: LoggedActivity[], box: string): LoggedActivity[] => items.filter((a) => sameBox(a.box, box) && !a.unproven && !a.twin);
 /** Older entries that never said their box: nobody can tell whose they are, so they are in no sum and no list of this box's. */
-export const ofNoBox = (items: LoggedActivity[]): LoggedActivity[] => items.filter((a) => !a.box && !a.unproven).sort((a, b) => b.at - a.at);
+export const ofNoBox = (items: LoggedActivity[]): LoggedActivity[] => items.filter((a) => !a.box && !a.unproven && !a.twin).sort((a, b) => b.at - a.at);
 
 /** Add entries not logged yet, with the box they were made at. An entry already logged keeps its status. */
 export function logActivity(added: LoggedActivity[], box?: string | null) {
@@ -488,7 +492,7 @@ export function endPayment(id: string, outcome: 'settled' | 'failed', msat?: num
   const items = log.items();
   const i = items.findIndex((a) => a.kind === 'payment' && a.id === id);
   if (i < 0 || final(items[i])) return;
-  const { bolt11: _bill, unproven: _shown, ...kept } = items[i];
+  const { bolt11: _bill, unproven: _shown, untold: _untold, ...kept } = items[i];
   const next = [...items];
   next[i] = { ...kept, status: outcome, ...(outcome === 'settled' && typeof msat === 'number' && msat > 0 ? { msat } : {}) };
   saveLog(next);
@@ -501,8 +505,11 @@ export function endPayment(id: string, outcome: 'settled' | 'failed', msat?: num
  * payment left, by its own clock (`boxOffset`: the box's clock minus this device's; not known, nothing is proven).
  * Anything else proves nothing.
  */
-export function billOutcome(a: LoggedActivity, record: PaymentRecord | undefined, o: { checkFailed: boolean; boxOffset: number | null }): 'settled' | 'failed' | null {
+export function billOutcome(a: LoggedActivity, record: PaymentRecord | undefined, o: { checkFailed: boolean; boxOffset: number | null }): 'settled' | 'failed' | 'before' | null {
   if (!record || record.direction !== 'sent') return null;
+  // A try whose answer was lost is paid by the box's payment only if the box dates that at or after the try left:
+  // one it settled before is an earlier payment of the same bill, and this press paid nothing again.
+  if (record.state === 'settled' && lostTry(a)) return o.boxOffset === null || record.at_ms === null ? null : record.at_ms >= Math.floor((a.at + o.boxOffset) / 1000) * 1000 ? 'settled' : 'before';
   if (record.state === 'settled') return 'settled';
   if (record.state !== 'failed' || !o.checkFailed || o.boxOffset === null || record.at_ms === null) return null;
   // The box dates its records in whole seconds.
@@ -519,14 +526,41 @@ export function billLeft(id: string) {
   next[i] = kept;
   saveLog(next);
 }
-/** A try that turned out to be a payment another row already tells: it goes, so one payment is one row. */
-export function dropUnproven(id: string) {
+/** A try at a bill whose answer was lost: only such a row is made here, not from a card. */
+export const lostTry = (a: Pick<LoggedActivity, 'id'>): boolean => a.id.startsWith('p:lost:');
+/**
+ * A row that tells the same payment as another row of its bill: the box has one payment under a bill's hash.
+ * A try whose answer was lost goes; a row made from a card stays, out of every list and sum, so it is not made again.
+ */
+export function endTwin(id: string) {
   const items = log.items();
-  if (items.some((a) => a.id === id && a.unproven)) saveLog(items.filter((a) => !(a.id === id && a.unproven)));
+  const i = items.findIndex((a) => a.id === id && a.kind === 'payment');
+  if (i < 0) return;
+  if (lostTry(items[i])) { saveLog(items.filter((_, j) => j !== i)); return; }
+  if (items[i].twin) return;
+  const { bolt11: _bill, unproven: _shown, untold: _untold, ...kept } = items[i];
+  const next = [...items];
+  next[i] = { ...kept, status: 'settled', twin: true };
+  saveLog(next);
+}
+/** Its box cannot tell how this payment ended: it leaves what is not finished for the list, its result not known. */
+export function markUntold(id: string) {
+  const items = log.items();
+  const i = items.findIndex((a) => a.id === id && a.kind === 'payment');
+  if (i < 0 || final(items[i]) || items[i].untold || items[i].bolt11) return;
+  const next = [...items];
+  next[i] = { ...items[i], untold: true };
+  saveLog(next);
 }
 /** Another row of the same box already says the payment under this bill's hash was made: the box has only one. */
 export const paidTwin = (items: LoggedActivity[], a: LoggedActivity): boolean =>
   !!a.hash && items.some((x) => x.id !== a.id && x.kind === 'payment' && !x.unproven && x.status === 'settled' && x.hash === a.hash && sameBox(x.box, a.box));
+/** Another row of this box tells a payment of this bill that did not fail: a new try at it is not a second payment. */
+export const billTold = (items: LoggedActivity[], box: string, hash: string, except?: string): boolean =>
+  items.some((x) => x.id !== except && x.kind === 'payment' && !x.twin && x.status !== 'failed' && x.hash === hash && sameBox(x.box, box));
+/** Which of a bill's rows is paid when the box says it was: the one with its ledger id, else the oldest that is not a lost try, else the oldest. */
+export const payFirst = (a: LoggedActivity, b: LoggedActivity): number =>
+  Number(!a.pendingId) - Number(!b.pendingId) || Number(lostTry(a)) - Number(lostTry(b)) || a.at - b.at;
 
 /** The chat card of a payment that ended on such proof, by its ledger id or by the bill it paid; null when this card is not it or is final. */
 export function endPaymentCard(a: Artifact, of: { pendingId?: string; bolt11?: string }, outcome: 'settled' | 'failed'): Artifact | null {
@@ -621,6 +655,9 @@ export function statusWords(a: Activity, now: number): string | null {
     return (a as LoggedActivity).readLate || !(a as LoggedActivity).bolt11 ? t('extraExpired') : tr('caInvoiceStateUnknown');
   }
   if (a.kind === 'payment') {
+    const l = a as LoggedActivity;
+    // Nothing more can be asked about it: its box cannot tell, or it kept neither its ledger id nor its bill.
+    if (a.status !== 'settled' && a.status !== 'failed' && (l.untold || (!l.pendingId && !l.bolt11))) return t('notDoneUnknown');
     return a.status === 'settled' ? t('extraPaid') : a.status === 'failed' ? t('extraFailed') : t('extraInProgress');
   }
   return null;

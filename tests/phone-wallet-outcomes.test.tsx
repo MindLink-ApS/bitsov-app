@@ -21,7 +21,7 @@ beforeEach(() => { localStorage.clear(); resetContactsForTests(); resetActivityL
 afterEach(() => { dispose?.(); document.body.innerHTML = ''; vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 /** The box: what its book says of each ledger id, what its own record says of each bill, and what a check answers. */
-type Box = { open: number; lines: Record<string, 'open' | 'settled' | 'unknown'>; records: Record<string, Partial<PaymentRecord>>; check: () => string; pay: Source['pay']; asked: () => InvoiceStatus };
+type Box = { open: number; lines: Record<string, 'open' | 'settled' | 'unknown'>; records: Record<string, Partial<PaymentRecord>>; check: () => string; pay: Source['pay']; asked: () => InvoiceStatus; down?: boolean; recordsDown?: boolean };
 async function wallet(box: Partial<Box> = {}) {
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPhone'); vi.stubGlobal('__TAURI_INTERNALS__', {});
   vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
@@ -35,8 +35,8 @@ async function wallet(box: Partial<Box> = {}) {
   source.messages = async () => [];
   source.invoiceAmount = async (bolt11) => ({ bolt11, amount_msat: 500_000, payee: '02' + 'ab'.repeat(32), description: null, expires_at_ms: Date.now() + HOUR, network: 'signet', payment_hash: HASH });
   source.pay = (...a) => b.pay(...a);
-  source.paymentOutcome = async (id) => ({ status: b.lines[id] ?? 'unknown' });
-  source.paymentRecords = async (list) => list.map((): PaymentRecord => ({ payment_hash: HASH, direction: null, state: 'none', amount_msat: null, at_ms: null, box_now_ms: Date.now(), ...b.records[HASH] }));
+  source.paymentOutcome = async (id) => { if (b.down) throw { code: 'node_unreachable', message: 'x' }; return { status: b.lines[id] ?? 'unknown' }; };
+  source.paymentRecords = async (list) => { if (b.recordsDown) throw { code: 'node_unreachable', message: 'x' }; return list.map((): PaymentRecord => ({ payment_hash: HASH, direction: null, state: 'none', amount_msat: null, at_ms: null, box_now_ms: Date.now(), ...b.records[HASH] })); };
   source.spendReconcile = async () => b.check();
   source.invoiceStatus = vi.fn(async () => b.asked());
   reads = source.invoiceStatus as never;
@@ -165,7 +165,7 @@ it('the answer to Check now stays in sight when it is final, also when no row is
 
 it('a payment that is not final while the box holds nothing open: result not known with a check beside it, never do not pay again', async () => {
   logActivity([paid('p:OLD', { pendingId: 'OLD' })], SAMPLE_OWN_ID);
-  const b = await wallet({ lines: { OLD: 'unknown' } });
+  const b = await wallet({ down: true });
   const card = () => $('[data-not-done="p:OLD"]');
   expect(card()!.textContent).toContain('Bill for 500 sats');
   expect(card()!.textContent).toContain('Result not known');
@@ -173,7 +173,10 @@ it('a payment that is not final while the box holds nothing open: result not kno
   const ask = $<HTMLButtonElement>('[data-wallet-not-done] [data-not-done-check]')!;
   expect(ask.textContent).toBe('Check now');
   ask.click(); await settle();
-  expect($('[data-not-done-said]')!.textContent).toBe('Your box has no answer yet.');
+  expect($('[data-not-done-said]')!.textContent, 'it did not answer').toBe('Your box has no answer yet.');
+  b.down = false; b.lines.OLD = 'open';
+  $<HTMLButtonElement>('[data-wallet-not-done] [data-not-done-check]')!.click(); await settle();
+  expect($('[data-not-done-said]')!.textContent, 'it answered: not done').toBe('Your box has no result for it yet.');
   expect(card()).not.toBeNull();
   b.lines.OLD = 'settled';
   $<HTMLButtonElement>('[data-wallet-not-done] [data-not-done-check]')!.click(); await settle();
@@ -193,7 +196,9 @@ it('a bill paid by a later try is not counted twice: the earlier row is not made
   const bill = sampleBolt11(500_000, null, HASH, Date.now() - 60_000);
   logActivity([paid('p:first', { bolt11: bill, hash: HASH }), paid('p:second', { status: 'settled', hash: HASH, at: Date.now() - 1000 })], SAMPLE_OWN_ID);
   await wallet({ records: { [HASH]: { direction: 'sent', state: 'settled', amount_msat: 500_000, at_ms: Date.now() } } });
-  expect(loggedActivity().map((a) => [a.id, a.status]).sort()).toEqual([['p:first', 'pending'], ['p:second', 'settled']]);
+  // The earlier row is that same payment: in no list and no sum.
+  expect(loggedActivity().map((a) => [a.id, a.status, !!a.twin]).sort()).toEqual([['p:first', 'settled', true], ['p:second', 'settled', false]]);
+  expect(document.querySelectorAll('[data-wallet-recent] li')).toHaveLength(1);
 });
 
 it('a bill whose reply was lost is listed once the box’s own record says it left, and as paid when the box says so', async () => {
@@ -270,4 +275,86 @@ it('one that ran out and that the box cannot place is asked about once per openi
   await vi.advanceTimersByTimeAsync(13_000); await settle();
   expect(reads).toHaveBeenCalledTimes(1);
   expect(row('late')).toMatch(/Unknown/);
+});
+
+const STILL_OUT = 'Outcome unknown; another spend is blocked until reconciled. Check the pending result before starting another action.';
+
+it('a press the host refused before anything left is not told as a payment, and once the bill settles one row tells it', async () => {
+  const bill = sampleBolt11(500_000, null, HASH, Date.now() - 60_000);
+  const box: Partial<Box> = { lines: {}, records: {} };
+  box.pay = async (_bolt11, msat) => { box.open = 505_000; box.lines!.L1 = 'open'; box.records![HASH] = { direction: 'sent', state: 'open', amount_msat: 500_000 }; return { method: 'invoice', amount_msat: msat, status: 'pending', paid_at_ms: Date.now(), pending_id: 'L1' }; };
+  Object.assign(await wallet(box), box);
+  await payBill(bill);
+  // The app is ended and opened again while the box still has it out: the page holds nothing now.
+  dispose!(); document.body.innerHTML = '';
+  box.pay = async () => { throw { code: 'spend_unknown', message: STILL_OUT }; };
+  Object.assign(await wallet(box), box);
+  await payBill(bill);
+  expect(document.querySelectorAll('[data-wallet-not-done] [data-not-done]:not([data-not-done="some"])'), 'one payment, one card').toHaveLength(1);
+  expect(loggedActivity().filter((a) => a.id.startsWith('p:lost:')), 'the refused press is no try').toEqual([]);
+  // It settles at the box.
+  box.lines!.L1 = 'settled'; box.open = 0; box.records![HASH] = { direction: 'sent', state: 'settled', amount_msat: 500_000, at_ms: Date.now() };
+  $('[data-phone-tab="chats"]')!.click(); await settle(); $('[data-phone-tab="wallet"]')!.click(); await settle();
+  expect($('[data-wallet-not-done] [data-not-done]')).toBeNull();
+  expect(loggedActivity().filter((a) => a.kind === 'payment').map((a) => [a.id, a.status])).toEqual([['p:L1', 'settled']]);
+});
+
+it('when one bill settles, every row of it is that one payment: the oldest is paid, and a try that turned out to be it goes, in whatever order they are read', async () => {
+  const bill = sampleBolt11(500_000, null, HASH, Date.now() - 120_000);
+  logActivity([paid('p:invoice:1:500000', { bolt11: bill, hash: HASH, at: Date.now() - 60_000 }), paid('p:lost:2:abab', { bolt11: bill, hash: HASH, at: Date.now() - 1000, status: 'unknown' })], SAMPLE_OWN_ID);
+  await wallet({ records: { [HASH]: { direction: 'sent', state: 'settled', amount_msat: 500_000, at_ms: Date.now() } } });
+  expect(loggedActivity().map((a) => [a.id, a.status])).toEqual([['p:invoice:1:500000', 'settled']]);
+  expect($('[data-wallet-not-done] [data-not-done]')).toBeNull();
+});
+
+it('a try at a bill the box paid long before this press is not a second payment', async () => {
+  const bill = sampleBolt11(500_000, null, HASH, Date.now() - 3 * HOUR);
+  // Paid before rows kept their bill: no hash on it.
+  logActivity([paid('p:invoice:9:500000', { status: 'settled', at: Date.now() - 2 * HOUR })], SAMPLE_OWN_ID);
+  const box: Partial<Box> = { records: { [HASH]: { direction: 'sent', state: 'settled', amount_msat: 500_000, at_ms: Date.now() - 2 * HOUR } } };
+  box.pay = async () => { throw { code: 'node_error', message: 'x' }; };
+  Object.assign(await wallet(box), box);
+  await payBill(bill);
+  $('[data-phone-tab="chats"]')!.click(); await settle(); $('[data-phone-tab="wallet"]')!.click(); await settle();
+  expect(loggedActivity().filter((a) => a.status === 'settled'), 'paid once').toHaveLength(1);
+  expect(loggedActivity().filter((a) => a.id.startsWith('p:lost:'))).toEqual([]);
+});
+
+it('a row whose line the book no longer holds and that kept no bill leaves "not finished" for the list: its box cannot tell, and the press says so', async () => {
+  logActivity([paid('p:OLD', { pendingId: 'OLD', at: Date.now() - 2 * HOUR }), paid('p:direct', { label: 'Paid a node directly', at: Date.now() - 3 * HOUR })], SAMPLE_OWN_ID);
+  const b = await wallet({ down: true });
+  expect($('[data-not-done="p:direct"]'), 'nothing can ever be asked about it').toBeNull();
+  expect(row('p:direct')).toMatch(/Result not known/);
+  b.down = false;
+  $<HTMLButtonElement>('[data-not-done="p:OLD"] ~ * [data-not-done-check], [data-wallet-not-done] [data-not-done-check]')!.click(); await settle();
+  expect($('[data-not-done="p:OLD"]')).toBeNull();
+  expect($('[data-not-done-said]')!.textContent).toBe('Your box cannot tell how this one ended.');
+  expect(row('p:OLD')).toMatch(/Result not known/);
+  expect(document.body.textContent).not.toMatch(/Do not pay it again|no answer yet/);
+});
+
+it('"maybe paid" goes on the payment that is open, not on an old row whose own line is not open', async () => {
+  const other = 'cd'.repeat(32);
+  logActivity([paid('p:invoice:1:500000', { bolt11: sampleBolt11(500_000, null, other, Date.now() - HOUR), hash: other, at: Date.now() - HOUR })], SAMPLE_OWN_ID);
+  const box: Partial<Box> = { records: {} };
+  box.pay = async () => { box.open = 505_000; throw { code: 'spend_unknown', message: 'Outcome unknown; another spend is blocked until reconciled. The node did not return a complete response.' }; };
+  Object.assign(await wallet(box), box);
+  await payBill(sampleBolt11(500_000, null, HASH, Date.now() - 60_000));
+  expect($('[data-not-done="p:invoice:1:500000"]')!.textContent).toContain('Result not known');
+  expect($('[data-not-done="p:invoice:1:500000"]')!.textContent).not.toContain('Maybe paid');
+  expect($('[data-not-done="some"]')!.textContent).toMatch(/A payment.*Maybe paid.*Do not pay it again\./);
+});
+
+it('a check that found the held payment failed still ends its row when the box’s record is read later', async () => {
+  const bill = sampleBolt11(500_000, null, HASH, Date.now() - 60_000);
+  logActivity([paid('p:invoice:1:500000', { bolt11: bill })], SAMPLE_OWN_ID);
+  const box: Partial<Box> = { open: 505_000, records: {}, recordsDown: true };
+  box.check = () => { box.open = 0; box.records![HASH] = { direction: 'sent', state: 'failed', at_ms: Date.now() }; return FAILED; };
+  const b = await wallet(box);
+  Object.assign(b, box);
+  await check();
+  expect(loggedActivity()[0].status, 'the records could not be read').toBe('pending');
+  b.recordsDown = false;
+  $<HTMLButtonElement>('[data-wallet-not-done] [data-not-done-check]')!.click(); await settle();
+  expect(loggedActivity()[0].status).toBe('failed');
 });
