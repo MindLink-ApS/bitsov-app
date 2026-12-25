@@ -12684,6 +12684,11 @@ async fn do_file_send(
     require_conversation_ceiling(state, &recipient, &caps).await?;
     let body = act::file_upload_body(filename, mime_type, data_b64)?;
     let content = blake3::hash(data_b64.as_bytes()).to_hex().to_string();
+    // Refused before the upload when the send itself would be; asked again under the lock.
+    let own = state.node_id.lock().unwrap().clone().unwrap_or_default();
+    if let Some(dir) = app_files_dir(state) {
+        spend_journal::fence_for(&dir.join("app-spend"), &own, "/files/", &serde_json::json!({"recipient": recipient, (spend_journal::HOST_FILE): content}))?;
+    }
     let filename = body["filename"].as_str().unwrap_or_default().to_string();
     let quote: control::KindPrice = get_json(state, &control::price_path(act::KIND_FILE_REF)).await?;
     ceiling(act::payment_quote(quote.price_msat.max(act::MIN_PAYMENT_MSAT))?.total_msat, max_msat)?;
@@ -13890,6 +13895,25 @@ async fn spend_dismiss_undelivered(
     reject_sealed_window(&window)?;
     drop(window);
     do_spend_dismiss_undelivered(state.inner(), &pending_id)
+}
+
+/// The person lets go of a payment another box holds here (`spend_journal::Journal::let_go`). Sends nothing.
+#[tauri::command(rename_all = "snake_case")]
+async fn spend_let_go(
+    window: WebviewWindow<impl tauri::Runtime>,
+    state: State<'_, NodeState>,
+    name: String,
+) -> Result<(), ActionError> {
+    reject_sealed_window(&window)?;
+    drop(window);
+    do_spend_let_go(state.inner(), &name)
+}
+
+fn do_spend_let_go(state: &NodeState, name: &str) -> Result<(), ActionError> {
+    let Ok(_money) = state.money.try_lock() else {
+        return Err(ActionError::new("money_busy", "Another payment action is still running. Nothing was changed; try again in a moment."));
+    };
+    locked_spend_journal(state)?.let_go(name)
 }
 
 fn budget_view(state: &NodeState) -> Result<budget::BudgetView, ActionError> {
@@ -16617,6 +16641,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             message_send,
             message_retry,
             spend_dismiss_undelivered,
+            spend_let_go,
             room_quote,
             invoice_create,
             invoice_amount,
@@ -40949,6 +40974,7 @@ mod assistant_acl_tests {
                 "message_send",
                 "message_retry",
                 "spend_dismiss_undelivered",
+                "spend_let_go",
                 "room_quote",
                 "invoice_create",
                 "invoice_amount",

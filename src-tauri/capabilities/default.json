@@ -113,6 +113,7 @@
     "allow-message-send",
     "allow-message-retry",
     "allow-spend-dismiss-undelivered",
+    "allow-spend-let-go",
     "allow-room-quote",
     "allow-invoice-create",
     "allow-invoice-amount",

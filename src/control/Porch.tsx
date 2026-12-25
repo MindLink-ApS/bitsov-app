@@ -4,7 +4,7 @@ import { t as tr } from '../i18n';
 // this node from theirs. Each read pays once, after one review the owner
 // confirms; cards the node already holds open for free and say so.
 import { createEffect, createSignal, For, Match, on, onMount, Show, Switch, type JSX } from 'solid-js';
-import type { PaymentQuote, Peer, PorchCard, PorchRead, SpendView } from './types';
+import type { ActionError, PaymentQuote, Peer, PorchCard, PorchRead, SpendView } from './types';
 import type { Source } from './source';
 import { amount as fmtAmount, shownTotal, shortId } from './format';
 import { asActionError, spendLine } from './state';
@@ -26,6 +26,8 @@ type Props = {
   spend: SpendView | null;
   spendGate: JSX.Element;
   nameOf: (id: string) => string;
+  /** The read was refused, whatever for. */
+  onRefused?: (error: ActionError) => void;
 };
 
 type Review = { peer: string; path: string; quote: PaymentQuote };
@@ -114,7 +116,9 @@ export function PorchPanel(props: Props) {
         setShown({ peer: rv.peer, card: prior?.peer === rv.peer ? prior.card : heldFor(rv.peer), page: r });
       }
     } catch (e) {
-      setError(asActionError(e).message);
+      const error = asActionError(e);
+      setError(error.message);
+      props.onRefused?.(error);
     } finally {
       setBusy(false);
     }

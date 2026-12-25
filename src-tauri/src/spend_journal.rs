@@ -396,7 +396,10 @@ impl Parked {
 }
 
 pub fn read_parked(dir: &Path, node_id: Option<&str>) -> Result<Parked, ActionError> {
-    let slot = read_slot(dir)?;
+    read_parked_beside(dir, read_slot(dir)?, node_id)
+}
+
+fn read_parked_beside(dir: &Path, slot: Option<Pending>, node_id: Option<&str>) -> Result<Parked, ActionError> {
     let mut parked = Parked { records: Vec::new(), hold_all: false, unreadable: false };
     let names = parked_names(dir)?;
     for name in &names {
@@ -504,27 +507,83 @@ impl Pending {
     }
 }
 
-/// Refused because another box may have paid the same already.
-fn held_at_another_box(node_id: &str) -> ActionError {
-    let code = crate::control::node_id(node_id).map_or_else(|_| "?".into(), |id| crate::remote_access::node_id_fingerprint(&id));
-    ActionError::new("not_dispatched", format!("Another box you used on this device ({code}) may already have paid this. Connect to that box again to see how it ended. Nothing was sent or paid now."))
+/// What the person has let go of at another box ([`Journal::let_go`]), by name, beside its records.
+const LET_GO: &str = "let-go.json";
+
+/// Something open at another box, and what it holds here.
+struct Elsewhere {
+    /// The record's id, or which fault it is.
+    name: String,
+    node_id: Option<String>,
+    request_hash: String,
+    /// What it pays for. Empty: not known, so it may be anything.
+    pays: Vec<String>,
+    /// Known to be paid; that box still has to deliver it.
+    paid: bool,
+}
+
+/// All that holds at one other box: its records, and records that cannot be read or are missing.
+fn elsewhere(place: &Path) -> Vec<Elsewhere> {
+    let slot = read_slot(place);
+    let known = slot.as_ref().ok().cloned().flatten();
+    let parked = read_parked_beside(place, known.clone(), None).ok();
+    let damaged = slot.is_err() || parked.as_ref().is_none_or(|parked| parked.hold_all);
+    let node_id = known.iter().chain(parked.iter().flat_map(|parked| &parked.records)).map(|p| p.node_id.clone()).find(|node| !node.is_empty());
+    let mut all: Vec<Elsewhere> = known.into_iter().filter(|p| !is_sentinel(p)).chain(parked.into_iter().flat_map(|parked| parked.records))
+        .map(|p| Elsewhere {
+            name: if p.id.is_empty() { p.request_hash.clone() } else { p.id.clone() },
+            node_id: Some(p.node_id.clone()), pays: p.paid_for(), paid: p.undelivered.is_some(), request_hash: p.request_hash,
+        }).collect();
+    if damaged {
+        // Named by what is there: another fault is another question to the person.
+        let slot = read_file(place, &place.join("spend-pending.json")).map(|bytes| blake3::hash(&bytes).to_hex().to_string());
+        let what = format!("{:?} {:?} {slot:?}", place.file_name(), parked_names(place).ok());
+        all.push(Elsewhere { name: mark("fault", &what), node_id, request_hash: String::new(), pays: vec![], paid: false });
+    }
+    all
+}
+
+/// The places of the other boxes.
+fn other_places(dir: &Path) -> Result<Vec<PathBuf>, ActionError> {
+    Ok(read_entries(dir, &dir.join(OTHER_BOXES))?.into_iter().filter(|e| !e.file_name().to_string_lossy().starts_with('.')).map(|e| e.path()).collect())
+}
+
+/// What cannot be read was not let go of.
+fn let_go_at(place: &Path) -> Vec<String> {
+    crate::app::device::read_private(&place.join(LET_GO)).ok().flatten().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+impl Elsewhere {
+    /// Refused: another box may have paid the same already. It names what holds, so that the person can let go of it.
+    fn refused(&self) -> ActionError {
+        let code = self.node_id.as_deref().and_then(|id| crate::control::node_id(id).ok())
+            .map_or_else(|| "?".into(), |id| crate::remote_access::node_id_fingerprint(&id));
+        let words = if self.pays.is_empty() {
+            format!("A payment at another box you used on this device ({code}) has no known result, and the app cannot tell what it was for, so nothing is sent or paid. To see how it ended, pair with that box again with a new code from it.")
+        } else if self.paid {
+            format!("This was already paid at another box you used on this device ({code}), and that box may still deliver it. Nothing was sent or paid now.")
+        } else {
+            format!("Another box you used on this device ({code}) may already have paid this. Nothing was sent or paid now. To see how it ended, pair with that box again with a new code from it.")
+        };
+        ActionError { reason: Some("another_box".into()), ..ActionError::new("not_dispatched", words).for_pending(&self.name) }
+    }
 }
 
 /// One thing is paid by one box only: not here while its outcome at another box is open, or while that box
-/// still has to deliver what it was paid for.
+/// still has to deliver what it was paid for. A record of something unknown holds everything. Until the
+/// person lets go of it.
 fn not_at_another_box(dir: &Path, path: &str, body: &serde_json::Value) -> Result<(), ActionError> {
     let pays = pays(path, body);
     let request = blake3::hash(format!("{path}\n{body}").as_bytes()).to_hex().to_string();
-    for place in read_entries(dir, &dir.join(OTHER_BOXES))?.into_iter().filter(|e| !e.file_name().to_string_lossy().starts_with('.')) {
-        let parked = read_parked(&place.path(), None)?;
-        if parked.unreadable { return Err(ActionError::new("not_dispatched", HELD_UNREADABLE)); }
-        for open in read_slot(&place.path())?.into_iter().chain(parked.records) {
-            if open.request_hash == request || pays.as_ref().is_some_and(|pays| open.paid_for().contains(pays)) {
-                return Err(held_at_another_box(&open.node_id));
-            }
+    let mut unknown = None;
+    for place in other_places(dir)? {
+        let let_go = let_go_at(&place);
+        for open in elsewhere(&place).into_iter().filter(|open| !let_go.contains(&open.name)) {
+            if open.request_hash == request || pays.as_ref().is_some_and(|pays| open.pays.contains(pays)) { return Err(open.refused()); }
+            if open.pays.is_empty() { unknown = Some(open); }
         }
     }
-    Ok(())
+    unknown.map_or(Ok(()), |open| Err(open.refused()))
 }
 
 /// A private folder below the journal folder, made level by level.
@@ -878,7 +937,8 @@ impl Journal {
             stop_at("aside_parked")?;
         }
         if let Some(p) = read_slot(&self.dir)?.filter(|p| p.node_id != node_id) {
-            if p.resumable && p.accounting_msat.is_none() && p.paid.is_none() && p.undelivered.is_none() && p.evidence_reservation_msat.is_none() {
+            // One that is free only because time passed may still be carried out there, under its operation.
+            if p.resumable && (p.operation_id.is_none() || p.non_dispatch_proven) && p.accounting_msat.is_none() && p.paid.is_none() && p.undelivered.is_none() && p.evidence_reservation_msat.is_none() {
                 self.remove_slot()?;
             } else {
                 let place = own_place(&self.dir, &p.node_id);
@@ -906,6 +966,18 @@ impl Journal {
         // Parked records are never without the mark that holds an older app.
         if absent(&slot) { self.free_slot()?; }
         Ok(())
+    }
+
+    /// The person lets go of what another box holds here, knowing that it may then be paid twice. That one
+    /// thing only, and only here: its record stays as it is, for that box, and sends or ends nothing.
+    pub fn let_go(&self, name: &str) -> Result<(), ActionError> {
+        for place in other_places(&self.dir)? {
+            let mut let_go = let_go_at(&place);
+            if let_go.iter().any(|one| one == name) || !elsewhere(&place).iter().any(|open| open.name == name) { continue; }
+            let_go.push(name.into());
+            return crate::app::device::write_private(&place.join(LET_GO), &serde_json::to_vec(&let_go).map_err(unknown)?).map_err(unknown);
+        }
+        Err(ActionError::new("retry_unavailable", "This is no longer held for another box. Nothing was changed."))
     }
 
     /// Whether the parked copy of `id` is still there.

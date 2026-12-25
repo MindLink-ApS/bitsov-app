@@ -105,7 +105,7 @@ async fn every_sender_path_hits_fence_for() {
         }
     }
     drop(journal);
-    let held = pay_once::before_asking(&node.state).err().expect("pay once is held before anything is asked");
+    let held = pay_once::before_asking(&node.state, "x").err().expect("pay once is held before anything is asked");
     assert_eq!(ActionError::from(held).message, spend_journal::HELD_BY_UNDELIVERED);
 }
 
@@ -728,6 +728,7 @@ async fn what_another_box_may_have_paid_is_not_sent_again_by_this_one() {
             "keysend" => do_payment_keysend(&node.state, &ln, 2_000, None, 7_000).await.map(|_| ()),
             _ => do_file_send(&node.state, A, "hi.txt", "text/plain", "aGk=", 8_000, None).await.map(|_| ()),
         } };
+        let uploaded = || node.posts().iter().filter(|(p, _)| p == "/files").count();
         let paid = || node.posts().iter().filter(|(p, _)| p == "/messages/compose" || p == "/payments/keysend" || p.ends_with("/send")).count();
         let first = press().await.unwrap_err();
         assert!(["spend_unknown", "payment_unknown"].contains(&first.code), "{what}: {} {}", first.code, first.message);
@@ -737,6 +738,24 @@ async fn what_another_box_may_have_paid_is_not_sent_again_by_this_one() {
         let again = press().await.unwrap_err();
         if paid() != 1 { wrong.push(format!("{what}: sent {} times", paid())); }
         else if !again.message.contains(&other) { wrong.push(format!("{what}: held, but not said why: {} {}", again.code, again.message)); }
+        if uploaded() > 1 { wrong.push(format!("{what}: sent to the box before the no")); }
+        // The person lets it go: the next press is a new payment, and no press before that.
+        if let Err(e) = do_spend_let_go(&node.state, again.pending_id.as_deref().unwrap_or("none")) { wrong.push(format!("{what}: cannot be let go: {}", e.message)); continue; }
+        assert_eq!(paid(), 1, "{what}: letting go sends nothing");
+        let _ = press().await;
+        if paid() != 2 { wrong.push(format!("{what}: still held")); }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// The same invoice, open at another box, is refused before the box is asked or the person is prompted.
+#[tokio::test]
+async fn an_invoice_another_box_may_have_paid_is_refused_before_the_prompt() {
+    let node = fake(AuthMode::Local, happy());
+    let journal = locked_spend_journal(&node.state).unwrap();
+    journal.begin("02cd", "/payments/pay", &serde_json::json!({"bolt11": act::TEST_INVOICE_1000}), 5).unwrap();
+    journal.keep_for(OWN).unwrap();
+    drop(journal);
+    let held = ActionError::from(pay_once::before_asking(&node.state, act::TEST_INVOICE_1000).err().unwrap());
+    assert_eq!(held.reason.as_deref(), Some("another_box"), "{}", held.message);
 }

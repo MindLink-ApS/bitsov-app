@@ -1008,12 +1008,12 @@ fn client(state: &NodeState) -> Result<String, ActionError> {
 /// The whole press: one review, one Touch ID, the box pays.
 pub(crate) async fn pay(state: &NodeState, bolt11: &str, amount_msat: u64, max_msat: u64, who: &Who) -> Result<act::PaymentReceipt, ActionError> {
     let payment = Payment::decode(bolt11, amount_msat, max_msat).map_err(NotSent::from)?;
-    let (client, (blob, key_id)) = before_asking(state)?;
+    let (client, (blob, key_id)) = before_asking(state, bolt11)?;
     approve_and_pay_as(state, &client, &key_id, &payment, who, |message, reason| device_sign(blob, message, reason)).await
 }
 
 /// The host's own checks before the box is asked: before the send, so [`NotSent`].
-pub(crate) fn before_asking(state: &NodeState) -> Result<(String, (DeviceSigningKey, String)), NotSent> {
+pub(crate) fn before_asking(state: &NodeState, bolt11: &str) -> Result<(String, (DeviceSigningKey, String)), NotSent> {
     refuse_if_paused(state)?;
     // Any open record holds this payment back, and it never leaves: said as such.
     // Read from the snapshot, so a check holding the journal (by hand, or the
@@ -1024,7 +1024,7 @@ pub(crate) fn before_asking(state: &NodeState) -> Result<(String, (DeviceSigning
     }
     // A parked paid message holds payments too (`unsaved` decides again under the lock).
     let node_id = state.node_id.lock().unwrap().clone().unwrap_or_default();
-    spend_journal::fence_for(&dir.join("app-spend"), &node_id, "/payments/pay", &serde_json::Value::Null)?;
+    spend_journal::fence_for(&dir.join("app-spend"), &node_id, "/payments/pay", &serde_json::json!({"bolt11": bolt11}))?;
     let client = client(state)?;
     Ok((client, owner_approval::registered_key(state)?))
 }

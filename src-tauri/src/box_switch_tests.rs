@@ -1004,6 +1004,8 @@ fn an_invoice_open_at_the_old_box_is_not_paid_by_the_new_one() {
             "request id" => { old.direct = Some(spend_journal::DirectRequest { request_id: "r".into(), path: "/payments/pay".into(), body: body.clone() }); old.request_hash = "x".into(); }
             _ => {}
         }
+        // The first two as the version before kept them: known by what they hold, not by `pays`.
+        if how != "neither" { old.pays = None; }
         journal.save(&old).unwrap();
         journal.keep_for(&node(NEW)).unwrap();
         let error = journal.begin(&node(NEW), "/payments/pay", &body, 6000).unwrap_err();
@@ -1039,9 +1041,11 @@ fn nothing_open_at_the_old_box_is_paid_again_by_the_new_one() {
     for (what, path, first, path_again, again, other) in &cases {
         // As a send with an operation of its box, without one, saved by a version before this one, and paid but not delivered.
         for how in ["plain", "with an operation", "of the version before", "undelivered"] {
+            // It kept nothing to know these by: all that is known is that one of them may be paid.
+            let unknown = how == "of the version before" && ["a file", "a page", "a room message"].contains(what);
             let operation = match how {
                 "plain" => None,
-                "of the version before" if ["a file", "a page", "a room message"].contains(what) => continue, // it kept nothing to know them by
+                _ if unknown => None,
                 "undelivered" | "with an operation" if *what != "a message" => continue,
                 _ if *what == "a message" => Some((spend_journal::new_operation_id().unwrap(), spend_journal::operation(first))),
                 _ => None,
@@ -1054,7 +1058,7 @@ fn nothing_open_at_the_old_box_is_paid_again_by_the_new_one() {
                 let mut value = serde_json::to_value(&old).unwrap();
                 value.as_object_mut().unwrap().remove("pays");
                 old = serde_json::from_value(value).unwrap();
-                if operation.is_none() { old.direct = Some(spend_journal::DirectRequest { request_id: "a".into(), path: path.clone(), body: first.clone() }); }
+                if operation.is_none() && !unknown { old.direct = Some(spend_journal::DirectRequest { request_id: "a".into(), path: path.clone(), body: first.clone() }); }
                 journal.save(&old).unwrap();
             }
             if how == "undelivered" {
@@ -1075,6 +1079,8 @@ fn nothing_open_at_the_old_box_is_paid_again_by_the_new_one() {
             }
             if spend_journal::read_pending(&dir).unwrap().is_some() { wrong.push(format!("{what}, {how}: something was begun")); continue; }
             match journal.begin(&node(NEW), path_again, other, 6000) {
+                Ok(_) if unknown => { wrong.push(format!("{what}, {how}: the app cannot know this is another")); journal.clear().unwrap(); }
+                Err(e) if unknown && e.message.contains("cannot tell") => {}
                 Ok(_) => journal.clear().unwrap(),
                 Err(e) => wrong.push(format!("{what}, {how}: something else is held too: {}", e.message)),
             }
@@ -1084,6 +1090,88 @@ fn nothing_open_at_the_old_box_is_paid_again_by_the_new_one() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// The way on: the person lets go of the one thing that is held, after its box is gone. Nothing else is freed,
+// and back at that box its record is there and holds as before.
+#[test]
+fn what_another_box_holds_can_be_let_go_by_the_person() {
+    use serde_json::json;
+    let folder = tempfile::tempdir().unwrap();
+    let dir = folder.path().join("app-spend");
+    let (slot, parked) = open_payments(&dir, &node(OLD));
+    let journal = Journal::open(&dir).unwrap();
+    journal.keep_for(&node(NEW)).unwrap();
+    let (paid, open) = (message(&"ab".repeat(32)), message(&"cd".repeat(32)));
+    let begin = |body: &serde_json::Value| journal.begin(&node(NEW), "/messages/compose", body, 1000).map(|p| { journal.clear().unwrap(); p.id });
+    for (body, id, words) in [(&paid, &parked, "may still deliver it"), (&open, &slot, "a new code from it")] {
+        let held = begin(body).unwrap_err();
+        assert_eq!((held.code, held.reason.as_deref(), held.pending_id.as_ref()), ("not_dispatched", Some("another_box"), Some(id)));
+        assert!(held.message.contains(words) && held.message.contains(&code(OLD)), "{}", held.message);
+    }
+    assert!(journal.let_go("something else").is_err());
+    journal.let_go(&parked).unwrap();
+    begin(&paid).expect("the person let go of it");
+    assert_eq!(begin(&open).unwrap_err().pending_id, Some(slot.clone()), "that one alone");
+    assert!(journal.let_go(&parked).is_err(), "it holds nothing any more");
+    drop(journal);
+    let journal = Journal::open(&dir).unwrap();
+    assert!(journal.begin(&node(NEW), "/messages/compose", &paid, 1000).is_ok(), "also after a restart");
+    journal.clear().unwrap();
+    journal.keep_for(&node(OLD)).unwrap();
+    assert_eq!(open_ids(&dir, &node(OLD)), (Some(slot), vec![parked]));
+    assert!(!journal.begin(&node(OLD), "/messages/compose", &paid, 1000).is_ok());
+    // Also when the app cannot tell what it was for, or cannot read it: everything goes again, and it stays on disk.
+    for how in ["unknown", "broken slot", "broken parked", "one missing"] {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path().join("app-spend");
+        open_payments(&dir, &node(OLD));
+        let journal = Journal::open(&dir).unwrap();
+        if how == "unknown" {
+            let mut old = journal.pending().unwrap().unwrap();
+            old.pays = None;
+            journal.save(&old).unwrap();
+        }
+        if how == "one missing" { journal.clear().unwrap(); }
+        journal.keep_for(&node(NEW)).unwrap();
+        let place = std::fs::read_dir(dir.join("other-boxes")).unwrap().next().unwrap().unwrap().path();
+        let one = std::fs::read_dir(place.join("parked")).unwrap().next().unwrap().unwrap().path();
+        match how {
+            "broken slot" => std::fs::write(place.join("spend-pending.json"), b"broken").unwrap(),
+            "broken parked" => std::fs::write(one, b"broken").unwrap(),
+            "one missing" => std::fs::remove_file(one).unwrap(),
+            _ => {}
+        }
+        let before = files(&place);
+        let send = |body: serde_json::Value| journal.begin(&node(NEW), "/messages/compose", &body, 1000).map(|_| journal.clear().unwrap());
+        let held = send(message(&"ef".repeat(32))).expect_err(how);
+        assert_eq!((held.code, held.reason.as_deref()), ("not_dispatched", Some("another_box")), "{how}");
+        assert!(held.message.contains("cannot tell"), "{how}: {}", held.message);
+        assert!(held.message.contains(&code(OLD)), "{how}: {}", held.message);
+        journal.let_go(&held.pending_id.unwrap()).unwrap();
+        send(message(&"ef".repeat(32))).unwrap_or_else(|e| panic!("{how}: {}", e.message));
+        // What can still be read holds the same thing as before.
+        if how == "broken slot" { assert!(send(message(&"ab".repeat(32))).is_err(), "{how}: the paid one is known"); }
+        assert!(before.iter().all(|file| files(&place).contains(file)), "{how}: changed on disk");
+        // Another fault is another question.
+        std::fs::write(place.join("parked").join(format!("{}.json", "9".repeat(64))), b"broken").unwrap();
+        assert!(send(json!({"recipient": "ee".repeat(32), "is_room": false, "kind": 1})).is_err(), "{how}: a new fault");
+    }
+}
+
+// A record that only waiting made free keeps its operation: its box may still carry it out.
+#[test]
+fn a_message_the_old_box_may_still_carry_out_is_not_dropped() {
+    for proven in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let journal = Journal::open(&folder.path().join("app-spend")).unwrap();
+        let text = message(&"cd".repeat(32));
+        let mut old = journal.begin_operation(&node(OLD), "/messages/compose", &text, 1000, Some((spend_journal::new_operation_id().unwrap(), spend_journal::operation(&text)))).unwrap();
+        (old.resumable, old.non_dispatch_proven) = (true, proven);
+        journal.save(&old).unwrap();
+        journal.keep_for(&node(NEW)).unwrap();
+        assert_eq!(journal.begin(&node(NEW), "/messages/compose", &text, 1000).is_ok(), proven, "proven={proven}");
+    }
 }
 
 // Forget while a new box waits for its words. Nobody confirmed it: it is left, and nothing of either box stays.

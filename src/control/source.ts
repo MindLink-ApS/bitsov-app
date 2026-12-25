@@ -306,6 +306,8 @@ export interface Source {
   retry(recipient: string, plaintext: string, approvedMsat?: number): Promise<SendReceipt>;
   /** Stop retrying the paid, undelivered message `pendingId` names. Dispatches nothing. */
   dismissUndelivered(pendingId: string): Promise<string>;
+  /** Let go of a payment another box holds here, by the name the refusal gave. Dispatches nothing. */
+  letGoElsewhere(name: string): Promise<void>;
   /** Read-only: what the box's budget book records about one payment. Moves no money. */
   paymentOutcome(pendingId: string): Promise<PaymentOutcome>;
   // budgets (B2): numbers the host keeps; the approval itself stays in host memory
@@ -526,6 +528,7 @@ export const hostSource: Source = {
     invoke<SendReceipt>('message_send', { recipient, is_room: isRoom, plaintext, max_msat: maxMsat, max_recipient_msat: maxRecipientMsat ?? null, first_contact_msat: firstContactMsat ?? null }),
   retry: (recipient, plaintext, approvedMsat) => invoke<SendReceipt>('message_retry', { recipient, plaintext, approved_msat: approvedMsat ?? null }),
   dismissUndelivered: (pendingId) => invoke<string>('spend_dismiss_undelivered', { pending_id: pendingId }),
+  letGoElsewhere: (name) => invoke<void>('spend_let_go', { name }),
   paymentOutcome: (pendingId) => invoke<PaymentOutcome>('payment_outcome', { pending_id: pendingId }),
   budgetStatus: () => invoke<BudgetView>('budget_status'),
   // Approval responses include request_id; forward the complete view unchanged.

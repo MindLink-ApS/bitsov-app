@@ -174,6 +174,7 @@ fn main() {
             "message_send",
             "message_retry",
             "spend_dismiss_undelivered",
+            "spend_let_go",
             "room_quote",
             "invoice_create",
             "invoice_amount",

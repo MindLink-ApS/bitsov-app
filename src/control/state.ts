@@ -260,6 +260,7 @@ export function asActionError(e: unknown): ActionError {
       : code === 'call_unsupported' ? tr('caTheirNodeDoesNotTakeCallsYetNothingWas') : hostText(String(message)) };
     if (code === 'not_dispatched' && message === RECIPIENT_OFFLINE) out.recipient_offline = true;
     if (typeof pending_id === 'string' && pending_id) out.pending_id = pending_id;
+    if (code === 'not_dispatched' && reason === 'another_box') out.reason = reason;
     if (typeof operation_id === 'string' && operation_id) out.operation_id = operation_id;
     // Owner approval refusals: only the node's known reasons, and an amount that is one.
     if (isChainUnavailable(e) || (typeof reason === 'string' && APPROVAL_OFF_REASONS.has(reason))) out.reason = reason;
