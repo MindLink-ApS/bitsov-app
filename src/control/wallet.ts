@@ -134,6 +134,18 @@ export function onchainMore(w: WalletOverview | null, moneyBlocked: boolean): nu
   return typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
+/**
+ * Money the box holds that cannot be used now, each part as the box names it: coming in on the chain, in a
+ * channel that is closing, held back for channel fees, or in dispute. Only parts above 0; they are not added
+ * up, because the box's parts can overlap. Nothing while the figures are not from now.
+ */
+export type WaitingPart = { what: 'pending' | 'closing' | 'reserve' | 'contested'; sats: number };
+export function waitingMoney(w: WalletOverview | null, moneyBlocked: boolean): WaitingPart[] {
+  if (!w || moneyBlocked) return [];
+  const parts: [WaitingPart['what'], number | null | undefined][] = [['pending', w.onchain_pending_sats], ['closing', w.closing_sats], ['reserve', w.anchor_reserve_sats], ['contested', w.contested_sats]];
+  return parts.flatMap(([what, n]) => (typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? [{ what, sats: n }] : []));
+}
+
 // ---- channels ----------------------------------------------------------------
 
 /** One channel in plain words. */

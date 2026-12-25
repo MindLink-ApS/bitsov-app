@@ -6,7 +6,7 @@ import { avatarHue, Group, PhoneTitle, Row } from './phoneParts';
 import { SoftError } from './SoftError';
 import { TestMoneyFirst, TestMoneyMark } from './testMoney';
 import { initials } from './trackPreview';
-import { activityLabel, moneyMoved, onchainMore, spendNow, type Activity, type Gathered, type LoggedActivity, type SpendNow } from './wallet';
+import { activityLabel, moneyMoved, onchainMore, spendNow, waitingMoney, type Activity, type Gathered, type LoggedActivity, type SpendNow } from './wallet';
 import type { WalletOverview } from './types';
 import type { WalletSeen } from './walletSeen';
 
@@ -25,6 +25,8 @@ export function WalletFigure(props: {
   onReconnect?: () => void | Promise<void>;
   /** What could be used when it was last read with no payment open, and what the open ones can take at most. */
   before?: WalletSeen | null; openMsat?: number | null;
+  /** Opens the parts of what is waiting or held back. */
+  onWaiting?: () => void;
 }) {
   /** While a payment's result is not known: the figure from before it, and how much of it may be gone. Both must be known. */
   const maybe = () => (props.held && !props.waiting && !props.seenAt && props.before && props.openMsat ? { sats: props.before.sats, msat: props.openMsat } : null);
@@ -51,8 +53,20 @@ export function WalletFigure(props: {
       <Show when={props.open}><p class="phone-balance-say" data-wallet-spend-may-change>{t('walletSpendableMayChange')}</p></Show>
     </Show>
     <Show when={more()}>{(m) => <p class="phone-balance-say" data-wallet-onchain-more={m()}>{m() === 1 ? t('walletOnchainMoreOne') : t('walletOnchainMore', satsWhole(m()))}</p>}</Show>
+    {/* One quiet line when the box holds money that cannot be used now; its parts are one press away. */}
+    <Show when={props.onWaiting && !props.seenAt && waitingMoney(props.wallet, props.blocked || !!props.error).length > 0}>
+      <button type="button" class="phone-balance-more" data-wallet-waiting-line onClick={() => props.onWaiting!()}>{t('walletWaitingLine')}</button>
+    </Show>
     <TestMoneyMark /><TestMoneyFirst />
   </section>;
+}
+
+/** What is waiting or held back, part by part, in the box's own figures. */
+export function WaitingMoney(props: { wallet: WalletOverview | null; blocked: boolean }) {
+  const name = { pending: 'walletWaitingChain', closing: 'walletWaitingClosing', reserve: 'walletWaitingReserve', contested: 'uiContested' } as const;
+  return <ul class="phone-group phone-waiting" data-wallet-waiting>
+    <For each={waitingMoney(props.wallet, props.blocked)}>{(p) => <li data-waiting={p.what}><span>{t(name[p.what])}</span><strong>{amount(p.sats * 1000, 'down')}</strong></li>}</For>
+  </ul>;
 }
 
 /** The two things to do with money. Neither can be done while the box is away, and nothing can be sent while a result is not known. */
@@ -155,8 +169,8 @@ export function StoredWallet(props: { seen: WalletSeen; link: JSX.Element }) {
   </section>;
 }
 
-/** Whether the saved words alone would bring everything back. Money in channels does not come back that way; unknown says nothing. */
-export const wordsMissSome = (w: WalletOverview | null) => (w?.channels.length ?? 0) > 0;
+/** Whether the saved words alone would bring everything back. Money in channels, also in one that is closing or in dispute, does not come back that way; unknown says nothing. */
+export const wordsMissSome = (w: WalletOverview | null) => (w?.channels.length ?? 0) > 0 || (w?.closing_sats ?? 0) > 0 || (w?.contested_sats ?? 0) > 0;
 
 export function WalletRows(props: { wallet: WalletOverview | null; onLimits: () => void; onBroken: () => void }) {
   return <Group>

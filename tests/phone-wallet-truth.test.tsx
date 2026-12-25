@@ -43,3 +43,42 @@ it('a request nobody paid has no plus and is not drawn as money that came; one t
   expect(sum('paid').classList.contains('not-moved')).toBe(false);
   expect(readFileSync('src/styles.css', 'utf8')).toMatch(/\.phone-recent-money > strong\.not-moved\s*\{[^}]*font-weight:\s*400/);
 });
+
+it('money that is waiting or held back has one quiet line under the figure, and its parts one press away', async () => {
+  await wallet((w) => ({ ...w, onchain_pending_sats: 4_000, closing_sats: 30_000, anchor_reserve_sats: 0, contested_sats: null }));
+  const line = $<HTMLButtonElement>('[data-wallet-balance] [data-wallet-waiting-line]')!;
+  expect(line.textContent).toBe('Some money is waiting or held back.');
+  expect(document.querySelectorAll('[data-wallet-waiting-line]')).toHaveLength(1);
+  line.click(); await settle();
+  expect($('[data-wallet-page] .phone-bar h1')!.textContent).toBe('Waiting or held back');
+  const parts = [...document.querySelectorAll<HTMLElement>('[data-wallet-waiting] [data-waiting]')].map((n) => [n.dataset.waiting, n.textContent!.replace(/\s+/g, ' ')]);
+  expect(parts).toEqual([['pending', 'Waiting on the chain4,000 sats'], ['closing', 'In a channel that is closing30,000 sats']]);
+  expect($('[data-wallet-spend-now]'), 'a page of its own').toBeNull();
+  $('[data-ios-back="wallet"]')!.click(); await settle();
+  expect($('[data-wallet-spend-now]')).not.toBeNull();
+});
+
+it('that line is not there when nothing waits, when the box does not say, or while the figure is not from now', async () => {
+  for (const change of [(w: Wallet) => w, (w: Wallet) => ({ ...w, onchain_pending_sats: 0, closing_sats: 0, anchor_reserve_sats: null }), (): Wallet => { throw { code: 'node_unreachable', message: 'Could not reach your box.' }; }]) {
+    await wallet((w) => change({ ...w, onchain_pending_sats: null, closing_sats: null, anchor_reserve_sats: null, contested_sats: null }));
+    expect($('[data-wallet-waiting-line]')).toBeNull();
+    again();
+  }
+  setLanguagePref('da');
+  await wallet((w) => ({ ...w, anchor_reserve_sats: 25_000 }));
+  expect($('[data-wallet-waiting-line]')!.textContent).toBe('Nogle penge venter eller holdes tilbage.');
+  $<HTMLButtonElement>('[data-wallet-waiting-line]')!.click(); await settle();
+  expect($('[data-waiting="reserve"]')!.textContent).toMatch(/^Holdt tilbage til kanalgebyrer25\.000 sats$/);
+});
+
+it('the saved words do not bring everything back is also said for money in a channel that is closing', async () => {
+  const line = 'Your saved words don’t bring everything back';
+  await wallet((w) => ({ ...w, channels: [], closing_sats: 30_000 }));
+  expect($('[data-you-row="wallet-broken"]')!.textContent).toContain(line);
+  again();
+  await wallet((w) => ({ ...w, channels: [], closing_sats: 0, contested_sats: 12 }));
+  expect($('[data-you-row="wallet-broken"]')!.textContent).toContain(line);
+  again();
+  await wallet((w) => ({ ...w, channels: [], closing_sats: 0, contested_sats: null }));
+  expect($('[data-you-row="wallet-broken"]')!.textContent).not.toContain(line);
+});

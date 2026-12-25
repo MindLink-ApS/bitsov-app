@@ -7,7 +7,7 @@ import { t } from '../i18n';
 import { StripIsMark, TestMoneyFirst, TestMoneyMark, testStripShown } from './testMoney';
 import { shortPayee } from './bolt11';
 import { Group, PhoneBar, PhoneTitle, Row } from './phoneParts';
-import { IfBoxBreaks, NotDone, notDone, RECENT, ShareCode, RecentMoney, WalletButtons, WalletFigure, WalletRows } from './PhoneWallet';
+import { IfBoxBreaks, NotDone, notDone, RECENT, ShareCode, RecentMoney, WalletButtons, WaitingMoney, WalletFigure, WalletRows } from './PhoneWallet';
 import { SettledPayment } from './SettledPayment';
 import { NodeText, plainLine, SoftError } from './SoftError';
 import { DelayedSpinner } from './DelayedSpinner';
@@ -263,10 +263,10 @@ export function WalletPage(props: {
 
   // On a phone the wallet is one page; sending, getting and the two pages behind its rows are pages of their own.
   const phone = () => props.embedded === true && !starterOpen();
-  const [behind, setBehind] = createSignal<'all' | 'broken' | null>(null);
+  const [behind, setBehind] = createSignal<'all' | 'broken' | 'waiting' | null>(null);
   createEffect(on(() => props.tab, () => setBehind(null), { defer: true }));
   const home = () => phone() && props.tab === 'activity' && behind() === null;
-  const phoneTitle = () => props.tab === 'receive' ? tr('walletGetMoney') : props.tab === 'send' ? tr('walletSendMoney') : props.tab === 'activity' && behind() === 'all' ? tr('walletMovements') : tr('walletIfBoxBreaks');
+  const phoneTitle = () => props.tab === 'receive' ? tr('walletGetMoney') : props.tab === 'send' ? tr('walletSendMoney') : props.tab === 'activity' && behind() === 'all' ? tr('walletMovements') : props.tab === 'activity' && behind() === 'waiting' ? t('walletWaitingTitle') : tr('walletIfBoxBreaks');
   /** What comes back and what does not, with the box's own figures and channels. */
   const broken = () => phone() && (behind() === 'broken' || props.tab === 'channels');
   /** A page of its own may have a step behind it (the bill read, the code made): its way back leads there first. */
@@ -435,7 +435,7 @@ export function WalletPage(props: {
       <div class="wallet-body" ref={(el) => { body = el; }} classList={{ 'phone-wallet': phone() }}>
         <Show when={home()}>
           <WalletFigure wallet={props.wallet} ownId={props.ownId} error={props.walletError} waiting={props.walletWaiting} blocked={props.moneyBlocked}
-            held={props.spendHeld} before={props.before} openMsat={props.openMsat} open={props.paymentOpen} seenAt={props.seenAt} onReconnect={props.onReconnect ?? props.onRefresh} />
+            held={props.spendHeld} before={props.before} openMsat={props.openMsat} open={props.paymentOpen} seenAt={props.seenAt} onReconnect={props.onReconnect ?? props.onRefresh} onWaiting={() => setBehind('waiting')} />
           <WalletButtons away={!!props.seenAt} held={props.spendHeld} onSend={() => props.onTab('send')} onReceive={() => props.onTab('receive')} />
         </Show>
         <Show when={props.starter}>
@@ -451,6 +451,7 @@ export function WalletPage(props: {
           <WalletRows wallet={props.wallet} onLimits={() => props.onLimits?.()} onBroken={() => setBehind('broken')} />
         </Show>
         <Show when={!phone()}>{balance()}</Show>
+        <Show when={phone() && props.tab === 'activity' && behind() === 'waiting'}><WaitingMoney wallet={props.wallet} blocked={props.moneyBlocked || !!props.walletError} /></Show>
         <Show when={broken()}>
           <IfBoxBreaks />
           <details class="phone-technical" data-wallet-technical>
