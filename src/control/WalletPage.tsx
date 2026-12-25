@@ -1092,7 +1092,8 @@ function SendView(props: {
   createEffect(() => {
     if (!props.phone) return;
     // A scan under way is what Back ends: the camera stops, and the page stays.
-    props.onStep?.(() => { if (scanning()) { stopScan(); return true; } if (!review() || busy()) return false; setReview(null); return true; });
+    // While a payment is out the page stays too: its answer, a refusal included, is told here and nowhere else.
+    props.onStep?.(() => { if (scanning()) { stopScan(); return true; } if (busy()) return true; if (!review()) return false; setReview(null); return true; });
     onCleanup(() => props.onStep?.(null));
   });
   createEffect(on(() => review() !== null, () => props.onShown?.(), { defer: true }));
@@ -1141,8 +1142,9 @@ function SendView(props: {
       <TestMoneyMark />
       <Show when={review()} fallback={
         <form class="phone-pay-form" onSubmit={(e) => void openReview(e)}>
-          <textarea data-send-to rows={3} placeholder={t('sendPasteBill')} value={to()} onInput={(e) => takeBill(e.currentTarget.value)} aria-label={t('sendPasteBill')} autocomplete="off" autocapitalize="off" spellcheck={false} />
-          <Show when={props.onScan}><button type="button" class="phone-pay-scan" data-send-scan onClick={() => void scan()}>{t('sendScanBill')}</button></Show>
+          {/* While one bill is out no other is put in: its answer would land under the wrong bill, or wipe it. */}
+          <textarea data-send-to rows={3} placeholder={t('sendPasteBill')} value={to()} disabled={busy()} onInput={(e) => takeBill(e.currentTarget.value)} aria-label={t('sendPasteBill')} autocomplete="off" autocapitalize="off" spellcheck={false} />
+          <Show when={props.onScan}><button type="button" class="phone-pay-scan" data-send-scan disabled={busy()} onClick={() => void scan()}>{t('sendScanBill')}</button></Show>
           <Show when={scanError()}>{(e) => <p class="phone-pay-say" role="status" data-send-scan-error>{e()}</p>}</Show>
           {/* Not a bill but a payment address of someone's box: it names no amount, so that is asked for here. */}
           <Show when={recipient().kind === 'node' && way() !== 'cannot'}>

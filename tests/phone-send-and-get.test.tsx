@@ -232,3 +232,20 @@ it('says of a share that failed that it could not be shared, and of a copy that 
   expect($('[data-wallet-copy]')!.textContent).toBe('Could not copy');
   delete (navigator as { share?: unknown }).share;
 });
+
+it('Back while it pays stays on the page: a refusal is told there, and no other bill can be put in meanwhile', async () => {
+  let refuse!: (e: unknown) => void;
+  await open('send', { edit: (s) => { s.pay = (() => new Promise((_, no) => { refuse = no; })) as never; } });
+  await type('[data-send-to]', BILL); await send(); await press('[data-wallet-confirm]');
+  expect($('[data-send-paying]')).not.toBeNull();
+  await press('[data-ios-back="wallet"]');
+  expect($('[data-wallet-send]'), 'the page stays while it pays').not.toBeNull();
+  expect($('[data-send-paying]')).not.toBeNull();
+  expect($<HTMLTextAreaElement>('[data-send-to]')!.disabled).toBe(true);
+  expect($<HTMLButtonElement>('[data-send-scan]')!.disabled).toBe(true);
+  refuse({ code: 'pay_refused', message: 'No route was found.' }); await settle();
+  expect($('[data-send-result="failed"]')!.textContent).toContain('No route was found.');
+  expect($<HTMLTextAreaElement>('[data-send-to]')!.disabled).toBe(false);
+  await press('[data-ios-back="wallet"]');
+  expect($('[data-wallet-send]'), 'once it has answered, Back leaves').toBeNull();
+});
