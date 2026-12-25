@@ -437,8 +437,8 @@ export type Actions = {
    */
   callGate?: () => string | null;
   /**
-   * The box was read and has no channel at all, so nothing it sends can be paid (the rule Ring
-   * uses). A message stops at the press, before any approval is asked.
+   * The box runs its own Lightning and has no channel at all, so nothing it sends can be paid.
+   * A message stops at the press, before any approval is asked.
    */
   sendNoChannel?: () => boolean;
   /** Reads the wallet again, so `sendNoChannel` is the box's answer now and not a poll ago. */
@@ -1384,6 +1384,13 @@ export function ControlCenter(props: Props) {
   // Only the newest wallet read counts: an older one that answers late, after a newer one found
   // the box getting ready, cannot put its figures back.
   let walletRevision = 0;
+  // No channel listed, and no outbound reported: both must say so. A wallet that lists none but
+  // reports outbound is not known to be empty.
+  const listsNoChannel = (w: WalletOverview | null): boolean =>
+    w !== null && Array.isArray(w.channels) && w.channels.length === 0 && w.lightning_outbound_msat === 0;
+  // The box whose last wallet answer was "no channel". Kept while a later read fails: a wallet
+  // that cannot be read after that answer is still no channel, until a read shows one.
+  const [noChannelBox, setNoChannelBox] = createSignal<string | null>(null);
   const loadWallet = () => {
     const revision = ++walletRevision;
     const current = () => revision === walletRevision;
@@ -1391,7 +1398,7 @@ export function ControlCenter(props: Props) {
     return attempt('wallet', () => source.wallet().catch((e: unknown) => {
       if (current() && asActionError(e).code === 'not_ready') setWallet(null);
       throw e;
-    }), value => { watchWalletAt = Date.now(); if (sameBox(box, ownId())) { rememberUsable(value, box); rememberHub(box, value); } setWallet(value); setWalletKnown(true); },
+    }), value => { watchWalletAt = Date.now(); if (sameBox(box, ownId())) { rememberUsable(value, box); rememberHub(box, value); } setWallet(value); setWalletKnown(true); setNoChannelBox(listsNoChannel(value) ? box ?? null : null); },
       () => setWalletKnown(false), current);
   };
   // A weekly budget open replaces the waiting request: a spending read that overlaps it can show the
@@ -2271,19 +2278,24 @@ export function ControlCenter(props: Props) {
    * exist but are not active yet (reconnecting after a restart) do not count, and an unknown read
    * never blocks.
    */
-  const boxNoChannel = (): boolean => {
-    const w = wallet();
-    // Both must say so: no channel listed, and no outbound reported. A backend that lists none
-    // but reports outbound is not known to be empty.
-    return w !== null && walletKnown() && !errors.wallet && Array.isArray(w.channels) && w.channels.length === 0
-      && w.lightning_outbound_msat === 0;
-  };
+  const boxNoChannel = (): boolean => walletKnown() && !errors.wallet && listsNoChannel(wallet());
   /** A call's hold has nothing to sit on then (the node holds a call on one active channel's outbound): Ring waits. */
   const callNoChannel = (): boolean => nodeRoutedAudio() && boxNoChannel();
+  /**
+   * A message stops at the press then. Only where the box runs its own Lightning: another kind
+   * of wallet lists no channels at all and pays all the same, so its empty list says nothing.
+   * After the box said "no channel", a read that fails leaves that answer standing: the press
+   * still stops, and no approval is asked, until a read shows a channel.
+   */
+  const sendNoChannel = (): boolean => {
+    if (overview()?.lightning_backend !== 'ldk') return false;
+    if (boxNoChannel()) return true;
+    return (!walletKnown() || !!errors.wallet) && sameBox(noChannelBox(), ownId());
+  };
   // "No channel" is the wallet's last read, up to a poll old. A chat opened then asks the box again,
   // so a first channel that came meanwhile is known before anything is typed.
   createEffect(on(() => { const t = track(); return t && (t.kind === 'peer' || t.kind === 'room') ? trackKey(t) : null; },
-    (open) => { if (open && untrack(boxNoChannel)) void loadWallet(); }, { defer: true }));
+    (open) => { if (open && untrack(sendNoChannel)) void loadWallet(); }, { defer: true }));
   const callGate = (): string | null => {
     if (phonePairing()) {
       // `no_grant` is callReadiness's first check, so continuity and the minute limit cannot change it.
@@ -3300,7 +3312,7 @@ export function ControlCenter(props: Props) {
     deviceApprovalRefused,
     sendGate,
     callGate,
-    sendNoChannel: boxNoChannel,
+    sendNoChannel,
     walletAgain: () => loadWallet(),
     seeMissing: () => openWallet('receive'),
     approveContact: async (peer, perActMsat) => {
@@ -8639,6 +8651,9 @@ function Composer(props: {
   const [noChannelIn, setNoChannelIn] = createSignal<string | null>(null);
   const noChannelSaid = () => noChannelIn() !== null && noChannelIn() === trackKey(props.track) && noChannelStop();
   createEffect(on(() => trackKey(props.track), () => setNoChannelIn(null), { defer: true }));
+  // The line answers one press. Once the stop has ended (a channel came), it is over: a box that
+  // later has no channel again says it at the next press, never by itself under what was sent.
+  createEffect(() => { if (!noChannelStop()) setNoChannelIn(null); });
   // A refusal is kept as it came, so its words follow what is known when they are shown.
   const [noteSaid, setNote] = createSignal<string | ActionError | null>(null);
   const note = (): string | null => {
@@ -10358,13 +10373,18 @@ function Composer(props: {
     if (payWay() === 'cannot') { setNote(cannotLine()); return; }
     if (props.moneyBlocked || (spends() && props.budgetStale) || busy() || contactWaiting()) return;
     // No channel: the press ends here, before anything is approved or sent. The box is asked once
-    // more first, since the last read may be older than its first channel; whatever it answers,
-    // this press goes no further, and the button then says what the next press does.
+    // more first, since the last read may be older than its first channel. Whatever it answers,
+    // this press goes no further, and it never ends without a word.
     if (!pressed && noChannelStop()) {
       const at = trackKey(props.track);
       setBusy(true);
-      try { await props.actions.walletAgain?.(); } catch { /* the last read stands */ } finally { setBusy(false); }
-      if (alive && trackKey(props.track) === at && noChannelStop()) { setNote(null); setNoChannelIn(at); }
+      try { await props.actions.walletAgain?.(); } catch { /* the last answer stands */ } finally { setBusy(false); }
+      if (!alive || trackKey(props.track) !== at) return;
+      // Still no channel, or the box could not be asked and its last answer stands.
+      if (noChannelStop()) { setNote(null); setNoChannelIn(at); }
+      // A channel came meanwhile, and Send now says what the next press does (its price, or the
+      // approval it asks). This press saw neither, so nothing is sent on it, and that is said.
+      else setNote(tr('uiTheMessagePriceChangedSinceYouPressedNothing'));
       return;
     }
     if (mode() === 'message' && !readmitPrice() && doorLapsed(Math.max(Date.now(), props.now))) {

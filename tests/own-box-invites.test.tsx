@@ -227,7 +227,11 @@ it('over the link: pressed before the box said what it takes, the page goes back
   await vi.waitFor(() => expect($('[data-meet-page]')).not.toBeNull());
   answer();
   await vi.waitFor(() => expect(text('[data-invite-on-box]')).toBe(ON_THE_BOX));
+  // The page that could not take a code is closed, and the choices are back.
+  expect($('[data-meet-page="choose"]')).not.toBeNull();
   expect($('[data-meet-paste]')).toBeNull();
+  // Read out where the reader was put: why the page closed is the line they land on.
+  await vi.waitFor(() => expect(document.activeElement).toBe($('[data-invite-on-box]')));
 });
 
 it('over the link: who sends their own request is told where the answer goes', async () => {

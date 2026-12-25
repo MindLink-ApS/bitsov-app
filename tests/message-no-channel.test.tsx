@@ -1,7 +1,8 @@
 /**
  * A box with no channel cannot pay for a message. The press on Send stops there, before Touch ID
  * is asked, as Ring already does for a call. Nothing is stopped while the wallet is not read, or
- * while the app itself is fetching the first channel.
+ * while the app itself is fetching the first channel, or on a box whose kind of wallet lists no
+ * channels at all. The press never ends without a word.
  */
 import { waitFor } from './helpers/fake-clock';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -36,7 +37,7 @@ const budget = (): BudgetView => ({
   presets: SAMPLE_PRESETS, window_ms: DAY, max_daily_msat: 100_000_000, node_grant: null,
 });
 
-type Options = { wallet?: () => unknown; network?: string; mainnet?: boolean };
+type Options = { wallet?: () => unknown; network?: string; mainnet?: boolean; backend?: string };
 /** The app for real bitcoin, paired with a box on another computer: one contact, and a wallet as the box reports it. */
 function boxElsewhere(opts: Options = {}) {
   resetContactsForTests();
@@ -51,7 +52,7 @@ function boxElsewhere(opts: Options = {}) {
     pairing_status: () => ({ state: 'paired', scopes: ['read', 'receive'], short_code: 'ABCD-EFGH', code_from_node: true, reason: null, remote: true, bootstrap: null }),
     node_overview: () => ({
       node_id: OWN, network, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0, lightning_available: true,
-      block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(), capabilities: [],
+      block_height: 1, uptime_secs: 1, lightning_backend: opts.backend ?? 'ldk', chain_backend: 'esplora', read_at: Date.now(), capabilities: [],
     }),
     peers_list: () => [{ node_id: A, addr: null, label: 'Robin', connected: true, fingerprint: null }],
     rooms_list: () => [],
@@ -153,6 +154,85 @@ it('a wallet that could not be read stops nothing: unknown is not empty', async 
   $('[data-send]')!.click();
   await waitFor(() => expect(host.used('relation_approve')).toHaveLength(1));
   expect($('[data-message-no-channel]')).toBeNull();
+});
+
+it.each(['shared_mock', 'mock', 'lnbits'])('a box whose kind of wallet lists no channels at all (%s) sends as before: its empty list says nothing', async (backend) => {
+  // Such a box pays without any channel of its own to list; the host sums "outbound" from that same empty list.
+  const host = boxElsewhere({ backend, network: 'regtest', mainnet: false, wallet: () => ({ ...NO_CHANNEL, balance_msat: 20_000_000 }) });
+  await typed();
+  await waitFor(() => expect(host.used('payments_overview').length).toBeGreaterThan(0));
+  await vi.advanceTimersByTimeAsync(200);
+  $('[data-send]')!.click();
+  await waitFor(() => expect(host.used('relation_approve')).toHaveLength(1));
+  expect($('[data-message-no-channel]')).toBeNull();
+});
+
+it('no channel, and the box cannot be asked again at the press: the line still says why, and the next press asks for no Touch ID either', async () => {
+  let reachable = true;
+  const host = boxElsewhere({ wallet: () => { if (!reachable) throw { code: 'node_unreachable', message: 'The wallet could not be read.' }; return NO_CHANNEL; } });
+  await typed();
+  await waitFor(() => expect(host.used('payments_overview').length).toBeGreaterThan(0));
+  await vi.advanceTimersByTimeAsync(200);
+  reachable = false;
+  for (const press of [1, 2]) {
+    const read = host.used('payments_overview').length;
+    $('[data-send]')!.click();
+    await vi.advanceTimersByTimeAsync(1_000);
+    // The box was asked again at the press, and its last answer stands when it does not answer.
+    expect(host.used('payments_overview').length, `press ${press}`).toBeGreaterThan(read);
+    expect(host.used('relation_approve'), `press ${press}`).toHaveLength(0);
+    expect($('[data-message-no-channel] p')?.textContent, `press ${press}`).toBe(SAID.en[0]);
+    expect($('[data-send]')!.textContent, `press ${press}`).toBe('Send');
+    expect($('[data-composer]')!.textContent, `press ${press}`).not.toMatch(/Touch ID/);
+  }
+  expect(host.used('message_send')).toHaveLength(0);
+  expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('gm Robin');
+});
+
+it('a first channel that came since the last read: nothing is sent on that press, one line says Send changed, and the next press asks as usual', async () => {
+  let wallet: unknown = NO_CHANNEL;
+  const host = boxElsewhere({ wallet: () => wallet });
+  await typed();
+  await waitFor(() => expect(host.used('payments_overview').length).toBeGreaterThan(0));
+  await vi.advanceTimersByTimeAsync(200);
+  expect($('[data-send]')!.textContent).toBe('Send');
+  wallet = ONE_CHANNEL;
+  $('[data-send]')!.click();
+  await vi.advanceTimersByTimeAsync(1_000);
+  // The press saw neither a price nor an approval: it asks for none and sends nothing, and says so.
+  expect(host.used('relation_approve')).toHaveLength(0);
+  expect(host.used('message_send')).toHaveLength(0);
+  expect($('[data-message-no-channel]')).toBeNull();
+  expect($('[data-composer-note]')?.textContent).toBe('Send changed after you pressed, so nothing was sent. Check it and press Send.');
+  expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('gm Robin');
+  await waitFor(() => expect($('[data-send]')!.textContent).toBe('Approve with Touch ID'));
+  $('[data-send]')!.click();
+  await waitFor(() => expect(host.used('relation_approve')).toHaveLength(1));
+});
+
+it('the line answers one press: after a channel came and went again, it is not said by itself', async () => {
+  let wallet: unknown = NO_CHANNEL;
+  const host = boxElsewhere({ wallet: () => wallet });
+  await typed();
+  await waitFor(() => expect(host.used('payments_overview').length).toBeGreaterThan(0));
+  await vi.advanceTimersByTimeAsync(200);
+  $('[data-send]')!.click();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect($('[data-message-no-channel] p')?.textContent).toBe(SAID.en[0]);
+  // The channel opens: the wallet's own poll learns of it, and the line goes.
+  wallet = ONE_CHANNEL;
+  await waitFor(() => expect($('[data-send]')!.textContent).toBe('Approve with Touch ID'), { timeout: 60_000 });
+  expect($('[data-message-no-channel]')).toBeNull();
+  // Later the channel is closed, and the wallet lists none again.
+  wallet = NO_CHANNEL;
+  await waitFor(() => expect($('[data-send]')!.textContent).toBe('Send'), { timeout: 60_000 });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect($('[data-message-no-channel]')).toBeNull();
+  // The next press says it again.
+  $('[data-send]')!.click();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect($('[data-message-no-channel] p')?.textContent).toBe(SAID.en[0]);
+  expect(host.used('relation_approve')).toHaveLength(0);
 });
 
 it('test money while the app itself fetches the first channel: as before, the starter line and no new stop', async () => {
