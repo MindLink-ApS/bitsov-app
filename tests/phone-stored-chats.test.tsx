@@ -3,6 +3,7 @@ import { render } from 'solid-js/web';
 import App from '../src/App';
 import { resetContactsForTests, setPetname } from '../src/control/petnames';
 import { setLanguagePref } from '../src/i18n';
+import { forgetSeen, lastSeenHere, rememberSeen } from '../src/control/walletSeen';
 
 const ME = 'ab'.repeat(32), MAJA = '1'.repeat(64);
 let dispose: (() => void) | undefined;
@@ -72,4 +73,48 @@ it('opens nothing by itself when a box that was never accepted answers', async (
   expect($('[data-phone-stored]')).toBeNull();
   expect($('[data-phone-tabs]')).toBeNull();
   expect(asked).not.toContain('peers_list');
+});
+
+// The host names the box in its status only once the box has answered: at a start with the box away, `node_id` is null.
+it('shows the last figure this phone read, with its time, though the box has not said who it is', async () => {
+  setPetname(MAJA, 'Maja');
+  rememberSeen(ME, { sats: 12_345, at: Date.now() - 3_600_000 });
+  await start();
+  expect(status.node_id).toBeNull();
+  $('[data-phone-tab="wallet"]')!.click();
+  expect($('[data-phone-stored-wallet] [data-wallet-spend-stored]')?.textContent).toMatch(/^12,345satsLast seen /);
+  expect($('[data-sheet]')).toBeNull();
+});
+
+it('shows no figure that this phone cannot tie to its box: one kept before the box was named here, or of a box it left', async () => {
+  setPetname(MAJA, 'Maja');
+  localStorage.setItem(`bitsov.wallet-seen.v1.${ME}`, JSON.stringify([12_345, Date.now() - 3_600_000]));
+  expect(lastSeenHere()).toBeNull();
+  rememberSeen(MAJA, { sats: 7, at: Date.now() }); forgetSeen(MAJA);
+  expect(lastSeenHere(), 'the box that was left takes its figure with it').toBeNull();
+  await start();
+  $('[data-phone-tab="wallet"]')!.click();
+  expect($('[data-phone-stored-wallet]')).toBeNull();
+  expect($('[data-sheet]')?.textContent).toContain('Your messages are in your box.');
+});
+
+it('the page for the day the box stops can be opened on that day: from the kept figure, and from the sheet when none is kept', async () => {
+  setPetname(MAJA, 'Maja');
+  await start();
+  $('[data-phone-tab="wallet"]')!.click();
+  $('[data-sheet] [data-you-row="wallet-broken"]')!.click();
+  expect($('[data-sheet]')).toBeNull();
+  expect($('[data-phone-stored-broken] .phone-bar h1')?.textContent).toBe('If your box stops working');
+  expect($('[data-phone-stored-broken] [data-if-box-breaks]')?.textContent).toContain('Never start a copy of the old disk.');
+  $('[data-phone-stored-broken] [data-ios-back]')!.click();
+  expect($('[data-phone-stored-broken]')).toBeNull();
+  expect($('[data-phone-stored] [data-phone-list] .name')?.textContent).toBe('Maja');
+  rememberSeen(ME, { sats: 12_345, at: Date.now() - 3_600_000 });
+  dispose!(); document.body.innerHTML = '';
+  await start();
+  $('[data-phone-tab="wallet"]')!.click();
+  $('[data-phone-stored-wallet] [data-you-row="wallet-broken"]')!.click();
+  expect($('[data-phone-stored-broken] [data-if-box-breaks]')).not.toBeNull();
+  $('[data-phone-stored-broken] [data-ios-back]')!.click();
+  expect($('[data-phone-stored-wallet] [data-wallet-spend-stored]')).not.toBeNull();
 });

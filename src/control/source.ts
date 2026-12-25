@@ -401,7 +401,12 @@ export const hostSource: Source = {
   remoteAccessForget: async (box) => { await invoke<void>('remote_access_forget'); forgetCosts(box); forgetSeen(box); },
   remoteAccessPreview: (link) => invoke<RemotePreviewView>('remote_access_preview', { link }),
   remoteAccessImport: async (link) => {
-    try { return await invoke<RemoteImportView>('remote_access_connect', { link }); }
+    try {
+      const now = await invoke<RemoteImportView>('remote_access_connect', { link });
+      // A phone has one box at a time: the last figure of any other box goes, so none is shown for this one.
+      if (isMobilePlatform()) for (const box of seenBoxes()) if (boxFingerprint(box) !== now.node_id_fingerprint) forgetSeen(box);
+      return now;
+    }
     catch (error) {
       // Preserve desktop first-owner setup and the next-start switch away
       // from a local sidecar. Live remote replacement always uses connect.

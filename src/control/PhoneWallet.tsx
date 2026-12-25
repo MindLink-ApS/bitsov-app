@@ -2,7 +2,7 @@ import { createSignal, For, onCleanup, Show, type JSX } from 'solid-js';
 import { copyPlainText } from '../assistant/copy';
 import { t } from '../i18n';
 import { amount, clock, dayWord, day, satUnit, sats, satsWhole, seenAt } from './format';
-import { avatarHue, Group, PhoneTitle, Row } from './phoneParts';
+import { avatarHue, Group, PhoneBar, PhoneTitle, Row } from './phoneParts';
 import { SoftError } from './SoftError';
 import { TestMoneyFirst, TestMoneyMark } from './testMoney';
 import { initials } from './trackPreview';
@@ -158,14 +158,28 @@ export function NotDone(props: { items: Activity[]; now: number; held: boolean; 
   </section>;
 }
 
-/** The wallet of a phone that started while its box is away: the last figure with its time, and nothing to press but Retry. */
-export function StoredWallet(props: { seen: WalletSeen; link: JSX.Element }) {
+/** The wallet of a phone that started while its box is away: the last figure with its time, nothing to send or get, and the page for a box that has stopped. */
+export function StoredWallet(props: { seen: WalletSeen; link: JSX.Element; onBroken: () => void }) {
   return <section class="phone-page phone-stored-wallet" data-phone-stored-wallet>
     <PhoneTitle title={t('uiWallet')} link={props.link} />
     <section class="phone-balance"><p class="stored" data-wallet-spend-stored={props.seen.sats}>
       <span class="phone-figure"><span>{sats(props.seen.sats * 1000, 'down')}</span><small>{satUnit(props.seen.sats * 1000, 'down')}</small></span>
       <span class="phone-balance-say" data-wallet-seen-at>{seenAt(props.seen.at)}</span></p></section>
     <WalletButtons away onSend={() => {}} onReceive={() => {}} />
+    <BrokenRow onOpen={props.onBroken} />
+  </section>;
+}
+
+/** The way to the page about a box that has stopped. It needs nothing from the box, so it also stands where the box is away. */
+export function BrokenRow(props: { onOpen: () => void }) {
+  return <Group><Row name="wallet-broken" label={t('walletIfBoxBreaks')} onOpen={() => props.onOpen()} /></Group>;
+}
+
+/** That page, for a phone that started while its box is away. */
+export function StoredBroken(props: { onBack: () => void }) {
+  return <section class="phone-page phone-stored-wallet" data-phone-stored-broken>
+    <PhoneBar title={t('walletIfBoxBreaks')} route="wallet" onBack={() => props.onBack()} />
+    <IfBoxBreaks />
   </section>;
 }
 

@@ -140,9 +140,11 @@ describe('the last figure, kept for the day the box is away', () => {
     await wallet();
     expect(lastSeen(SAMPLE_OWN_ID)?.sats).toBe(12_345);
     expect(lastSeen(OTHER)).toBeNull();
-    const keys = Object.keys(localStorage).filter((k) => k.includes('wallet-seen'));
-    expect(keys).toHaveLength(1);
-    expect(JSON.parse(localStorage.getItem(keys[0])!)).toEqual([12_345, expect.any(Number)]);
+    // Two entries: the figure with its time, and which box it was read from last (for a start where the box has not said who it is).
+    const keys = Object.keys(localStorage).filter((k) => k.includes('wallet-seen')).sort();
+    expect(keys).toEqual(['bitsov.wallet-seen.last.v1', `bitsov.wallet-seen.v1.${SAMPLE_OWN_ID.toLowerCase()}`]);
+    expect(localStorage.getItem(keys[0])).toBe(SAMPLE_OWN_ID.toLowerCase());
+    expect(JSON.parse(localStorage.getItem(keys[1])!)).toEqual([12_345, expect.any(Number)]);
   });
 
   it('is kept only after the box has said, after that very read, that no payment is open', async () => {
