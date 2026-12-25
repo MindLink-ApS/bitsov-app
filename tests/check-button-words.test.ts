@@ -33,6 +33,17 @@ describe('lines that name the check button use its label', () => {
     expect(hostText('Payment failed. Nothing was sent.', 'en')).toBe('Payment failed. Nothing was sent.');
   });
 
+  it('the host’s refusal for too many unresolved sends names the button too, in both languages', () => {
+    const line = 'Too many unresolved sends to track another one. Check the pending results first.';
+    expect(hostText(line, 'en')).toBe('Too many unresolved sends to track another one. Press Check now first.');
+    expect(hostText(line, 'da')).toBe('For mange uafklarede afsendelser til at følge en til. Tryk Tjek nu først.');
+    const used = 'This contact approval was already used. Check the pending message result. Nothing was sent.';
+    expect(hostText(used, 'en')).toBe('This contact approval was already used. Press Check now. Nothing was sent.');
+    expect(hostText(used, 'da')).toBe('Denne godkendelse af kontakten er allerede brugt. Tryk Tjek nu. Intet blev sendt.');
+    // The Danish half of the app's own pattern, over the host's lines as well.
+    for (const file of readdirSync('src/control').filter((f) => /^host.*Copy\.ts$/.test(f))) expect(readFileSync(join('src/control', file), 'utf8'), file).not.toMatch(/kontrollér\b[^.'"]{0,30}?resultat|tjek (?:først )?(?:det |de )?(?:af)?ventende/i);
+  });
+
   it('the paid line on an unknown result names it, in English and Danish', () => {
     expect(appEn.uiPaidAmountUnknownCheckPaymentResult).toBe('paid amount unknown · press Check now');
     expect(appDa.uiPaidAmountUnknownCheckPaymentResult).toBe('betalt beløb ukendt · tryk Tjek nu');

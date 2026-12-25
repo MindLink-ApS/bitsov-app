@@ -102,7 +102,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['Payments were locked: this app could not save that the request was withdrawn. Nothing was paid. Free up space on this device, then approve again.', 'Betalinger blev låst: appen kunne ikke gemme, at anmodningen blev trukket tilbage. Intet blev betalt. Frigør plads på enheden, og godkend så igen.'],
   ['Payments are open under your ten-minute approval, but your budget approval was not added to it. Approve the budget again when the ten-minute approval ends.', 'Betalinger er åbne under din ti minutters godkendelse, men din budgetgodkendelse blev ikke føjet til den. Godkend budgettet igen, når din ti minutters godkendelse udløber.'],
   ['You have used {} of {} for {} in the last 24 hours, and this costs {}. Raise the budget to send.', 'Du har brugt {0} af {1} til {2} de seneste 24 timer, og dette koster {3}. Hæv budgettet for at sende.'],
-  ['Too many unresolved sends to track another one. Check the pending results first.', 'For mange uafklarede afsendelser til at følge en til. Kontrollér de afventende resultater først.'],
+  ['Too many unresolved sends to track another one. Check the pending results first.', 'For mange uafklarede afsendelser til at følge en til. Tryk Tjek nu først.'],
   ['Your box needs an update before this Mac can approve its own requests.', 'Din boks skal opdateres, før denne Mac kan godkende sine egne anmodninger.'],
   ['Your box was started without this Mac as its owner device. Start your box again from this Mac to approve here.', 'Din boks blev startet uden denne Mac som ejerenhed. Start din boks igen fra denne Mac for at godkende her.'],
   ['Your box was started without this Mac as its owner device. Start your box again from this Mac to make or accept invites here.', 'Din boks blev startet uden denne Mac som ejerenhed. Start din boks igen fra denne Mac for at lave eller acceptere invitationer her.'],
@@ -235,7 +235,7 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['Your box refused this retry: its text differs from the message it retries. Nothing was paid. Retry with the original text, or send it as a new message once the earlier one is resolved.', 'Din boks afviste dette nye forsøg: teksten er ikke den samme som i den oprindelige besked. Intet blev betalt. Prøv igen med den oprindelige tekst, eller send den som en ny besked, når den tidligere er afklaret.'],
   ['Contact approval expired. Get a fresh quote and request approval again. Nothing was sent.', 'Godkendelsen af kontakten er udløbet. Hent en ny pris, og bed om godkendelse igen. Intet blev sendt.'],
   ['Remote contact approval status is not available: this may be an older node, owner control may be off, or the budget operation may have ended. Check the node and request approval again. Nothing was sent.', 'Status for godkendelsen af kontakten er ikke tilgængelig: boksen kan være ældre, ejerkontrol kan være slået fra, eller budgethandlingen kan være afsluttet. Tjek boksen, og bed om godkendelse igen. Intet blev sendt.'],
-  ['This contact approval was already used. Check the pending message result. Nothing was sent.', 'Denne godkendelse af kontakten er allerede brugt. Kontrollér beskedens afventende resultat. Intet blev sendt.'],
+  ['This contact approval was already used. Check the pending message result. Nothing was sent.', 'Denne godkendelse af kontakten er allerede brugt. Tryk Tjek nu. Intet blev sendt.'],
   [HOST_APPROVE_CONTACT_FIRST, 'Godkend først denne kontakt på din boks. Intet blev sendt.'],
   ['Approve this contact at your node. Nothing was sent.', 'Godkend denne kontakt på din boks. Intet blev sendt.'],
   ['The owner approval receipt is expired or does not match this contact and cap. Request approval again.', 'Ejerens godkendelse er udløbet eller passer ikke til denne kontakt og dette loft. Bed om godkendelse igen.'],
@@ -843,7 +843,7 @@ function isWholeDanishLine(text: string): boolean {
 /** The refusal in the app's language: Danish where the host's exact text is known, otherwise as the host wrote it. */
 /** The host's English names the check button as it was once called. Only that name is put right; the sentence is the host's. */
 const buttonName = (message: string) => {
-  const named = message.replace(/\bcheck (?:the )?pending result\b/g, 'press Check now').replace(/\bCheck (?:the )?pending result\b/g, 'Press Check now');
+  const named = message.replace(/\bcheck (?:the )?pending (?:message )?results?\b/g, 'press Check now').replace(/\bCheck (?:the )?pending (?:message )?results?\b/g, 'Press Check now');
   if (named !== message) markText(named, textMark(message) ?? 'raw');
   return named;
 };
