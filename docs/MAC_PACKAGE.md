@@ -100,10 +100,13 @@ its own, its own Keychain names, and an image named `BitSov_Mainnet_Beta_…`.
   `--remote-only` are refused with it. There is no release path for it yet.
 - `VITE_BETA_FUNDING_CAP_SATS` is the most a box may hold as the app counts it.
   The app then makes no more addresses or invoices. An address already given out
-  still takes any amount. A deposit is held to the room that is left by the page
-  and by the host, which reads the same build setting
-  (`src-tauri/src/funding_cap.rs`); invoices and addresses are held by the page.
-  The number has at most fifteen digits; with a longer one the build stops.
+  still takes any amount. A deposit is held to the ceiling by the page and by the
+  host, which reads the same build setting (`src-tauri/src/funding_cap.rs`): the
+  box is asked for the balance to reach, never above the ceiling, and a box at
+  its ceiling starts no new deposit. Invoices and addresses are held by the page.
+  The number has at most fifteen digits; with a longer one the build stops. A
+  release of the host stops too when its own compile does not see the setting:
+  the page and the host are compiled apart, and each reads it for itself.
 - The ceiling and the spend limits are this app's own. The box does not hold
   them: another BitSov paired with the same box, or the box's own terminal, is
   not held by them.
