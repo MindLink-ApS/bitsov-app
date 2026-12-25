@@ -1133,7 +1133,7 @@ function SendView(props: {
   onCleanup(stopScan);
   const scanLayer = () => <Show when={scanning()}><Portal><div class="scan-through" role="dialog" aria-label={t('sendScanBill')} data-send-scanning>
     <p>{t('sendScanHold')}</p>
-    <button type="button" data-scan-cancel onClick={stopScan}>{t('uiCancel')}</button>
+    <button type="button" data-scan-cancel ref={(el) => queueMicrotask(() => el.isConnected && el.focus())} onClick={stopScan}>{t('uiCancel')}</button>
   </div></Portal></Show>;
   const notes = () => <>
     <Show when={precheckLine()}>{(p) => <p class="err-note" role="status" data-send-precheck={p().code}>{p().line}</p>}</Show>

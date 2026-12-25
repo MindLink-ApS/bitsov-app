@@ -2585,7 +2585,7 @@ html:is([data-platform='ios'], [data-platform='android']) .info-modal.sheet {
 /* While a code is scanned the camera shows under the page: the page lets it through and keeps only the way out in sight. */
 html[data-scan-through], html[data-scan-through] body { background: transparent !important; }
 html[data-scan-through] body { visibility: hidden; }
-.scan-through { visibility: visible; position: fixed; inset: 0; z-index: 200; display: grid; grid-template-rows: auto 1fr auto; justify-items: center; padding: calc(env(safe-area-inset-top, 0px) + 20px) 20px calc(env(safe-area-inset-bottom, 0px) + 28px); background: transparent; }
+.scan-through { visibility: visible; position: fixed; inset: 0; z-index: 66; display: grid; grid-template-rows: auto 1fr auto; justify-items: center; padding: calc(env(safe-area-inset-top, 0px) + 20px) 20px calc(env(safe-area-inset-bottom, 0px) + 28px); background: transparent; }
 .scan-through > p { grid-row: 1; margin: 0; padding: 10px 16px; border-radius: 14px; background: rgb(0 0 0 / .62); color: #fff; font-size: clamp(17px, 1rem, 34px); line-height: 1.35; text-align: center; }
 .scan-through > button { grid-row: 3; width: min(100%, 420px); min-height: 52px; border: 0; border-radius: 14px; background: #fff; color: #000; font-size: clamp(17px, 1rem, 34px); font-weight: 600; cursor: pointer; }
 .phone-pay-scan { align-self: center; min-height: 44px; margin-top: 8px; padding: 0 14px; border: 0; background: none; color: var(--accent); font-size: clamp(17px, 1rem, 34px); cursor: pointer; }

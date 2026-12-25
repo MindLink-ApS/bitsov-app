@@ -64,9 +64,12 @@ export function WalletFigure(props: {
 /** What is waiting or held back, part by part, in the box's own figures. */
 export function WaitingMoney(props: { wallet: WalletOverview | null; blocked: boolean }) {
   const name = { pending: 'walletWaitingChain', closing: 'walletWaitingClosing', reserve: 'walletWaitingReserve', contested: 'uiContested' } as const;
-  return <ul class="phone-group phone-waiting" data-wallet-waiting>
-    <For each={waitingMoney(props.wallet, props.blocked)}>{(p) => <li data-waiting={p.what}><span>{t(name[p.what])}</span><strong>{amount(p.sats * 1000, 'down')}</strong></li>}</For>
-  </ul>;
+  return <section data-wallet-waiting>
+    <TestMoneyMark />
+    <ul class="phone-group phone-waiting">
+      <For each={waitingMoney(props.wallet, props.blocked)}>{(p) => <li data-waiting={p.what}><span>{t(name[p.what])}</span><strong>{amount(p.sats * 1000, 'down')}</strong></li>}</For>
+    </ul>
+  </section>;
 }
 
 /** The two things to do with money. Neither can be done while the box is away, and nothing can be sent while a result is not known. */
