@@ -844,9 +844,12 @@ export function ControlCenter(props: Props) {
     const node = ownId();
     if ((t?.kind === 'peer' || t?.kind === 'bound') && node) writeLastTrack(node, t);
   });
-  const [quote, setQuote] = createSignal<PriceQuote | null>(null);
-  /** Why the price read failed, as it came: the words are worked out when they are shown. */
-  const [quoteError, setQuoteError] = createSignal<{ error: unknown } | undefined>();
+  /** The open chat's price read, or why it failed (as it came: the words are worked out when they are shown), and the chat it was read for. */
+  const [priceRead, setPriceRead] = createSignal<{ key: string; quote: PriceQuote | null; error?: { error: unknown } } | null>(null);
+  // Never another chat's: on a change of chat the views run again before any effect could clear it.
+  const priceHere = () => { const r = priceRead(); const t = track(); return r && t && r.key === trackKey(t) ? r : null; };
+  const quote = () => priceHere()?.quote ?? null;
+  const quoteError = () => priceHere()?.error;
   let quoteRead = 0;
   /** The read that asked again by itself and is still out, if any: the clock does not start another over it, or a slow answer never counts. */
   let quietRead = 0;
@@ -857,16 +860,17 @@ export function ControlCenter(props: Props) {
     const read = ++quoteRead;
     if (quiet) quietRead = read;
     const asked = askNow();
-    if (!quiet) { setQuote(null); setQuoteError(undefined); }
+    if (!quiet) setPriceRead(null);
     try {
       const q = await source.priceQuote((t as { id: string }).id);
       // An answer for a chat that was left, or for an older read, is old news: nothing is taken from it.
       if (read !== quoteRead || !track() || trackKey(track()!) !== trackKey(t)) return;
       if (recipientOffline(q.send_unavailable)) sawOffline(t, asked);
-      batch(() => { setQuoteError(undefined); setQuote(q); });
+      setPriceRead({ key: trackKey(t), quote: q });
     } catch (error) {
       if (read !== quoteRead || !track() || trackKey(track()!) !== trackKey(t)) return;
-      if (!quiet) setQuoteError({ error });
+      // A quiet one that took over from a read still out has nothing shown to keep: its failure is said.
+      if (!quiet || !untrack(priceHere)) setPriceRead({ key: trackKey(t), quote: null, error: { error } });
       if (recipientOffline(error)) sawOffline(t, asked);
     } finally {
       if (quietRead === read) quietRead = 0;
@@ -1858,8 +1862,7 @@ export function ControlCenter(props: Props) {
     on(track, (t) => {
       if (!t || !props.active) return;
       quoteRead++;
-      setQuote(null);
-      setQuoteError(undefined);
+      setPriceRead(null);
       setRoomQuote(null);
       loadThread(t);
       if (t.kind === 'peer') {
@@ -3445,8 +3448,13 @@ export function ControlCenter(props: Props) {
           if (track() && trackKey(track()!) === trackKey(t)) setRoomQuote(q);
         });
       }
-      // The box took them for someone else than this page did: the price read says whether it holds a session now.
-      else if (!r.ok && t.kind === 'peer' && ['owner_only', 'grant_per_call'].includes(r.error.code)) void loadPrice(t, true);
+      // The box took them for someone else than this page did: the price read says whether it holds a session now,
+      // over what the contacts list showed before.
+      else if (!r.ok && t.kind === 'peer' && ['owner_only', 'grant_per_call'].includes(r.error.code)) {
+        const id = t.id.toLowerCase();
+        setPeers((all) => all.map((p) => (p.node_id.toLowerCase() === id && p.session === true ? { ...p, session: null } : p)));
+        void loadPrice(t, true);
+      }
       return batch(() => {
         // The receipt names this send's message: echoes claimed by another
         // bubble give it back, and echoes this bubble claimed that are not it
@@ -9113,13 +9121,17 @@ function Composer(props: {
   /** The box holds a session with this contact: a message to them is no first contact there. */
   const known = createMemo<{ peer: string; held: boolean | null | undefined }>((was) => {
     const peer = target();
-    // While the price is read again, or could not say, what it said last about them stands.
-    const held = props.actions.knownAtNode?.(peer) ?? props.quote?.session ?? (was?.peer === peer && was.held === true ? true : props.quote?.session);
+    // While the price is read again, or could not say, what it said last about them stands. Null: not known, or not yet.
+    const said = props.quote ? props.quote.session : null;
+    const held = props.actions.knownAtNode?.(peer) ?? said ?? (was?.peer === peer && was.held === true ? true : said);
     return { peer, held };
   });
   const session = () => !room() && known().held === true;
   /** Neither the contacts nor the price read could say, and it decides whose price counts: then none does yet. */
-  const sessionUnread = () => known().held === null && !readmit() && !pendingDoor() && firstContactWanted(budget(), target(), room(), false, !!props.admissionResume, props.firstContact);
+  const sessionUnread = () => known().held === null && sessionDecides();
+  const sessionDecides = () => !readmit() && !pendingDoor() && firstContactWanted(budget(), target(), room(), false, !!props.admissionResume, props.firstContact);
+  /** A file has its own price, so it would go by itself: it waits for the same answer. */
+  const fileUnsaid = () => mode() === 'file' && sessionUnread();
   // Genome quoted_readmission_v1: after a reconnect or restart the contact
   // asks for admission again and the node kept their signed quote. The
   // owner sees it here, inside the all-in cost, and sends
@@ -9486,7 +9498,9 @@ function Composer(props: {
 
   // A price that is not in, or could not be read, is asked for again by itself while the chat is open (as the page after
   // an accept does): asking pays nothing. A little over the 10 s in which their box answers one price request.
-  const askPriceAgain = createMemo(() => !room() && !cardPriced() && !props.moneyBlocked && peerPrice().problem?.retry === true);
+  const askPriceAgain = createMemo(() => !room() && !cardPriced() && !props.moneyBlocked && peerPrice().problem?.retry === true
+    // A stale price of someone who is offline cannot come fresh: asked again once they are back.
+    && !(props.quote?.peer_stale === true && !targetConnected()));
   createEffect(on(askPriceAgain, (again) => {
     if (!again) return;
     const timer = setInterval(() => { if (document.visibilityState !== 'hidden') props.refreshPrice(true); }, 12_000);
@@ -10081,6 +10095,11 @@ function Composer(props: {
       // Only autopay armed by its own request R, live on a fresh read; the stand must take this message as it is.
       if (!c.keySeen || !budgetLive(c, budget(), Math.max(props.now, Date.now()))) return;
       const k = stand().kind;
+      // Neither read could say whether the box knows them: it waits for the one that can, as for a price being read.
+      if (k === 'first' && sessionUnread()) {
+        if (Date.now() >= c.until) dropConsent(TIMED_OUT(c));
+        return;
+      }
       if (k === 'first' && !takes(k)) {
         // A first contact needs its own approval: the words go back to the box, with the reason.
         backToPlain();
@@ -10278,6 +10297,7 @@ function Composer(props: {
       return submit(shownMsat, pressed, budgetChoice);
     }
     if (mode() === 'message' && priceProblem()) { setNote(priceProblem()); return; }
+    if (fileUnsaid()) { setNote(tr('caPriceCannotBeReadNow')); return; }
     // An unknown payment result: the text stays in the box until it is checked.
     const wait = mode() === 'message' || mode() === 'file' ? queue.blocked() : mode() === 'pay' && queue.blocked() ? tr('payHoldUnknown') : null;
     if (wait) { setNote(wait); return; }
@@ -10917,7 +10937,7 @@ function Composer(props: {
   const disabled = () =>
     phoneGate() !== null || payWay() === 'cannot' || (mode() === 'message' && !draft().trim()) || (mode() === 'file' && !file()) || props.moneyBlocked || (spends() && !!props.budgetStale) || busy() || contactWaiting() || (mode() === 'message' && priceProblem() !== null) ||
     // A file to a read card dials that card first, as a message does: an expired one stops it too.
-    (mode() === 'file' && cardExpired()) ||
+    (mode() === 'file' && cardExpired()) || fileUnsaid() ||
     // A payment result is not known yet: a file never goes until it is checked.
     ((mode() === 'file' || mode() === 'pay') && queue.blocked() !== null) ||
     // A first message its budget cannot hold stays off with Touch ID ahead too (`pressRefused`).
@@ -10933,6 +10953,7 @@ function Composer(props: {
     if (mode() === 'message' && !draft().trim()) return tr('uiTypeAMessageFirst');
     if (mode() === 'file' && !file()) return tr('uiChooseAFileFor', props.name);
     if (mode() === 'file' && cardExpired()) return tr('uiTheirCardHasExpired');
+    if (fileUnsaid()) return tr('caPriceCannotBeReadNow');
     if (mode() === 'file' && queue.blocked()) return queue.blocked();
     if (phoneGate()) return gatedFirstTotal() ? `${phoneGate()} ${tr('phoneSendFirstMessagePrice', moneyWho(), gatedFirstTotal()!)}` : phoneGate();
     if (mode() === 'pay' && queue.blocked()) return tr('payHoldUnknown');

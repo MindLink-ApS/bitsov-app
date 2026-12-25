@@ -2747,10 +2747,10 @@ describe('invisible payments in the composer and the context panel', () => {
       expect(host.used('first_contact_quote')).toHaveLength(0);
     }, 40_000);
 
-    it('their session ended while the chat stood open: the refusal reads the price again, and the next press asks for the approval it needs', async () => {
+    it.each([['only the price read knew', null], ['the contacts list showed it', true]] as const)('their session ended while the chat stood open (%s): the refusal reads the price again, and the next press asks for the approval it needs', async (_name, list) => {
       let held = true;
       const host = knownHost({
-        peers_list: () => listed(null), price_quote: () => ({ ...price(), session: held }), messages_list: () => [],
+        peers_list: () => listed(held ? list : null), price_quote: () => ({ ...price(), session: held }), messages_list: () => [],
         message_send: () => { held = false; throw { code: 'owner_only', message: 'Approve this contact at your node first. Nothing was sent.' }; },
         first_contact_request: () => { throw { code: 'owner_only', message: 'Approve this contact at your node first. Nothing was sent.' }; },
       }, { ...allowed(), node_grant: { ...GRANT, message_per_payment_max_msat: 6000 } });
@@ -2765,6 +2765,114 @@ describe('invisible payments in the composer and the context panel', () => {
       await waitFor(() => expect(host.used('first_contact_request')).toHaveLength(1));
       expect(host.used('message_send')).toHaveLength(1);
     }, 25_000);
+
+    const openOther = async (id: string) => {
+      $<HTMLButtonElement>(`[data-track="peer:${id}"]`)!.click();
+      await waitFor(() => expect($(`[data-track="peer:${id}"]`)?.getAttribute('aria-current')).toBe('true'));
+    };
+
+    it('the chat before knew its friend: the next person is never priced as known by that, and gets their own answer', async () => {
+      let says: boolean | null = null;
+      const host = knownHost({
+        peers_list: () => listed(null), price_quote: (args) => ({ ...price(), session: args!.peer === ROBIN ? true : says }), messages_list: () => [],
+        first_contact_request: () => { throw { code: 'owner_only', message: 'Approve this contact at your node first. Nothing was sent.' }; },
+      }, allowed());
+      await openShell('6000');
+      await openOther(NEW);
+      type('[data-composer] textarea', 'gm Nadia');
+      await nextRead(host);
+      expect(cost()).toBeUndefined();
+      expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
+      expect(host.used('first_contact_quote')).toHaveLength(0);
+      says = false;
+      await waitFor(() => expect(cost()).toBe('12000'), { timeout: 30_000 });
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(host.used('first_contact_request')).toHaveLength(1));
+      expect(host.used('message_send')).toHaveLength(0);
+    }, 50_000);
+
+    it('a session the list showed before counts in a chat opened after the list became unreadable; a press the box cannot vouch for gives the words back', async () => {
+      let n = 0;
+      let works = false;
+      const host = knownHost({
+        peers_list: () => listed(n++ === 0 ? true : null), price_quote: () => ({ ...price(), session: null }), messages_list: () => [],
+        message_send: (args) => {
+          if (!works) throw { code: 'price_quote_unavailable', message: 'Your box could not say whether it already knows this person. Nothing was sent. Try again.' };
+          return { message_id: 'sent-1', recipient: args!.recipient, is_room: false, delivered: true, amount_msat: 1000, sent_at_ms: Date.now() };
+        },
+      }, allowed());
+      await openShell('6000');
+      await openOther(NEW);
+      const before = n;
+      await waitFor(() => expect(n).toBeGreaterThan(before + 1), { timeout: 60_000 });
+      await openOther(ROBIN);
+      await waitFor(() => expect(cost()).toBe('6000'));
+      type('[data-composer] textarea', 'gm Robin');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
+      await waitFor(() => expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('gm Robin'));
+      works = true;
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(sentTexts(host)).toHaveLength(2));
+      expect(host.used('first_contact_request')).toHaveLength(0);
+    }, 90_000);
+
+    it('a file waits too while neither read could say: no approval is asked, and Send says why', async () => {
+      let says: boolean | null = null;
+      const host = knownHost({ peers_list: () => listed(null), price_quote: () => ({ ...price(), session: says }), messages_list: () => [], first_contact_request: () => { throw { code: 'owner_only', message: 'Approve this contact at your node first. Nothing was sent.' }; } }, { ...allowed(), node_grant: { ...GRANT, message_per_payment_max_msat: 10_000 } });
+      await openShell(null);
+      $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+      const input = $<HTMLInputElement>('[data-file-input]')!;
+      Object.defineProperty(input, 'files', { value: [new File(['hi'], 'hi.txt', { type: 'text/plain' })] });
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      await nextRead(host);
+      expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
+      expect(text('[data-composer]')).toContain('The price can’t be read right now.');
+      sendOnly();
+      await nextRead(host);
+      expect(host.used('first_contact_request')).toHaveLength(0);
+      says = true;
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false), { timeout: 30_000 });
+    }, 50_000);
+
+    it('a message allowed while the box could not say whether it knows them keeps waiting, and goes once it can', async () => {
+      let says: boolean | null = null;
+      const host = knownHost({ peers_list: () => listed(null), price_quote: () => ({ ...price(), session: says }), messages_list: wrote });
+      await openShell('6000');
+      type('[data-composer] textarea', 'gm Robin');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect($('[data-first-spend-sheet]')).not.toBeNull());
+      $<HTMLButtonElement>('[data-first-spend-allow]')!.click();
+      await waitFor(() => expect($('[data-sending="waiting"]')).not.toBeNull());
+      await nextRead(host);
+      host.state.budget = allowed();
+      await nextRead(host);
+      await nextRead(host);
+      expect($('[data-sending="waiting"]')).not.toBeNull();
+      expect(sentTexts(host)).toEqual([]);
+      says = true;
+      await waitFor(() => expect(sentTexts(host)).toEqual(['gm Robin']), { timeout: 30_000 });
+      expect(host.used('message_send')[0].args).toMatchObject({ max_msat: 6000 });
+      expect(host.used('first_contact_request')).toHaveLength(0);
+    }, 60_000);
+
+    it('a stale price of a friend who is offline is not asked for on the clock, and is once they are back', async () => {
+      let online = false;
+      const host = knownHost({ peers_list: () => knownPeers(true)().map((p) => ({ ...p, connected: online })), price_quote: () => ({ ...price(), peer_stale: !online, session: true }) }, allowed());
+      const theirs = () => host.used('price_quote').filter((c) => c.args!.peer === ROBIN).length;
+      await openShell(null);
+      type('[data-composer] textarea', 'gm Robin');
+      await vi.advanceTimersByTimeAsync(1000);
+      const before = theirs();
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(theirs()).toBe(before);
+      online = true;
+      await waitFor(() => expect(cost()).toBe('6000'), { timeout: 40_000 });
+    }, 60_000);
 
     it('a price read slower than the clock that asks again still counts, and the failure stays said meanwhile', async () => {
       let works = false;

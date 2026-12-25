@@ -144,10 +144,13 @@ describe('room cost preview', () => {
     expect(legs.map((l) => (l.state === 'skip' ? l.reason : l.state))).toEqual([SKIP.connected, SKIP.update, SKIP.session]);
     expect(planTotal(legs)).toBeNull();
   });
+  it('whether the box holds a session with one member could not be read: said as that, and the others can still be written to', () => {
+    const legs = planLegs([OWN, A, B], OWN, info({ [A]: ok, [B]: { ...ok, session: null } }), { [A]: quote(2000), [B]: quote(2000) });
+    expect(legs.map((l) => (l.state === 'skip' ? l.reason : l.state))).toEqual(['pay', SKIP.price]);
+    expect(planTotal(legs)).not.toBeNull();
+  });
   it('no total while a price is still being read', () => {
     expect(planTotal(planLegs([OWN, A, B], OWN, () => ok, { [A]: quote(2000) }))).toBeNull();
-    // Whether the box holds a session could not be read: waited for, never "write to them once first".
-    expect(planLegs([OWN, A], OWN, () => ({ ...ok, session: null }), { [A]: quote(2000) })).toEqual([{ peer: A, state: 'reading' }]);
   });
 });
 

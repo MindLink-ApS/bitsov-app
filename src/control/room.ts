@@ -323,7 +323,7 @@ export function planLegs(
     if (!i?.contact) return { peer, state: 'skip', reason: SKIP.contact };
     if (!i.connected) return { peer, state: 'skip', reason: SKIP.connected };
     if (!i.rooms) return { peer, state: 'skip', reason: SKIP.update };
-    if (i.session === null) return { peer, state: 'reading' };
+    if (i.session === null) return { peer, state: 'skip', reason: SKIP.price };
     if (!i.session) return { peer, state: 'skip', reason: SKIP.session };
     const q = quotes[peer];
     if (q === undefined) return { peer, state: 'reading' };
