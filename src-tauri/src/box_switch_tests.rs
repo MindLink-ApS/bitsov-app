@@ -1156,6 +1156,10 @@ fn what_another_box_holds_can_be_let_go_by_the_person() {
         // Another fault is another question.
         std::fs::write(place.join("parked").join(format!("{}.json", "9".repeat(64))), b"broken").unwrap();
         assert!(send(json!({"recipient": "ee".repeat(32), "is_room": false, "kind": 1})).is_err(), "{how}: a new fault");
+        let held = send(message(&"ef".repeat(32))).unwrap_err();
+        journal.let_go(&held.pending_id.unwrap()).unwrap();
+        std::fs::write(place.join("spend-pending.json"), b"broken in another way").unwrap();
+        assert!(send(message(&"ef".repeat(32))).is_err(), "{how}: a new fault in the one that was open");
     }
 }
 
@@ -1182,6 +1186,7 @@ async fn forget_during_a_switch_leaves_the_new_box_too() {
     until("the new box shows its words", || boxes.state().status_snapshot().ready).await;
     drop(boxes.state().remote_recovery.lock().await);
     assert_eq!(boxes.step(), Some("pending"));
+    assert_eq!(remote_access::linked_boxes(boxes.path()), [node(OLD), node(NEW)]);
     remote_access_forget_at(&boxes.state(), boxes.path()).await.unwrap();
     assert!(boxes.state().remote_proxy.lock().unwrap().is_none(), "still connected to a box nobody confirmed");
     assert!(boxes.state().node_id.lock().unwrap().is_none() && boxes.state().token.lock().unwrap().is_none());
@@ -1198,8 +1203,10 @@ async fn forget_during_a_switch_leaves_the_new_box_too() {
 // A link this version cannot read whole still names its box.
 #[tokio::test]
 async fn a_box_whose_link_cannot_be_read_is_forgotten_whole() {
-    let boxes = Boxes::paired(false).await;
+    let mut boxes = Boxes::paired(false).await;
     boxes.close().await;
+    // Opened again: only the file knows which box it was.
+    boxes.app = app_with_pins(boxes.left.clone());
     let link = boxes.path().join("remote-access").join("descriptor.json");
     let mut value: serde_json::Value = serde_json::from_slice(&std::fs::read(&link).unwrap()).unwrap();
     value["v"] = 250.into();
