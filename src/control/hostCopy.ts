@@ -200,6 +200,8 @@ export const HOST_COPY_DA: readonly (readonly [string, string])[] = [
   ['This is more than the {} per payment your node allows. Nothing was sent.', 'Det er mere end de {0} pr. betaling, din boks tillader. Intet blev sendt.'],
   ['Too many payments this hour. Nothing was sent. Wait before trying again.', 'For mange betalinger i denne time. Intet blev sendt. Vent, før du prøver igen.'],
   ['Too many payments this minute. Nothing was sent. Wait a little before trying again.', 'For mange betalinger i dette minut. Intet blev sendt. Vent lidt, før du prøver igen.'],
+  ['Your box could not say whether it already knows this person. Nothing was sent. Try again.', 'Din boks kunne ikke sige, om den allerede kender denne person. Intet blev sendt. Prøv igen.'],
+  ['Your box could not read the price just now. Nothing was sent. Try again.', 'Din boks kunne ikke læse prisen lige nu. Intet blev sendt. Prøv igen.'],
   ['This person has not opened for your answer yet. Ask them to send you an invitation. Nothing was sent.', 'Denne person har ikke åbnet for dit svar endnu. Bed dem sende dig en invitation. Intet blev sendt.'],
   ["This contact reconnected and asks to be admitted again. Your node's budget does not cover them yet, so it needs your OK once. Nothing was sent.", 'Denne kontakt har forbundet igen og beder om adgang igen. Din boks’ budget dækker dem ikke endnu, så den skal have dit OK én gang. Intet blev sendt.'],
   ["Your node's budget for this recipient has {} left, less than this costs. Nothing was sent.", 'Din boks’ budget til denne modtager har {0} tilbage, mindre end dette koster. Intet blev sendt.'],

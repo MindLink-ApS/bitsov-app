@@ -633,6 +633,78 @@ describe('the one who accepts', () => {
     press('[data-meet-write]');
     await vi.waitFor(() => expect($(`[data-track="peer:${ANNA}"]`)?.getAttribute('aria-current')).toBe('true'));
   });
+
+  const FINE = { kind: 0, own_msat: 1000, peer_msat: 1000, peer_age_secs: 1, max_routing_fee_msat: 1000, peer_stale: false };
+  /** Connected with a session and an open approval; only what their price read answers differs. */
+  const priced = async (price: () => Promise<unknown>, door: () => Promise<unknown> = async () => { throw new Error('no door is asked'); }) => {
+    const asked = { door: 0 };
+    await acceptUpTo(inviteText(LINK, ANNA, 'Anna'), (source) => {
+      const peers = source.peers.bind(source);
+      const approve = source.inviteOwnApprove;
+      let done = false;
+      source.inviteOwnApprove = async (...a) => { done = true; return approve(...a); };
+      source.peers = async () => [...await peers(), ...(done ? [{ node_id: ANNA, addr: ADDR, label: null, connected: true, fingerprint: null, session: true }] : [])];
+      source.priceQuote = (async () => price()) as never;
+      source.firstContactQuote = (async () => { asked.door++; return door(); }) as never;
+      source.spendStatus = async () => ({ state: 'open', basis: 'node_grant', open_until_ms: Date.now() + 600_000, pending: null, window_ms: 600_000 }) as never;
+    });
+    press('[data-invite-own-approve]');
+    await vi.waitFor(() => expect(text('[data-redeemed-line]')).toBe("You're connected with Anna."), { timeout: 4000 });
+    return asked;
+  };
+  const UNREAD = 'Their price can’t be read right now. The app asks again by itself. If it stays like this, ask Anna if BitSov is open there.';
+  const WAITS = 'Their price for a message has not arrived yet.';
+
+  it.each([
+    ['the read fails', async () => { throw new Error('no answer'); }],
+    ['the box cannot confirm its ceiling', async () => ({ ...FINE, send_unavailable: 'Quote unavailable: something the app has no words for' })],
+  ])('their price: %s → said with a next step, no door price in its place, and the figure is taken when it comes', async (_name, broken) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let works = false;
+    const asked = await priced(async () => (works ? FINE : broken()));
+    await vi.waitFor(() => expect(text('[data-redeemed-next]')).toBe(UNREAD), { timeout: 4000 });
+    expect(asked.door).toBe(0);
+    expect($('[data-meet-write]')?.hasAttribute('disabled') ?? true).toBe(true);
+    works = true;
+    await vi.advanceTimersByTimeAsync(11_000);
+    await vi.waitFor(() => expect(text('[data-redeemed-next]')).toBe('You can write now.'), { timeout: 4000 });
+  }, 20_000);
+
+  // The box cannot confirm the ceiling, and there is no plain price either. Send says the reason and has no figure,
+  // so the page has none: their door, which would answer here, is never asked and never gone by.
+  it.each([['none was shared', { peer_msat: null, peer_age_secs: null }], ['it is stale', { peer_stale: true }]])('their price: the ceiling cannot be confirmed and %s → no figure, here or in the chat', async (_name, no) => {
+    const answer = { ...FINE, ...no, send_unavailable: 'Quote unavailable: something the app has no words for' };
+    const asked = await priced(async () => answer, async () => ({ recipient: ANNA, admission_msat: 0, message_msat: 1000, max_routing_fee_msat: 1000, total_msat: 2000, expires_at: Math.floor(Date.now() / 1000) + 600 }));
+    await vi.waitFor(() => expect(text('[data-redeemed-next]')).toBe(UNREAD), { timeout: 4000 });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(text('[data-redeemed-next]')).toBe(UNREAD);
+    expect(asked.door).toBe(0);
+    // The message box to the same person, on the same answer.
+    press(`[data-track="peer:${ANNA}"]`);
+    await vi.waitFor(() => expect($('[data-composer] textarea')).not.toBeNull());
+    type('[data-composer] textarea', 'hello');
+    await new Promise((r) => setTimeout(r, 300));
+    expect($('[data-cost-msat]')?.getAttribute('data-cost-msat') ?? null).toBeNull();
+    expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
+  });
+
+  it('their price: still being read → waited for, not called a failure', async () => {
+    await priced(() => new Promise(() => {}));
+    await vi.waitFor(() => expect(text('[data-redeemed-next]')).toBe(WAITS), { timeout: 4000 });
+  });
+
+  it.each([['none was shared', { peer_msat: null, peer_age_secs: null }], ['it is stale', { peer_stale: true }]])('their price: %s → waited for, never their door in its place, and taken when it comes', async (_name, no) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let works = false;
+    const asked = await priced(async () => (works ? FINE : { ...FINE, ...no }), async () => ({ recipient: ANNA, admission_msat: 0, message_msat: 1000, max_routing_fee_msat: 1000, total_msat: 2000, expires_at: Math.floor(Date.now() / 1000) + 600 }));
+    await vi.waitFor(() => expect(text('[data-redeemed-next]')).toBe(WAITS), { timeout: 4000 });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(asked.door).toBe(0);
+    works = true;
+    await vi.advanceTimersByTimeAsync(11_000);
+    await vi.waitFor(() => expect(text('[data-redeemed-next]')).toBe('You can write now.'), { timeout: 4000 });
+    expect(asked.door).toBe(0);
+  }, 20_000);
 });
 
 it('in Danish: no id words, no phone words, on either side', async () => {

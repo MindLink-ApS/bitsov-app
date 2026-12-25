@@ -5,7 +5,11 @@ import { render } from 'solid-js/web';
 import { ContactPanel } from '../src/control/ContactPanel';
 import { callPersonName } from '../src/control/CallSheetHead';
 import { nameInvitedContact } from '../src/control/inviteJoin';
-import { meetState, quoteCost, type MeetFacts } from '../src/control/meetState';
+import { meetState, type MeetFacts } from '../src/control/meetState';
+import { messagePrice } from '../src/control/sendPath';
+import type { PriceQuote } from '../src/control/types';
+
+const quoteCost = (quote: PriceQuote) => messagePrice({ quote, session: true, doorWanted: false, door: null, doorRefused: () => false, name: 'Anna' }).msat;
 import {
   petnameClash,
   petnameOf,

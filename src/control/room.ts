@@ -292,7 +292,7 @@ export function resetRooms() {
 // ---- cost preview ----------------------------------------------------------
 
 /** What the app knows about one member before sending. */
-export type MemberInfo = { contact: boolean; connected: boolean; rooms: boolean; session: boolean };
+export type MemberInfo = { contact: boolean; connected: boolean; rooms: boolean; /** Null: the box could not say. */ session: boolean | null };
 
 export type LegPlan =
   | { peer: string; state: 'pay'; msat: number; estimate: boolean }
@@ -323,6 +323,7 @@ export function planLegs(
     if (!i?.contact) return { peer, state: 'skip', reason: SKIP.contact };
     if (!i.connected) return { peer, state: 'skip', reason: SKIP.connected };
     if (!i.rooms) return { peer, state: 'skip', reason: SKIP.update };
+    if (i.session === null) return { peer, state: 'skip', reason: SKIP.price };
     if (!i.session) return { peer, state: 'skip', reason: SKIP.session };
     const q = quotes[peer];
     if (q === undefined) return { peer, state: 'reading' };

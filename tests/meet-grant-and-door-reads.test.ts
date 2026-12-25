@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { meetState, type MeetFacts } from '../src/control/meetState';
-import { doorQuoteReader, gatedPay, messageSendPath, type DoorRead } from '../src/control/sendPath';
+import { gatedPay, messageSendPath } from '../src/control/sendPath';
 import { setLanguagePref } from '../src/i18n';
-import type { BudgetView, FirstContactQuote } from '../src/control/types';
+import type { BudgetView } from '../src/control/types';
 
 afterEach(() => setLanguagePref('en'));
 
@@ -50,73 +50,5 @@ describe('a live Touch ID grant while the price is not known yet', () => {
     ['small', null, WAIT],
   ])('grant %s, price %s: %s', (grant, cost, line) => {
     expect(next(grant, cost)).toBe(line);
-  });
-});
-
-describe('door quote reads: one at a time per contact, and a failure never replaces a valid quote', () => {
-  const quote = (expiresAtSecs: number): FirstContactQuote =>
-    ({ recipient: PEER, admission_msat: 0, message_msat: 1_000, max_routing_fee_msat: 2_000, total_msat: 3_000, expires_at: expiresAtSecs });
-
-  function world() {
-    let now = NOW;
-    let held: DoorRead | null = null;
-    const pending: { ok: (q: FirstContactQuote | null) => void; fail: (e: unknown) => void }[] = [];
-    const reads: string[] = [];
-    const tick = doorQuoteReader(
-      (peer) => { reads.push(peer); return new Promise((ok, fail) => pending.push({ ok, fail })); },
-      () => held, (d) => { held = d; }, () => now,
-    );
-    const settle = () => new Promise((r) => setTimeout(r, 0));
-    return { tick, pending, reads, held: () => held, at: (ms: number) => { now = ms; }, settle };
-  }
-
-  it('a read still under way: no second read starts', async () => {
-    const w = world();
-    w.tick(PEER); w.tick(PEER); w.tick(PEER);
-    expect(w.reads.length).toBe(1);
-    w.pending[0].ok(quote(NOW / 1000 + 60));
-    await w.settle();
-    expect(w.held()?.quote?.total_msat).toBe(3_000);
-  });
-
-  it('quote first, then a failed refresh while it is still valid: the quote stays', async () => {
-    const w = world();
-    w.tick(PEER);
-    w.pending[0].ok(quote(NOW / 1000 + 20));
-    await w.settle();
-    // Close to its end it is read again; that read fails while the quote is still valid.
-    w.at(NOW + 10_000);
-    w.tick(PEER);
-    expect(w.reads.length).toBe(2);
-    w.pending[1].fail({ code: 'node', message: 'rate limited' });
-    await w.settle();
-    expect(w.held()?.quote?.total_msat).toBe(3_000);
-    // Once it has run out, a failure is what there is.
-    w.at(NOW + 30_000);
-    w.tick(PEER);
-    w.pending[2].fail({ code: 'node', message: 'offline' });
-    await w.settle();
-    expect(w.held()?.quote).toBe(null);
-    expect(w.held()?.error).toBeTruthy();
-  });
-
-  it('failure first, then a quote: the quote replaces the failure', async () => {
-    const w = world();
-    w.tick(PEER);
-    w.pending[0].fail({ code: 'node', message: 'offline' });
-    await w.settle();
-    expect(w.held()?.quote).toBe(null);
-    w.tick(PEER);
-    w.pending[1].ok(quote(NOW / 1000 + 60));
-    await w.settle();
-    expect(w.held()?.quote?.total_msat).toBe(3_000);
-    expect(w.held()?.error).toBeUndefined();
-  });
-
-  it('a valid quote far from its end is not read again', () => {
-    const w = world();
-    w.tick(PEER);
-    w.pending[0].ok(quote(NOW / 1000 + 60));
-    return w.settle().then(() => { w.tick(PEER); expect(w.reads.length).toBe(1); });
   });
 });

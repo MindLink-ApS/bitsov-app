@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { waitFor } from './helpers/fake-clock';
 import { setLanguagePref } from '../src/i18n';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,7 +9,7 @@ import { sampleSource, SAMPLE_PEERS, SAMPLE_PRESETS } from '../src/control/sampl
 import { resetContactsForTests, setPetname } from '../src/control/petnames';
 import { setShowLegacyIntroductionUi, setShowLegacyRoomsUi } from '../src/control/Shell';
 import { appRoomLeft, budgetStand, firstBudgetDefault, firstContactSend, messagesWorth } from '../src/control/state';
-import type { BudgetRow, BudgetView, SpendView } from '../src/control/types';
+import type { BudgetRow, BudgetView, NodeGrantSummary, SpendView } from '../src/control/types';
 
 // B2, invisible payments: inside the owner's budget a message just goes. The
 // host decides (src-tauri/src/budget.rs); these tests drive the renderer against
@@ -174,14 +175,15 @@ describe('invisible payments in the composer and the context panel', () => {
     }
   };
 
-  async function openShell() {
+  async function openShell(costMsat: string | null = '2000', first = ROBIN) {
     mount = document.createElement('div');
     document.body.appendChild(mount);
     dispose = render(() => <App />, mount);
     await waitFor(() => expect(mount.querySelector('[data-composer]') || [...mount.querySelectorAll('button')].find((b) => b.hasAttribute('data-trust-continue'))).toBeTruthy());
     [...mount.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.hasAttribute('data-trust-continue'))?.click();
-    await waitFor(() => expect($(`[data-track="peer:${ROBIN}"]`)?.getAttribute('aria-current')).toBe('true'));
-    await waitFor(() => expect($('[data-cost-msat]')?.getAttribute('data-cost-msat')).toBe('2000'));
+    await waitFor(() => expect($(`[data-track="peer:${first}"]`)?.getAttribute('aria-current')).toBe('true'));
+    // null: no price is known yet.
+    if (costMsat !== null) await waitFor(() => expect($('[data-cost-msat]')?.getAttribute('data-cost-msat')).toBe(costMsat));
   }
 
   it.each(['en', 'da'] as const)('U4: first Send opens one sheet; Not now preserves the draft and grants nothing (%s)', async (lang) => {
@@ -1913,11 +1915,11 @@ describe('invisible payments in the composer and the context panel', () => {
     // Resume is deferred: nothing may be sent until it clears.
     let release!: () => void;
     let hostRef!: ReturnType<typeof stubHost>;
-    const host = stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 4000 }, { target: ROOM, room: true, limit_msat: 100_000, spent_msat: 3000 }]), {
+    const host = stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 4000 }, { target: ROOM, room: true, limit_msat: 100_000, spent_msat: 3000 }], { armed_by_request: null }), {
       budget_resume: () => new Promise((resolve) => {
         release = () => {
           hostRef.state.spend = { ...armed, open_until_ms: Date.now() + 86_400_000 };
-          hostRef.state.budget = open(hostRef.state.budget.rows);
+          hostRef.state.budget = open(hostRef.state.budget.rows, { armed_by_request: null });
           resolve({ ...hostRef.state.budget, request_id: null, granted_op: 'cd34' });
         };
       }),
@@ -1949,7 +1951,8 @@ describe('invisible payments in the composer and the context panel', () => {
     await waitFor(() => expect($('[data-budget="ok"]')).not.toBeNull());
     expect($('[data-sending]')).toBeNull();
     expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('while paused');
-    await vi.advanceTimersByTimeAsync(300);
+    // Nor at any later read.
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(host.used('message_send')).toHaveLength(0);
   });
 
@@ -2373,14 +2376,92 @@ describe('invisible payments in the composer and the context panel', () => {
     expect(sentTexts(host)).toEqual(['gm Robin']);
   }, 25_000);
 
-  it('budget approve & send: an immediate arm with no node request is the plain flow, nothing sent', async () => {
+  /** The box already holds a grant: the approval opens the budget in its own answer, with no node request. */
+  const immediate = (answer: () => BudgetView, start?: BudgetView) => {
     let hostRef!: ReturnType<typeof stubHost>;
-    const host = allowHost('preset', { budget_approve: () => { hostRef.state.budget = armedBy(null); return { ...hostRef.state.budget, request_id: null, granted_op: 'cd34' }; } });
+    const host = allowHost('preset', { budget_approve: () => { hostRef.state.budget = answer(); return { ...hostRef.state.budget, request_id: null, granted_op: 'cd34' }; } }, start);
     hostRef = host;
-    await openShell();
+    return host;
+  };
+  const pressWords = async () => {
     type('[data-composer] textarea', 'gm Robin');
-    await waitFor(() => expect(text('[data-send]')).toBe('Send'));
+    await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
     await submit();
+  };
+
+  it('budget approve & send: an approval that opens the budget in its own answer sends that message once, with no second press', async () => {
+    const view = armedBy(null);
+    const host = immediate(() => view);
+    await openShell();
+    await pressWords();
+    await waitFor(() => expect(sentTexts(host)).toEqual(['gm Robin']), { timeout: 8000 });
+    await nextRead(host);
+    expect(sentTexts(host)).toEqual(['gm Robin']);
+    expect($('[data-unsent]')).toBeNull();
+  }, 20_000);
+
+  it.each([
+    ['another budget was armed since (a later end)', () => ({ ...armedBy(null), autopay: { ...armedBy(null).autopay, open_until_ms: Date.now() + 2 * DAY } })],
+    ['another budget was armed since (an earlier end)', () => ({ ...armedBy(null), autopay: { ...armedBy(null).autopay, open_until_ms: Date.now() + DAY / 2 } })],
+    ['a node request armed it since', () => armedBy('op-Z')],
+    ['payments were paused since', () => ({ ...armedBy(null), paused: true, autopay: OFF })],
+  ])('budget approve & send: opened in its own answer, but %s before a fresh read → nothing sent', async (_name, later) => {
+    let approved = false;
+    const host = immediate(() => { approved = true; return armedBy(null); });
+    const status = host.state;
+    await openShell();
+    let view = status.budget;
+    // The first read after the approval already shows something else.
+    let shown = false;
+    Object.defineProperty(status, 'budget', { configurable: true, get: () => (approved && shown ? later() : view), set: (v) => { view = v; if (approved) queueMicrotask(() => { shown = true; }); } });
+    await pressWords();
+    await waitFor(() => expect(host.used('budget_approve')).toHaveLength(1));
+    await nextRead(host); await nextRead(host);
+    expect(host.used('message_send')).toHaveLength(0);
+  }, 20_000);
+
+  // Its own answer opened the budget: no request is waited for, so the first fresh read that does not show it ends it.
+  it.each([
+    ['closed', () => budgetView({ rows: ROWS, armed_by_request: null }), 'The approval was cancelled or lapsed before it went through.'],
+    ['closed, and the box waits for its owner about something else', () => budgetView({ rows: ROWS, armed_by_request: null, waiting_for_owner: true }), 'The approval was cancelled or lapsed before it went through.'],
+  ])('budget approve & send: opened in its own answer, then %s on the next read: ended at once, and the same budget back later sends nothing', async (_name, gone, why) => {
+    const opened = armedBy(null);
+    let approved = false;
+    let back = false;
+    const host = immediate(() => { approved = true; return opened; });
+    const later = () => (back ? opened : gone());
+    let kept = host.state.budget;
+    Object.defineProperty(host.state, 'budget', { configurable: true, get: () => kept, set: (v) => { kept = v; if (approved) queueMicrotask(() => Object.defineProperty(host.state, 'budget', { configurable: true, get: later, set: () => {} })); } });
+    await openShell();
+    await pressWords();
+    await waitFor(() => expect(host.used('budget_approve')).toHaveLength(1));
+    await waitFor(() => expect(unsentReason()).toContain(why), { timeout: 8000 });
+    back = true;
+    await nextRead(host); await nextRead(host);
+    expect(host.used('message_send')).toHaveLength(0);
+  }, 20_000);
+
+  it('budget approve & send: opened in its own answer, but no fresh read for over a minute → ended, and it never goes later by itself', async () => {
+    const opened = armedBy(null);
+    let blind = false;
+    const host = immediate(() => { blind = true; return opened; });
+    const invoke = (globalThis as unknown as { __TAURI_INTERNALS__: { invoke: (c: string, a?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__;
+    const real = invoke.invoke;
+    invoke.invoke = (cmd, args) => (cmd === 'budget_status' && blind ? Promise.reject(new Error('no answer')) : real(cmd, args));
+    await openShell();
+    await pressWords();
+    await waitFor(() => expect(host.used('budget_approve')).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(unsentReason()).toContain('It could not be sent after the approval.');
+    blind = false;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(host.used('message_send')).toHaveLength(0);
+  }, 25_000);
+
+  it('budget approve & send: an approval whose answer names no request and opens nothing is the plain flow', async () => {
+    const host = immediate(() => budgetView({ rows: ROWS, armed_by_request: null }));
+    await openShell();
+    await pressWords();
     await waitFor(() => expect(text('[data-composer-note]')).toBe('Approved. Press Send to send it.'));
     expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('gm Robin');
     expect($('[data-sending]')).toBeNull();
@@ -2436,6 +2517,493 @@ describe('invisible payments in the composer and the context panel', () => {
     expect($('[data-sending]')).toBeNull();
     expect(backInBox() || keptUnsent()).toBe(true);
   }, 25_000);
+
+  // ---- a contact this box already holds a session with, on an app whose budget book is new ----
+  // Real figures: 1 sat for the message and at most 5 sats of routing, under the box's 6 sats per message.
+  // Their door quote (entry fee, message, two routing ceilings) says 12.
+  describe('a contact the box already knows, with no line in this app yet', () => {
+    const GRANT = { budget_msat: 500_000, remaining_msat: 500_000, per_call_max_msat: 700_000, message_per_payment_max_msat: 6000, expires_at_ms: Date.now() + DAY } as NodeGrantSummary;
+    const knownPeers = (session: boolean) => () => [
+      { node_id: ROBIN, addr: null, label: 'Robin', connected: true, fingerprint: null, session },
+      { node_id: NEW, addr: null, label: 'Nadia', connected: true, fingerprint: null, session: false },
+    ];
+    const price = (peer_msat: number | null = 1000) => ({ kind: 0, own_msat: 1000, peer_msat, peer_age_secs: peer_msat === null ? null : 30, max_routing_fee_msat: 5000, peer_stale: false });
+    const wrote = () => [{ id: 'm1', kind: 0, sender: OWN, recipient: ROBIN, timestamp: Date.now() - 60_000, plaintext: 'hi', payment_amount_msat: 1000 }];
+    const knownHost = (overrides: Record<string, Reply> = {}, start = budgetView({ rows: [], armed_by_request: null })) => allowHost('preset', {
+      peers_list: knownPeers(true),
+      price_quote: () => price(),
+      first_contact_quote: (args) => ({ recipient: args!.peer, admission_msat: 1000, message_msat: 1000, max_routing_fee_msat: 10_000, total_msat: 12_000, expires_at: Math.floor(Date.now() / 1000) + 600 }),
+      ...overrides,
+    }, start);
+    const allowed = () => ({ ...armedBy('op-R'), rows: [], node_grant: GRANT });
+    const cost = () => $('[data-cost-msat]')?.getAttribute('data-cost-msat');
+    const DROPPED = 'The amount changed while it waited for approval.';
+
+    it.each([
+      ['written to before, from another device', wrote],
+      ['an accepted invite, never written to', () => []],
+    ])('%s: the plain price in the sheet, over Send and in the cap; one press, one send; they get their line', async (_name, messages) => {
+      const host = knownHost({ messages_list: messages });
+      await openShell('6000');
+      type('[data-composer] textarea', 'gm Robin');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      expect(cost()).toBe('6000');
+      sendOnly();
+      await waitFor(() => expect($('[data-first-spend-sheet]')).not.toBeNull());
+      expect(text('[data-first-spend-cost]')).toContain('6 sats');
+      expect(text('[data-first-spend-cost]')).not.toContain('12');
+      $<HTMLButtonElement>('[data-first-spend-allow]')!.click();
+      await waitFor(() => expect($('[data-sending="waiting"]')).not.toBeNull());
+      await nextRead(host);
+      host.state.budget = allowed();
+      await waitFor(() => expect(sentTexts(host)).toEqual(['gm Robin']), { timeout: 8000 });
+      expect(host.used('message_send')[0].args).toMatchObject({ max_msat: 6000 });
+      expect(host.used('message_send')[0].args!.first_contact_msat).toBeGreaterThanOrEqual(6000);
+      expect(host.state.budget.rows.map((r) => r.target)).toEqual([ROBIN]);
+      await nextRead(host);
+      expect(cost()).toBe('6000');
+      expect(sentTexts(host)).toEqual(['gm Robin']);
+      // No door is priced and no contact approval is asked for: the box admitted them long ago.
+      expect(host.used('first_contact_quote')).toHaveLength(0);
+      expect(host.used('first_contact_request')).toHaveLength(0);
+      expect($('[data-unsent]')).toBeNull();
+    }, 25_000);
+
+    it('the budget already open (this Mac with its own box, once the week is approved): one press, one send at the plain price', async () => {
+      const host = knownHost({ messages_list: () => [] }, allowed());
+      await openShell('6000');
+      type('[data-composer] textarea', 'gm Robin');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(sentTexts(host)).toEqual(['gm Robin']));
+      expect(host.used('message_send')[0].args).toMatchObject({ max_msat: 6000 });
+      expect(host.used('first_contact_quote')).toHaveLength(0);
+      expect(host.used('first_contact_request')).toHaveLength(0);
+    }, 25_000);
+
+    it('no session: a stranger is still priced by their door, and a press asks for the contact approval and sends nothing', async () => {
+      const host = knownHost({ peers_list: knownPeers(false), messages_list: () => [], first_contact_request: () => { throw { code: 'owner_only', message: 'Approve this contact at your node first. Nothing was sent.' }; } }, { ...allowed(), node_grant: { ...GRANT, message_per_payment_max_msat: 6000 } });
+      await openShell('12000');
+      type('[data-composer] textarea', 'gm Robin');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(host.used('first_contact_request')).toHaveLength(1));
+      await nextRead(host);
+      expect(host.used('message_send')).toHaveLength(0);
+    }, 25_000);
+
+    it.each([['none shared', null, false], ['stale', 1000, true]] as const)('their plain price is not in yet (%s): waited for in words, never their door, asked again by itself, then one press sends', async (_name, msat, stale) => {
+      let works = false;
+      const host = knownHost({ price_quote: () => (works ? price() : { ...price(msat), peer_stale: stale }), messages_list: () => [] }, allowed());
+      await openShell(null);
+      type('[data-composer] textarea', 'gm Robin');
+      await waitFor(() => expect(text('[data-composer]') + text('.track-head')).toContain('Their price for a message has not arrived yet.'));
+      expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
+      expect(cost()).toBeUndefined();
+      expect(mount.textContent).not.toContain('Node grant limit');
+      works = true;
+      await waitFor(() => expect(cost()).toBe('6000'), { timeout: 30_000 });
+      expect(host.used('first_contact_quote')).toHaveLength(0);
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(sentTexts(host)).toEqual(['gm Robin']));
+      expect(host.used('message_send')[0].args).toMatchObject({ max_msat: 6000 });
+    }, 40_000);
+
+    it('a price read that failed is asked again by itself while the chat is open, and what is shown stays until it answers', async () => {
+      let works = false;
+      const host = knownHost({ price_quote: () => { if (!works) throw new Error('no answer'); return price(); } }, allowed());
+      /** Reads of their price (the box's own is read on its own schedule). */
+      const theirs = () => host.used('price_quote').filter((c) => c.args!.peer === ROBIN);
+      await openShell(null);
+      type('[data-composer] textarea', 'gm Robin');
+      await waitFor(() => expect($('[data-send]')).not.toBeNull());
+      const before = theirs().length;
+      await waitFor(() => expect(theirs().length).toBeGreaterThan(before), { timeout: 30_000 });
+      expect(cost()).toBeUndefined();
+      works = true;
+      await waitFor(() => expect(cost()).toBe('6000'), { timeout: 30_000 });
+      const answered = theirs().length;
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(theirs()).toHaveLength(answered);
+    }, 40_000);
+
+    it('a price over the box\'s limit for one message to them (2 sats and 5 of routing): Send is off, and nothing is asked', async () => {
+      const host = knownHost({ price_quote: () => price(2000) }, allowed());
+      await openShell('7000');
+      type('[data-composer] textarea', 'gm Robin');
+      await nextRead(host);
+      expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
+      expect($('[data-budget="grant_limited"]')).not.toBeNull();
+      expect(host.used('first_contact_request')).toHaveLength(0);
+      expect(host.used('message_send')).toHaveLength(0);
+    }, 25_000);
+
+    it('a door total their box refused before says nothing about the plain price, once there is a session', async () => {
+      let session = false;
+      let refused = false;
+      const host = knownHost({
+        peers_list: () => knownPeers(session)(), messages_list: () => [],
+        first_contact_request: () => null,
+        message_send: (args) => {
+          if (!session) { refused = true; throw { code: 'price_changed', message: 'Their price changed. Nothing was paid.' }; }
+          return { message_id: 'm-paid', recipient: args!.recipient, is_room: false, delivered: true, amount_msat: 1000, sent_at_ms: Date.now() };
+        },
+      }, { ...allowed(), node_grant: null });
+      await openShell('12000');
+      type('[data-composer] textarea', 'gm Robin');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(refused).toBe(true));
+      session = true;
+      await waitFor(() => expect(cost()).toBe('6000'), { timeout: 60_000 });
+      type('[data-composer] textarea', 'gm again');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(host.used('message_send')).toHaveLength(2), { timeout: 8000 });
+      expect(host.used('message_send')[1].args).toMatchObject({ plaintext: 'gm again', max_msat: 6000 });
+    }, 80_000);
+
+    it('someone the box holds a session with who is no contact (they wrote first): the plain price, one press, no approval', async () => {
+      const host = knownHost({
+        peers_list: () => knownPeers(false)().filter((p) => p.node_id !== ROBIN),
+        price_quote: (args) => ({ ...price(), session: args!.peer === ROBIN }),
+        node_overview: () => ({ node_id: OWN, status: 'ok', version: 'api v2', connected_peers: 1, e2ee_sessions: 1, pending_deliveries: 0, lightning_available: true,
+          block_height: 1, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now(), capabilities: ['membrane_v1'] }),
+        membrane_read: () => ({ capacity: 50, totals: { admitted: 1, first_contacts: 1, refused: 0, outbound_refused: 0 }, read_at: Date.now(),
+          events: [{ seq: 1, at: Date.now() - 60_000, direction: 'inbound', verdict: 'admitted', code: 'admitted', kind: 0, counterparty: ROBIN, first_contact: true, required_msat: 2000, paid_msat: 2000, cap_msat: null }] }),
+      }, allowed());
+      await openShell(null, NEW);
+      await waitFor(() => expect($(`[data-door-track="peer:${ROBIN}"]`)).not.toBeNull());
+      $<HTMLButtonElement>(`[data-door-track="peer:${ROBIN}"]`)!.click();
+      await waitFor(() => expect(cost()).toBe('6000'));
+      type('[data-composer] textarea', 'an answer');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(sentTexts(host)).toEqual(['an answer']));
+      expect(host.used('message_send')[0].args).toMatchObject({ max_msat: 6000 });
+      expect(host.used('first_contact_request')).toHaveLength(0);
+    }, 25_000);
+
+    it('the box could not say at the press whether it knows them: the words are back, nothing is held, and a second press sends', async () => {
+      // The host's own words and code, so that what it answers is what this page is shown to handle.
+      const app = readFileSync('src-tauri/src/app.rs', 'utf8');
+      const said = /const SESSIONS_UNREAD: &str = "([^"]+)"/.exec(app)![1];
+      const code = /ActionError::new\("(\w+)", SESSIONS_UNREAD\)/.exec(app)![1];
+      let works = false;
+      const host = knownHost({ messages_list: () => [], message_send: (args) => {
+        if (!works) throw { code, message: said };
+        return { message_id: 'sent-1', recipient: args!.recipient, is_room: false, delivered: true, amount_msat: 1000, sent_at_ms: Date.now() };
+      } }, allowed());
+      await openShell('6000');
+      type('[data-composer] textarea', 'gm Robin');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
+      await waitFor(() => expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('gm Robin'));
+      expect(text('[data-composer]')).toContain(said);
+      expect(mount.textContent).not.toContain('Not sure this message was sent');
+      expect(mount.textContent).not.toContain('Check pending result');
+      works = true;
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(sentTexts(host)).toEqual(['gm Robin', 'gm Robin']));
+      expect(host.used('first_contact_request')).toHaveLength(0);
+    }, 25_000);
+
+    /** The contacts as the box lists them, with this answer to "a session with Robin?"; null: the session list could not be read. */
+    const listed = (session: boolean | null) => knownPeers(false)().map((p) => (session === null || p.node_id === ROBIN ? { ...p, session } : p));
+
+    it.each([
+      ['never read, the price read knows', () => null, true],
+      ['read before, the price read does not say', (n: number) => (n === 0 ? true : null), null],
+    ] as const)('a contacts read without the session list never prices a known friend by their door (%s)', async (_name, says, quoted) => {
+      let n = 0;
+      const host = knownHost({ peers_list: () => listed(says(n++)), price_quote: (args) => ({ ...price(), session: args!.peer === ROBIN ? quoted : null }), messages_list: () => [] }, allowed());
+      await openShell('6000');
+      type('[data-composer] textarea', 'gm Robin');
+      const before = n;
+      await waitFor(() => expect(n).toBeGreaterThan(before + 1), { timeout: 60_000 });
+      expect(cost()).toBe('6000');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(sentTexts(host)).toEqual(['gm Robin']));
+      expect(host.used('message_send')[0].args).toMatchObject({ max_msat: 6000 });
+      expect(host.used('first_contact_quote')).toHaveLength(0);
+      expect(host.used('first_contact_request')).toHaveLength(0);
+    }, 80_000);
+
+    it('neither read could say: no price and no door, asked again by itself until one of them does', async () => {
+      let says: boolean | null = null;
+      const host = knownHost({ peers_list: () => listed(null), price_quote: () => ({ ...price(), session: says }), messages_list: () => [] }, allowed());
+      await openShell(null);
+      type('[data-composer] textarea', 'gm Robin');
+      await nextRead(host);
+      expect(cost()).toBeUndefined();
+      expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
+      expect(host.used('first_contact_quote')).toHaveLength(0);
+      says = true;
+      await waitFor(() => expect(cost()).toBe('6000'), { timeout: 30_000 });
+      expect(host.used('first_contact_quote')).toHaveLength(0);
+    }, 40_000);
+
+    it.each([['only the price read knew', null], ['the contacts list showed it', true]] as const)('their session ended while the chat stood open (%s): the refusal reads the price again, and the next press asks for the approval it needs', async (_name, list) => {
+      let held = true;
+      const host = knownHost({
+        peers_list: () => listed(held ? list : null), price_quote: () => ({ ...price(), session: held }), messages_list: () => [],
+        message_send: () => { held = false; throw { code: 'owner_only', message: 'Approve this contact at your node first. Nothing was sent.' }; },
+        first_contact_request: () => { throw { code: 'owner_only', message: 'Approve this contact at your node first. Nothing was sent.' }; },
+      }, { ...allowed(), node_grant: { ...GRANT, message_per_payment_max_msat: 6000 } });
+      await openShell('6000');
+      type('[data-composer] textarea', 'gm Robin');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
+      await waitFor(() => expect(cost()).toBe('12000'));
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(host.used('first_contact_request')).toHaveLength(1));
+      expect(host.used('message_send')).toHaveLength(1);
+    }, 25_000);
+
+    const openOther = async (id: string) => {
+      $<HTMLButtonElement>(`[data-track="peer:${id}"]`)!.click();
+      await waitFor(() => expect($(`[data-track="peer:${id}"]`)?.getAttribute('aria-current')).toBe('true'));
+    };
+
+    it('the chat before knew its friend: the next person is never priced as known by that, and gets their own answer', async () => {
+      let says: boolean | null = null;
+      const host = knownHost({
+        peers_list: () => listed(null), price_quote: (args) => ({ ...price(), session: args!.peer === ROBIN ? true : says }), messages_list: () => [],
+        first_contact_request: () => { throw { code: 'owner_only', message: 'Approve this contact at your node first. Nothing was sent.' }; },
+      }, allowed());
+      await openShell('6000');
+      await openOther(NEW);
+      type('[data-composer] textarea', 'gm Nadia');
+      await nextRead(host);
+      expect(cost()).toBeUndefined();
+      expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
+      expect(host.used('first_contact_quote')).toHaveLength(0);
+      says = false;
+      await waitFor(() => expect(cost()).toBe('12000'), { timeout: 30_000 });
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(host.used('first_contact_request')).toHaveLength(1));
+      expect(host.used('message_send')).toHaveLength(0);
+    }, 50_000);
+
+    it('a session the list showed before counts in a chat opened after the list became unreadable; a press the box cannot vouch for gives the words back', async () => {
+      let n = 0;
+      let works = false;
+      const host = knownHost({
+        peers_list: () => listed(n++ === 0 ? true : null), price_quote: () => ({ ...price(), session: null }), messages_list: () => [],
+        message_send: (args) => {
+          if (!works) throw { code: 'price_quote_unavailable', message: 'Your box could not say whether it already knows this person. Nothing was sent. Try again.' };
+          return { message_id: 'sent-1', recipient: args!.recipient, is_room: false, delivered: true, amount_msat: 1000, sent_at_ms: Date.now() };
+        },
+      }, allowed());
+      await openShell('6000');
+      await openOther(NEW);
+      const before = n;
+      await waitFor(() => expect(n).toBeGreaterThan(before + 1), { timeout: 60_000 });
+      await openOther(ROBIN);
+      await waitFor(() => expect(cost()).toBe('6000'));
+      type('[data-composer] textarea', 'gm Robin');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(host.used('message_send')).toHaveLength(1));
+      await waitFor(() => expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('gm Robin'));
+      works = true;
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(sentTexts(host)).toHaveLength(2));
+      expect(host.used('first_contact_request')).toHaveLength(0);
+    }, 90_000);
+
+    it('a file waits too while neither read could say: no approval is asked, and Send says why', async () => {
+      let says: boolean | null = null;
+      const host = knownHost({ peers_list: () => listed(null), price_quote: () => ({ ...price(), session: says }), messages_list: () => [], first_contact_request: () => { throw { code: 'owner_only', message: 'Approve this contact at your node first. Nothing was sent.' }; } }, { ...allowed(), node_grant: { ...GRANT, message_per_payment_max_msat: 10_000 } });
+      await openShell(null);
+      $<HTMLButtonElement>('[data-composer-mode="file"]')!.click();
+      const input = $<HTMLInputElement>('[data-file-input]')!;
+      Object.defineProperty(input, 'files', { value: [new File(['hi'], 'hi.txt', { type: 'text/plain' })] });
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      await nextRead(host);
+      expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(true);
+      expect(text('[data-composer]')).toContain('The price can’t be read right now.');
+      sendOnly();
+      await nextRead(host);
+      expect(host.used('first_contact_request')).toHaveLength(0);
+      says = true;
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false), { timeout: 30_000 });
+    }, 50_000);
+
+    it('a message allowed while the box could not say whether it knows them keeps waiting, and goes once it can', async () => {
+      let says: boolean | null = null;
+      const host = knownHost({ peers_list: () => listed(null), price_quote: () => ({ ...price(), session: says }), messages_list: wrote });
+      await openShell('6000');
+      type('[data-composer] textarea', 'gm Robin');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect($('[data-first-spend-sheet]')).not.toBeNull());
+      $<HTMLButtonElement>('[data-first-spend-allow]')!.click();
+      await waitFor(() => expect($('[data-sending="waiting"]')).not.toBeNull());
+      await nextRead(host);
+      host.state.budget = allowed();
+      await nextRead(host);
+      await nextRead(host);
+      expect($('[data-sending="waiting"]')).not.toBeNull();
+      expect(sentTexts(host)).toEqual([]);
+      says = true;
+      await waitFor(() => expect(sentTexts(host)).toEqual(['gm Robin']), { timeout: 30_000 });
+      expect(host.used('message_send')[0].args).toMatchObject({ max_msat: 6000 });
+      expect(host.used('first_contact_request')).toHaveLength(0);
+    }, 60_000);
+
+    it('a stale price of a friend who is offline is not asked for on the clock, and is once they are back', async () => {
+      let online = false;
+      const host = knownHost({ peers_list: () => knownPeers(true)().map((p) => ({ ...p, connected: online })), price_quote: () => ({ ...price(), peer_stale: !online, session: true }) }, allowed());
+      const theirs = () => host.used('price_quote').filter((c) => c.args!.peer === ROBIN).length;
+      await openShell(null);
+      type('[data-composer] textarea', 'gm Robin');
+      await vi.advanceTimersByTimeAsync(1000);
+      const before = theirs();
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(theirs()).toBe(before);
+      online = true;
+      await waitFor(() => expect(cost()).toBe('6000'), { timeout: 40_000 });
+    }, 60_000);
+
+    it('a price read slower than the clock that asks again still counts, and the failure stays said meanwhile', async () => {
+      let works = false;
+      knownHost({ price_quote: (args) => {
+        if (args!.peer !== ROBIN) return price();
+        if (!works) throw new Error('no answer');
+        return new Promise((ok) => { setTimeout(() => ok(price()), 20_000); });
+      } }, allowed());
+      await openShell(null);
+      type('[data-composer] textarea', 'gm Robin');
+      await vi.advanceTimersByTimeAsync(1000);
+      const said = text('[data-composer]');
+      works = true;
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(text('[data-composer]')).toBe(said);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(cost()).toBe('6000');
+    }, 60_000);
+
+    /**
+     * 'one' is under way when payments close; 'two' waits for its approval. 'one' is then refused for its price
+     * (unpaid), which reads the price again: the answer is held until the test gives it.
+     */
+    const rereadWhileWaiting = async () => {
+      let refuse!: () => void;
+      const refused = new Promise<void>((r) => { refuse = r; });
+      let settle: { ok: (q: unknown) => void; fail: (e: unknown) => void } | null = null;
+      let held = false;
+      const sent: string[] = [];
+      const host = knownHost({
+        messages_list: wrote,
+        price_quote: () => (held ? new Promise((ok, fail) => { settle = { ok, fail }; }) : price()),
+        message_send: async (args) => {
+          sent.push(args!.plaintext as string);
+          if (sent.length === 1) { await refused; throw { code: 'price_changed', message: 'Their price changed. Nothing was paid.' }; }
+          return { message_id: `sent-${sent.length}`, recipient: args!.recipient, is_room: false, delivered: true, amount_msat: 1000, sent_at_ms: Date.now() };
+        },
+      }, { ...armedBy('op-Q'), node_grant: GRANT });
+      await openShell('6000');
+      type('[data-composer] textarea', 'one');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(sent).toEqual(['one']));
+      host.state.budget = budgetView({ rows: ROWS, armed_by_request: null });
+      await nextRead(host);
+      await pressAllow('preset', 'two');
+      await nextRead(host);
+      held = true;
+      refuse();
+      await waitFor(() => expect(settle).not.toBeNull(), { timeout: 8000 });
+      await nextRead(host);
+      const waiting = () => [...mount.querySelectorAll('[data-sending="waiting"]')].some((e) => e.textContent!.includes('two'));
+      const reasonOfTwo = () => [...mount.querySelectorAll('[data-unsent]')].find((e) => e.textContent!.includes('two'))?.querySelector('[data-unsent-reason]')?.textContent ?? '';
+      return { host, sent, waiting, reasonOfTwo, approve: () => { host.state.budget = { ...armedBy('op-R'), node_grant: GRANT }; }, settle: () => settle! };
+    };
+
+    it('a price only being read again while it waits is not a change: the message waits and goes once', async () => {
+      const t = await rereadWhileWaiting();
+      expect(t.waiting()).toBe(true);
+      t.approve();
+      await nextRead(t.host);
+      // Approved, but nothing goes at a price not confirmed, and nothing is given up.
+      expect(t.sent).toEqual(['one']);
+      expect(t.waiting()).toBe(true);
+      t.settle().ok(price());
+      await waitFor(() => expect(t.sent).toEqual(['one', 'two']), { timeout: 8000 });
+      expect(t.host.used('message_send')[1].args).toMatchObject({ max_msat: 6000 });
+      await nextRead(t.host);
+      expect(t.sent).toEqual(['one', 'two']);
+    }, 25_000);
+
+    it('a higher price while it waits is a change: nothing is sent, and the reason is said', async () => {
+      const t = await rereadWhileWaiting();
+      t.settle().ok(price(2000));
+      await waitFor(() => expect(t.reasonOfTwo()).toContain(DROPPED), { timeout: 8000 });
+      t.approve();
+      await nextRead(t.host);
+      expect(t.sent).toEqual(['one']);
+    }, 25_000);
+
+    it('a price that cannot be read when the approval lands: nothing is sent, and it is never called a change', async () => {
+      const t = await rereadWhileWaiting();
+      t.settle().fail('/prices/quote failed (500)');
+      await nextRead(t.host);
+      expect(t.waiting()).toBe(true);
+      t.approve();
+      await waitFor(() => expect(t.reasonOfTwo()).not.toBe(''), { timeout: 8000 });
+      expect(t.reasonOfTwo()).not.toContain(DROPPED);
+      expect(t.sent).toEqual(['one']);
+    }, 25_000);
+
+    it('their box asks for the entry fee again: nothing is paid, the cost is said, and only a new press sends at it', async () => {
+      let asked = false;
+      const admission = { admission_msat: 1000, message_msat: 1000, max_routing_fee_msat: 2000, total_msat: 4000, quoted: true, total_only: false };
+      const host = knownHost({
+        message_send: (args) => {
+          if (!asked) { asked = true; throw { code: 'readmission_quoted', message: 'host words', admission }; }
+          return { message_id: 'm-paid', recipient: args!.recipient, is_room: false, delivered: true, amount_msat: 2000, sent_at_ms: Date.now() };
+        },
+      }, allowed());
+      await openShell('6000');
+      type('[data-composer] textarea', 'gm Robin');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect(cost()).toBe('4000'), { timeout: 8000 });
+      await nextRead(host);
+      expect(host.used('message_send')).toHaveLength(1);
+      expect($<HTMLTextAreaElement>('[data-composer] textarea')!.value).toBe('gm Robin');
+      expect(text('[data-composer]')).toContain('4 sats');
+      sendOnly();
+      await waitFor(() => expect(host.used('message_send')).toHaveLength(2));
+      expect(host.used('message_send')[1].args).toMatchObject({ max_msat: 4000 });
+    }, 25_000);
+
+    it.each(['en', 'da'] as const)('an entry fee over the limit per message is said with its cost, and nothing is offered that the box would refuse (%s)', async (lang) => {
+      const admission = { admission_msat: 1000, message_msat: 1000, max_routing_fee_msat: 10_000, total_msat: 12_000, quoted: true, total_only: false };
+      const host = knownHost({
+        message_send: () => { throw { code: 'reply_not_admitted', message: 'This person has not opened for your answer yet. Ask them to send you an invitation. Nothing was sent.', admission }; },
+      }, allowed());
+      await openShell('6000');
+      setLanguagePref(lang);
+      type('[data-composer] textarea', 'gm Robin');
+      await waitFor(() => expect($<HTMLButtonElement>('[data-send]')!.disabled).toBe(false));
+      sendOnly();
+      await waitFor(() => expect($('[data-reply-not-admitted]')).not.toBeNull());
+      expect(text('[data-reply-not-admitted]')).toContain('12 sats');
+      expect(text('[data-reply-not-admitted]')).toContain(lang === 'en' ? 'Nothing was sent.' : 'Intet blev sendt.');
+      expect(host.used('message_send')).toHaveLength(1);
+      expect(cost()).toBe('6000');
+    }, 25_000);
+  });
 
   it('a budget edit response showing it armed is not a fresh read: it waits for a real read, then sends once', async () => {
     // Real reads keep showing op-R waiting for the owner; only the edit's own response shows it armed.

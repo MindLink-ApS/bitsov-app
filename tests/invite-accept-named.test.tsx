@@ -879,6 +879,9 @@ describe('accepting and making invites', () => {
     resetSentInvitesForTests();
     other['invited, list not read']();
     expect(notReachedSinceInvite(OWN, B)).toBe(false);
+    // A list whose sessions could not be read decides nothing; the next one does.
+    decideKnownFrom(OWN, [{ ...plain, session: null }], ++clock);
+    expect(notReachedSinceInvite(OWN, B)).toBe(false);
     other['a list without a session']();
     expect(notReachedSinceInvite(OWN, B)).toBe(true);
     // An earlier "already a contact" is not undone by an invite made before the list was read.

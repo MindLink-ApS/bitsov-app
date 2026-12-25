@@ -163,6 +163,10 @@ pub struct Entry {
     /// Old books stored allowances only. Missing evidence is never an exact payment.
     #[serde(default)]
     pub paid: Option<Paid>,
+    /// This send opened its target's own line, at this limit: the line goes with a proven-unpaid send
+    /// (`release`). Only while the send is under way, so a settled book reads as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_msat: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -392,7 +396,12 @@ impl Book {
     pub fn reserve(&mut self, id: &str, target: &str, room: bool, msat: u64, now_ms: u64) {
         // The journal-aware writer prunes after the edit, retaining current
         // and rollback accounting. Pruning here would erase rows it still needs.
-        self.ledger.push(Entry { id: id.to_string(), at_ms: now_ms, target: target.to_string(), room, msat, settled: false, paid: None });
+        self.ledger.push(Entry { id: id.to_string(), at_ms: now_ms, target: target.to_string(), room, msat, settled: false, paid: None, opened_msat: None });
+    }
+
+    /// The reservation just made for `id` also opened its target's line.
+    pub fn mark_opened(&mut self, id: &str, limit_msat: u64) {
+        if let Some(e) = self.ledger.iter_mut().rev().find(|e| e.id == id) { e.opened_msat = Some(limit_msat); }
     }
 
     /// The node reported what was paid. Over the reservation is recorded as is.
@@ -405,6 +414,7 @@ impl Book {
             }
             e.msat = msat;
             e.settled = true;
+            e.opened_msat = None;
             e.paid = Some(Paid { msat, fee_unknown: false });
         }
     }
@@ -436,8 +446,13 @@ impl Book {
 
     /// Refused before any payment (auth or price cap): nothing was spent.
     pub fn release(&mut self, id: &str) {
-        if let Some(i) = self.ledger.iter().rposition(|e| e.id == id) {
-            self.ledger.remove(i);
+        let Some(i) = self.ledger.iter().rposition(|e| e.id == id) else { return };
+        let gone = self.ledger.remove(i);
+        // The line it opened goes too, unless something else was sent on it or the owner set it since.
+        if let Some(opened) = gone.opened_msat {
+            let used = self.ledger.iter().any(|e| e.target == gone.target && e.room == gone.room);
+            let line = self.map_mut(gone.room);
+            if !used && line.get(&gone.target) == Some(&opened) { line.remove(&gone.target); }
         }
     }
 }
@@ -1051,7 +1066,7 @@ mod tests {
     fn payment_outcome_maps_the_ledger_line_and_never_guesses() {
         let line = |id: &str, settled: bool, paid: Option<u64>| Entry {
             id: id.into(), at_ms: 1, target: "t".into(), room: false, msat: 5000, settled,
-            paid: paid.map(|msat| Paid { msat, fee_unknown: false }),
+            paid: paid.map(|msat| Paid { msat, fee_unknown: false }), opened_msat: None,
         };
         let mut b = Book::new("n");
         b.ledger = vec![
@@ -1413,8 +1428,8 @@ mod tests {
     #[test]
     fn a_rolling_day_forgets_old_spends_and_keeps_future_dated_ones() {
         let mut b = book_with_robin(5000);
-        b.ledger.push(Entry { id: "old".into(), at_ms: T - DAY_MS, target: ROBIN.into(), room: false, msat: 5000, settled: true, paid: Some(Paid { msat: 5000, fee_unknown: false }) });
-        b.ledger.push(Entry { id: "skew".into(), at_ms: T + 60_000, target: ROBIN.into(), room: false, msat: 3000, settled: true, paid: Some(Paid { msat: 3000, fee_unknown: false }) });
+        b.ledger.push(Entry { id: "old".into(), at_ms: T - DAY_MS, target: ROBIN.into(), room: false, msat: 5000, settled: true, paid: Some(Paid { msat: 5000, fee_unknown: false }), opened_msat: None });
+        b.ledger.push(Entry { id: "skew".into(), at_ms: T + 60_000, target: ROBIN.into(), room: false, msat: 3000, settled: true, paid: Some(Paid { msat: 3000, fee_unknown: false }), opened_msat: None });
         assert_eq!(b.spent(ROBIN, false, T), 3000);
         b.prune(T);
         assert_eq!(b.ledger.len(), 1);
@@ -1627,5 +1642,24 @@ mod tests {
             let fresh = store("budget-w05");
             assert_eq!(load(&fresh, ME).unwrap(), Book::new(ME), "a new store starts empty");
         }
+    }
+
+    #[test]
+    fn a_line_a_refused_send_opened_goes_with_it_and_only_then() {
+        let base = || { let mut b = Book::new("n"); b.set_limit(ROBIN, false, 50_000).unwrap(); b.reserve("one", ROBIN, false, 6000, T); b.mark_opened("one", 50_000); b };
+        let mut b = base(); b.release("one");
+        assert_eq!((b.limit(ROBIN, false), b.ledger.len()), (None, 0));
+        // Paid: it stays, and a settled row reads as rows always did.
+        let mut b = base(); b.settle("one", 2000, T);
+        assert_eq!((b.limit(ROBIN, false), b.ledger[0].opened_msat), (Some(50_000), None));
+        assert!(!serde_json::to_string(&b).unwrap().contains("opened_msat"));
+        // The owner set it since, or something else was sent on it: it stays.
+        let mut b = base(); b.set_limit(ROBIN, false, 80_000).unwrap(); b.release("one");
+        assert_eq!(b.limit(ROBIN, false), Some(80_000));
+        let mut b = base(); b.reserve("two", ROBIN, false, 6000, T); b.release("one");
+        assert_eq!(b.limit(ROBIN, false), Some(50_000));
+        // A line that was there before.
+        let mut b = Book::new("n"); b.set_limit(ROBIN, false, 50_000).unwrap(); b.reserve("one", ROBIN, false, 6000, T); b.release("one");
+        assert_eq!(b.limit(ROBIN, false), Some(50_000));
     }
 }

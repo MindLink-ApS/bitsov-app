@@ -33,7 +33,7 @@ function unpickable(c: RoomContact, nodeRooms: boolean): string | null {
   if (!nodeRooms) return null;
   if (!c.connected) return tr('caNotConnected');
   if (!c.rooms) return tr('caNeedsUpdate');
-  if (!c.session) return tr('caMessageThemOnceFirst');
+  if (c.session === false) return tr('caMessageThemOnceFirst');
   return null;
 }
 

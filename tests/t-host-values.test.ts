@@ -24,7 +24,7 @@ const APP_WORDED: Record<string, string> = {
   'src/assistant/source.ts caNotYourNode': 'REASON_TEXT is the app copy for each reason code',
   'src/control/RoomPanel.tsx roomTo': 'contact names, joined',
   'src/control/call.ts caNothingWasPaid': 'mediaError words the media error from the app copy',
-  'src/control/Shell.tsx uiPriceUnavailable': 'one fixed host line with its own Danish row, checked below',
+  'src/control/sendPath.ts uiPriceUnavailable': 'one fixed host line with its own Danish row, checked below',
 };
 /**
  * A line with a host part is a `HostLine`, which a page cannot render as it is: only

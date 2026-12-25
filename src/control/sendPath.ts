@@ -10,9 +10,10 @@
  */
 
 import { t } from '../i18n';
-import type { Reach } from './offlineWords';
-import { budgetStand, firstContactSend, grantPaymentMax, quoteProblemMessage, type BudgetStand } from './state';
-import type { BudgetView, FirstContactQuote } from './types';
+import { hostText, UPGRADE_FOR_ALL_IN } from './hostCopy';
+import { recipientOffline, type Reach } from './offlineWords';
+import { budgetStand, costToSend, firstContactSend, grantPaymentMax, quoteProblemMessage, type BudgetStand } from './state';
+import type { BudgetView, FirstContactQuote, PriceQuote } from './types';
 
 /** What the book still allows a target today: the day's total and its own row (null: no row limit). */
 export function bookRemaining(b: BudgetView | null, target: string, room: boolean): { total: number; contact: number | null } | null {
@@ -40,6 +41,8 @@ export type GrantInput = {
   readmit: boolean;
   /** A message (not a file). */
   message: boolean;
+  /** The box holds a session with this contact (`firstContactSend`). */
+  session?: boolean;
 };
 
 /**
@@ -83,36 +86,13 @@ export function liveGrantLeft(i: GrantInput): number | null {
   const remaining = liveGrantRoom(i);
   if (!g || remaining === null || cost === null) return null;
   // A first message (or a re-admission) is capped as the node caps the owner's one-time OK; a file keeps the message cap.
-  const firstContact = firstContactSend(i.budget, i.target.toLowerCase(), i.room, i.readmit, i.message);
+  const firstContact = firstContactSend(i.budget, i.target.toLowerCase(), i.room, i.readmit, i.message, i.session);
   if (grantPaymentMax(g, firstContact) < cost) return null;
   return remaining >= cost ? remaining : null;
 }
 
 /** A door quote as last read for one contact: the quote, or null with why (a failed read, or none given). */
 export type DoorRead = { quote: FirstContactQuote | null; error?: unknown };
-
-/** How long before its end a held door quote is read again, so a refresh can fail while it still holds. */
-export const DOOR_REFRESH_BEFORE_MS = 15_000;
-
-/**
- * Reads a contact's door quote on each `tick`: one read at a time, only while none is held or the one held
- * is near its end; a quote replaces whatever was held, and a failure never replaces a quote still valid.
- */
-export function doorQuoteReader(
-  read: (peer: string) => Promise<FirstContactQuote | null>,
-  get: () => DoorRead | null, set: (d: DoorRead) => void, now: () => number,
-): (peer: string) => void {
-  let busy = false;
-  const valid = (q: FirstContactQuote | null | undefined, margin = 0) => !!q && q.expires_at * 1000 - margin > now();
-  return (peer) => {
-    if (busy || valid(get()?.quote, DOOR_REFRESH_BEFORE_MS)) return;
-    busy = true;
-    void read(peer).then(
-      (quote) => { set({ quote }); },
-      (error) => { if (!valid(get()?.quote)) set({ quote: null, error }); },
-    ).finally(() => { busy = false; });
-  };
-}
 
 /** Whether a message or file goes through the budget (see the module note). False without a budget read. */
 export function sendsViaBudget(b: BudgetView | null, windowOpen: boolean, touchGrantLive: boolean): boolean {
@@ -140,7 +120,7 @@ export function messageSendPath(i: GrantInput & { windowOpen: boolean; touchable
     return { via: 'grant', left: i.costMsat === null ? null : 0 };
   }
   if (sendsViaBudget(i.budget, i.windowOpen, fits !== null)) {
-    return { via: 'budget', stand: budgetStand(i.budget, i.target, i.room, i.costMsat, i.readmit, i.message) };
+    return { via: 'budget', stand: budgetStand(i.budget, i.target, i.room, i.costMsat, i.readmit, i.message, i.session) };
   }
   return fits !== null && !i.windowOpen ? { via: 'grant', left: fits } : { via: 'window', open: i.windowOpen };
 }
@@ -168,41 +148,18 @@ export function gatedPay(deviceMaySpend: boolean, path: SendPath): { approved: b
  * Whether a message to this contact is a first contact, priced by their door quote (admission, message
  * and fee ceiling): while the budget decides, exactly when it has no line for them; else when they were
  * never written to. A re-admission is one; a resumed admission is not (its cap is already set).
+ * `known`: the box holds a session with them. Then it is none, also where this app has no line for them yet
+ * (a new phone, an accepted invite never written to) or their plain price is not in yet (it is waited for;
+ * their door's total would be refused): the box takes the plain price, and says so before paying if their box wants an entry fee after all.
  */
-export function firstContactWanted(b: BudgetView | null, target: string, room: boolean, readmit: boolean, resume: boolean, neverWritten: boolean): boolean {
+export function firstContactWanted(b: BudgetView | null, target: string, room: boolean, readmit: boolean, resume: boolean, neverWritten: boolean, known = false): boolean {
   if (room || resume) return false;
   if (readmit) return true;
+  if (known) return false;
   const kind = budgetStand(b, target, false, null).kind;
   if (kind === 'first') return true;
   if (kind === 'ok' || kind === 'contact_used' || kind === 'total_used') return false;
   return neverWritten;
-}
-
-/**
- * What one message costs, msat, as Send stands it against the budget and the grant: a resumed
- * admission's cap; nothing while the price has a problem; a re-admission's total; a first contact's
- * door quote total (admission included); else the plain price with its fee ceiling (`costToSend`).
- */
-export function messageCostMsat(i: {
-  resumeCapMsat: number | null; problem: boolean; readmitTotalMsat: number | null;
-  doorWanted: boolean; doorQuote: FirstContactQuote | null; plainMsat: number | null;
-}): number | null {
-  if (i.resumeCapMsat !== null) return i.resumeCapMsat;
-  if (i.problem) return null;
-  if (i.readmitTotalMsat !== null) return i.readmitTotalMsat;
-  if (i.doorWanted && i.doorQuote) return i.doorQuote.total_msat;
-  return i.plainMsat;
-}
-
-/**
- * The figure the page after an accept goes by: Send's (`messageCostMsat`), but for a first contact only
- * once their door quote is read, valid and not past its expiry. Until then it promises nothing.
- */
-export function meetMessageCost(i: { doorWanted: boolean; doorQuote: FirstContactQuote | null; plainMsat: number | null; nowMs: number }): number | null {
-  const q = i.doorQuote;
-  const fresh = q && Number.isSafeInteger(q.total_msat) && q.total_msat > 0 && q.expires_at * 1000 > i.nowMs ? q : null;
-  if (i.doorWanted && !fresh) return null;
-  return messageCostMsat({ resumeCapMsat: null, problem: false, readmitTotalMsat: null, doorWanted: i.doorWanted, doorQuote: fresh, plainMsat: i.plainMsat });
 }
 
 /**
@@ -213,4 +170,67 @@ export function doorQuoteProblem(d: { quote: FirstContactQuote | null; error?: u
   if (!d.quote) return quoteProblemMessage(d.error, name, reach) ?? t('uiPriceUnavailableFirstContactQuoteUnavailable');
   if (!Number.isSafeInteger(d.quote.total_msat) || d.quote.total_msat <= 0) return t('uiPriceUnavailableInvalidPrice');
   return null;
+}
+
+/** Why there is no figure. `reading`: not answered yet. `unread`: the app has no words of its own for the reason. `retry`: asking again may bring it. */
+export type PriceProblem = { text: string; reading?: true; unread?: true; retry?: true };
+/** One message's price: a figure, or why there is none; never both. */
+export type MessagePrice = { msat: number; problem: null } | { msat: null; problem: PriceProblem };
+
+/** Whether their price could be read at all. Until it could, no figure counts, their door's least of all. */
+export function priceReadProblem(quote: PriceQuote | null, error: { error: unknown } | undefined, name: string, reach?: Reach): PriceProblem | null {
+  // Someone who is offline is asked again when they are back, not on a clock; one the contacts list never saw leave, on the clock.
+  const words = (text: string, why: unknown): PriceProblem => ({ text, ...(recipientOffline(why) && !reach?.connected ? {} : { retry: true as const }) });
+  if (error) {
+    const known = quoteProblemMessage(error.error, name, reach);
+    return known ? words(known, error.error) : { text: t('caPriceCannotBeReadNow'), unread: true, retry: true };
+  }
+  if (!quote) return { text: t('uiPriceLoading'), reading: true };
+  const reason = quote.send_unavailable;
+  if (!reason) return null;
+  const known = quoteProblemMessage(reason, name, reach);
+  if (known) return words(known, reason);
+  // A fixed host line with its own Danish row (`hostCopy`): the app's words, not the host's.
+  if (reason === UPGRADE_FOR_ALL_IN) return { text: t('uiPriceUnavailable', hostText(UPGRADE_FOR_ALL_IN)) };
+  return { text: t('caPriceCannotBeReadNow'), unread: true, retry: true };
+}
+
+/**
+ * What one message to a contact costs, or why that cannot be said: the one decision of the message box and
+ * of the page after an accept, so what the page promises is what Send takes. In order: their price read
+ * (`priceReadProblem`); for a first contact their door's own quote, once it is asked for; else the plain
+ * price with its fee ceiling (`costToSend`).
+ */
+export function messagePrice(i: {
+  quote: PriceQuote | null; error?: { error: unknown };
+  /** The box holds a session with them: their plain price is the one that counts, and one not in yet is waited for. */
+  session: boolean;
+  /** Whether it does could not be read, and it decides the price: no figure of either kind, asked for again. */
+  sessionUnread?: boolean;
+  doorWanted: boolean;
+  /** Their door as last read; null: not asked. */
+  door: (DoorRead & { loading?: boolean }) | null;
+  /** Their box refused this total before and nothing lifted that. */
+  doorRefused: (total: number) => boolean;
+  name: string; reach?: Reach;
+}): MessagePrice {
+  const no = (problem: PriceProblem): MessagePrice => ({ msat: null, problem });
+  const unread = priceReadProblem(i.quote, i.error, i.name, i.reach);
+  if (unread) return no(unread);
+  if (i.sessionUnread) return no({ text: t('caPriceCannotBeReadNow'), retry: true });
+  if (i.doorWanted && i.door) {
+    if (i.door.loading) return no({ text: t('uiPriceLoading'), reading: true });
+    const problem = doorQuoteProblem(i.door, i.name, i.reach);
+    if (problem !== null) return no({ text: problem });
+    const total = i.door.quote!.total_msat;
+    return i.doorRefused(total) ? no({ text: t('uiFirstContactRefusedAtThisTotal') }) : { msat: total, problem: null };
+  }
+  const q = i.quote!;
+  if (i.session && (q.peer_msat === null || q.peer_stale)) return no({ text: t('meetWaitPrice'), retry: true });
+  if (q.peer_msat === null) return no({ text: t('uiPriceUnavailablePeerHasNotSharedAPrice') });
+  if (!Number.isSafeInteger(q.peer_msat) || q.peer_msat < 0) return no({ text: t('uiPriceUnavailableInvalidPeerPrice') });
+  if (q.peer_stale) return no({ text: t('uiPriceUnavailablePeerPriceIsStale') });
+  if (!Number.isSafeInteger(q.max_routing_fee_msat) || q.max_routing_fee_msat! < 0) return no({ text: t('uiPriceUnavailableRoutingFeeAllowanceMissing') });
+  const msat = costToSend({ kind: 'peer', id: '' }, q)?.msat;
+  return msat !== undefined && Number.isSafeInteger(msat) ? { msat, problem: null } : no({ text: t('uiPriceUnavailableInvalidPrice') });
 }

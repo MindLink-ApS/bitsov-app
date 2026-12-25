@@ -41,7 +41,7 @@ const armed = { id: 'g-fc', ready: true, expires_at_ms: Date.now() + 120_000, ow
   request: { client_id: 'this-mac', grant_op_id: 'g-fc', recipient: A, max_total_msat: 14000, contact_budget_msat: 14000 } };
 const LOCAL = [OWNER_DEVICE_APPROVAL, OWNER_DEVICE_FIRST_CONTACT_SELF, OWNER_DEVICE_LOCAL_SELF];
 
-function setup(caps: string[], newContact = true, localOwner = true, remote?: boolean, budgetView: () => BudgetView = budget) {
+function setup(caps: string[], newContact = true, localOwner = true, remote?: boolean, budgetView: () => BudgetView = budget, before?: (source: ReturnType<typeof sampleSource>) => void) {
   const source = sampleSource({ firstLiveMs: 1e9 });
   source.budgetStatus = async () => budgetView();
   source.spendStatus = async () => ({ state: 'open', basis: 'node_grant', open_until_ms: Date.now() + WINDOW, pending: null, window_ms: WINDOW });
@@ -60,6 +60,7 @@ function setup(caps: string[], newContact = true, localOwner = true, remote?: bo
   source.firstContactSelfApprove = vi.fn(async () => armed as never);
   source.relationApprove = vi.fn(async () => { throw new Error('no contact envelope is asked for'); }) as never;
   source.send = vi.fn(async (recipient: string) => ({ message_id: 'sent-own', recipient, is_room: false, delivered: true, amount_msat: 14000, sent_at_ms: Date.now() })) as never;
+  before?.(source);
   mount = document.createElement('div'); document.body.appendChild(mount);
   dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} remote={remote} />, mount);
   return source;
@@ -435,4 +436,23 @@ it('own box, a CALL the box refuses "at your node": the step that works, in Dani
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   setLanguagePref('en');
+});
+
+it('own box, a contact the box already holds a session with, never written to: the plain price, one press, no approval', async () => {
+  const source = setup(LOCAL, true, true, undefined, budget, (s) => {
+    const peers = s.peers.bind(s);
+    s.peers = async () => (await peers()).map((p) => (p.node_id.toLowerCase() === A ? { ...p, session: true } : p));
+    s.priceQuote = async () => ({ kind: 0, own_msat: 1000, peer_msat: 1000, peer_age_secs: 30, max_routing_fee_msat: 5000, peer_stale: false });
+    s.firstContactQuote = vi.fn(async () => { throw new Error('no door is priced for them'); });
+  });
+  await vi.waitFor(() => expect(mount.querySelector('[data-composer] textarea')).not.toBeNull());
+  await vi.waitFor(() => expect(element('[data-cost-msat]')?.getAttribute('data-cost-msat')).toBe('6000'));
+  type('we know each other');
+  await vi.waitFor(() => expect(element<HTMLButtonElement>('[data-send]').disabled).toBe(false));
+  element<HTMLButtonElement>('[data-send]').click();
+  await vi.waitFor(() => expect(source.send).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(source.send).mock.calls[0][3]).toBe(6000);
+  expect(source.approvalRequest).not.toHaveBeenCalled();
+  expect(source.firstContactSelfApprove).not.toHaveBeenCalled();
+  expect(source.firstContactQuote).not.toHaveBeenCalled();
 });
