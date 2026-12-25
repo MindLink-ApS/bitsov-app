@@ -2557,6 +2557,8 @@ html:is([data-platform='ios'], [data-platform='android']) .info-modal.sheet {
 .phone-recent-what > span, .phone-recent-money > span { color: var(--muted); font-size: clamp(15px, .882353rem, 30px); }
 .phone-recent-money { flex: 0 1 auto; max-width: 100%; margin-left: auto; display: grid; justify-items: end; text-align: right; font-variant-numeric: tabular-nums; }
 .phone-recent-money > strong { font-weight: 600; }
+/* Money that did not move (a request nobody paid, a payment that did not go) is not drawn as money that did. */
+.phone-recent-money > strong.not-moved { color: var(--muted); font-weight: 400; }
 
 /* As tall as the page or as its content, never less: at a large text size it scrolls, and nothing in it is squeezed. */
 .phone-pay, .phone-pay-form { display: flex; flex-direction: column; flex: 1 0 auto; }

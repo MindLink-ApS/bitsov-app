@@ -528,6 +528,9 @@ export const openPaymentCards = (all: Artifact[]): string[] =>
 export const openPayments = (items: LoggedActivity[]): LoggedActivity[] =>
   items.filter((a) => a.kind === 'payment' && !!a.pendingId && a.status !== 'settled' && a.status !== 'failed');
 
+/** Whether this row is money that moved: a request only once it was paid, a payment only once it settled. */
+export const moneyMoved = (a: Activity): boolean => a.kind === 'invoice' ? a.status === 'paid' : a.kind !== 'payment' || a.status === 'settled';
+
 /** Payments logged at this box that are not final and keep their bill, shown or not: the box's own record of that bill can be read. */
 export const openBills = (items: LoggedActivity[], box: string): LoggedActivity[] => items.filter((a) => a.kind === 'payment' && !!a.bolt11 && !final(a) && sameBox(a.box, box));
 

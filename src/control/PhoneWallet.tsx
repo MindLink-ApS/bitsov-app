@@ -6,7 +6,7 @@ import { avatarHue, Group, PhoneTitle, Row } from './phoneParts';
 import { SoftError } from './SoftError';
 import { TestMoneyFirst, TestMoneyMark } from './testMoney';
 import { initials } from './trackPreview';
-import { activityLabel, onchainMore, spendNow, type Activity, type Gathered, type LoggedActivity, type SpendNow } from './wallet';
+import { activityLabel, moneyMoved, onchainMore, spendNow, type Activity, type Gathered, type LoggedActivity, type SpendNow } from './wallet';
 import type { WalletOverview } from './types';
 import type { WalletSeen } from './walletSeen';
 
@@ -87,7 +87,7 @@ export function RecentMoney(props: {
             {(who) => <span class="chat-avatar" style={{ '--hue': avatarHue(who()) }} aria-hidden="true">{initials(props.nameOf(who()).replace(/^~/, ''))}</span>}
           </Show>
           <span class="phone-recent-what"><strong>{g.who ? props.nameOf(g.who) : activityLabel(g.item!)}</strong><Show when={what(g)}>{(w) => <span>{w()}</span>}</Show></span>
-          <span class="phone-recent-money"><strong>{g.item ? props.amount(g.item) : g.msat === null ? '' : `${g.direction === 'in' ? '+' : '−'}${amount(g.msat, g.direction === 'in' ? 'down' : 'up')}`}</strong>
+          <span class="phone-recent-money"><strong classList={{ 'not-moved': !!g.item && !moneyMoved(g.item) }}>{g.item ? props.amount(g.item) : g.msat === null ? '' : `${g.direction === 'in' ? '+' : '−'}${amount(g.msat, g.direction === 'in' ? 'down' : 'up')}`}</strong>
             <span>{g.plusFee && g.msat !== null ? `${t('movedPlusFee')} · ` : ''}{when(g.at, props.now)}</span></span>
         </li>}</For>
       </ul>

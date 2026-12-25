@@ -43,7 +43,7 @@ import {
   gatherActivity,
   ofBox,
   ofNoBox,
-  activityTotals, bitcoinUri, channelWords, filterActivity, loggedActivity, mergeActivity, messageActivity, openInvoices, ranOut, readRecipient,
+  activityTotals, bitcoinUri, channelWords, filterActivity, loggedActivity, mergeActivity, messageActivity, moneyMoved, openInvoices, ranOut, readRecipient,
   sortedChannels, splitBalance, statusWords, updateInvoice,
   type Activity, type DirectionFilter, type KindFilter, type LoggedActivity,
 } from './wallet';
@@ -557,7 +557,7 @@ function createActivity(props: {
 function ActivityAmount(props: { a: Activity }) {
   const a = () => props.a;
   return <>
-    {a().msat === null ? '' : <AmountWithExact msat={a().msat!} round={a().direction === 'in' ? 'down' : 'up'} prefix={a().direction === 'in' ? '+' : a().kind !== 'payment' || a().status === 'settled' ? '−' : ''} />}
+    {a().msat === null ? '' : <AmountWithExact msat={a().msat!} round={a().direction === 'in' ? 'down' : 'up'} prefix={!moneyMoved(a()) ? '' : a().direction === 'in' ? '+' : '−'} />}
     {a().kind === 'payment' && a().status === 'failed' ? <span data-activity-nothing-paid>{` · ${t('walletNothingWasPaid')}`}</span> : ''}
   </>;
 }
