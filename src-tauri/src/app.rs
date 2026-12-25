@@ -6546,6 +6546,15 @@ fn do_first_contact_cancel_by_person(state: &NodeState, id: &str) {
 }
 
 const SESSIONS_UNREAD: &str = "Your box could not say whether it already knows this person. Nothing was sent. Try again.";
+const PRICE_UNREAD: &str = "Your box could not read the price just now. Nothing was sent. Try again.";
+
+/// A read before anything is reserved or posted failed. Its bare `node` code would
+/// count as a payment of unknown fate and hold every send, so it says "unpaid".
+fn unread_before_paying(e: ActionError, plain: &str) -> ActionError {
+    if e.code == "node" { ActionError::new("price_quote_unavailable", plain) } else { e }
+}
+fn price_unread(reason: String) -> ActionError { unread_before_paying(ActionError::node(reason), PRICE_UNREAD) }
+fn sessions_unread() -> ActionError { ActionError::new("price_quote_unavailable", SESSIONS_UNREAD) }
 
 /// Our node already holds an active E2EE session with `recipient`: the node,
 /// not this client, admitted that contact, so a send there is no first contact
@@ -6584,13 +6593,13 @@ async fn confirm_first_contact(state: &NodeState, recipient: &str, max_msat: u64
     // pays nothing. An approval the owner gave for exactly these terms is used.
     let session = if matching().is_none() { node_session_with(state, recipient).await } else { Some(false) };
     if session == Some(true) { return Ok(FirstOk::Session); }
+    // Nobody is told to approve someone the box may already know, and nothing goes out unpriced.
+    if session.is_none() { return Err(sessions_unread()); }
     if state.node_grant.lock().unwrap().is_none() || !offered {
         return if state.remote_mode.load(Ordering::SeqCst) { Err(owner_contact::unavailable()) } else { Ok(FirstOk::Unasked) };
     }
-    // Nobody is told to approve someone the box may already know.
-    if session.is_none() && matching().is_none() { return Err(ActionError::new("node", SESSIONS_UNREAD)); }
     let id = matching().ok_or_else(|| ActionError::new("owner_only", "Approve this contact at your node first. Nothing was sent."))?;
-    let view = do_first_contact_status(state, &id).await?;
+    let view = do_first_contact_status(state, &id).await.map_err(|e| { let said = e.message.clone(); unread_before_paying(e, &said) })?;
     if !view.ready { return Err(ActionError::new("owner_only", "Waiting for your approval at the node. Nothing was sent.")); }
     let mut pending = state.owner_contact.lock().unwrap();
     if pending.as_ref().is_none_or(|p| p.view.id != id) {
@@ -9897,7 +9906,7 @@ fn quoted_admission(quote: &control::FirstContactQuote) -> act::AdmissionView {
 
 /// An ordinary message's all-in price now, with the routing ceiling it was reckoned with set on `body`.
 async fn plain_all_in(state: &NodeState, recipient: &str, body: &mut serde_json::Value) -> Result<u64, ActionError> {
-    let quote = read_price_quote(state, Some(recipient)).await?;
+    let quote = read_price_quote(state, Some(recipient)).await.map_err(price_unread)?;
     body["max_routing_fee_msat"] = serde_json::json!(quote.max_routing_fee_msat);
     (if quote.peer_stale { quote.own_msat } else { quote.peer_msat.unwrap_or(quote.own_msat) })
         .max(act::MIN_PAYMENT_MSAT).checked_add(quote.max_routing_fee_msat)
@@ -10005,13 +10014,17 @@ fn call_not_admitted() -> ActionError {
 
 /// `answer_not_admitted` for a call: the same check, the call's words.
 async fn call_answer_not_admitted(state: &NodeState, peer: &str) -> Option<ActionError> {
-    answer_not_admitted(state, peer).await.map(|_| call_not_admitted())
+    answer_not_admitted(state, peer).await.map(|e| if e.code == "reply_not_admitted" { call_not_admitted() } else { e })
 }
 
 async fn answer_not_admitted(state: &NodeState, peer: &str) -> Option<ActionError> {
     // Only a node grant's message limit refuses an answer this way: without one, ask the box nothing.
-    if state.node_grant.lock().unwrap().is_none() || node_session_with(state, peer).await != Some(true) {
-        return None;
+    if state.node_grant.lock().unwrap().is_none() { return None; }
+    match node_session_with(state, peer).await {
+        Some(true) => {}
+        Some(false) => return None,
+        // An approval offered here could be one the box refuses.
+        None => return Some(sessions_unread()),
     }
     let quote = read_first_contact_quote(state, peer).await.ok()?;
     let limit = read_grant(state).await.ok().flatten()?.per_payment_max(grant::PaymentCap::Grant)?;
@@ -12219,13 +12232,13 @@ async fn do_file_send(
     require_conversation_ceiling(state, &recipient, &caps).await?;
     let body = act::file_upload_body(filename, mime_type, data_b64)?;
     let filename = body["filename"].as_str().unwrap_or_default().to_string();
-    let quote: control::KindPrice = get_json(state, &control::price_path(act::KIND_FILE_REF)).await?;
+    let quote: control::KindPrice = get_json(state, &control::price_path(act::KIND_FILE_REF)).await.map_err(price_unread)?;
     ceiling(act::payment_quote(quote.price_msat.max(act::MIN_PAYMENT_MSAT))?.total_msat, max_msat)?;
     let text = gated_post_auth(state, auth, "/files", body).await?;
     let upload: act::UploadReply = decode_act("/files", &text)?;
     let path = act::file_send_path(&upload.file_id)?;
     // Upload can take time; quote again immediately before the money request.
-    let quote: control::KindPrice = get_json(state, &control::price_path(act::KIND_FILE_REF)).await?;
+    let quote: control::KindPrice = get_json(state, &control::price_path(act::KIND_FILE_REF)).await.map_err(price_unread)?;
     let principal = quote.price_msat.max(act::MIN_PAYMENT_MSAT);
     ceiling(act::payment_quote(principal)?.total_msat, max_msat)?;
     let node_ok = plan.confirm.or(first_contact_msat);
@@ -19451,6 +19464,7 @@ mod control_act_tests {
         Arc::new(|_method: &str, path: &str, _body: &str| {
             let (route, _) = path.split_once('?').unwrap_or((path, ""));
             let v = match route {
+                "/sessions" => serde_json::json!([]),
                 "/status" => serde_json::json!({"lightning_backend":"mock", "api_capabilities":["paid_send_caps_v1","room_terminal_outcomes_v1"]}),
                 "/messages/compose" if serde_json::from_str::<serde_json::Value>(_body).unwrap_or_default()["is_room"] == true => serde_json::json!({"max_routing_fee_msat": 0, "message_id":"m1","delivered":true,"amount_msat":3000,
                     "member_outcomes":[{"recipient":A,"status":"settled","amount_msat":2000,"message_id":"m1"},{"recipient":C,"status":"settled","amount_msat":1000,"message_id":"m2"}]}),
@@ -35535,16 +35549,66 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         }
     }
 
-    /// A session list that cannot be read says nothing about the contact: no approval is told to be given.
+    /// A session list that cannot be read says nothing about the contact: no approval is told to be given. Nothing
+    /// was reserved or posted, so the code is one the app holds as proven unpaid, never `node`.
     #[tokio::test]
     async fn an_unreadable_session_list_is_not_read_as_a_stranger() {
-        for (sessions, want) in [((500, "no"), "node"), ((200, "[]"), "owner_only")] {
-            let (node, _dir, _g1) = g1_node_with(&["read", "receive"], Some(known_a((0, serde_json::Value::Null), sessions, 1000)));
+        for grant in [true, false] {
+            for (sessions, want) in [((500, "no"), "price_quote_unavailable"), ((200, "[]"), if grant { "owner_only" } else { "" })] {
+                let (node, _dir, _g1) = g1_node_with(&["read", "receive"], Some(known_a((0, serde_json::Value::Null), sessions, 1000)));
+                g1_approved(&node, 500_000).await;
+                if !grant { *node.state.node_grant.lock().unwrap() = None; }
+                let r = confirm_first_contact(&node.state, A, 6000, 50_000, true).await;
+                assert_eq!(r.err().map_or("", |e| e.code), want, "{grant} {sessions:?}");
+                if grant {
+                    let e = do_message_send_with(&node.state, A, false, "gm", 6000, None, Some(50_000)).await.unwrap_err();
+                    assert_eq!(e.code, want, "{sessions:?}: {}", e.message);
+                    assert!(e.message.contains("Nothing was sent"), "{}", e.message);
+                }
+                assert!(compose_bodies(&node).is_empty());
+                assert_eq!(with_book(&node.state, false, |b| Ok((b.limit(A, false), b.ledger.len()))).unwrap(), (None, 0));
+            }
+        }
+    }
+
+    /// After the box refused an entry fee, a list that cannot be read offers no approval either.
+    #[tokio::test]
+    async fn an_unreadable_session_list_after_a_refusal_offers_no_approval() {
+        let refusal = serde_json::json!({"error": "first contact needs the owner", "code": "budget_exceeded", "reason": "first_contact"});
+        let (node, _dir, _g1) = g1_node_with(&["read", "receive"], Some(known_a((409, refusal), (500, "no"), 1000)));
+        g1_approved(&node, 500_000).await;
+        with_book(&node.state, true, |b| b.set_limit(A, false, 50_000)).unwrap();
+        let e = do_message_send(&node.state, A, false, "gm", 6000, None).await.unwrap_err();
+        assert_eq!((e.code, e.message.as_str()), ("price_quote_unavailable", SESSIONS_UNREAD));
+        assert_eq!(call_answer_not_admitted(&node.state, A).await.unwrap().code, "price_quote_unavailable");
+    }
+
+    /// The plain price read right before a send, for a contact with a line and for a first send: unpaid, and said so.
+    #[tokio::test]
+    async fn a_price_that_cannot_be_read_at_the_press_is_a_proven_unpaid_refusal() {
+        for lined in [true, false] {
+            let known = known_a((0, serde_json::Value::Null), A_SESSION, 1000);
+            let route: Routes = Arc::new(move |m, p, b| if p == "/pricing/peers" { (500, "no".into()) } else { known(m, p, b) });
+            let (node, _dir, _g1) = g1_node_with(&["read", "receive"], Some(route));
             g1_approved(&node, 500_000).await;
-            let e = do_message_send_with(&node.state, A, false, "gm", 6000, None, Some(50_000)).await.unwrap_err();
-            assert_eq!(e.code, want, "{sessions:?}: {}", e.message);
+            if lined { with_book(&node.state, true, |b| b.set_limit(A, false, 50_000)).unwrap(); }
+            let e = do_message_send_with(&node.state, A, false, "gm", 6000, None, (!lined).then_some(50_000)).await.unwrap_err();
+            assert_eq!((e.code, e.message.as_str()), ("price_quote_unavailable", PRICE_UNREAD), "{lined}");
             assert!(compose_bodies(&node).is_empty());
         }
+    }
+
+    /// The line of a contact the owner approved stands when the box refuses that send; one approval is enough.
+    #[tokio::test]
+    async fn an_approved_contacts_line_stands_after_a_refused_send() {
+        let (node, _dir, g1) = g1_node(&["read", "receive"]);
+        *g1.first_contact.lock().unwrap() = Some((200, serde_json::json!({"recipient": C, "max_total_msat": 10_000, "expires_at": now_unix() + 120})));
+        g1_approved(&node, 500_000).await;
+        owner_approves_contact(&node, C, 10_000, Some(50_000)).await;
+        *g1.compose.lock().unwrap() = Some((409, serde_json::json!({"code": "price_cap_exceeded"})));
+        let e = do_message_send_with(&node.state, C, false, "hello", 10_000, None, Some(50_000)).await.unwrap_err();
+        assert_eq!(e.code, "price_cap_exceeded", "{}", e.message);
+        assert_eq!(with_book(&node.state, false, |b| Ok((b.limit(C, false), b.spent(C, false, now_ms())))).unwrap(), (Some(50_000), 0));
     }
 
     #[tokio::test]

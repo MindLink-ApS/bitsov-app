@@ -73,9 +73,10 @@ pub struct Peer {
     #[serde(default, skip_deserializing)]
     pub rooms: bool,
     /// Our node has an E2EE session with them (`GET /sessions`). Derived by
-    /// [`with_sessions`], never read from `/peers`.
+    /// [`with_sessions`], never read from `/peers`. `None`: the list could not
+    /// be read, which says nothing either way (sent on as `null`).
     #[serde(default, skip_deserializing)]
-    pub session: bool,
+    pub session: Option<bool>,
     /// Their node answers porch reads: connected now and advertising
     /// `porch_quote_v1` (or legacy `porch_read_v1`). Derived by [`with_porch_support`], never read from the node.
     #[serde(default, skip_deserializing)]
@@ -119,10 +120,10 @@ pub struct Session {
 }
 
 /// Mark each peer our node holds an active E2EE session with. `None` (the
-/// list could not be read) marks nobody: a room then skips them all.
+/// list could not be read) leaves each one unknown, never "no session".
 pub fn with_sessions(mut peers: Vec<Peer>, sessions: Option<&[Session]>) -> Vec<Peer> {
     for p in &mut peers {
-        p.session = sessions.is_some_and(|s| s.iter().any(|x| x.active && x.peer_id.eq_ignore_ascii_case(&p.node_id)));
+        p.session = sessions.map(|s| s.iter().any(|x| x.active && x.peer_id.eq_ignore_ascii_case(&p.node_id)));
     }
     peers
 }
@@ -570,8 +571,7 @@ pub struct PriceQuote {
     pub peer_msat: Option<u64>,
     pub peer_age_secs: Option<u64>,
     pub peer_stale: bool,
-    /// Whether the node holds a session with this peer, a contact or not. Absent: it could not be read.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Whether the node holds a session with this peer, a contact or not. `None`: it could not be read (sent on as `null`).
     pub session: Option<bool>,
 }
 
@@ -2088,8 +2088,10 @@ mod tests {
         assert_eq!(peers.iter().map(|p| (p.rooms, p.meetings)).collect::<Vec<_>>(), [(true, false), (false, false), (false, true), (false, false)]);
         let sessions: Vec<Session> = serde_json::from_str(r#"[{"peer_id":"aa","active":true},{"peer_id":"cc","active":false}]"#).unwrap();
         let with = with_sessions(peers.clone(), Some(&sessions));
-        assert_eq!(with.iter().map(|p| p.session).collect::<Vec<_>>(), [true, false, false, false]);
-        assert!(with_sessions(peers, None).iter().all(|p| !p.session), "unreadable sessions: nobody");
+        assert_eq!(with.iter().map(|p| p.session).collect::<Vec<_>>(), [Some(true), Some(false), Some(false), Some(false)]);
+        let unread = with_sessions(peers, None);
+        assert!(unread.iter().all(|p| p.session.is_none()), "an unreadable list says nothing about anyone");
+        assert_eq!(serde_json::to_value(&unread[0]).unwrap()["session"], serde_json::Value::Null);
         assert_eq!(serde_json::to_value(&with[0]).unwrap()["rooms"], true);
     }
 
