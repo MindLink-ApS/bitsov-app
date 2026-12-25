@@ -1132,7 +1132,7 @@ async fn a_queued_bootstrap_resumes_auth_left_unfinished_behind_a_proxy() {
 async fn another_app_at_the_loopback_address_never_speaks_for_the_box() {
     // The other app: its own link listens here and knows no caller of ours.
     let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let api_base = format!("http://{}/api/v1", other.local_addr().unwrap());
+    let api_base = format!("http://127.0.0.1:{}/api/v1", other.local_addr().unwrap().port());
     let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let other_app = {
         let asked = asked.clone();

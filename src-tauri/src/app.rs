@@ -38907,6 +38907,8 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         Arc::new(move |m, p, b| match p {
             "/payments/balance" => (200, serde_json::json!({"balance_msat": held_sats * 1000, "onchain_total_sats": held_sats}).to_string()),
             "/payments/channels" => (200, "[]".into()),
+            // It names one person it may have a channel with: the partner guard lets a deposit through.
+            "/payments/liquidity" => (200, serde_json::json!({"enabled": false, "providers": [PARTNER_KEY], "selected_provider": null}).to_string()),
             "/onboarding/start" => {
                 let target = serde_json::from_str::<serde_json::Value>(b).unwrap()["funding_amount_sats"].as_u64().unwrap();
                 *asked.lock().unwrap() = Some(target);
@@ -38954,7 +38956,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
 
         // A box at or over the ceiling, and a balance that cannot be read: nothing new is started.
         for (routes, says) in [(box_holding(50_000), "reached the ceiling"), (box_holding(70_000), "reached the ceiling"),
-            (Arc::new(|m: &str, p: &str, b: &str| if p == "/payments/balance" { (500, "{}".into()) } else { happy()(m, p, b) }) as Routes, "not read yet")] {
+            (Arc::new(|m: &str, p: &str, b: &str| if p == "/payments/balance" { (500, "{}".into()) } else { box_holding(0)(m, p, b) }) as Routes, "not read yet")] {
             let mut node = fake(AuthMode::Local, routes);
             node.state.mainnet_only = true;
             node.state.funding_cap_sats = Some(50_000);
@@ -39160,6 +39162,21 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
     const NO_PARTNER: &str = "Your box cannot send messages yet. Do not add money.";
     const PARTNER_NOT_SAID: &str = "Your box has not said whether it can send messages yet. Do not add money.";
     const MAKES_MONEY_COME_IN: [&str; 3] = ["GET /payments/funding-address", "POST /onboarding/start", "POST /payments/invoice"];
+
+    /// Ending a deposit under way lets no more money in, so it is not held for a channel partner:
+    /// a box that names nobody is still asked to stop, while a new deposit beside it is refused.
+    #[test]
+    fn ending_a_deposit_is_never_held_for_a_channel_partner() {
+        for mainnet in [true, false] {
+            let (answers, asked) = ask_the_host(funding_box(names_nobody()), mainnet, vec![
+                ("fund_start", serde_json::json!({"funding_amount_sats": 1, "words_confirmed": true})),
+                ("fund_start", serde_json::json!({"funding_amount_sats": 0, "words_confirmed": true, "end": true})),
+            ]);
+            assert_eq!(answers[0].1.as_ref().err().map(|e| e.contains(NO_PARTNER)), Some(true), "a new deposit (mainnet {mainnet}): {:?}", answers[0].1);
+            assert!(answers[1].1.is_ok(), "the stop (mainnet {mainnet}): {:?}", answers[1].1);
+            assert_eq!(asked.iter().filter(|a| *a == "POST /onboarding/start").count(), 1, "only the stop reaches the box: {asked:?}");
+        }
+    }
 
     /// A box that is held to the names it lists, names nobody and has no channel cannot send.
     /// No address, no deposit and no invoice is made or handed out, in any build, and the box

@@ -248,6 +248,22 @@ describe('the guard itself', () => {
     expect(calls).toEqual(['starterRequest', 'fundingAddress']);
   });
 
+  it('ending a deposit under way is never held for a channel partner: it lets no more money in', async () => {
+    const calls: unknown[][] = [];
+    const source = { wallet: async () => walletOf(NONE), fundState: async () => null,
+      fundStart: async (...args: unknown[]) => { calls.push(args); return null; } } as unknown as Source;
+    setMainnetBuild(true);
+    markWordsSaved(NODE);
+    for (const wallet of [walletOf(NONE), null]) {
+      const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false, wallet }), () => null);
+      // A new deposit is held, whether the box names nobody or has not said.
+      expect(await guarded.fundStart(1).catch((e: unknown) => e)).toMatchObject({ code: wallet ? NO_CHANNEL_PARTNER : CHANNEL_PARTNER_UNREAD });
+      // The stop reaches the box.
+      await guarded.fundStart(0, undefined, true);
+    }
+    expect(calls).toEqual([[0, true, true], [0, true, true]]);
+  });
+
   it('the deposit panel: no form and no address while the box names nobody; a deposit already seen stays in view', async () => {
     assumeWordsSavedForTests(true);
     const deposit = (step: string) => ({ current_step: step, tier: 'full', funding_address: 'bc1qfromstate', funding_amount_sats_required: 26_000,
