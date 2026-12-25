@@ -520,6 +520,16 @@ describe('beta funding cap', () => {
     late(underWay);
     await flush();
     expect(fundingGate(NODE, held, true, 50_000, 0)).toMatchObject({ depositMsat: 0, roomMsat: 30_000_000, full: false });
+    // The same for a read by the deposit panel that was out while the stop was answered.
+    await box.guarded.fundStart(30_000);
+    const again = await box.fundState();
+    box.fundState.mockImplementationOnce(() => new Promise<typeof underWay>((resolve) => { late = resolve; }));
+    const panelRead = box.guarded.fundState();
+    await flush();
+    await box.guarded.fundStart(0, undefined, true);
+    late(again);
+    await panelRead;
+    expect(fundingGate(NODE, held, true, 50_000, 0)).toMatchObject({ depositMsat: 0, roomMsat: 30_000_000, full: false });
   });
 
   it('a deposit can be stopped: part of it arrives, the person sends no more, and an invoice for the rest is made', async () => {

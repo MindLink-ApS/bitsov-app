@@ -262,8 +262,10 @@ export function fundingSource(
         if (at !== undefined && mainnetBuild() && wordsSaved(nodeId)) args[at] = true;
         // What the box says about a deposit is kept as it passes: started here, or read by the deposit panel.
         const call = async () => {
+          const asked = depositNotes;
           const result = await Reflect.apply(get()[key] as (...a: unknown[]) => unknown, get(), args);
-          if (key === 'fundState' || key === 'fundStart') noteDeposit(nodeId, result);
+          // A start or a stop is the newest word. A read that was out while one was answered is older, and is not kept.
+          if (key === 'fundStart' || (key === 'fundState' && asked === depositNotes)) noteDeposit(nodeId, result);
           return result;
         };
         if (!fundingMethods.has(key)) return call();
