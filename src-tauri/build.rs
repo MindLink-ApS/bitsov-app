@@ -36,6 +36,7 @@ fn main() {
         phone: std::env::var_os("CARGO_FEATURE_MOBILE").is_some()
             || matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("ios" | "android")),
         test_limits: std::env::var("VITE_BETA_SPEND_LIMITS").as_deref() == Ok("1"),
+        funding_cap: std::env::var("VITE_BETA_FUNDING_CAP_SATS").ok().as_deref(),
     }) {
         panic!("{error}");
     }

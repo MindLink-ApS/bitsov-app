@@ -27,6 +27,8 @@ pub struct MainnetInputs<'a> {
     pub phone: bool,
     /// VITE_BETA_SPEND_LIMITS=1: the test-money limits.
     pub test_limits: bool,
+    /// VITE_BETA_FUNDING_CAP_SATS as this build process sees it: the host reads its ceiling from it.
+    pub funding_cap: Option<&'a str>,
 }
 
 /// Whether this is the mainnet beta. The network flag, the feature and the
@@ -59,7 +61,19 @@ pub fn mainnet_beta_build(i: MainnetInputs<'_>) -> Result<bool, String> {
     if i.test_limits {
         return Err("VITE_BETA_SPEND_LIMITS=1 is for test money. The mainnet beta has its own limits (src-tauri/src/mainnet_limits.rs).".into());
     }
+    // The page's build stops without a ceiling (vite.config.ts). The host reads the same setting
+    // when it is compiled: a release whose compile does not see it would hold no deposit to it.
+    if i.release && !ceiling_named(i.funding_cap) {
+        return Err("A mainnet beta release needs VITE_BETA_FUNDING_CAP_SATS where the host is compiled: the most a box may hold, a whole number of sats above zero with at most fifteen digits. Without it the host holds no deposit to the ceiling.".into());
+    }
     Ok(true)
+}
+
+/// Whether the setting names a ceiling as the host reads it (funding_cap.rs `parse`): digits only,
+/// no leading zero, at most fifteen, spaces around it left out.
+fn ceiling_named(raw: Option<&str>) -> bool {
+    let digits = raw.unwrap_or("").trim_matches(|c: char| c.is_ascii_whitespace());
+    !digits.is_empty() && digits.len() <= 15 && !digits.starts_with('0') && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// The host's starter balance switch: `Some(true)` on, `Some(false)` off,
@@ -189,7 +203,29 @@ mod tests {
     ];
 
     fn mainnet() -> MainnetInputs<'static> {
-        MainnetInputs { network: Some("mainnet"), feature: true, identifier: Some(MAINNET_BETA_ID), release: true, phone: false, test_limits: false }
+        MainnetInputs { network: Some("mainnet"), feature: true, identifier: Some(MAINNET_BETA_ID), release: true, phone: false, test_limits: false,
+            funding_cap: Some("50000") }
+    }
+
+    /// The page's build stops without a ceiling (vite.config.ts). The host reads the same setting
+    /// when it is compiled, from the process that compiles it: a release whose compile did not see
+    /// it would hold no deposit to the ceiling and say nothing. Such a build stops.
+    #[test]
+    fn a_mainnet_beta_release_needs_a_ceiling_the_host_can_read() {
+        for cap in [None, Some(""), Some("  "), Some("0"), Some("050"), Some("50k"), Some("-1"), Some("5.0"), Some("1000000000000000")] {
+            assert_eq!(crate::funding_cap::parse(cap), None, "{cap:?}: the host reads no ceiling from it");
+            let error = mainnet_beta_build(MainnetInputs { funding_cap: cap, ..mainnet() }).expect_err("a release without a ceiling stops");
+            assert!(error.contains("VITE_BETA_FUNDING_CAP_SATS"), "{cap:?}: {error}");
+            // A build that is no release (the tests of the profile) is not held to it.
+            assert_eq!(mainnet_beta_build(MainnetInputs { funding_cap: cap, identifier: None, release: false, ..mainnet() }), Ok(true), "{cap:?}");
+        }
+        for cap in ["1", "50000", " 50000\n", "999999999999999"] {
+            assert!(crate::funding_cap::parse(Some(cap)).is_some(), "{cap:?}");
+            assert_eq!(mainnet_beta_build(MainnetInputs { funding_cap: Some(cap), ..mainnet() }), Ok(true), "{cap:?}");
+        }
+        // Every other build names none and is not asked for one.
+        let test = MainnetInputs { network: Some("signet"), feature: false, identifier: None, funding_cap: None, ..mainnet() };
+        assert_eq!(mainnet_beta_build(test), Ok(false));
     }
 
     #[test]
