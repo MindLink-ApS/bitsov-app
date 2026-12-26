@@ -5243,7 +5243,20 @@ async fn hold_deposit(state: &NodeState, target_sats: u32, add: Option<u32>) -> 
     let added = u64::from(target_sats).saturating_sub(counted);
     bitsov_app::funding_cap::check_room(cap, held)?;
     bitsov_app::funding_cap::check_target(cap, held.saturating_add(added))?;
+    // A number the box holds already would be told as arrived with no new coins.
+    if added == 0 { return Err("A deposit must add at least 1 sat. Nothing was started.".into()); }
     Ok((target_sats, Some(wallet)))
+}
+
+/// The ceiling for the other ways money comes in: an address, an invoice, a starter request. The page
+/// holds them to it; the host does too, from its own read. `ask_msat`: what an invoice asks for, which
+/// must fit beside what the box holds. With no ceiling nothing is read.
+async fn hold_way_in(state: &NodeState, ask_msat: u64) -> Result<(), String> {
+    let Some(cap) = state.funding_cap_sats else { return Ok(()) };
+    let wallet = read_wallet(state).await.map_err(|_| bitsov_app::funding_cap::UNREAD.to_string())?;
+    let held = bitsov_app::funding_cap::held_sats(&wallet);
+    bitsov_app::funding_cap::check_room(cap, held)?;
+    bitsov_app::funding_cap::check_target(cap, held.saturating_add(ask_msat.div_ceil(1000)))
 }
 
 /// A stop asks the box to reach nothing, set here and not by the page: the box then waits for
@@ -5389,6 +5402,7 @@ async fn funding_address(
     drop(window);
     words_on_paper(state.inner(), words_confirmed)?;
     channel_partner_named(state.inner()).await?;
+    hold_way_in(state.inner(), 0).await?;
     let (status, body) = call_api(
         state.inner(),
         reqwest::Method::GET,
@@ -6768,11 +6782,16 @@ async fn sponsor_request(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
     text: String,
+    words_confirmed: Option<bool>,
 ) -> Result<bitsov_app::sponsor::FundingAsk, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
+    words_on_paper(state.inner(), words_confirmed).map_err(ActionError::invalid)?;
     // The starter request makes an invoice at the box: held like every other way for money to come in.
     channel_partner_named(state.inner()).await.map_err(ActionError::invalid)?;
+    // The gift counts too; a link that cannot be read is refused below, with its own words.
+    let gift = bitsov_app::sponsor::read(&text, now_unix().max(0) as u64).ok().and_then(|(_, offer)| offer).map_or(0, |o| o.gift_msat);
+    hold_way_in(state.inner(), gift).await.map_err(ActionError::invalid)?;
     do_sponsor_request(state.inner(), &text).await
 }
 
@@ -14018,6 +14037,7 @@ async fn invoice_create(
     drop(window);
     words_on_paper(state.inner(), words_confirmed).map_err(ActionError::invalid)?;
     channel_partner_named(state.inner()).await.map_err(ActionError::invalid)?;
+    hold_way_in(state.inner(), amount_msat).await.map_err(ActionError::invalid)?;
     do_invoice_create(state.inner(), amount_msat, &note, expiry_secs.unwrap_or(3600)).await
 }
 
@@ -39325,6 +39345,40 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             .map(|(.., b)| serde_json::from_str::<serde_json::Value>(b).unwrap()["funding_amount_sats"].as_u64().unwrap()).collect()
     }
 
+    /// The page is never the only place that holds the ceiling and the word about the 24 words.
+    #[test]
+    fn the_host_holds_every_way_in_to_the_ceiling_and_the_words() {
+        for (held, sats, refused) in [(50_000, 1, true), (30_000, 20_001, true), (30_000, 20_000, false)] {
+            let (routes, wallet) = moving_box();
+            *wallet.lock().unwrap() = BoxNow { lightning: held, channel: true, ..Default::default() };
+            let mut node = fake(AuthMode::Local, routes);
+            node.state.mainnet_only = true;
+            node.state.funding_cap_sats = Some(50_000);
+            let seen = node.seen.clone();
+            let (_app, ask) = ipc_of(node.state, tauri::test::mock_context(tauri::test::noop_assets()),
+                tauri::generate_handler![super::fund_start, super::funding_address, super::invoice_create, super::sponsor_request]);
+            let reached = |path: &str| seen.lock().unwrap().iter().any(|(_, p, ..)| p.ends_with(path));
+            let _ = ask("invoice_create", serde_json::json!({"amount_msat": sats * 1000, "note": "", "expiry_secs": null, "words_confirmed": true}));
+            assert_eq!(reached("/payments/invoice"), !refused, "invoice of {sats} beside {held}");
+            let _ = ask("funding_address", serde_json::json!({"words_confirmed": true}));
+            assert_eq!(reached("/payments/funding-address"), held < 50_000, "address beside {held}");
+            let no_words = ask("sponsor_request", serde_json::json!({"text": "x"})).expect_err("no words").to_string();
+            assert!(no_words.contains("on paper"), "{no_words}");
+            if held == 50_000 {
+                let full = ask("sponsor_request", serde_json::json!({"text": "x", "words_confirmed": true})).expect_err("full").to_string();
+                assert!(full.contains("ceiling"), "{full}");
+            } else {
+                // Nothing added: the box would tell it as arrived at once.
+                for body in [serde_json::json!({"funding_amount_sats": held, "add_sats": 0, "words_confirmed": true}),
+                    serde_json::json!({"funding_amount_sats": 1, "words_confirmed": true})] {
+                    let none = ask("fund_start", body).expect_err("nothing added").to_string();
+                    assert!(none.contains("at least 1 sat"), "{none}");
+                }
+                assert!(posted_targets(&seen).is_empty());
+            }
+        }
+    }
+
     /// A stop asks the box to reach nothing, so it never waits for money, whatever it holds and
     /// whatever is paid out before it looks again; it is then no deposit.
     #[test]
@@ -39676,7 +39730,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             })
         };
         let ask = |liquidity: (u16, String), mainnet: bool| {
-            let (mut answers, asked) = ask_the_host(starter_box(liquidity), mainnet, vec![("sponsor_request", serde_json::json!({"text": link}))]);
+            let (mut answers, asked) = ask_the_host(starter_box(liquidity), mainnet, vec![("sponsor_request", serde_json::json!({"text": link, "words_confirmed": true}))]);
             (answers.pop().unwrap().1, asked)
         };
         for mainnet in [true, false] {

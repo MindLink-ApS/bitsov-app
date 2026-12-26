@@ -296,7 +296,7 @@ export function fundingRefusal(e: unknown): string | null {
 }
 
 /** Where each of them takes the person's word that the words are on paper: the mainnet beta's host refuses without it. */
-const wordsArg: Partial<Record<keyof Source, number>> = { fundState: 0, fundingAddress: 0, fundStart: 1, invoiceCreate: 2 };
+const wordsArg: Partial<Record<keyof Source, number>> = { fundState: 0, fundingAddress: 0, fundStart: 1, invoiceCreate: 2, sponsorRequest: 1 };
 
 /** Every call that makes a way for money to come in. The hub's starter channel is not one. */
 const fundingMethods = new Set<keyof Source>(['fundingAddress', 'fundStart', 'sponsorRequest', 'invoiceCreate']);

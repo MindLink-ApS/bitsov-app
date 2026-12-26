@@ -1,7 +1,7 @@
 //! The most a box may hold while money is added to it from this app: the
 //! ceiling the app for real bitcoin is built with. The page holds a deposit,
-//! an address and an invoice to it (`fundingGate.ts`). The host holds a
-//! deposit to it as well, so the page is never the only place.
+//! an address and an invoice to it (`fundingGate.ts`). The host holds
+//! all of them and a starter request to it as well, so the page is never the only place.
 //!
 //! One number, from the same build setting as the page's
 //! (`VITE_BETA_FUNDING_CAP_SATS`), read here in the same way.

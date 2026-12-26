@@ -206,7 +206,7 @@ export interface Source {
   sponsorReconcile(introId: string): Promise<void>;
   sponsorCancel(introId: string): Promise<void>;
   /** K1 slice 2 (newcomer): ask for the offered gift. Nothing is sent. */
-  sponsorRequest(text: string): Promise<FundingAsk>;
+  sponsorRequest(text: string, words?: boolean): Promise<FundingAsk>;
   sponsorRequestStatus(paymentHash: string): Promise<FundingStatus>;
   firstContactRequest(peer: string, maxMsat: number, budgetMsat?: number): Promise<OwnerContactApproval | null>;
   /**
@@ -491,7 +491,7 @@ export const hostSource: Source = {
   sponsorOwnerApproval: (candidate, code) => invoke<SponsorOwnerApproval>('sponsor_owner_approval', { candidate, code }),
   sponsorReconcile: (introId) => invoke<void>('sponsor_reconcile', { intro_id: introId }),
   sponsorCancel: (introId) => invoke<void>('sponsor_cancel', { intro_id: introId }),
-  sponsorRequest: (text) => invoke<FundingAsk>('sponsor_request', { text }),
+  sponsorRequest: (text, words) => invoke<FundingAsk>('sponsor_request', { text, ...wordsSaid(words) }),
   sponsorRequestStatus: (paymentHash) => invoke<FundingStatus>('sponsor_request_status', { payment_hash: paymentHash }),
   firstContactRequest: (recipient, maxMsat, budgetMsat) => invoke<OwnerContactApproval | null>('first_contact_request', { recipient, max_msat: maxMsat, contact_budget_msat: budgetMsat ?? null }),
   firstContactStatus: (id, recipient, maxMsat) => invoke<OwnerContactApproval>('first_contact_status', { id, recipient: recipient ?? null, max_msat: maxMsat ?? null }),
