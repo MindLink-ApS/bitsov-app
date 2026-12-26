@@ -1514,6 +1514,17 @@ input[type='checkbox'], input[type='radio'] { width: auto; flex: none; padding: 
   color: #1a1405;
   font-size: var(--t-sm);
 }
+/* The mainnet beta build: real bitcoin, in the error colour. Its own class, whole: it says a sentence
+   and never follows the test-money note into something smaller. */
+.real-money-banner {
+  margin: 0;
+  padding: var(--s-2) max(var(--s-3), var(--safe-area-right, 0px)) var(--s-2) max(var(--s-3), var(--safe-area-left, 0px));
+  padding-top: max(var(--s-2), env(safe-area-inset-top, 0px));
+  background: var(--err);
+  color: var(--err-ink);
+  font-size: var(--t-sm);
+  font-weight: 600;
+}
 /* Test money: one thin line, never a banner. */
 .test-line.test-line {
   position: relative; z-index: 1; display: block; width: 100%; margin: 0; border: 0; border-radius: 0; cursor: pointer;
@@ -1541,6 +1552,14 @@ html[data-regtest-note][data-platform='ios'] .wallet-page { top: calc(var(--visi
 html[data-regtest-note]:is([data-platform='ios'], [data-platform='android']) .cc[data-phone-shell='true'] .wallet-page[data-wallet-overlay='true'] {
   top: calc(var(--visible-top, 0px) + var(--regtest-note-h, 0px));
 }
+
+/* Real bitcoin: nothing that fills or tops the window may cover the line that says so. */
+html[data-mainnet-note] :is(.settings-scrim, .context, .settings-modal, .info-scrim, .qr-scan-overlay, .pairing-link-layer.reviewing,
+  .first-spend-scrim, .owner-sheet-scrim, .call-videos[data-call-fullscreen='window']) {
+  top: var(--regtest-note-h, 0px); bottom: 0; height: auto;
+}
+html[data-mainnet-note] :is(header > .money-notice, .pairing-link-banner) { top: calc(var(--regtest-note-h, 0px) + var(--s-2)); }
+html[data-mainnet-note] .waiting-calls { top: calc(var(--regtest-note-h, 0px) + var(--s-3)); }
 
 /* Incoming intents never replace the current screen. */
 .pairing-link-banner {
@@ -2636,3 +2655,6 @@ html[data-theme='light'] .cc[data-phone-in-chat='true'] .send-btn.arrow:disabled
 .request-card > .test-money-mark, .artifact > .test-money-mark, .wallet-receive > .test-money-mark { align-self: flex-start; }
 .payment-line .test-money-mark { margin: 0 var(--s-1); }
 .test-money-first { max-width: 32ch; }
+/* Real bitcoin: a firm line and full ink, never the dashed grey of test money. */
+.real-money-mark { color: var(--ink); border: 1px solid var(--err); font-weight: 600; }
+.unknown-money-mark { color: var(--ink); border: 1px solid var(--warn); }

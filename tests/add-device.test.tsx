@@ -3,8 +3,9 @@ import { DeviceApprovals } from '../src/onboarding/DeviceApprovals';
 import { render } from 'solid-js/web';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AddDevice, JoinDevice, type AddInput, type AddView, type JoinInput } from '../src/onboarding/AddDevice';
+import { resetTestMoneyForTests, setMainnetBuild } from '../src/control/testMoney';
 let dispose: (() => void) | undefined;
-afterEach(() => { dispose?.(); document.body.innerHTML = ''; vi.useRealTimers(); setLanguagePref('system'); });
+afterEach(() => { dispose?.(); document.body.innerHTML = ''; vi.useRealTimers(); setLanguagePref('system'); resetTestMoneyForTests(); });
 const flush = async () => { for (let i = 0; i < 15; i++) await Promise.resolve(); };
 const words = ['noodle', 'gallery', 'demand', 'science'];
 function mount(ui: () => any) { const root = document.createElement('div'); document.body.append(root); dispose = render(ui, root); return root; }
@@ -60,6 +61,26 @@ it('words differ drops the ticket and comparison without an approval', async () 
   expect(calls.map(c => c.action)).toEqual(['status','mint','cancel']);
   expect(root.textContent).not.toContain('gallery'); expect(root.textContent).not.toContain('bitsov://pair/secret');
 });
+it.each([
+  ['en', 'Enter your box’s 18-character claim code. Ask the box’s owner for it, or find it on your BitSov box’s sticker.',
+    'Check these words against the ones the person who set up your box sees there, and approve there.'],
+  ['da', 'Indtast din boks’ ejerskabskode på 18 tegn. Bed boksens ejer om koden, eller find den på mærkaten på din BitSov-boks.',
+    'Tjek kontrolordene mod dem, som den, der har sat din boks op, ser der, og godkend der.'],
+] as const)('the app for real bitcoin: joining a box names no phone and no approval on another device (%s)', async (lang, entry, compare) => {
+  setLanguagePref(lang);
+  setMainnetBuild(true);
+  const root = mount(() => <JoinDevice api={async (input: JoinInput) => (input.action === 'start'
+    ? { state: 'waiting', words, expires_at: Date.now() / 1000 + 900 } : { state: 'idle' })} />);
+  await flush();
+  expect(root.querySelector('[data-join-device] form')!.previousElementSibling!.textContent).toBe(entry);
+  expect(root.textContent).not.toMatch(/phone|telefon|enrolled|ejerenhed/i);
+  root.querySelector<HTMLInputElement>('[name="claim_code"]')!.value = 'sticker';
+  root.querySelector<HTMLFormElement>('[data-join-device] form')!.requestSubmit();
+  await vi.waitFor(() => expect(root.textContent).toContain('gallery'));
+  expect(root.querySelector('[data-join-device] p[role="status"]')!.textContent).toBe(compare);
+  expect(root.textContent).not.toMatch(/phone|telefon|enrolled|ejerenhed|Touch ID/i);
+});
+
 it('joining clears the claim code, shows SAS while waiting and polls enrollment', async () => {
   vi.useFakeTimers(); const calls: string[] = []; let submitted = '';
   const root = mount(() => <JoinDevice api={async (input: JoinInput) => { calls.push(input.action);

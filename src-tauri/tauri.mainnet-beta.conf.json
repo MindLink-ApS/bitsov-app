@@ -1,0 +1,25 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "identifier": "tech.mindlink.bitsov.mainnetbeta",
+  "productName": "BitSov Mainnet Beta",
+  "build": {
+    "beforeBundleCommand": "echo 'BitSov Mainnet Beta: remote pairing only; no local sidecar bundled'"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "BitSov Mainnet Beta · REAL BITCOIN",
+        "width": 1280,
+        "height": 820,
+        "resizable": true,
+        "minWidth": 360,
+        "minHeight": 560
+      }
+    ]
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app"],
+    "externalBin": []
+  }
+}

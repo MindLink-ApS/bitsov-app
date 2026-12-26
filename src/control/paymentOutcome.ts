@@ -14,6 +14,8 @@ const PROVEN_UNPAID = new Set([
   'grant_ended', 'grant_per_call', 'grant_exhausted', 'grant_recipient', 'grant_unpriced', 'grant_paused', 'grant_failures_pending', 'grant_rate_limited',
   'grant_velocity', 'grant_ledger', 'grant_refused', 'grant_first_contact', 'box_needs_update', 'reply_not_admitted', 'grant_readmission', 'grant_no_envelope', 'grant_unknown', 'grant_messaging',
   'spend_locked', 'spend_expired', 'budget_needed', 'budget_paused', 'budget_exhausted', 'ceiling_exhausted', 'week_exhausted', 'box_day_used', 'box_week_used', 'budget_ledger_full', 'first_contact',
+  // The app's own limits for real bitcoin (src-tauri/src/mainnet_limits.rs): refused before anything is asked or sent.
+  'payment_limit_per_payment', 'payment_limit_daily', 'payment_limit_weekly',
   'call_needs_node_upgrade', 'call_admission_open', 'call_identity_changed',
   // The host refused a call minute before its payment request left: this device sends no call audio.
   'call_uplink_silent',
@@ -40,6 +42,8 @@ const PROVEN_UNPAID = new Set([
   // A press to go on with a call that the box did not renew: nothing was reserved or paid for it.
   'call_renew_unsupported', 'call_renew_not_due', 'call_renew_past_agreed', 'call_renew_spending_closed',
   'call_renew_not_live', 'call_renew_not_applied', 'call_total_cap',
+  // More than the ringing card said the call can cost: refused by the host before anything was sent.
+  'call_told_most',
 ]);
 export const UNPAID_CODES: readonly string[] = [...PROVEN_UNPAID];
 export const provenUnpaid = (code: string) => PROVEN_UNPAID.has(code);

@@ -466,6 +466,10 @@ where
         let node = state.node_id.lock().unwrap().clone();
         node.and_then(|node| NodeBound::now(state, &node, None))
     };
+    // The mainnet beta's own limits, before the box is asked for anything.
+    if state.mainnet_only {
+        with_book(state, false, |book| crate::mainnet_limits::check_alone(book, payment.amount_msat.saturating_add(payment.max_fee_msat), now_ms()))?;
+    }
     let (op_id, message, stated) = prepare(state, client, key_id, payment).await?;
     let path = owner_approval::operation_path(&op_id)?;
     // Named only from what this host checked: the box's statement of the payee
@@ -481,6 +485,10 @@ where
     let journal = locked_spend_journal(state)?;
     let node_id = state.node_id.lock().unwrap().clone().ok_or_else(|| ActionError::new("app_not_ready", "No node identity."))?;
     let bound = bound.filter(|bound| bound.holds(state)).ok_or_else(stopped_before_send)?;
+    // Again under the money lock: another payment may have been booked while this one waited at Touch ID.
+    if state.mainnet_only {
+        with_book(state, false, |book| crate::mainnet_limits::check_alone(book, stated.max_total_msat, now_ms()))?;
+    }
     let body = serde_json::json!({"bolt11": payment.bolt11, "approval_op": op_id});
     // The whole record, built before anything is written: never a half-made row.
     let mut pending = journal.unsaved(&node_id, "/payments/pay", &body, stated.max_total_msat)?;

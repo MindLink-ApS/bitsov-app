@@ -185,6 +185,8 @@ fn private_loopback_api_base() -> String {
 /// state machine moves to this step once the node has observed the required deposit
 /// in its own wallet. Kept host-side so the renderer never re-implements the contract.
 const FUNDING_SEEN: &str = "funding-seen";
+/// The step before it: a deposit was asked for and the box waits until it holds that much.
+const FUNDING_ASKED: &str = "funding";
 
 /// The node throttles `/auth/local` to 5 mints per minute (SEC1). Only the 401
 /// refresh path is rate-limited here — a persistent 401 must not grind that budget.
@@ -318,7 +320,15 @@ impl NodeBound {
 struct NodeState {
     /// Fixed by the bundled identifier, never by an environment variable or pairing state.
     remote_only: bool,
-    signet_only: bool,
+    /// Every credential's network is checked before an ordinary request.
+    network_restricted: bool,
+    /// The mainnet beta profile: the check expects mainnet instead of signet.
+    mainnet_only: bool,
+    /// The most the box may hold while money is added from this app (`funding_cap`); `None`: no ceiling here.
+    funding_cap_sats: Option<u64>,
+    /// The deposit this app started, as it was when started (`DepositBase`): the host ends it itself
+    /// once its coins have confirmed. Kept for this run of the app only.
+    deposit_base: Mutex<Option<DepositBase>>,
     network_refusal: Mutex<crate::network_policy::NetworkRefusal>,
     network_auth_epoch: Mutex<u64>,
     /// The epoch whose credential passed its checks: identity (when the node
@@ -394,6 +404,12 @@ struct NodeState {
     home_last_probe: Mutex<Option<Instant>>,
     home_unlock_state: Mutex<&'static str>,
     home_attempts_left: Mutex<Option<u32>>,
+    /// Since when the box has been locked, as its own lock status says (unix seconds).
+    home_locked_since: Mutex<Option<i64>>,
+    /// When the box itself last answered this app, on this device's clock (unix seconds), and
+    /// which box that was. Written only when an answer arrives (`note_box_answered`),
+    /// never from what the host remembers of an earlier one.
+    box_answered: Mutex<Option<(Option<String>, i64)>>,
     /// A typed password the node just accepted, held for the owner's
     /// "Remember on this device" choice. Memory only, single use.
     #[cfg(any(target_os = "android", all(target_os = "macos", desktop, not(feature = "mobile"))))]
@@ -485,6 +501,11 @@ struct NodeState {
     /// under, as last read. `Some` means every paid request re-reads it first.
     /// Memory only, like `spend`.
     node_grant: Mutex<Option<NodeGrant>>,
+    /// The window that was open when this device renewed the weekly budget: the
+    /// box closes it with the old one. Taken by the request for the next window.
+    renewed_window: Mutex<Option<NodeGrant>>,
+    /// See [`count_told_signal`]. In memory: a call does not outlive the app.
+    told_calls: Mutex<Vec<ToldCall>>,
     /// The box's spend bounds as last read (`spend_bounds_v1`), for the box
     /// and pairing that read them (`KeptBounds`); None, or another box or
     /// pairing: this version's defaults (`grant::SpendBounds::DEFAULT`). Memory only.
@@ -940,7 +961,7 @@ struct ReadmissionAsk {
     expires_at_ms: u64,
 }
 
-#[derive(Default, Clone, Copy, Debug)]
+#[derive(Default, Clone, Debug)]
 struct Wants {
     window: bool,
     budget: Option<u64>,
@@ -951,6 +972,8 @@ struct Wants {
     /// The largest call hold among those: one payment a window opened inside
     /// a weekly budget must still let through.
     hold: Option<u64>,
+    /// The callee of the latest call asked for, and what it needs from their budget.
+    contact: Option<(String, u64)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -975,13 +998,24 @@ impl Default for NodeState {
     }
 }
 
+/// The ceiling a profile holds deposits to: the build's own number, in the app for real bitcoin only.
+fn profile_funding_cap(profile: crate::profile::Profile, build_cap_sats: Option<u64>) -> Option<u64> {
+    build_cap_sats.filter(|_| profile.mainnet_only())
+}
+
 impl NodeState {
     fn for_identifier(identifier: &str) -> Self {
-        Self::for_profile(crate::profile::AppProfile::for_identifier(identifier))
+        Self::for_profile(crate::profile::Profile::of(identifier))
     }
 
-    fn for_profile(profile: crate::profile::AppProfile) -> Self {
-        let state = Self { remote_only: profile.remote_only(), signet_only: profile.signet_only(), ..Self::default() };
+    fn for_profile(profile: impl Into<crate::profile::Profile>) -> Self {
+        let profile = profile.into();
+        // An app that runs no box on this computer has nothing at the address a box listens at. Its
+        // link to the box gets a loopback port of its own, held from now until that link listens
+        // there, so another BitSov open on the same computer never answers in its place.
+        let base = if profile.remote_only() { Self::for_api(private_loopback_api_base()) } else { Self::default() };
+        let state = Self { remote_only: profile.remote_only(), network_restricted: profile.network_restricted(), mainnet_only: profile.mainnet_only(),
+            funding_cap_sats: profile_funding_cap(profile, bitsov_app::funding_cap::BUILD_CAP_SATS), ..base };
         state.remote_mode.store(state.remote_only, Ordering::SeqCst);
         #[cfg(all(desktop, not(feature = "mobile")))]
         state.local_startup.store(!state.remote_only, Ordering::SeqCst);
@@ -993,7 +1027,7 @@ impl NodeState {
     #[cfg(all(desktop, not(feature = "mobile")))]
     fn require_local_node(&self) -> Result<(), String> {
         if self.remote_only {
-            return Err("BitSov Remote Test is remote pairing only; local nodes are disabled.".into());
+            return Err(crate::network_policy::REMOTE_ONLY.into());
         }
         Ok(())
     }
@@ -1010,7 +1044,7 @@ impl NodeState {
         *self.token.lock().unwrap() = None;
         *self.auth.lock().unwrap() = AuthMode::Unauthenticated;
         drop_grant(self);
-        let error = refusal.message().to_owned();
+        let error = refusal.message_in(self.mainnet_only).to_owned();
         *self.pairing_view.lock().unwrap() = PairingView::from_outcome(&Err(PairError::Local(error.clone())));
         set_error(self, error.clone());
         error
@@ -1030,7 +1064,7 @@ impl NodeState {
     /// Reads the credential under the lock that replaces it, so a signet-only
     /// build sends exactly the credential whose network check passed.
     fn under_network_check<T>(&self, method: &reqwest::Method, path: &str, read: impl FnOnce() -> T) -> Result<T, String> {
-        if !self.signet_only { return Ok(read()); }
+        if !self.network_restricted { return Ok(read()); }
         let epoch = self.network_auth_epoch.lock().unwrap();
         let check_route = *method == reqwest::Method::GET && NETWORK_CHECK_ROUTES.contains(&path);
         if !check_route && *self.network_verified.lock().unwrap() != Some(*epoch) {
@@ -1049,7 +1083,7 @@ impl NodeState {
     }
 
     fn require_local_peer(&self) -> Result<(), String> {
-        if self.signet_only && !self.remote_mode.load(Ordering::SeqCst)
+        if self.network_restricted && !self.remote_mode.load(Ordering::SeqCst)
             && self.external_node.lock().unwrap().is_none() && !verified_local_node(self)
         {
             return Err(self.refuse_network(crate::network_policy::NetworkRefusal::Unknown));
@@ -1059,7 +1093,7 @@ impl NodeState {
 
     #[cfg(all(desktop, not(feature = "mobile")))]
     fn require_signet_config(&self, config: &Path) -> Result<(), String> {
-        if !self.signet_only { return Ok(()); }
+        if !self.network_restricted { return Ok(()); }
         crate::network_policy::check_config(config).map_err(|refusal| self.refuse_network(refusal))
     }
 
@@ -1073,7 +1107,7 @@ impl NodeState {
     #[cfg(all(desktop, not(feature = "mobile")))]
     fn require_local_setup(&self) -> Result<(), String> {
         self.require_local_node()?;
-        if self.signet_only && !self.init_network_supported() {
+        if self.network_restricted && !self.init_network_supported() {
             return Err(self.refuse_network(crate::network_policy::NetworkRefusal::LocalUnavailable));
         }
         Ok(())
@@ -1152,6 +1186,8 @@ impl NodeState {
         let keychain_protected = bitsov_ffi::client_keychain::data_protection_available();
         #[cfg(not(all(not(test), target_os = "macos", desktop, not(feature = "mobile"))))]
         let keychain_protected = false;
+        // Read before the status is put together: the locks its fields take are held to its end.
+        let box_answered_at = self.box_answered_at();
         Status {
             phone_setup: *self.phone_setup.lock().unwrap(),
             typed_unlock_supported: cfg!(any(target_os = "android", all(target_os = "macos", desktop, not(feature = "mobile")))),
@@ -1160,6 +1196,9 @@ impl NodeState {
             attempts_left: *self.home_attempts_left.lock().unwrap(),
             remember_offer: home_unlock::remember_available(self),
             locked: self.home_locked.load(Ordering::SeqCst),
+            locked_since: self.home_locked_since.lock().unwrap().filter(|_| self.home_locked.load(Ordering::SeqCst)),
+            paired_box: self.expected_remote_node_id.lock().unwrap().clone(),
+            box_answered_at,
             local_owner,
             owner_warning,
             owner_no_touch_id,
@@ -1168,6 +1207,8 @@ impl NodeState {
             initialization_repair: *self.initialization_repair.lock().unwrap(),
             network_refusal: *self.network_refusal.lock().unwrap(),
             regtest_test_build: crate::network_policy::REGTEST_TEST_BUILD,
+            mainnet_beta: self.mainnet_only,
+            remote_only: self.remote_only,
             retry_after_secs,
             returning: *self.returning.lock().unwrap(),
             link_unreadable: self.link_unreadable.load(Ordering::SeqCst),
@@ -1185,6 +1226,27 @@ impl NodeState {
             error: if restarting { None } else { self.error.lock().unwrap().clone() },
             connection_error: self.remote_retry.connection_error(),
         }
+    }
+
+    /// The box this app talks to now: the one signed in to, else the one a saved link names.
+    fn box_now(&self) -> Option<String> {
+        // One lock at a time: the first is let go before the second is taken.
+        let signed_in = self.node_id.lock().unwrap().clone();
+        signed_in.or_else(|| self.expected_remote_node_id.lock().unwrap().clone())
+    }
+
+    /// An answer from the box itself arrived now.
+    fn note_box_answered(&self) {
+        *self.box_answered.lock().unwrap() = Some((self.box_now(), now_unix()));
+    }
+
+    /// When the box this app talks to now last answered; an answer from another box is not its.
+    fn box_answered_at(&self) -> Option<i64> {
+        let now = self.box_now()?;
+        let answered = self.box_answered.lock().unwrap();
+        let (from, at) = answered.as_ref()?;
+        let same_box = from.as_deref().is_some_and(|from| from.eq_ignore_ascii_case(&now));
+        same_box.then_some(*at)
     }
 
     fn for_api(api_base: impl Into<String>) -> Self {
@@ -1223,7 +1285,10 @@ impl NodeState {
         let proof: Arc<dyn BoxProof> = Arc::new(crate::box_http::Elsewhere);
         Self {
             remote_only: false,
-            signet_only: false,
+            network_restricted: false,
+            mainnet_only: false,
+            funding_cap_sats: None,
+            deposit_base: Mutex::new(None),
             network_refusal: Mutex::new(crate::network_policy::NetworkRefusal::None),
             network_auth_epoch: Mutex::new(0),
             network_verified: Mutex::new(None),
@@ -1240,6 +1305,8 @@ impl NodeState {
             home_last_probe: Mutex::new(None),
             home_unlock_state: Mutex::new("ready"),
             home_attempts_left: Mutex::new(None),
+            home_locked_since: Mutex::new(None),
+            box_answered: Mutex::new(None),
             #[cfg(any(target_os = "android", all(target_os = "macos", desktop, not(feature = "mobile"))))]
             home_remember: Arc::new(Mutex::new(None)),
             remote_descriptor: Mutex::new(None),
@@ -1316,6 +1383,8 @@ impl NodeState {
             pay_watch: pay_once::Watch::default(),
             held_calls: Mutex::new(HeldCalls::default()),
             node_grant: Mutex::new(None),
+            renewed_window: Mutex::new(None),
+            told_calls: Mutex::new(Vec::new()),
             spend_bounds: Mutex::new(None),
             all_in_caps_node: Mutex::new(None),
             readmission_ask: Mutex::new(None),
@@ -1364,6 +1433,21 @@ struct Status {
     attempts_left: Option<u32>,
     remember_offer: bool,
     locked: bool,
+    /// Since when the box has been locked: unix seconds on the box's own clock, from its lock
+    /// status. Absent while it is not locked, and when a locked box did not say. A locked box
+    /// watches nothing and can warn nobody, so the app counts from this itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    locked_since: Option<i64>,
+    /// The box a saved link connects this app to (its id), also while that box does not
+    /// answer, so the page can find what it wrote down about that box.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    paired_box: Option<String>,
+    /// When this box itself last answered the app: unix seconds on this device's clock.
+    /// `ready` is only what the host remembers (it asks a box that answers once a minute at
+    /// most, and not at all while the computer sleeps), so the page counts a silent day from
+    /// this. Absent until the box named here has answered in this run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    box_answered_at: Option<i64>,
     local_owner: bool,
     owner_warning: Option<String>,
     /// The owner setup runs without Touch ID: this Mac cannot approve spending.
@@ -1376,6 +1460,10 @@ struct Status {
     network_refusal: crate::network_policy::NetworkRefusal,
     /// A debug build with the `regtest-test` feature; the app says it is a test build.
     regtest_test_build: bool,
+    /// The mainnet beta profile: the app shows that it uses real bitcoin.
+    mainnet_beta: bool,
+    /// This app runs no box on this computer: it only connects to one elsewhere.
+    remote_only: bool,
     retry_after_secs: Option<u64>,
     /// Somebody has a box behind this app; `None` while startup has not looked yet.
     returning: Option<bool>,
@@ -1420,6 +1508,9 @@ struct FundState {
     /// Derived from `current_step` here so the pinned step literal has one home.
     #[serde(skip_deserializing)]
     funded: bool,
+    /// The host saw coins that may be this deposit's (`deposit_coins_seen`): a hint for the panel, never "seen".
+    #[serde(skip_deserializing)]
+    coins_seen: bool,
 }
 
 /// `GET /payments/funding-address`.
@@ -1708,7 +1799,7 @@ fn sidecar_path(name: &str) -> Result<PathBuf, String> {
 fn spawn_node(app: &AppHandle<impl tauri::Runtime>, config: &Path) -> Result<(), String> {
     let state = app.state::<NodeState>();
     let local_owner = state.owner.active.load(Ordering::SeqCst);
-    if state.signet_only && local_owner && !config.try_exists().unwrap_or(true) {
+    if state.network_restricted && local_owner && !config.try_exists().unwrap_or(true) {
         state.require_local_setup()?;
     } else {
         state.require_signet_config(config)?;
@@ -2905,7 +2996,7 @@ async fn bootstrap_node(app: AppHandle) {
         Ok(dir) => note_box(&state, &dir),
         Err(_) => *state.returning.lock().unwrap() = Some(false),
     }
-    if state.signet_only {
+    if state.network_restricted {
         let dir = match app.path().app_data_dir() {
             Ok(dir) => dir,
             Err(error) => {
@@ -2961,7 +3052,7 @@ async fn bootstrap_node_at(app: &AppHandle<impl tauri::Runtime>, app_data_dir: P
     // A fresh, forgotten or invalid remote pairing must never fall back to a
     // local node, including when dev-node environment overrides are present.
     if state.remote_only {
-        return set_error(&state, "Pair BitSov Remote Test with your remote node to continue.");
+        return set_error(&state, crate::network_policy::REMOTE_ONLY_PAIR);
     }
     if let Err(error) = remote_access::prepare_local_pairing(&app_data_dir, &app_data_dir.join(PAIRING_STORE_DIR)) {
         return startup_storage_refused(&state, error);
@@ -3125,7 +3216,7 @@ async fn prepare_operation_history(data_dir: &Path) -> Result<(), ActionError> {
 /// Pair, then read /identity. A pairing failure stays in the pairing view (the
 /// onboarding screen shows it with a retry); it is not a node-start error.
 async fn finish_auth(state: &NodeState, data_dir: &Path) {
-    if state.signet_only { *state.ready.lock().unwrap() = false; }
+    if state.network_restricted { *state.ready.lock().unwrap() = false; }
     if state.require_local_peer().is_err() { return; }
     // A session is asked of this app's own box only.
     #[cfg(all(desktop, not(feature = "mobile")))]
@@ -3147,7 +3238,7 @@ async fn finish_auth(state: &NodeState, data_dir: &Path) {
     // The signed descriptor pins identity; provisional tokens can only enroll.
     // No identity/status probe or normal authority is granted before approval.
     if add_device::is_second_join(state) {
-        if state.signet_only {
+        if state.network_restricted {
             state.refuse_network(crate::network_policy::NetworkRefusal::Unknown);
             return;
         }
@@ -3198,6 +3289,7 @@ async fn finish_auth(state: &NodeState, data_dir: &Path) {
             }
             *state.home_unlock_state.lock().unwrap() = "ready";
             *state.home_attempts_left.lock().unwrap() = None;
+            *state.home_locked_since.lock().unwrap() = None;
             state.home_locked.store(false, Ordering::SeqCst);
             let signed_in = state.signed_in_to(&node_id, start, || {
                 *state.node_id.lock().unwrap() = Some(node_id.clone());
@@ -3227,7 +3319,7 @@ const NETWORK_UNCHECKED: &str = "The node's network is not checked yet. Nothing 
 /// Called under the network authority as a new credential is published: no
 /// report or identity read taken for an earlier credential can approve it.
 fn new_credential_epoch(state: &NodeState, authority: &mut u64) {
-    if state.signet_only { *authority = authority.wrapping_add(1); }
+    if state.network_restricted { *authority = authority.wrapping_add(1); }
 }
 
 async fn require_signet_report(state: &NodeState, bootstrap: bool) -> Result<u64, String> {
@@ -3238,7 +3330,7 @@ async fn require_signet_report(state: &NodeState, bootstrap: bool) -> Result<u64
 /// The report approves only the credential of `epoch`. A credential published
 /// after it waits for its own identity and network checks.
 async fn require_signet_report_for(state: &NodeState, bootstrap: bool, epoch: u64) -> Result<u64, String> {
-    if !state.signet_only { return Ok(*state.network_auth_epoch.lock().unwrap()); }
+    if !state.network_restricted { return Ok(*state.network_auth_epoch.lock().unwrap()); }
     let report = if bootstrap {
         get_json::<serde_json::Value>(state, "/bootstrap/state").await
             .map(|value| value.get("network").and_then(|v| v.as_str()).map(str::to_owned))
@@ -3246,7 +3338,7 @@ async fn require_signet_report_for(state: &NodeState, bootstrap: bool, epoch: u6
         read_node_overview(state).await.map(|overview| overview.network)
     };
     let result = report.map_err(|_| crate::network_policy::NetworkRefusal::Unknown)
-        .and_then(|network| crate::network_policy::NetworkRefusal::reported(network.as_deref()));
+        .and_then(|network| crate::network_policy::NetworkRefusal::reported_in(network.as_deref(), state.mainnet_only));
     if let Err(refusal) = result { return Err(state.refuse_network(refusal)); }
     if cfg!(test) { pause_points::at(&state.api_base, "before_report_accept").await; }
     let authority = state.network_auth_epoch.lock().unwrap();
@@ -3256,23 +3348,50 @@ async fn require_signet_report_for(state: &NodeState, bootstrap: bool, epoch: u6
     Ok(epoch)
 }
 
-// Candidate checks use the supplied credential without refreshing or retrying.
-async fn require_signet_candidate_report(state: &NodeState, token: &str) -> Result<(), crate::network_policy::NetworkRefusal> {
-    if !state.signet_only { return Ok(()); }
-    let report = async {
-        state.http.get(format!("{}/status", state.api_base))
-            .bearer_auth(token)
-            .timeout(Duration::from_secs(5))
-            .send().await.ok()?.error_for_status().ok()?
-            .json::<control::NodeStatusResponse>().await.ok()
-    }.await.ok_or(crate::network_policy::NetworkRefusal::Unknown)?;
-    let network = control::NodeOverview::from_status(report, now_ms()).network;
-    crate::network_policy::NetworkRefusal::reported(network.as_deref())
+/// What reading the network again for a new credential gave.
+enum CandidateReport {
+    /// The box named its network: accepted, or refused with that word.
+    Said(Result<(), crate::network_policy::NetworkRefusal>),
+    /// No word from the box: no reply in time, or a busy or failing one (429 or 5xx, the app's
+    /// own link included). It has not said another network.
+    NoAnswer,
 }
+
+// Candidate checks use the supplied credential without refreshing or retrying.
+async fn read_candidate_report(state: &NodeState, token: &str) -> CandidateReport {
+    use crate::network_policy::NetworkRefusal;
+    if !state.network_restricted { return CandidateReport::Said(Ok(())); }
+    let response = match state.http.get(format!("{}/status", state.api_base))
+        .bearer_auth(token)
+        .timeout(Duration::from_secs(5))
+        .send().await
+    {
+        Ok(response) => response,
+        Err(_) => return CandidateReport::NoAnswer,
+    };
+    let status = response.status();
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() { return CandidateReport::NoAnswer; }
+    if !status.is_success() { return CandidateReport::Said(Err(NetworkRefusal::Unknown)); }
+    let Ok(report) = response.json::<control::NodeStatusResponse>().await else { return CandidateReport::Said(Err(NetworkRefusal::Unknown)) };
+    let network = control::NodeOverview::from_status(report, now_ms()).network;
+    CandidateReport::Said(NetworkRefusal::reported_in(network.as_deref(), state.mainnet_only))
+}
+
+/// As every caller but the renewal of a session with a box elsewhere reads it: no answer is
+/// an unknown network.
+async fn require_signet_candidate_report(state: &NodeState, token: &str) -> Result<(), crate::network_policy::NetworkRefusal> {
+    match read_candidate_report(state, token).await {
+        CandidateReport::Said(report) => report,
+        CandidateReport::NoAnswer => Err(crate::network_policy::NetworkRefusal::Unknown),
+    }
+}
+
+/// The renewal of a session with a box elsewhere met no answer when the network was read again.
+const RENEWAL_NO_ANSWER: &str = "Your box did not answer in time. The connection is kept, and BitSov asks again.";
 
 // The caller holds the current connection and epoch through publication.
 fn accept_signet_candidate_report(state: &NodeState, epoch: &mut u64, report: Result<(), crate::network_policy::NetworkRefusal>) -> Result<(), String> {
-    if !state.signet_only { return Ok(()); }
+    if !state.network_restricted { return Ok(()); }
     report.map_err(|refusal| state.refuse_network_at_epoch(epoch, refusal))?;
     *state.network_refusal.lock().unwrap() = crate::network_policy::NetworkRefusal::None;
     Ok(())
@@ -3638,7 +3757,7 @@ async fn refresh_paired(state: &NodeState) -> Result<(), String> {
         pairing::refresh(&mut session, &ctx.client, &ctx.key).await
     };
     if result.is_ok() { same_box(state, &session.token).await.inspect_err(|e| if e == WRONG_BOX { wrong_box(state) })?; }
-    let network_report = if state.signet_only && result.is_ok() {
+    let network_report = if state.network_restricted && result.is_ok() {
         {
             let current = state.remote_connect_generation.borrow();
             if *current != generation { return Err("the remote connection changed".into()); }
@@ -3646,7 +3765,14 @@ async fn refresh_paired(state: &NodeState) -> Result<(), String> {
             if *authority != network_epoch { return Err("The connection changed during authentication.".into()); }
             check_first_run_session(state, &session)?;
         }
-        require_signet_candidate_report(state, &session.token).await
+        match read_candidate_report(state, &session.token).await {
+            CandidateReport::Said(report) => report,
+            // A box elsewhere that gives no answer has not said another network. The session it
+            // already confirmed for this pinned box stays as it is; the credential that could
+            // not be checked is not published, and the next renewal asks again.
+            CandidateReport::NoAnswer if remote => return Err(RENEWAL_NO_ANSWER.into()),
+            CandidateReport::NoAnswer => Err(crate::network_policy::NetworkRefusal::Unknown),
+        }
     } else { Ok(()) };
     // A buffered old-node reply cannot restore credentials after replacement
     // or Forget. Keep this guard through publication so invalidation is atomic.
@@ -3747,7 +3873,7 @@ async fn reauthenticate(state: &NodeState) -> Result<(), String> {
 /// Reached only on a node without pairing routes (rc7); see `authenticate`.
 async fn mint_token(state: &NodeState) -> Result<(), String> {
     let network_epoch = *state.network_auth_epoch.lock().unwrap();
-    let generation = state.signet_only.then(|| *state.remote_connect_generation.borrow());
+    let generation = state.network_restricted.then(|| *state.remote_connect_generation.borrow());
     let start = state.box_start();
     let token = state
         .http
@@ -3764,7 +3890,7 @@ async fn mint_token(state: &NodeState) -> Result<(), String> {
         .map(str::to_owned)
         .ok_or_else(|| "auth/local returned no token".to_string())?;
     same_box(state, &token).await.inspect_err(|e| if e == WRONG_BOX { wrong_box(state) })?;
-    let network_report = if state.signet_only {
+    let network_report = if state.network_restricted {
         require_signet_candidate_report(state, &token).await
     } else { Ok(()) };
     let current = generation.map(|_| state.remote_connect_generation.borrow());
@@ -3925,6 +4051,9 @@ async fn call_api_gated(
             .map_err(|e| format!("{path} request failed: {e}"))?;
         if !still() { return Err(changed()); }
         let status = response.status();
+        // Only the box answers with success: what the link in between writes when the box
+        // cannot be reached is a refusal (`remote_access`), and that is no answer from it.
+        if status.is_success() { state.note_box_answered(); }
         let date = response.headers().get(reqwest::header::DATE).and_then(|v| v.to_str().ok()).and_then(http_date_ms);
         let _ = BOX_TIME.try_with(|t| if date.is_some() { t.set(date) });
 
@@ -4807,6 +4936,7 @@ async fn remote_access_connect_at<R: tauri::Runtime>(
     *state.pairing_view.lock().unwrap() = PairingView::pending();
     *state.home_last_probe.lock().unwrap() = None;
     *state.home_attempts_left.lock().unwrap() = None;
+    *state.home_locked_since.lock().unwrap() = None;
     *state.home_unlock_state.lock().unwrap() = "ready";
     state.home_locked.store(false, Ordering::SeqCst);
     #[cfg(any(target_os = "android", all(target_os = "macos", desktop, not(feature = "mobile"))))]
@@ -4950,15 +5080,27 @@ fn spawn_remote_connect<R: tauri::Runtime>(app: &AppHandle<R>, app_data_dir: &Pa
     });
 }
 
+/// An app that runs no box on this computer has only its link to the box, and nothing here to
+/// use instead. The page asks before it removes that link and passes the answer; without it
+/// nothing is forgotten. An app with its own box keeps "use this Mac instead" as it was.
+fn forget_asked(state: &NodeState, confirmed: Option<bool>) -> Result<(), String> {
+    if state.remote_only && confirmed != Some(true) {
+        return Err("First say that you want to remove the connection to your box. Nothing was removed.".into());
+    }
+    Ok(())
+}
+
 /// Forget the saved remote link for the next startup. Do not switch a live
 /// connection (or its trust boundary) in place.
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 async fn remote_access_forget(
     window: WebviewWindow<impl tauri::Runtime>,
     app: AppHandle<impl tauri::Runtime>,
+    confirmed: Option<bool>,
 ) -> Result<(), String> {
     reject_sealed_window(&window)?;
     drop(window);
+    forget_asked(&app.state::<NodeState>(), confirmed)?;
     let app_data_dir = app
         .path()
         .app_data_dir()
@@ -5045,12 +5187,129 @@ async fn pairing_retry_as(state: &NodeState, app_data_dir: &Path, interaction: I
     Ok(state.pairing_snapshot())
 }
 
+/// The mainnet beta hands out no way for money to come in before the person
+/// said that the box's 24 words are on paper. The page asks and keeps that
+/// answer (`fundingGate.ts`) and passes it here; without it nothing is asked
+/// of the box. Every other profile keeps the page's own rule.
+fn words_on_paper(state: &NodeState, confirmed: Option<bool>) -> Result<(), String> {
+    if state.mainnet_only && confirmed != Some(true) {
+        return Err("First say that your box's 24 words are on paper. Nothing was made.".into());
+    }
+    Ok(())
+}
+
+/// A deposit this app started: the record the box wrote for it, what it adds, everything the box
+/// had on-chain when it started (coins on their way included) and how many channels it listed. The
+/// box offers no count of what came to one address, so these give only a hint (`coins_seen`): never
+/// proof that this deposit's coins came, and the host never ends a deposit on it.
+struct DepositBase {
+    required: u32,
+    address: Option<String>,
+    added_sats: u64,
+    onchain_sats: u64,
+    channels: usize,
+}
+
+/// The box's confirmed on-chain coins: what it may spend on-chain plus what it keeps for anchor
+/// channels. Paid messages and calls leave it as it is; coins on their way are not in it. `None`
+/// when the box does not say.
+fn confirmed_onchain_sats(wallet: &control::WalletOverview) -> Option<u64> {
+    Some(wallet.onchain_spendable_sats?.saturating_add(wallet.anchor_reserve_sats.unwrap_or(0)))
+}
+
+/// The app for real bitcoin holds a deposit to its ceiling here as well as in the page. The box
+/// counts a deposit by its whole balance: it is done when the box holds the number it was given.
+/// The page asks it to reach what it counts (once coins on their way confirm, never an anchor
+/// reserve it does not count) plus what is added; the ceiling holds for all the box holds plus
+/// what is added. A box at its ceiling starts nothing new; its balance is read from the box now,
+/// and when it cannot be read nothing is started. The wallet read, when there was one, is handed back.
+/// `add`: what the person adds, from the page; the number is then set here from this one read, so a
+/// payment between the page's read and this one changes nothing in what the box waits for. The
+/// number to ask for and the wallet read, when there was one, are handed back.
+async fn hold_deposit(state: &NodeState, target_sats: u32, add: Option<u32>) -> Result<(u32, Option<control::WalletOverview>), String> {
+    let Some(cap) = state.funding_cap_sats else {
+        let wallet = read_wallet(state).await.ok();
+        let target = match (add, &wallet) {
+            (Some(add), Some(w)) => u32::try_from(bitsov_app::funding_cap::counted_sats(w).saturating_add(u64::from(add))).unwrap_or(u32::MAX),
+            _ => target_sats,
+        };
+        return Ok((target, wallet));
+    };
+    let wallet = read_wallet(state).await.map_err(|_| bitsov_app::funding_cap::UNREAD.to_string())?;
+    let held = bitsov_app::funding_cap::held_sats(&wallet);
+    let counted = bitsov_app::funding_cap::counted_sats(&wallet);
+    let target_sats = add.map_or(target_sats, |add| u32::try_from(counted.saturating_add(u64::from(add))).unwrap_or(u32::MAX));
+    bitsov_app::funding_cap::check_target(cap, u64::from(target_sats))?;
+    let added = u64::from(target_sats).saturating_sub(counted);
+    bitsov_app::funding_cap::check_room(cap, held)?;
+    bitsov_app::funding_cap::check_target(cap, held.saturating_add(added))?;
+    // A number the box holds already would be told as arrived with no new coins.
+    if added == 0 { return Err("A deposit must add at least 1 sat. Nothing was started.".into()); }
+    Ok((target_sats, Some(wallet)))
+}
+
+/// The ceiling for the other ways money comes in: an address, an invoice, a starter request. The page
+/// holds them to it; the host does too, from its own read. `ask_msat`: what an invoice asks for, which
+/// must fit beside what the box holds. With no ceiling nothing is read.
+async fn hold_way_in(state: &NodeState, ask_msat: u64) -> Result<(), String> {
+    let Some(cap) = state.funding_cap_sats else { return Ok(()) };
+    let wallet = read_wallet(state).await.map_err(|_| bitsov_app::funding_cap::UNREAD.to_string())?;
+    let held = bitsov_app::funding_cap::held_sats(&wallet);
+    bitsov_app::funding_cap::check_room(cap, held)?;
+    bitsov_app::funding_cap::check_target(cap, held.saturating_add(ask_msat.div_ceil(1000)))
+}
+
+/// A stop asks the box to reach nothing, set here and not by the page: the box then waits for
+/// nothing, whatever it holds and whatever is paid out before it looks again, and the record is no
+/// deposit. Only a full deposit in the box's own "funding" step is one to stop: not one it has seen,
+/// nor a record it rewrote for a friend it joined. With none, or a record that cannot be read,
+/// nothing is asked of the box.
+async fn end_target(state: &NodeState) -> Result<u32, String> {
+    const UNREAD_STOP: &str = "What your box holds is not read yet. The deposit was not stopped.";
+    let (status, body) = call_api(state, reqwest::Method::GET, "/onboarding/state", None).await.map_err(|_| UNREAD_STOP.to_string())?;
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Err("No deposit is under way. Nothing was changed.".into());
+    }
+    let fund: FundState = decode("/onboarding/state", status, &body).map_err(|_| UNREAD_STOP.to_string())?;
+    if !is_deposit_under_way(&fund) {
+        return Err("No deposit is under way. Nothing was changed.".into());
+    }
+    Ok(0)
+}
+
+/// The deposit this app started, under way at the box: its confirmed on-chain coins have grown past
+/// everything it had on-chain at the start by what the deposit adds, and no channel has gone or is
+/// closing (a channel coming back on-chain brings coins too). Only a hint: coins on their way
+/// elsewhere, or an older payment, can look the same; the box offers no count per address.
+async fn deposit_coins_seen(state: &NodeState, fund: &FundState) -> bool {
+    let (added, onchain, channels) = {
+        let base = state.deposit_base.lock().unwrap();
+        match base.as_ref() {
+            Some(b) if b.required == fund.funding_amount_sats_required.unwrap_or(0)
+                && (b.address.is_none() || b.address == fund.funding_address) => (b.added_sats, b.onchain_sats, b.channels),
+            _ => return false,
+        }
+    };
+    if added == 0 { return false; }
+    let Ok(wallet) = read_wallet(state).await else { return false };
+    if wallet.channels.len() < channels || wallet.closing_sats.unwrap_or(0) > 0 { return false; }
+    confirmed_onchain_sats(&wallet).is_some_and(|now| now >= onchain.saturating_add(added))
+}
+
+/// A deposit the box still waits for: a full one in its own "funding" step, asking for more than nothing.
+fn is_deposit_under_way(fund: &FundState) -> bool {
+    fund.current_step == FUNDING_ASKED && fund.tier.as_deref() == Some("full") && fund.funding_amount_sats_required.unwrap_or(0) > 0
+}
+
 /// `GET /onboarding/state`. `None` means the first-run funding flow has not been
 /// started yet — the node answers 404 until `/onboarding/start` has run once.
+/// A deposit that asks for nothing is none either: it was ended before anything came in
+/// (`fund_start` with `end`), and the box waits for nothing.
 #[tauri::command(rename_all = "snake_case")]
 async fn fund_state(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    words_confirmed: Option<bool>,
 ) -> Result<Option<FundState>, String> {
     reject_sealed_window(&window)?;
     drop(window);
@@ -5065,23 +5324,48 @@ async fn fund_state(
         return Ok(None);
     }
     let mut fund: FundState = decode("/onboarding/state", status, &body)?;
+    // A deposit under way, or one the box has seen; any other record (one the box rewrote for a friend it
+    // joined, which keeps an old deposit's amount and address) is no deposit, and holds no room.
+    if fund.current_step != FUNDING_SEEN && !is_deposit_under_way(&fund) {
+        return Ok(None);
+    }
+    // Never told as seen here: only the box's own check does that. Coins that may be this deposit's are a hint.
+    fund.coins_seen = is_deposit_under_way(&fund) && deposit_coins_seen(state.inner(), &fund).await;
+    // The address only with the same word; how far a deposit is may be read without it.
+    if words_on_paper(state.inner(), words_confirmed).is_err() { fund.funding_address = None; }
+    // Nor from a box that names nobody it may have a channel with. Asked only when there is an address to hand out.
+    if fund.funding_address.is_some() && channel_partner_named(state.inner()).await.is_err() { fund.funding_address = None; }
     fund.funded = fund.current_step == FUNDING_SEEN;
     Ok(Some(fund))
 }
 
 /// `POST /onboarding/start` with tier `full` — the fund-your-own-node path. The
 /// node declares `deny_unknown_fields`, so the body carries exactly these two.
+/// `funding_amount_sats` is the balance the box is asked to reach, and a start takes
+/// the place of a deposit under way. `end`: the person sends no more; the host then sets
+/// the number itself (`end_target`), whatever the page sent, and hands out no address.
 #[tauri::command(rename_all = "snake_case")]
 async fn fund_start(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
     funding_amount_sats: u32,
+    words_confirmed: Option<bool>,
+    end: Option<bool>,
+    add_sats: Option<u32>,
 ) -> Result<FundState, String> {
     reject_sealed_window(&window)?;
     drop(window);
-    if funding_amount_sats == 0 {
+    words_on_paper(state.inner(), words_confirmed)?;
+    let end = end == Some(true);
+    if funding_amount_sats == 0 && !end {
         return Err("the funding amount must be at least 1 sat".into());
     }
+    // No new way in from a box that names nobody it may have a channel with. A stop is set to what the box
+    // holds, so it lets no more in, and its answer carries no address.
+    if !end { channel_partner_named(state.inner()).await?; }
+    let funding_amount_sats = if end { end_target(state.inner()).await? } else { funding_amount_sats };
+    // The page holds a deposit to the ceiling; the host holds it too. A stop asks for nothing and needs no room.
+    let (funding_amount_sats, wallet) = if end { (funding_amount_sats, None) } else { hold_deposit(state.inner(), funding_amount_sats, add_sats).await? };
     let body = serde_json::json!({
         "tier": "full",
         "funding_amount_sats": funding_amount_sats,
@@ -5094,6 +5378,15 @@ async fn fund_start(
     )
     .await?;
     let mut fund: FundState = decode("/onboarding/start", status, &text)?;
+    // What this deposit adds and what the box had on-chain at the start, for the hint (`coins_seen`).
+    *state.deposit_base.lock().unwrap() = wallet.as_ref().filter(|_| !end).and_then(|w| Some(DepositBase {
+        required: fund.funding_amount_sats_required?,
+        address: fund.funding_address.clone(),
+        added_sats: add_sats.map_or_else(|| u64::from(funding_amount_sats).saturating_sub(bitsov_app::funding_cap::counted_sats(w)), u64::from),
+        onchain_sats: w.onchain_total_sats?.max(confirmed_onchain_sats(w)?),
+        channels: w.channels.len(),
+    }));
+    if end { fund.funding_address = None; }
     fund.funded = fund.current_step == FUNDING_SEEN;
     Ok(fund)
 }
@@ -5103,9 +5396,13 @@ async fn fund_start(
 async fn funding_address(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
+    words_confirmed: Option<bool>,
 ) -> Result<FundingAddress, String> {
     reject_sealed_window(&window)?;
     drop(window);
+    words_on_paper(state.inner(), words_confirmed)?;
+    channel_partner_named(state.inner()).await?;
+    hold_way_in(state.inner(), 0).await?;
     let (status, body) = call_api(
         state.inner(),
         reqwest::Method::GET,
@@ -5339,6 +5636,16 @@ fn own_call_most(state: &NodeState) -> Option<u16> {
 #[cfg(not(all(desktop, not(feature = "mobile"))))]
 fn own_call_most(_: &NodeState) -> Option<u16> { None }
 
+/// The most minutes one call may last in all, its renewals included: the
+/// owner's 60 in the mainnet beta, what this app's own box was started with,
+/// elsewhere the most any node allows (the box itself may stop sooner). The one
+/// source for what the host renews to and what the page offers.
+fn call_most_minutes(state: &NodeState) -> u16 {
+    if state.mainnet_only { return crate::mainnet_limits::CALL_MINUTES; }
+    let own = if state.remote_mode.load(Ordering::SeqCst) { None } else { own_call_most(state) };
+    own.unwrap_or(control::CALL_MAX_BLOCKS as u16)
+}
+
 async fn read_node_overview(state: &NodeState) -> Result<control::NodeOverview, String> {
     let status: control::NodeStatusResponse = get_json(state, "/status").await?;
     // An invalid report is unknown, never permission to use a different chain.
@@ -5351,8 +5658,9 @@ async fn read_node_overview(state: &NodeState) -> Result<control::NodeOverview, 
     let own_box = verified_local_node(state);
     overview.custody_mode = control::custody_mode(overview.custody_mode, own_box);
     if own_box { overview.max_renewed_call_minutes = own_call_most(state); }
+    if state.mainnet_only { overview.max_renewed_call_minutes = Some(call_most_minutes(state)); }
     // Only while the node answering is the LDK node that config started.
-    if !state.signet_only && !network_reported && overview.lightning_backend.as_deref() == Some("ldk") {
+    if !state.network_restricted && !network_reported && overview.lightning_backend.as_deref() == Some("ldk") {
         overview.network = state.configured_network.lock().unwrap().clone();
     }
     Ok(overview)
@@ -5443,7 +5751,75 @@ async fn read_price_quote(state: &NodeState, peer: Option<&str>) -> Result<contr
 async fn read_wallet(state: &NodeState) -> Result<control::WalletOverview, String> {
     let balance: Balance = get_json(state, "/payments/balance").await?;
     let channels: Vec<control::Channel> = get_json(state, "/payments/channels").await?;
-    Ok(control::wallet_overview(balance, channels))
+    let listed = channels.len();
+    let mut wallet = control::wallet_overview(balance, channels);
+    // Not known (an older box, or no answer) leaves the field out; it never fails the wallet read.
+    wallet.channel_partners = read_channel_partners(state, Some(listed)).await.ok().flatten();
+    Ok(wallet)
+}
+
+/// `GET /payments/liquidity`: who the box may have a channel with. `None`: this box does not
+/// say (an older box answers 404, or it names nobody and does not say whether it is held to
+/// its names). Any other failure is an error, never "nobody". `channels`: how many channels
+/// the box lists, where the caller has just read them; else the box is asked when it matters.
+async fn read_channel_partners(state: &NodeState, channels: Option<usize>) -> Result<Option<control::ChannelPartners>, String> {
+    let (status, body) = call_api(state, reqwest::Method::GET, "/payments/liquidity", None).await?;
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let said: control::NodeLiquidity = decode("/payments/liquidity", status, &body)?;
+    let mut partners = control::channel_partners(&said);
+    if partners.named == 0 {
+        // An empty list is "nobody" only from a box that runs its own Lightning and has it
+        // up. Another backend keeps its channels elsewhere and is not held to the list, and
+        // a box whose Lightning is still starting has not read its list yet.
+        let box_status: serde_json::Value = get_json(state, "/status").await?;
+        if box_status["lightning_backend"].as_str() != Some("ldk") {
+            return Ok(None);
+        }
+        if box_status["money_ready"].as_bool() == Some(false) {
+            return Err(act::MONEY_NOT_READY.into());
+        }
+        // A box that already has a channel is never "nobody": the channel may be older than
+        // its list, or with a key the list does not show.
+        let listed = match channels {
+            Some(listed) => listed,
+            None => get_json::<Vec<control::Channel>>(state, "/payments/channels").await?.len(),
+        };
+        if listed > 0 {
+            partners.beyond_names = true;
+        } else {
+            // No channel. Whether the names are the rule is the box's own word
+            // (`channel_safety.hub_only` in its status): a box that takes a channel with anyone
+            // is not held to them and goes on as before. The app for real bitcoin cannot open
+            // a channel itself, so there such a box still has no way to send yet.
+            match box_status["channel_safety"]["hub_only"].as_bool() {
+                Some(true) => {}
+                Some(false) => partners.beyond_names = !state.mainnet_only,
+                None => return Ok(None),
+            }
+        }
+    }
+    Ok(Some(partners))
+}
+
+/// The box names nobody it may have a channel with.
+const NO_CHANNEL_PARTNER: &str = "Your box cannot send messages yet. Do not add money.";
+/// The app for real bitcoin could not learn whether it names anybody.
+const CHANNEL_PARTNER_NOT_KNOWN: &str = "Your box has not said whether it can send messages yet. Do not add money.";
+
+/// No way for money to come in is made or handed out until the box names somebody it may
+/// have a channel with: a box that names nobody cannot send, and a deposit would only sit
+/// there. A box that already has a channel, or says it takes one with anyone, is not held to
+/// its names. The box is asked each time. Where its answer is not known (an older box, or no
+/// answer), the app for real bitcoin makes nothing; every other build goes on as it did.
+async fn channel_partner_named(state: &NodeState) -> Result<(), String> {
+    match read_channel_partners(state, None).await {
+        Ok(Some(partners)) if partners.named > 0 || partners.beyond_names => Ok(()),
+        Ok(Some(_)) => Err(NO_CHANNEL_PARTNER.into()),
+        _ if state.mainnet_only => Err(CHANNEL_PARTNER_NOT_KNOWN.into()),
+        _ => Ok(()),
+    }
 }
 
 /// `GET /status` — the Node panel and the rail's node pill.
@@ -6406,9 +6782,16 @@ async fn sponsor_request(
     window: WebviewWindow<impl tauri::Runtime>,
     state: State<'_, NodeState>,
     text: String,
+    words_confirmed: Option<bool>,
 ) -> Result<bitsov_app::sponsor::FundingAsk, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
+    words_on_paper(state.inner(), words_confirmed).map_err(ActionError::invalid)?;
+    // The starter request makes an invoice at the box: held like every other way for money to come in.
+    channel_partner_named(state.inner()).await.map_err(ActionError::invalid)?;
+    // The gift counts too; a link that cannot be read is refused below, with its own words.
+    let gift = bitsov_app::sponsor::read(&text, now_unix().max(0) as u64).ok().and_then(|(_, offer)| offer).map_or(0, |o| o.gift_msat);
+    hold_way_in(state.inner(), gift).await.map_err(ActionError::invalid)?;
     do_sponsor_request(state.inner(), &text).await
 }
 
@@ -7029,7 +7412,7 @@ fn with_book<T>(state: &NodeState, write: bool, edit: impl FnOnce(&mut Book) -> 
     let existing_operation = pending_operation_id(state).unwrap_or_default();
     let result = (|| {
     let (dir, node_id) = budget_dir(state)?;
-    let mut book = budget::load(&dir, &node_id)?;
+    let mut book = budget::load_in(&dir, &node_id, state.mainnet_only)?;
     let out = edit(&mut book)?;
     if write {
         let mut records: Vec<_> = spend_journal::read_pending(&dir)?.into_iter().collect();
@@ -8784,7 +9167,8 @@ async fn read_box_grant_terms(state: &NodeState, bounds: bool) -> BoxTermsRead {
     }
     let now_s = (now_ms() / 1000) as i64;
     let weekly = grant::parse_allowance(&body).ok().flatten().and_then(|a| budget::BoxBudgetView::of(&a, now_s));
-    BoxTermsRead::Read { bounds: reported.filter(|_| bounds), weekly }
+    let reported = reported.filter(|_| bounds).map(|b| if state.mainnet_only { crate::mainnet_limits::narrow_bounds(b) } else { b });
+    BoxTermsRead::Read { bounds: reported, weekly }
 }
 
 /// One read of the box's terms (`GET /pair/grant`). `Failed` (no answer, or an
@@ -9001,7 +9385,7 @@ fn budget_proposal(state: &NodeState, want: Want, minimum: Option<u64>) -> Optio
         Want::Budget(ceiling) => grant::proposal(ceiling, grant::MAX_TTL_SECS, &book.contacts),
         // A whole day, as the node allows: the app's own ten-minute lock
         // (`act::SPEND_WINDOW_MS`) still closes payments here by itself.
-        Want::Window => grant::proposal(book.ceiling_msat.max(minimum.unwrap_or(0)), grant::MAX_TTL_SECS, &Default::default()),
+        Want::Window => grant::proposal(book.ceiling_msat.max(minimum.unwrap_or(0)).min(book.max_daily_msat()), grant::MAX_TTL_SECS, &Default::default()),
     })
 }
 
@@ -9016,7 +9400,7 @@ async fn spend_advance(state: &NodeState, ask: bool) -> Result<act::SpendView, A
 /// still needs the node owner's approval.
 async fn do_spend_request(state: &NodeState, budget_msat: Option<u64>, call_peer: Option<&str>) -> Result<act::SpendView, ActionError> {
     if let Some(amount) = budget_msat {
-        if amount == 0 || amount > budget::MAX_DAILY_MSAT {
+        if amount == 0 || amount > most_a_day(state) {
             return Err(ActionError::invalid("the requested budget must be positive and within the app total limit"));
         }
         if !matches!(&*state.auth.lock().unwrap(), AuthMode::Paired(_)) {
@@ -9035,10 +9419,17 @@ async fn do_spend_request(state: &NodeState, budget_msat: Option<u64>, call_peer
     let hold = call_request_hold(state, &quote);
     let minimum = hold.and(call_most_msat(state, &quote))
         .ok_or_else(|| ActionError::new("call_price_unknown", "The call price is unavailable. Read it again before requesting a call budget."))?;
+    // Never an approval above what this app may pay in a day: it could not use it.
+    let day = most_a_day(state);
+    if minimum > day {
+        return Err(ActionError::new("ceiling_exhausted", format!(
+            "This call can take {}, and this app pays at most {} a day. Nothing was asked for or paid.",
+            bitsov_app::format::grouped_amount(minimum), bitsov_app::format::grouped_amount(day))));
+    }
     // A contact whose budget on the live approval cannot hold the call: only a
-    // new approval lifts it (the node starts every new window with only the
-    // contact budgets the request names, and this one names none), so the
-    // request is sent even when the approval's total still has room.
+    // new approval lifts it, so the request is sent even when the approval's
+    // total still has room. The new window replaces that approval whole, so
+    // the request names every budget in it (`NodeGrant::kept_budgets`).
     Ok(spend_advance_with_hold(state, Some(Want::Window), None, Some(minimum), hold, Some((peer, minimum))).await?.view)
 }
 
@@ -9169,11 +9560,9 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
             // A call request opens over the held grant only when what is left
             // covers the call minimum, for the whole grant and for the callee's
             // budget on it; a smaller one is never reused. Opening over it would
-            // change nothing and Ring would meet the same step again; a new
-            // approval is a new window, which carries no contact budget the
-            // request does not name (node: `GrantBudget::from_terms`).
+            // change nothing and Ring would meet the same step again.
             Ok(Some(g)) if minimum.is_some_and(|need| g.remaining_msat < need)
-                || contact.is_some_and(|(peer, need)| g.recipient_left(peer).is_some_and(|left| left < need)) => Mode::Paired { spend: false },
+                || contact.is_some_and(|(peer, need)| !g.holds_call(peer, need, now_ms())) => Mode::Paired { spend: false },
             Ok(g) => {
                 held = g;
                 Mode::Paired { spend: true }
@@ -9219,6 +9608,7 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
                 }
                 wants.need = wants.need.max(budget_msat.max(minimum));
                 wants.hold = wants.hold.max(hold);
+                if let Some((peer, msat)) = contact { wants.contact = Some((peer.to_string(), msat)); }
                 match want {
                     Want::Window => wants.window = true,
                     Want::Budget(ceiling) => wants.budget = Some(ceiling),
@@ -9303,7 +9693,7 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
                     },
                 }
             } else if let Some(want) = want {
-                request_id = post_elevation_request(state, want, budget_msat, minimum, hold, generation).await?;
+                request_id = post_elevation_request(state, want, budget_msat, minimum, hold, contact, generation).await?;
             }
         }
     }
@@ -9317,7 +9707,11 @@ async fn spend_advance_for_inner(state: &NodeState, want: Option<Want>, budget_m
 /// Ask the node for spend (`POST /pair/elevation-request`) and remember the
 /// pending request when the window's generation is still `generation`.
 /// Returns the node's request id. Never obtains anything by itself.
-async fn post_elevation_request(state: &NodeState, want: Want, budget_msat: Option<u64>, minimum: Option<u64>, hold: Option<u64>, generation: u64) -> Result<Option<String>, ActionError> {
+/// The new window replaces a live one whole: the request then names every
+/// contact budget in that one, and a call's asks for no less in all than what
+/// is left there. A token without `spend` pays from no window, so none is
+/// read; one that has it, and a window that cannot be read: nothing is asked.
+async fn post_elevation_request(state: &NodeState, want: Want, budget_msat: Option<u64>, minimum: Option<u64>, hold: Option<u64>, contact: Option<(&str, u64)>, generation: u64) -> Result<Option<String>, ActionError> {
     // One request at a time, shared with the automatic pairing ask; a request
     // that appeared meanwhile is followed, not repeated (a replacement still asks).
     let _create = state.elevation_create.lock().await;
@@ -9329,24 +9723,33 @@ async fn post_elevation_request(state: &NodeState, want: Want, budget_msat: Opti
         }
     }
     let mut ask = serde_json::json!({ "scopes": ["spend"] });
+    let g1 = node_has_g1(state).await.unwrap_or(false);
+    let spends = matches!(&*state.auth.lock().unwrap(), AuthMode::Paired(s) if s.scopes.iter().any(|x| x == "spend"));
+    let live = if g1 && spends { read_grant(state).await?.filter(|g| g.live(now_ms())) } else { None };
+    // None, right after the weekly budget was renewed: the window the box closed with the old one.
+    let renewed = state.renewed_window.lock().unwrap().take();
+    let ours = matches!((&*state.auth.lock().unwrap(), &renewed), (AuthMode::Paired(s), Some(g)) if s.client_id == g.client_id);
+    let live = live.or(renewed.filter(|g| ours && g.live(now_ms())));
+    let unspent = live.as_ref().map_or(0, |g| g.remaining_msat);
     // A G1 node shows the owner a budget to approve; the owner's
     // flags override it. Older nodes get the pre-G1 body.
     if let Some(amount) = budget_msat {
         ask["budget"] = grant::proposal(amount, grant::MAX_TTL_SECS, &Default::default());
-    } else if node_has_g1(state).await.unwrap_or(false) {
+    } else if g1 {
         // A call asks for exactly its true most, the figure on its card and
-        // in the Touch ID text, never the day's message ceiling above it; an
-        // ordinary window keeps that ceiling as its floor.
+        // in the Touch ID text, never the day's message ceiling above it, or
+        // for what a live window still has where that is more; an ordinary
+        // window keeps that ceiling as its floor.
         let call = hold.and(minimum).filter(|_| matches!(want, Want::Window));
         let proposal = match call {
-            Some(most) => Some(grant::proposal(most, grant::MAX_TTL_SECS, &Default::default())),
+            Some(most) => Some(grant::proposal(most.max(unspent).min(most_a_day(state)), grant::MAX_TTL_SECS, &Default::default())),
             None => budget_proposal(state, want, minimum),
         };
         if let Some(budget) = proposal {
             // Inside a live weekly budget the node opens it by itself, unless
             // a call's hold is more than one payment there may be.
             let amount = budget["budget_msat"].as_u64().unwrap_or(0);
-            ask["budget"] = match weekly_budget::proposal(state, amount, minimum, hold).await {
+            ask["budget"] = match weekly_budget::proposal(state, amount, minimum, hold, unspent).await {
                 Ok(inside) => inside.unwrap_or(budget),
                 // The box's day or week is used: an owner request could not
                 // open more, so none is made. Nothing is left waiting for one.
@@ -9357,6 +9760,13 @@ async fn post_elevation_request(state: &NodeState, want: Want, budget_msat: Opti
                     return Err(short);
                 }
             };
+        }
+    }
+    if let (Some(g), Some(total)) = (&live, ask["budget"]["budget_msat"].as_u64()) {
+        for (key, msat) in g.kept_budgets(contact, now_ms()) {
+            // One the owner's own new budget already names keeps that figure.
+            let named = &mut ask["budget"]["per_recipient_msat"][key];
+            if named.is_null() { *named = msat.min(total).into(); }
         }
     }
     dispatch_elevation_request(state, ask, budget_msat, generation).await
@@ -10493,6 +10903,12 @@ async fn read_call_quote_with_blocks(state: &NodeState, peer: &str) -> Result<co
     let table: Option<control::PeerPrice> = get_json(state, &format!("/pricing/peers/{peer}")).await.ok();
     let mut quote = control::with_call_blocks(quote, table.as_ref());
     quote.minutes_payable = minutes_payable(state);
+    if state.mainnet_only {
+        // Sixty minutes, and the closing hangup the node keeps in the same hold.
+        let closing = quote.signal_msat.saturating_add(quote.signal_max_routing_fee_msat).max(1_000);
+        let most = (quote.block_msat.unwrap_or(0) + quote.block_max_routing_fee_msat) * u64::from(call_most_minutes(state)) + closing;
+        quote.reservation_max_msat = quote.reservation_max_msat.map(|max| max.min(most));
+    }
     Ok(quote)
 }
 
@@ -10581,6 +10997,11 @@ async fn offer_within_consent(
     if restarts_a_call(plaintext) {
         return Err(ActionError::new(CALL_RECOVERY_MINUTES,
             "A reconnect pays its minutes from the call it restarts, so it carries no minutes of its own. Nothing was sent or paid."));
+    }
+    let most = call_most_minutes(state);
+    if own_call_limit(state).is_some_and(|limit| limit > u64::from(most)) {
+        return Err(ActionError::new("not_dispatched", format!(
+            "Your box sets aside more than {most} minutes for one call, and this app’s calls are at most {most} minutes. Nothing was sent or paid.")));
     }
     // The start limit runs from here: the sweep and the price read below count against it.
     let start = new_offer_deadline(state, act::KIND_CALL_OFFER, plaintext, false);
@@ -10744,7 +11165,7 @@ async fn checked_call_hold(state: &NodeState, peer: &str, call_id: &str)
         // The stop count is read under the lock: a pause or stop bumps it before it closes anything.
         let allowed = open && spend_stops(state) == entry.stops;
         entry.settle_press(&hold, allowed, started);
-        if entry.covers(&hold) {
+        if entry.covers(&hold) && hold.max_call_minutes <= call_most_minutes(state) {
             kept.admit(&node_id, &target, call_id);
             let current = kept.find(&node_id, &target, call_id).cloned()
                 .ok_or_else(|| ActionError::new("call_no_consent", NO_CONSENT))?;
@@ -11087,7 +11508,7 @@ fn renewed_total(r: AskedRenewal) -> Option<u64> {
 /// `call_hold_renew_v1`: when the owner agreed before Ring that the call may
 /// go on (`MinutesConsent::renew_minutes`) and at most two of the hold's
 /// minutes are unpaid at minute `seq`, ask the node to renew the hold by
-/// that many minutes (at most 240 in all), at the agreed per-minute price
+/// that many minutes (at most `call_most_minutes` in all), at the agreed per-minute price
 /// and routing allowance at most. Only while the owner's spending is open and
 /// not stopped since the call began, and the node lists the capability. The
 /// renewal moves no money; the node checks it against every limit of the
@@ -11121,7 +11542,7 @@ async fn renew_call_hold(state: &NodeState, status: &serde_json::Value, target: 
     // the owner agreed to hold before Ring.
     let Some(minute) = hold.per_block_msat.checked_add(hold.per_block_fee_msat).filter(|m| *m > 0) else { return not("call_renew_not_applied") };
     let room = if pressed { u64::from(minutes) } else { consent.hold_limit().saturating_sub(hold.reserved_msat) / minute };
-    let add = minutes.min((control::CALL_MAX_BLOCKS as u16).saturating_sub(hold.max_call_minutes))
+    let add = minutes.min(call_most_minutes(state).saturating_sub(hold.max_call_minutes))
         .min(u16::try_from(room).unwrap_or(u16::MAX));
     let stops = consent.stops;
     let allowed = move || spending_open(state) && spend_stops(state) == stops;
@@ -12576,6 +12997,7 @@ fn sign_stored(key: &DeviceSigningKey, message: &[u8], reason: &str) -> Result<V
 
 #[cfg(all(not(test), any(target_os = "ios", all(target_os = "macos", not(feature = "mobile")))))]
 fn sign_stored_with(key: &DeviceSigningKey, message: &[u8], reason: &str, setup: Option<bool>) -> Result<Vec<u8>, ActionError> {
+    let reason = &crate::network_policy::amounts_name_mainnet(reason, crate::profile::current().is_ok_and(|p| p.mainnet_only()));
     let context = bitsov_ffi::client_keychain::AuthenticationContext::new_for_operation(reason, setup == Some(true))
         .map_err(|e| ActionError::new("device_key", e))?;
     stored_signing_operation(&key.directory,
@@ -13367,7 +13789,8 @@ fn budget_view(state: &NodeState) -> Result<budget::BudgetView, ActionError> {
     let waiting = state.wants.lock().unwrap().budget.is_some() && state.spend.lock().unwrap().view(now).pending.is_some();
     let node_grant = state.node_grant.lock().unwrap().as_ref().filter(|g| g.live(now)).map(grant::GrantSummary::from);
     let kept = kept_bounds(state);
-    let spend_bounds = budget::SpendBoundsView::kept(kept.as_ref().and_then(|k| k.bounds), kept.is_some_and(|k| k.old));
+    let mut spend_bounds = budget::SpendBoundsView::kept(kept.as_ref().and_then(|k| k.bounds), kept.is_some_and(|k| k.old));
+    if state.mainnet_only { spend_bounds.bounds = crate::mainnet_limits::narrow_bounds(spend_bounds.bounds); }
     let box_budget = box_week(state);
     // A record that cannot be read holds, as the journal does: named by an empty id.
     let dir = app_files_dir(state).map(|dir| dir.join("app-spend"));
@@ -13394,9 +13817,16 @@ fn budget_target(target: &str, room: bool) -> Result<String, ActionError> {
     if room { control::room_id(target) } else { control::node_id(target) }.map_err(ActionError::invalid)
 }
 
+/// The most the app's day may be set to: the mainnet beta's own day there.
+fn most_a_day(state: &NodeState) -> u64 {
+    if state.mainnet_only { crate::mainnet_limits::DAY_MSAT } else { budget::MAX_DAILY_MSAT }
+}
+
 async fn do_budget_approve(state: &NodeState, ceiling_msat: u64, preset: budget::PresetId) -> Result<budget::BudgetView, ActionError> {
-    if !(act::MIN_PAYMENT_MSAT..=budget::MAX_DAILY_MSAT).contains(&ceiling_msat) {
-        return Err(ActionError::invalid("A daily total is between 1 and 100,000 sats."));
+    if !(act::MIN_PAYMENT_MSAT..=most_a_day(state)).contains(&ceiling_msat) {
+        return Err(ActionError::invalid(if state.mainnet_only {
+            format!("A daily total is between 1 sat and {} in this app.", bitsov_app::format::grouped_amount(most_a_day(state)))
+        } else { "A daily total is between 1 and 100,000 sats.".into() }));
     }
     with_book(state, true, |book| {
         if book.paused {
@@ -13601,9 +14031,13 @@ async fn invoice_create(
     amount_msat: u64,
     note: String,
     expiry_secs: Option<u32>,
+    words_confirmed: Option<bool>,
 ) -> Result<act::InvoiceView, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
+    words_on_paper(state.inner(), words_confirmed).map_err(ActionError::invalid)?;
+    channel_partner_named(state.inner()).await.map_err(ActionError::invalid)?;
+    hold_way_in(state.inner(), amount_msat).await.map_err(ActionError::invalid)?;
     do_invoice_create(state.inner(), amount_msat, &note, expiry_secs.unwrap_or(3600)).await
 }
 
@@ -13885,6 +14319,8 @@ struct CallStatusView {
     status: control::CallStatus,
     host_most_msat: Option<u64>,
     host_confirmed_msat: Option<u64>,
+    /// How long this call may last in all, as the host itself renews (`call_most_minutes`).
+    host_most_minutes: u16,
 }
 
 fn call_status_view(state: &NodeState, peer: &str, call_id: &str, status: control::CallStatus) -> CallStatusView {
@@ -13893,6 +14329,7 @@ fn call_status_view(state: &NodeState, peer: &str, call_id: &str, status: contro
         status,
         host_most_msat: kept.as_ref().map(CallConsent::hold_limit),
         host_confirmed_msat: kept.and_then(|c| c.confirmed_msat),
+        host_most_minutes: call_most_minutes(state),
     }
 }
 
@@ -13953,10 +14390,78 @@ async fn call_signal(
     max_msat: u64,
     minutes: Option<control::MinutesConsent>,
     max_hangup_msat: Option<u64>,
+    told: Option<ToldMost>,
 ) -> Result<act::CallReceipt, ActionError> {
     reject_sealed_window(&window)?;
     drop(window);
-    do_renderer_call_signal(state.inner(), &peer, kind, &plaintext, max_msat, minutes, max_hangup_msat).await
+    let counted = count_told_signal(state.inner(), &peer, kind, &plaintext, max_msat, told)?;
+    let result = do_renderer_call_signal(state.inner(), &peer, kind, &plaintext, max_msat, minutes, max_hangup_msat).await;
+    if let (Some(key), Err(error)) = (counted, &result) {
+        if refused_unpaid(error.code) { uncount_told_signal(state.inner(), &key, max_msat); }
+    }
+    result
+}
+
+/// What the ringing card said a call can cost the one who takes it, in all.
+#[derive(Deserialize, Clone, Debug)]
+struct ToldMost {
+    /// The call that rang: a restart has its own id and counts here too.
+    call_id: String,
+    max_msat: u64,
+}
+
+/// One taken call's paid signals so far, each at its ceiling, against that figure.
+#[derive(Debug)]
+struct ToldCall { key: (String, String, String), most_msat: u64, counted_msat: u64 }
+
+const TOLD_CALLS_KEPT: usize = 64;
+
+/// Count one paid signal of a taken call before it is sent. The first figure
+/// said for a call is the one that holds; a lower one later narrows it. A
+/// signal that is no hangup leaves room for one, so the other side can be told
+/// that the call ended. A hangup beyond the figure is refused too: the page
+/// hangs up here all the same, and the caller's box ends the call without sound.
+fn count_told_signal(state: &NodeState, peer: &str, kind: u16, plaintext: &str, max_msat: u64, told: Option<ToldMost>) -> Result<Option<(String, String, String)>, ActionError> {
+    let named = serde_json::from_str::<serde_json::Value>(plaintext).ok().and_then(|v| v["call_id"].as_str().map(str::to_owned));
+    let Some(call_id) = told.as_ref().map(|t| t.call_id.clone()).or(named) else { return Ok(None) };
+    if !act::is_call_id(&call_id) || (told.is_some() && kind == act::KIND_CALL_OFFER) {
+        return Err(ActionError::invalid("invalid call id"));
+    }
+    let node = state.node_id.lock().unwrap().clone().unwrap_or_default();
+    let key = (node, control::node_id(peer).map_err(ActionError::invalid)?, call_id);
+    let mut calls = state.told_calls.lock().unwrap();
+    let at = match (calls.iter().position(|c| c.key == key), &told) {
+        (Some(at), _) => at,
+        (None, None) => return Ok(None),
+        (None, Some(told)) => {
+            if calls.len() >= TOLD_CALLS_KEPT { calls.remove(0); }
+            calls.push(ToldCall { key: key.clone(), most_msat: told.max_msat, counted_msat: 0 });
+            calls.len() - 1
+        }
+    };
+    let call = &mut calls[at];
+    if let Some(told) = told { call.most_msat = call.most_msat.min(told.max_msat); }
+    let after = call.counted_msat.saturating_add(max_msat);
+    let hangup = if kind == act::KIND_CALL_HANGUP { 0 } else { max_msat };
+    if after.saturating_add(hangup) > call.most_msat {
+        return Err(ActionError::new("call_told_most", "This would pass the most this call was said to cost. Nothing was sent or paid."));
+    }
+    call.counted_msat = after;
+    Ok(Some(key))
+}
+
+fn uncount_told_signal(state: &NodeState, key: &(String, String, String), max_msat: u64) {
+    if let Some(call) = state.told_calls.lock().unwrap().iter_mut().find(|c| &c.key == key) {
+        call.counted_msat = call.counted_msat.saturating_sub(max_msat);
+    }
+}
+
+/// A call signal refused before anything was sent, by these codes alone; any
+/// other failure may have paid, and stays counted.
+fn refused_unpaid(code: &str) -> bool {
+    code.starts_with("grant_") || code.starts_with("budget_") || matches!(code, "invalid" | "app_not_ready" | "not_dispatched"
+        | "ceiling_exhausted" | "week_exhausted" | "spend_locked" | "spend_expired" | "price_cap_exceeded" | "price_changed" | "price_quote_unavailable"
+        | "call_price_unknown" | "call_unsupported" | "call_not_live" | "call_needs_contact" | "call_not_admitted" | "call_window_short")
 }
 
 /// A free reply to a ringing incoming call: its answer, or its declined
@@ -14317,7 +14822,7 @@ async fn ai_read_topic(state: &NodeState, topic: ai::Topic, since_ms: Option<u64
     let checked = state.ordinary_token()?;
     let auth = node_auth(state);
     // The session read must still be the credential whose network check passed.
-    if state.signet_only && state.ordinary_token()? != checked { return Err(NETWORK_UNCHECKED.into()); }
+    if state.network_restricted && state.ordinary_token()? != checked { return Err(NETWORK_UNCHECKED.into()); }
     let base = state.api_base.clone();
     let proxy_auth = state
         .remote_mode
@@ -15003,7 +15508,7 @@ async fn media_bridge<R: tauri::Runtime>(
             let Ok(checked) = state.ordinary_token() else { return Ok(None); };
             let Some(token) = media_token(&state).await else { return Ok(None); };
             // A credential replaced while this token was fetched ends its check.
-            if state.signet_only && state.ordinary_token().ok().flatten().is_none_or(|now| Some(now) != checked) {
+            if state.network_restricted && state.ordinary_token().ok().flatten().is_none_or(|now| Some(now) != checked) {
                 return Ok(None);
             }
             let Some(url) = state.http.socket(|| control::media::media_url(&state.api_base, &call_id, &peer))? else { return Ok(None) };
@@ -16253,9 +16758,9 @@ mod phone_signet_gate_tests {
 
     #[test]
     fn phone_product_build_is_signet_only() {
-        assert!(phone_state().signet_only);
-        assert_eq!(NodeState::for_profile(AppProfile::for_platform("tech.mindlink.bitsov", false)).signet_only,
-            crate::network_policy::REGTEST_TEST_BUILD);
+        assert!(phone_state().network_restricted);
+        assert_eq!(NodeState::for_profile(AppProfile::for_platform("tech.mindlink.bitsov", false)).network_restricted,
+            crate::network_policy::REGTEST_TEST_BUILD || crate::profile::MAINNET_BETA_BUILD);
     }
 
     #[tokio::test]
@@ -16307,7 +16812,7 @@ mod remote_test_profile_tests {
         // A missing command would give a spawn error if the profile guard were lost.
         let error = state.spawn_child(&mut std::process::Command::new("/no-such-node"))
             .unwrap_err();
-        assert!(error.contains("remote pairing only"), "{error}");
+        assert_eq!(error, crate::network_policy::REMOTE_ONLY);
         assert!(state.child.lock().unwrap().is_none());
         assert!(state.config.lock().unwrap().is_none());
     }
@@ -18264,6 +18769,16 @@ mod control_read_tests {
         fn targets(&self) -> Vec<String> {
             self.seen.lock().unwrap().iter().map(|(t, _)| t.clone()).collect()
         }
+    }
+
+    /// A box elsewhere does not say how long a call may last in all; the app for real bitcoin
+    /// says its own sixty minutes, which it holds every call to.
+    #[tokio::test]
+    async fn the_mainnet_overview_says_a_call_ends_at_sixty_minutes() {
+        let mut node = fake_node();
+        assert_eq!(read_node_overview(&node.state).await.unwrap().max_renewed_call_minutes, None);
+        node.state.mainnet_only = true;
+        assert_eq!(read_node_overview(&node.state).await.unwrap().max_renewed_call_minutes, Some(60));
     }
 
     #[tokio::test]
@@ -24018,6 +24533,50 @@ mod control_act_tests {
         assert_eq!(do_call_block(&node.state, A, CALL_ID, 30).await.unwrap_err().code, "call_minutes_above_hold");
     }
 
+    /// The app for real bitcoin cannot set the box, so it holds the owner's 60 minutes itself: a
+    /// renewal stops there, agreed before Ring or pressed, whatever the box would still take.
+    #[tokio::test]
+    async fn the_mainnet_app_takes_no_call_past_sixty_minutes_in_all() {
+        let agreed = control::MinutesConsent { renew_minutes: Some(50), ..MINUTES };
+        let (routes, asked) = RenewingHold { minutes: 50, grant: 9, extra: 0, capability: true, reprice: None }.routes();
+        let mut node = renewing_call_of(routes, agreed, 50).await;
+        node.state.mainnet_only = true;
+        with_book(&node.state, true, |b| { b.set_ceiling(2_000_000); b.set_limit(A, false, 2_000_000) }).unwrap();
+        for seq in 0..60 {
+            do_call_block(&node.state, A, CALL_ID, seq).await.unwrap_or_else(|e| panic!("minute {seq}: {} {}", e.code, e.message));
+        }
+        let shape: Vec<_> = asked.lock().unwrap().iter().map(|b| (b["from_minutes"].as_u64().unwrap(), b["add_minutes"].as_u64().unwrap())).collect();
+        assert_eq!(shape, [(50, 10)], "one renewal, to sixty minutes and no further");
+        assert_eq!(do_call_block(&node.state, A, CALL_ID, 60).await.unwrap_err().code, "call_minutes_above_hold");
+        assert_eq!(minutes_sent(&node), 60);
+
+        let first = 60 * 10_000 + 1_000;
+        let (routes, asked) = RenewingHold { minutes: 60, grant: 9, extra: 0, capability: true, reprice: None }.routes();
+        let mut node = renewing_call_of(routes, control::MinutesConsent { renew_minutes: None, max_hold_msat: first, ..MINUTES }, 60).await;
+        node.state.mainnet_only = true;
+        with_book(&node.state, true, |b| { b.set_ceiling(2_000_000); b.set_limit(A, false, 2_000_000) }).unwrap();
+        for seq in 0..58 { do_call_block(&node.state, A, CALL_ID, seq).await.unwrap(); }
+        assert_eq!(do_call_go_on(&node.state, A, CALL_ID, 60).await.unwrap_err().code, "call_renew_past_agreed");
+        assert!(asked.lock().unwrap().is_empty(), "the press asks the box for nothing");
+    }
+
+    /// The quote says sixty minutes and the closing hangup, the overview says sixty, and a box that
+    /// holds more minutes than that for one call is refused before anything is sent.
+    #[tokio::test]
+    async fn the_mainnet_app_promises_sixty_minutes_and_refuses_a_box_that_holds_more() {
+        let (mut node, _dir, _g1) = call_budget_node(Some(10_000));
+        assert_eq!(read_call_quote_with_blocks(&node.state, A).await.unwrap().reservation_max_msat, Some(240 * 15_000));
+        node.state.mainnet_only = true;
+        assert_eq!(read_call_quote_with_blocks(&node.state, A).await.unwrap().reservation_max_msat, Some(60 * 15_000 + 6_000));
+        let own = node.state.node_id.lock().unwrap().clone().unwrap();
+        let consent = control::MinutesConsent { renew_minutes: Some(60), ..MINUTES };
+        *node.state.call_limit_reported.lock().unwrap() = Some((own, 61));
+        let error = offer_within_consent(&node.state, A, OFFER, 15000, consent, Some(SHOWN_HANGUP)).await.unwrap_err();
+        assert_eq!(error.code, "not_dispatched", "{}", error.message);
+        assert!(error.message.contains("60 minutes"), "{}", error.message);
+        assert!(node.posts().is_empty() && call_consent(&node.state, A, CALL_ID).is_none());
+    }
+
     /// Spending paused while the renewal waits for its credential: the renewal
     /// is not sent, so nothing more is reserved.
     #[tokio::test]
@@ -29075,7 +29634,7 @@ fn bound_status_read_does_not_dispatch_after_switch_during_token_acquisition() {
             (200, "[]".into())
         } else { (404, "{}".into()) }
     }));
-    node.state.signet_only = true;
+    node.state.network_restricted = true;
     *node.state.network_verified.lock().unwrap() = Some(*node.state.network_auth_epoch.lock().unwrap());
     let bound = NodeBound::now(&node.state, OWN, None).unwrap();
     let result = std::thread::scope(|s| {
@@ -29104,7 +29663,7 @@ fn end_does_not_dispatch_after_switch_during_token_acquisition() {
         }
         routes(m, p, b)
     })));
-    node.state.signet_only = true;
+    node.state.network_restricted = true;
     *node.state.network_verified.lock().unwrap() = Some(*node.state.network_auth_epoch.lock().unwrap());
     let offer = offer_op(&node);
     let (read, go_on) = pause_points::arm(&node.state.api_base, "end_wait_read");
@@ -29140,7 +29699,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_token_acquisition()
             (200, "[]".into())
         } else { (404, "{}".into()) }
     }));
-    node.state.signet_only = true;
+    node.state.network_restricted = true;
     *node.state.network_verified.lock().unwrap() = Some(*node.state.network_auth_epoch.lock().unwrap());
     let bound = NodeBound::now(&node.state, OWN, Some(tokio::time::Instant::now() + Duration::from_millis(300))).unwrap();
     let result = std::thread::scope(|s| {
@@ -29166,7 +29725,7 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
             (200, "[]".into())
         } else { (404, "{}".into()) }
     }));
-    node.state.signet_only = true;
+    node.state.network_restricted = true;
     *node.state.network_verified.lock().unwrap() = Some(*node.state.network_auth_epoch.lock().unwrap());
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     let bound = NodeBound::now(&node.state, OWN, Some(deadline)).unwrap();
@@ -33164,6 +33723,36 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let v = do_budget_approve(s, 4000, budget::PresetId::Careful).await.unwrap();
         assert_eq!((v.autopay.state, v.autopay.ceiling_msat, v.ceiling_msat), (budget::AutopayState::Open, Some(4000), 4000));
         assert_eq!(v.rows.iter().map(|r| r.limit_msat).collect::<Vec<_>>(), [Some(4000), Some(4000)], "budgets above the total narrow with it");
+    }
+
+    #[tokio::test]
+    async fn the_mainnet_profile_keeps_its_limits_and_the_owner_can_only_go_lower() {
+        use crate::mainnet_limits::{DAY_MSAT, WEEK_MSAT};
+        let signet = fake(AuthMode::Local, happy());
+        assert_eq!(budget_now(&signet.state).ceiling_msat, 500_000, "other profiles keep their default");
+        assert_eq!(budget_now(&signet.state).max_daily_msat, budget::MAX_DAILY_MSAT);
+        assert!(do_budget_approve(&signet.state, budget::MAX_DAILY_MSAT, budget::PresetId::Generous).await.is_ok());
+        let mut node = fake(AuthMode::Local, happy());
+        node.state.mainnet_only = true;
+        let s = &node.state;
+        let first = budget_now(s);
+        assert_eq!((first.ceiling_msat, first.max_daily_msat, first.week_msat), (DAY_MSAT, DAY_MSAT, Some(WEEK_MSAT)));
+        for above in [DAY_MSAT + 1, 10_000_000, budget::MAX_DAILY_MSAT] {
+            let refused = do_budget_approve(s, above, budget::PresetId::Generous).await.unwrap_err();
+            assert!(refused.message.contains("2\u{202f}500 sats"), "{}", refused.message);
+            assert!(do_spend_request(s, Some(above), None).await.is_err());
+        }
+        assert_eq!(budget_now(s).ceiling_msat, DAY_MSAT);
+        assert_eq!(do_budget_approve(s, 100_000, budget::PresetId::Careful).await.unwrap().ceiling_msat, 100_000);
+        assert_eq!(budget_now(s).ceiling_msat, 100_000, "the owner's lower number is kept");
+        assert_eq!(do_budget_approve(s, DAY_MSAT, budget::PresetId::Careful).await.unwrap().ceiling_msat, DAY_MSAT);
+        // A box whose own settings were raised is shown, and asked, for no more.
+        keep_box_terms(s, BoxTermsRead::Read { bounds: Some(grant::SpendBounds::BETA), weekly: None });
+        let shown = budget_now(s).spend_bounds.bounds;
+        assert_eq!((shown.per_payment_max_msat, shown.daily_max_msat, shown.weekly_max_msat), (2_500_000, DAY_MSAT, WEEK_MSAT));
+        // What the owner is asked for at the box, also for a dear call.
+        let asked = budget_proposal(s, Want::Window, Some(9_000_000)).unwrap();
+        assert_eq!(asked["budget_msat"], DAY_MSAT);
     }
 
     #[tokio::test]
@@ -38302,6 +38891,907 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         g1_node_with(scopes, Some(first))
     }
 
+    /// The ringing card said the most a call can cost the one who takes it, and the host holds it: it
+    /// counts every paid signal of that call, its restart's too, and keeps room for a hangup. A later
+    /// word from the page never raises the figure; what was refused unpaid is not counted.
+    #[test]
+    fn a_taken_call_never_costs_more_than_its_card_said() {
+        let (routes, _) = ledger_call_routes();
+        let node = fake(AuthMode::Local, routes);
+        tauri::async_runtime::block_on(approve_calls(&node));
+        with_book(&node.state, true, |b| b.set_limit(A, false, 400_000)).unwrap();
+        let seen = node.seen.clone();
+        let app = tauri::test::mock_builder().manage(node.state)
+            .invoke_handler(tauri::generate_handler![super::call_signal])
+            .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+        let origin = if cfg!(windows) { format!("{}://tauri.localhost", "http") } else { "tauri://localhost".into() };
+        let restart = "f".repeat(32);
+        let mut n = 0;
+        let mut signal = |kind: u16, call_id: &str, max: u64, told: u64| {
+            n += 1;
+            let plaintext = match kind {
+                401 => serde_json::json!({"v": 1, "call_id": call_id, "sdp": format!("v=0 {n}")}),
+                402 => serde_json::json!({"v": 1, "call_id": call_id, "candidate": "", "sdp_mid": "bitsov-restart-v1"}),
+                _ => serde_json::json!({"v": 1, "call_id": call_id, "reason": "hangup"}),
+            }.to_string();
+            tauri::test::get_ipc_response(&window, tauri::webview::InvokeRequest {
+                cmd: "call_signal".into(), callback: tauri::ipc::CallbackFn(0), error: tauri::ipc::CallbackFn(1), url: origin.parse().unwrap(),
+                body: tauri::ipc::InvokeBody::Json(serde_json::json!({"peer": A, "kind": kind, "plaintext": plaintext, "max_msat": max,
+                    "told": {"call_id": CALL_ID, "max_msat": told}})), headers: Default::default(), invoke_key: tauri::test::INVOKE_KEY.into(),
+            }).map(|_| ()).map_err(|e| e["code"].as_str().unwrap_or_default().to_string())
+        };
+        let paid = || seen.lock().unwrap().iter().filter(|(m, p, _, _)| m == "POST" && p.ends_with("/messages/compose")).count();
+        assert_eq!(signal(401, CALL_ID, 6_000, 30_000), Ok(()));
+        assert_eq!(signal(402, CALL_ID, 1_000, 30_000), Err("price_changed".into()), "refused unpaid: not counted");
+        assert_eq!(signal(402, CALL_ID, 6_000, 90_000), Ok(()), "a higher figure later raises nothing");
+        assert_eq!(signal(401, &restart, 6_000, 30_000), Ok(()));
+        assert_eq!(signal(402, &restart, 6_000, 30_000), Ok(()));
+        assert_eq!(signal(401, &restart, 6_000, 90_000), Err("call_told_most".into()), "room for a hangup is kept");
+        assert_eq!(paid(), 4);
+        assert_eq!(signal(403, &restart, 6_000, 30_000), Ok(()), "hanging up");
+        assert_eq!(signal(403, CALL_ID, 6_000, 90_000), Err("call_told_most".into()), "a sixth paid signal");
+        assert_eq!(paid(), 5, "thirty sats at most, as the card said");
+    }
+
+    /// A call that takes more than the app may pay in a day is never asked an approval for: the box
+    /// would be asked for more than this app can ever spend.
+    #[tokio::test]
+    async fn the_mainnet_app_asks_no_approval_above_its_own_day() {
+        let (mut node, _dir, g1) = call_budget_node_as(Some(42_000), &["read", "receive", "spend"]);
+        node.state.mainnet_only = true;
+        *node.state.call_limit_reported.lock().unwrap() = node.state.node_id.lock().unwrap().clone().map(|n| (n, 60));
+        let mut capped = g1_grant(3600, 2_000_000, 2_000_000);
+        capped["per_recipient_msat"] = serde_json::json!({A: 100_000});
+        *g1.grant.lock().unwrap() = capped;
+        let refused = do_spend_request(&node.state, None, Some(A)).await.unwrap_err();
+        assert_eq!(refused.code, "ceiling_exhausted", "{}", refused.message);
+        assert!(refused.message.contains("2\u{202f}500 sats"), "{}", refused.message);
+        assert!(node.posts().is_empty());
+    }
+
+    /// The page offers more minutes only up to the figure the host itself renews by, in every read of the call.
+    #[tokio::test]
+    async fn every_read_of_a_call_says_the_most_minutes_the_host_renews_to() {
+        let status = || serde_json::from_value::<control::CallStatus>(serde_json::json!({"id": CALL_ID, "state": "live", "direction": "outgoing"})).unwrap();
+        let mut node = fake(AuthMode::Local, happy());
+        let said = |state: &NodeState| serde_json::to_value(call_status_view(state, A, CALL_ID, status())).unwrap()["host_most_minutes"].clone();
+        assert_eq!(said(&node.state), 240);
+        node.state.mainnet_only = true;
+        assert_eq!(said(&node.state), 60);
+    }
+
+    /// The app for real bitcoin: called directly, without the word that the box's 24 words are on
+    /// paper, no command makes or hands out a way for money to come in, and the box is not asked.
+    #[test]
+    fn the_mainnet_app_gives_no_address_or_invoice_before_the_words_are_on_paper() {
+        for mainnet in [true, false] {
+            let routes: Routes = Arc::new(|m, p, b| match p {
+                "/payments/liquidity" => (200, serde_json::json!({"enabled": false, "providers": [PARTNER_KEY], "selected_provider": null}).to_string()),
+                "/payments/funding-address" => (200, serde_json::json!({"address": "bc1qmadeup", "network": "bitcoin", "note": null}).to_string()),
+                "/onboarding/state" | "/onboarding/start" => (200, serde_json::json!({"current_step": "funding", "tier": "full", "funding_address": "bc1qmadeup",
+                    "funding_amount_sats_required": 1, "funding_amount_sats_received": 0, "funding_evidence": null}).to_string()),
+                "/payments/invoice" => (200, serde_json::json!({"bolt11": "lnbc1madeup", "payment_hash": "ab", "amount_msat": 1000, "expiry_secs": 3600}).to_string()),
+                _ => happy()(m, p, b),
+            });
+            let mut node = fake(AuthMode::Local, routes);
+            node.state.mainnet_only = mainnet;
+            let seen = node.seen.clone();
+            let app = tauri::test::mock_builder()
+                .manage(node.state)
+                .invoke_handler(tauri::generate_handler![super::funding_address, super::fund_start, super::fund_state, super::invoice_create])
+                .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+            let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+            let origin = if cfg!(windows) { format!("{}://tauri.localhost", "http") } else { "tauri://localhost".into() };
+            let ask = |cmd: &str, body: serde_json::Value| tauri::test::get_ipc_response(&window, tauri::webview::InvokeRequest {
+                cmd: cmd.into(), callback: tauri::ipc::CallbackFn(0), error: tauri::ipc::CallbackFn(1), url: origin.parse().unwrap(),
+                body: tauri::ipc::InvokeBody::Json(body), headers: Default::default(), invoke_key: tauri::test::INVOKE_KEY.into(),
+            }).map(|r| r.deserialize::<serde_json::Value>().unwrap());
+            for (cmd, body) in [("funding_address", serde_json::json!({})), ("fund_start", serde_json::json!({"funding_amount_sats": 1})),
+                ("invoice_create", serde_json::json!({"amount_msat": 1000, "note": ""}))] {
+                let before = seen.lock().unwrap().len();
+                let bare = ask(cmd, body.clone());
+                assert_eq!(bare.as_ref().is_err_and(|e| e.to_string().contains("24 words")), mainnet, "{cmd}: {bare:?}");
+                assert_eq!(seen.lock().unwrap().len() == before, mainnet, "{cmd}: the box is not asked");
+                let mut said = body;
+                said["words_confirmed"] = true.into();
+                let given = ask(cmd, said);
+                assert!(given.as_ref().map_or_else(|e| !e.to_string().contains("24 words"), |_| true), "{cmd}: {given:?}");
+            }
+            // The state is read either way, its address only with the word.
+            assert_eq!(ask("fund_state", serde_json::json!({})).unwrap()["funding_address"].is_null(), mainnet);
+            assert_eq!(ask("fund_state", serde_json::json!({"words_confirmed": true})).unwrap()["funding_address"], "bc1qmadeup");
+        }
+    }
+
+    /// One command of the page, asked as the page asks it, on a state that is handed over whole.
+    fn ipc_of<H>(state: NodeState, context: tauri::Context<tauri::test::MockRuntime>, handler: H)
+        -> (tauri::App<tauri::test::MockRuntime>, impl Fn(&str, serde_json::Value) -> Result<serde_json::Value, serde_json::Value>)
+    where H: Fn(tauri::ipc::Invoke<tauri::test::MockRuntime>) -> bool + Send + Sync + 'static {
+        let app = tauri::test::mock_builder().manage(state).invoke_handler(handler).build(context).unwrap();
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+        let origin = if cfg!(windows) { format!("{}://tauri.localhost", "http") } else { "tauri://localhost".into() };
+        let ask = move |cmd: &str, body: serde_json::Value| tauri::test::get_ipc_response(&window, tauri::webview::InvokeRequest {
+            cmd: cmd.into(), callback: tauri::ipc::CallbackFn(0), error: tauri::ipc::CallbackFn(1), url: origin.parse().unwrap(),
+            body: tauri::ipc::InvokeBody::Json(body), headers: Default::default(), invoke_key: tauri::test::INVOKE_KEY.into(),
+        }).map(|r| r.deserialize::<serde_json::Value>().unwrap());
+        (app, ask)
+    }
+
+    /// A box as it answers about a deposit, read from the box's own handlers: a start writes the
+    /// balance it is asked to reach in place of any earlier record, with step "funding" and nothing
+    /// received; a read says what the box holds, and "funding-seen" once it holds what was asked.
+    /// A start that asks for nothing is never looked at again.
+    fn box_holding(held_sats: u64) -> Routes {
+        let asked = Arc::new(Mutex::new(None::<u64>));
+        Arc::new(move |m, p, b| match p {
+            "/payments/balance" => (200, serde_json::json!({"balance_msat": held_sats * 1000, "onchain_total_sats": held_sats}).to_string()),
+            "/payments/channels" => (200, "[]".into()),
+            // It names one person it may have a channel with: the partner guard lets a deposit through.
+            "/payments/liquidity" => (200, serde_json::json!({"enabled": false, "providers": [PARTNER_KEY], "selected_provider": null}).to_string()),
+            "/onboarding/start" => {
+                let target = serde_json::from_str::<serde_json::Value>(b).unwrap()["funding_amount_sats"].as_u64().unwrap();
+                *asked.lock().unwrap() = Some(target);
+                (200, serde_json::json!({"current_step": "funding", "tier": "full", "funding_address": "bc1qmadeup",
+                    "funding_amount_sats_required": target, "funding_amount_sats_received": 0}).to_string())
+            }
+            "/onboarding/state" => {
+                let Some(target) = *asked.lock().unwrap() else { return (404, "{}".into()) };
+                let seen = target > 0 && held_sats >= target;
+                (200, serde_json::json!({"current_step": if seen { "funding-seen" } else { "funding" }, "tier": "full", "funding_address": "bc1qmadeup",
+                    "funding_amount_sats_required": target, "funding_amount_sats_received": if target > 0 { held_sats } else { 0 }}).to_string())
+            }
+            _ => happy()(m, p, b),
+        })
+    }
+
+    /// The app for real bitcoin holds a deposit under its ceiling in the host as well. The box counts
+    /// a deposit by its whole balance, so the number of a start is the balance the box is asked to
+    /// reach: what it holds plus what the person adds. Above the ceiling nothing is started and the
+    /// box is not asked, whatever the page sent; at or below it a box that already holds money can
+    /// be topped up, and a new start takes the place of the one under way.
+    #[test]
+    fn the_mainnet_app_asks_its_box_for_no_balance_above_the_ceiling() {
+        let start = |sats: u64| serde_json::json!({"funding_amount_sats": sats, "words_confirmed": true});
+        // 30,000 sats in the box, a ceiling of 50,000.
+        let mut node = fake(AuthMode::Local, box_holding(30_000));
+        node.state.mainnet_only = true;
+        node.state.funding_cap_sats = Some(50_000);
+        let seen = node.seen.clone();
+        let starts = move || seen.lock().unwrap().iter().filter(|(m, t, ..)| m == "POST" && t.ends_with("/onboarding/start")).count();
+        let (_app, ask) = ipc_of(node.state, tauri::test::mock_context(tauri::test::noop_assets()), tauri::generate_handler![super::fund_start, super::fund_state]);
+        for above in [50_001, 4_294_967_295u64] {
+            let refused = ask("fund_start", start(above)).expect_err("a balance above the ceiling is asked of no box").to_string();
+            assert!(refused.contains("50\u{202f}000 sats") && refused.contains("Nothing was started"), "{above}: {refused}");
+        }
+        assert_eq!(starts(), 0, "the box is not asked");
+        // 20,000 more for a box that holds 30,000: the box is asked to reach 50,000, and has not yet.
+        assert_eq!(ask("fund_start", start(50_000)).expect("a top-up to the ceiling")["funding_amount_sats_required"], 50_000);
+        let under_way = ask("fund_state", serde_json::json!({"words_confirmed": true})).unwrap();
+        assert_eq!(under_way["funded"], false, "{under_way}");
+        assert_eq!(under_way["funding_amount_sats_received"], 30_000, "{under_way}");
+        // A lower one takes its place: the one under way takes no room from it.
+        assert_eq!(ask("fund_start", start(40_000)).expect("a new start beside the one under way")["funding_amount_sats_required"], 40_000);
+        assert_eq!(starts(), 2);
+
+        // A box at or over the ceiling, and a balance that cannot be read: nothing new is started.
+        for (routes, says) in [(box_holding(50_000), "reached the ceiling"), (box_holding(70_000), "reached the ceiling"),
+            (Arc::new(|m: &str, p: &str, b: &str| if p == "/payments/balance" { (500, "{}".into()) } else { box_holding(0)(m, p, b) }) as Routes, "not read yet")] {
+            let mut node = fake(AuthMode::Local, routes);
+            node.state.mainnet_only = true;
+            node.state.funding_cap_sats = Some(50_000);
+            let seen = node.seen.clone();
+            let (_app, ask) = ipc_of(node.state, tauri::test::mock_context(tauri::test::noop_assets()), tauri::generate_handler![super::fund_start]);
+            let refused = ask("fund_start", start(1)).expect_err(says).to_string();
+            assert!(refused.contains(says), "{refused}");
+            assert!(!seen.lock().unwrap().iter().any(|(m, t, ..)| m == "POST" && t.ends_with("/onboarding/start")), "{says}: the box is not asked");
+        }
+
+        // A build that names no ceiling starts what it is asked, as before.
+        let mut node = fake(AuthMode::Local, box_holding(20_000));
+        node.state.mainnet_only = true;
+        let (_app, ask) = ipc_of(node.state, tauri::test::mock_context(tauri::test::noop_assets()), tauri::generate_handler![super::fund_start]);
+        assert_eq!(ask("fund_start", start(900_000)).unwrap()["funding_amount_sats_required"], 900_000);
+    }
+
+    /// A deposit that was started can be ended: the box is asked to reach nothing, so it waits for
+    /// nothing more, and a deposit that asks for nothing is no deposit, whatever the box holds.
+    /// Without the word that the person ends one, zero is no amount, as before.
+    #[test]
+    fn a_deposit_is_ended_at_what_the_box_holds() {
+        let start = |sats: u64| serde_json::json!({"funding_amount_sats": sats, "words_confirmed": true});
+        let said = || serde_json::json!({"words_confirmed": true});
+        for held in [20_000u64, 0] {
+            let mut node = fake(AuthMode::Local, box_holding(held));
+            node.state.mainnet_only = true;
+            node.state.funding_cap_sats = Some(50_000);
+            let (_app, ask) = ipc_of(node.state, tauri::test::mock_context(tauri::test::noop_assets()), tauri::generate_handler![super::fund_start, super::fund_state]);
+            ask("fund_start", start(50_000)).expect("a deposit up to the ceiling");
+            assert_eq!(ask("fund_state", said()).unwrap()["funded"], false);
+            let zero = ask("fund_start", start(0)).expect_err("zero is no amount").to_string();
+            assert!(zero.contains("at least 1 sat"), "{zero}");
+            let mut end = start(held);
+            end["end"] = true.into();
+            ask("fund_start", end).expect("ending a deposit is not refused");
+            let after = ask("fund_state", said()).unwrap();
+            assert!(after.is_null(), "a deposit that asks for nothing is no deposit (held {held}): {after}");
+        }
+        // Another step of the box's own (joining a friend) is no deposit, with or without an old one's fields in it.
+        for record in [serde_json::json!({"current_step": "connecting", "tier": "light", "funding_amount_sats_received": 0}),
+            serde_json::json!({"current_step": "channel_ready", "tier": "full", "funding_address": "bc1qold", "funding_amount_sats_required": 50_000, "funding_amount_sats_received": 50_000})] {
+            let routes: Routes = Arc::new(move |m, p, b| match p {
+                "/onboarding/state" => (200, record.to_string()),
+                _ => happy()(m, p, b),
+            });
+            let (_app, ask) = ipc_of(fake(AuthMode::Local, routes).state, tauri::test::mock_context(tauri::test::noop_assets()), tauri::generate_handler![super::fund_state]);
+            let read = ask("fund_state", serde_json::json!({})).unwrap();
+            assert!(read.is_null(), "{read}");
+        }
+    }
+
+    /// The profile of the app for real bitcoin carries the build's ceiling, and no other profile does.
+    #[cfg(not(feature = "regtest-test"))]
+    #[test]
+    fn only_the_mainnet_profile_carries_the_builds_ceiling() {
+        use crate::profile::{Profile, MAINNET_BETA_IDENTIFIER};
+        let build = Some(50_000);
+        assert_eq!(profile_funding_cap(Profile::for_build(MAINNET_BETA_IDENTIFIER, false, true), build), build);
+        assert_eq!(profile_funding_cap(Profile::for_build(MAINNET_BETA_IDENTIFIER, false, true), None), None, "a build that names none");
+        assert_eq!(profile_funding_cap(Profile::for_build(MAINNET_BETA_IDENTIFIER, false, false), build), None, "the identifier without the feature");
+        for identifier in ["tech.mindlink.bitsov", "tech.mindlink.bitsov.beta", "tech.mindlink.bitsov.remotetest"] {
+            for feature in [false, true] {
+                assert_eq!(profile_funding_cap(Profile::for_build(identifier, false, feature), build), None, "{identifier}");
+            }
+        }
+        let state = NodeState::for_profile(Profile::for_build(MAINNET_BETA_IDENTIFIER, false, true));
+        assert_eq!(state.funding_cap_sats, bitsov_app::funding_cap::BUILD_CAP_SATS, "the state is given the build's own number");
+    }
+
+    /// An app that runs no box on this computer forgets its box only after the person was asked
+    /// and said yes: the host itself refuses the bare call, and the saved link stays. An app with
+    /// its own box here keeps "use this Mac instead", which needs no such word.
+    #[test]
+    fn an_app_that_runs_no_box_forgets_its_box_only_after_the_ask() {
+        for remote_only in [true, false] {
+            let data = tempfile::tempdir().unwrap();
+            let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+            context.config_mut().identifier = data.path().to_string_lossy().into_owned();
+            let mut state = NodeState::for_api(bitsov_app::remote_access::test_ports::DEAD_API_BASE);
+            state.remote_only = remote_only;
+            let (app, ask) = ipc_of(state, context, tauri::generate_handler![super::remote_access_forget]);
+            let dir = app.path().app_data_dir().unwrap();
+            remote_access::import_pairing_link(&dir, &super::remote_connect_tests::ticket("127.0.0.1:9".into(), false)).unwrap();
+            let saved = || remote_access::load_persisted(&dir).unwrap().is_some();
+            assert!(saved());
+            let bare = ask("remote_access_forget", serde_json::json!({}));
+            assert_eq!(bare.as_ref().is_err_and(|e| e.to_string().contains("Nothing was removed")), remote_only, "{bare:?}");
+            assert_eq!(saved(), remote_only, "without the ask nothing is forgotten");
+            if remote_only {
+                for not_yes in [serde_json::json!({"confirmed": false}), serde_json::json!({"confirmed": null})] {
+                    assert!(ask("remote_access_forget", not_yes).is_err());
+                    assert!(saved());
+                }
+                ask("remote_access_forget", serde_json::json!({"confirmed": true})).expect("asked and answered yes");
+                assert!(!saved());
+            }
+        }
+    }
+
+    /// An app that runs no box on this computer has nothing at the address a box listens at. Its
+    /// link to the box gets a loopback port of its own, so another BitSov open on the same
+    /// computer never answers in its place. An app with its own box keeps the shared address.
+    #[test]
+    fn an_app_that_runs_no_box_has_a_loopback_port_of_its_own() {
+        use crate::profile::{Profile, MAINNET_BETA_IDENTIFIER};
+        let port = |state: &NodeState| state.api_base.strip_prefix("http://127.0.0.1:").and_then(|rest| rest.strip_suffix("/api/v1"))
+            .and_then(|port| port.parse::<u16>().ok()).filter(|port| *port != 0);
+        for feature in [true, false] {
+            let one = NodeState::for_profile(Profile::for_build(MAINNET_BETA_IDENTIFIER, false, feature));
+            let other = NodeState::for_profile(Profile::for_build(MAINNET_BETA_IDENTIFIER, false, feature));
+            assert!(one.remote_only && other.remote_only);
+            assert_ne!(one.api_base, API_BASE, "never the address another BitSov's box or link listens at");
+            assert!(port(&one).is_some_and(|p| p != 3141), "{}", one.api_base);
+            assert!(port(&other).is_some_and(|p| p != 3141), "{}", other.api_base);
+            assert_ne!(port(&one), port(&other), "two such apps never share a port");
+        }
+        let remote_test = NodeState::for_identifier("tech.mindlink.bitsov.remotetest");
+        assert!(remote_test.remote_only);
+        assert_ne!(remote_test.api_base, API_BASE);
+        assert_eq!(NodeState::for_identifier("tech.mindlink.bitsov").api_base, NodeState::default().api_base, "an app with its own box");
+    }
+
+    /// What a box that runs its own Lightning says of itself in its status: it is up, and
+    /// whether it is held to the names it lists (`hub_only`), where it says so at all.
+    fn own_lightning(hub_only: Option<bool>) -> serde_json::Value {
+        let mut status = serde_json::json!({"lightning_backend": "ldk", "money_ready": true});
+        if let Some(held) = hub_only {
+            status["channel_safety"] = serde_json::json!({"max_channel_capacity_sats": 24_000, "max_total_channel_capacity_sats": 24_000, "hub_only": held});
+        }
+        status
+    }
+
+    fn no_channels() -> serde_json::Value { serde_json::json!([]) }
+
+    fn one_channel() -> serde_json::Value {
+        serde_json::json!([{"channel_id": "c1", "peer_pubkey": PARTNER_KEY, "capacity_msat": 24_000_000, "local_balance_msat": 18_000_000, "remote_balance_msat": 6_000_000, "active": true}])
+    }
+
+    fn names_nobody() -> (u16, String) {
+        (200, serde_json::json!({"enabled": false, "providers": [], "selected_provider": null}).to_string())
+    }
+
+    /// One box, as the funding commands meet it: what it says about its channel partners
+    /// (`liquidity`: a status and a body), and an address, a deposit and an invoice ready to
+    /// hand out. It runs its own Lightning, that is up, it is held to the names it lists, and
+    /// it has no channel.
+    fn funding_box(liquidity: (u16, String)) -> Routes {
+        funding_box_with(liquidity, own_lightning(Some(true)), no_channels())
+    }
+
+    fn funding_box_with(liquidity: (u16, String), box_status: serde_json::Value, channels: serde_json::Value) -> Routes {
+        Arc::new(move |m, p, b| match p {
+            "/status" => (200, box_status.to_string()),
+            "/payments/liquidity" => liquidity.clone(),
+            "/payments/channels" => (200, channels.to_string()),
+            "/payments/balance" => (200, serde_json::json!({"balance_msat": 0, "onchain_total_sats": 0}).to_string()),
+            "/payments/funding-address" => (200, serde_json::json!({"address": "bc1qmadeup", "network": "bitcoin", "note": null}).to_string()),
+            "/onboarding/state" | "/onboarding/start" => (200, serde_json::json!({"current_step": "funding", "tier": "full", "funding_address": "bc1qmadeup",
+                "funding_amount_sats_required": 1, "funding_amount_sats_received": 0, "funding_evidence": null}).to_string()),
+            "/payments/invoice" => (200, serde_json::json!({"bolt11": "lnbc1madeup", "payment_hash": "ab", "amount_msat": 1000, "expiry_secs": 3600}).to_string()),
+            _ => happy()(m, p, b),
+        })
+    }
+
+    /// Commands asked of the host as the page asks them, in order: each one's answer (or
+    /// refusal), and every request the box got.
+    fn ask_the_host(routes: Routes, mainnet: bool, asks: Vec<(&'static str, serde_json::Value)>) -> (Vec<(&'static str, Result<serde_json::Value, String>)>, Vec<String>) {
+        let mut node = fake(AuthMode::Local, routes);
+        node.state.mainnet_only = mainnet;
+        let seen = node.seen.clone();
+        let app = tauri::test::mock_builder()
+            .manage(node.state)
+            .invoke_handler(tauri::generate_handler![super::funding_address, super::fund_start, super::fund_state, super::invoice_create, super::sponsor_request])
+            .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+        let origin = if cfg!(windows) { format!("{}://tauri.localhost", "http") } else { "tauri://localhost".into() };
+        let ask = |cmd: &str, body: serde_json::Value| tauri::test::get_ipc_response(&window, tauri::webview::InvokeRequest {
+            cmd: cmd.into(), callback: tauri::ipc::CallbackFn(0), error: tauri::ipc::CallbackFn(1), url: origin.parse().unwrap(),
+            body: tauri::ipc::InvokeBody::Json(body), headers: Default::default(), invoke_key: tauri::test::INVOKE_KEY.into(),
+        }).map(|r| r.deserialize::<serde_json::Value>().unwrap()).map_err(|e| e.to_string());
+        let answers = asks.into_iter().map(|(cmd, body)| (cmd, ask(cmd, body))).collect();
+        let asked = seen.lock().unwrap().iter().map(|(m, t, ..)| format!("{m} {}", t.trim_start_matches("/api/v1"))).collect();
+        (answers, asked)
+    }
+
+    /// The three commands that make a way for money to come in, asked with the word that the
+    /// 24 words are on paper: each one's answer (or refusal), the address `fund_state` hands
+    /// out, and every request the box got.
+    fn ask_for_funding(routes: Routes, mainnet: bool) -> (Vec<(&'static str, Result<serde_json::Value, String>)>, serde_json::Value, Vec<String>) {
+        let (mut answers, asked) = ask_the_host(routes, mainnet, vec![
+            ("funding_address", serde_json::json!({"words_confirmed": true})),
+            ("fund_start", serde_json::json!({"funding_amount_sats": 1, "words_confirmed": true})),
+            ("invoice_create", serde_json::json!({"amount_msat": 1000, "note": "", "words_confirmed": true})),
+            ("fund_state", serde_json::json!({"words_confirmed": true})),
+        ]);
+        let state = answers.pop().unwrap().1.unwrap();
+        (answers, state["funding_address"].clone(), asked)
+    }
+
+    const PARTNER_KEY: &str = "02aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const NO_PARTNER: &str = "Your box cannot send messages yet. Do not add money.";
+    const PARTNER_NOT_SAID: &str = "Your box has not said whether it can send messages yet. Do not add money.";
+    const MAKES_MONEY_COME_IN: [&str; 3] = ["GET /payments/funding-address", "POST /onboarding/start", "POST /payments/invoice"];
+
+    /// Ending a deposit under way lets no more money in, so it is not held for a channel partner:
+    /// a box that names nobody is still asked to stop, while a new deposit beside it is refused.
+    #[test]
+    fn ending_a_deposit_is_never_held_for_a_channel_partner() {
+        for mainnet in [true, false] {
+            let (answers, asked) = ask_the_host(funding_box(names_nobody()), mainnet, vec![
+                ("fund_start", serde_json::json!({"funding_amount_sats": 1, "words_confirmed": true})),
+                ("fund_start", serde_json::json!({"funding_amount_sats": 0, "words_confirmed": true, "end": true})),
+            ]);
+            assert_eq!(answers[0].1.as_ref().err().map(|e| e.contains(NO_PARTNER)), Some(true), "a new deposit (mainnet {mainnet}): {:?}", answers[0].1);
+            assert!(answers[1].1.is_ok(), "the stop (mainnet {mainnet}): {:?}", answers[1].1);
+            assert_eq!(asked.iter().filter(|a| *a == "POST /onboarding/start").count(), 1, "only the stop reaches the box: {asked:?}");
+        }
+    }
+
+    /// A box as it is during a deposit, each part changed at will by a test: Lightning in one channel,
+    /// confirmed on-chain coins, coins on their way, what it keeps for anchor channels, coins coming
+    /// back from a closing channel, and its deposit record as of its own last look (`looked`).
+    #[derive(Clone, Copy, Default)]
+    struct BoxNow { lightning: u64, confirmed: u64, pending: u64, reserve: u64, channel: bool, closing: u64, looked: u64 }
+
+    /// A box that answers as a real one: its balance figure leaves out coins on their way and the
+    /// anchor reserve; every start gets a fresh address; its deposit record says what it counted at
+    /// its last look, which a test sets (`looked`), and "funding-seen" once that reached the number.
+    fn moving_box() -> (Routes, Arc<Mutex<BoxNow>>) {
+        let wallet = Arc::new(Mutex::new(BoxNow::default()));
+        let asked = Arc::new(Mutex::new(None::<(u64, u32)>));
+        let w = wallet.clone();
+        let routes: Routes = Arc::new(move |m, p, b| {
+            let now = *w.lock().unwrap();
+            let own = now.lightning + now.confirmed.saturating_sub(now.reserve);
+            match p {
+                "/payments/balance" => (200, serde_json::json!({"balance_msat": own * 1000, "onchain_total_sats": now.confirmed + now.pending,
+                    "onchain_spendable_sats": now.confirmed.saturating_sub(now.reserve), "anchor_reserve_sats": now.reserve, "closing_sats": now.closing}).to_string()),
+                "/payments/channels" if now.channel => (200, serde_json::json!([{"channel_id": "c1", "peer_pubkey": PARTNER_KEY, "capacity_msat": 100_000_000,
+                    "local_balance_msat": now.lightning * 1000, "remote_balance_msat": 0, "active": true}]).to_string()),
+                "/payments/channels" => (200, "[]".into()),
+                "/payments/liquidity" => (200, serde_json::json!({"enabled": false, "providers": [PARTNER_KEY], "selected_provider": null}).to_string()),
+                "/onboarding/start" => {
+                    let target = serde_json::from_str::<serde_json::Value>(b).unwrap()["funding_amount_sats"].as_u64().unwrap();
+                    let mut a = asked.lock().unwrap();
+                    let n = a.map_or(1, |(_, n)| n + 1);
+                    *a = Some((target, n));
+                    (200, serde_json::json!({"current_step": "funding", "tier": "full", "funding_address": format!("bc1qdeposit{n}"),
+                        "funding_amount_sats_required": target, "funding_amount_sats_received": 0}).to_string())
+                }
+                "/onboarding/state" => {
+                    let Some((target, n)) = *asked.lock().unwrap() else { return (404, "{}".into()) };
+                    let seen = target > 0 && now.looked >= target;
+                    (200, serde_json::json!({"current_step": if seen { "funding-seen" } else { "funding" }, "tier": "full", "funding_address": format!("bc1qdeposit{n}"),
+                        "funding_amount_sats_required": target, "funding_amount_sats_received": if target > 0 { now.looked } else { 0 }}).to_string())
+                }
+                _ => happy()(m, p, b),
+            }
+        });
+        (routes, wallet)
+    }
+
+    fn posted_targets(seen: &Seen) -> Vec<u64> {
+        seen.lock().unwrap().iter().filter(|(m, t, ..)| m == "POST" && t.ends_with("/onboarding/start"))
+            .map(|(.., b)| serde_json::from_str::<serde_json::Value>(b).unwrap()["funding_amount_sats"].as_u64().unwrap()).collect()
+    }
+
+    /// The page is never the only place that holds the ceiling and the word about the 24 words.
+    #[test]
+    fn the_host_holds_every_way_in_to_the_ceiling_and_the_words() {
+        for (held, sats, refused) in [(50_000, 1, true), (30_000, 20_001, true), (30_000, 20_000, false)] {
+            let (routes, wallet) = moving_box();
+            *wallet.lock().unwrap() = BoxNow { lightning: held, channel: true, ..Default::default() };
+            let mut node = fake(AuthMode::Local, routes);
+            node.state.mainnet_only = true;
+            node.state.funding_cap_sats = Some(50_000);
+            let seen = node.seen.clone();
+            let (_app, ask) = ipc_of(node.state, tauri::test::mock_context(tauri::test::noop_assets()),
+                tauri::generate_handler![super::fund_start, super::funding_address, super::invoice_create, super::sponsor_request]);
+            let reached = |path: &str| seen.lock().unwrap().iter().any(|(_, p, ..)| p.ends_with(path));
+            let _ = ask("invoice_create", serde_json::json!({"amount_msat": sats * 1000, "note": "", "expiry_secs": null, "words_confirmed": true}));
+            assert_eq!(reached("/payments/invoice"), !refused, "invoice of {sats} beside {held}");
+            let _ = ask("funding_address", serde_json::json!({"words_confirmed": true}));
+            assert_eq!(reached("/payments/funding-address"), held < 50_000, "address beside {held}");
+            let no_words = ask("sponsor_request", serde_json::json!({"text": "x"})).expect_err("no words").to_string();
+            assert!(no_words.contains("on paper"), "{no_words}");
+            if held == 50_000 {
+                let full = ask("sponsor_request", serde_json::json!({"text": "x", "words_confirmed": true})).expect_err("full").to_string();
+                assert!(full.contains("ceiling"), "{full}");
+            } else {
+                // Nothing added: the box would tell it as arrived at once.
+                for body in [serde_json::json!({"funding_amount_sats": held, "add_sats": 0, "words_confirmed": true}),
+                    serde_json::json!({"funding_amount_sats": 1, "words_confirmed": true})] {
+                    let none = ask("fund_start", body).expect_err("nothing added").to_string();
+                    assert!(none.contains("at least 1 sat"), "{none}");
+                }
+                assert!(posted_targets(&seen).is_empty());
+            }
+        }
+    }
+
+    /// A stop asks the box to reach nothing, so it never waits for money, whatever it holds and
+    /// whatever is paid out before it looks again; it is then no deposit.
+    #[test]
+    fn a_stop_asks_the_box_for_nothing_and_leaves_no_deposit() {
+        let (routes, wallet) = moving_box();
+        *wallet.lock().unwrap() = BoxNow { lightning: 20_000, channel: true, ..Default::default() };
+        let mut node = fake(AuthMode::Local, routes);
+        node.state.mainnet_only = true;
+        node.state.funding_cap_sats = Some(50_000);
+        let seen = node.seen.clone();
+        let (_app, ask) = ipc_of(node.state, tauri::test::mock_context(tauri::test::noop_assets()), tauri::generate_handler![super::fund_start, super::fund_state]);
+        ask("fund_start", serde_json::json!({"funding_amount_sats": 50_000, "words_confirmed": true})).expect("a deposit");
+        let stopped = ask("fund_start", serde_json::json!({"funding_amount_sats": 20_000, "words_confirmed": true, "end": true})).expect("the stop");
+        assert_eq!(posted_targets(&seen), vec![50_000, 0]);
+        assert!(stopped["funding_address"].is_null(), "{stopped}");
+        // A paid message goes out before the box looks again: still no deposit, and no address.
+        wallet.lock().unwrap().lightning = 19_979;
+        let after = ask("fund_state", serde_json::json!({"words_confirmed": true})).unwrap();
+        assert!(after.is_null(), "{after}");
+    }
+
+    /// The box offers no count of what came to one address, so the host never tells a deposit as seen
+    /// on its own: it stays open until the box's own check or a Stop ends it, and keeps its room. Where
+    /// the box's confirmed on-chain coins have grown, since the start, past everything it had on-chain
+    /// then (coins on their way included) by the amount added, with no channel gone or closing, the
+    /// host only says so (`coins_seen`), so the panel can ask the person whether to end it.
+    #[test]
+    fn the_host_never_tells_a_deposit_as_seen_and_only_hints_when_coins_may_be_its_own() {
+        let said = || serde_json::json!({"words_confirmed": true});
+        let start = |target: u64, add: u64| serde_json::json!({"funding_amount_sats": target, "add_sats": add, "words_confirmed": true});
+        // (before the start, after it, the hint)
+        let cases = [
+            // 20,000 already on their way at the start confirm, and only 10,000 of the deposit come: no hint.
+            (BoxNow { pending: 20_000, ..Default::default() }, BoxNow { confirmed: 30_000, ..Default::default() }, false),
+            // All 30,000 come beside them, though 120 sats of paid messages went out: a hint, never "seen".
+            (BoxNow { lightning: 5_000, pending: 20_000, channel: true, ..Default::default() }, BoxNow { lightning: 4_880, confirmed: 50_000, channel: true, ..Default::default() }, true),
+            // A channel comes back on-chain: no hint, whatever it brings.
+            (BoxNow { lightning: 30_000, channel: true, ..Default::default() }, BoxNow { confirmed: 30_000, ..Default::default() }, false),
+            // Coins on their way at the start confirm, and none of the deposit comes: no hint.
+            (BoxNow { pending: 20_000, ..Default::default() }, BoxNow { confirmed: 20_000, ..Default::default() }, false),
+            (BoxNow { lightning: 30_000, channel: true, ..Default::default() }, BoxNow { lightning: 0, confirmed: 0, closing: 30_000, channel: true, ..Default::default() }, false),
+        ];
+        for (n, (before, after, hint)) in cases.into_iter().enumerate() {
+            let (routes, wallet) = moving_box();
+            *wallet.lock().unwrap() = before;
+            let mut node = fake(AuthMode::Local, routes);
+            node.state.mainnet_only = true;
+            node.state.funding_cap_sats = Some(100_000);
+            let seen = node.seen.clone();
+            let (_app, ask) = ipc_of(node.state, tauri::test::mock_context(tauri::test::noop_assets()), tauri::generate_handler![super::fund_start, super::fund_state]);
+            let target = before.lightning + before.confirmed + before.pending + 30_000;
+            ask("fund_start", start(target, 30_000)).expect("a deposit of 30,000");
+            *wallet.lock().unwrap() = BoxNow { looked: after.lightning + after.confirmed, ..after };
+            let read = ask("fund_state", said()).unwrap();
+            assert_eq!(read["funded"], false, "case {n}: the host never tells it as seen: {read}");
+            assert_eq!(read["coins_seen"], hint, "case {n}: {read}");
+            assert_eq!(read["funding_address"], "bc1qdeposit1", "case {n}: the address stays while it is open: {read}");
+            assert_eq!(posted_targets(&seen).len(), 1, "case {n}: the host does not end it");
+        }
+    }
+
+    /// The page tells the host the amount added; the host sets the number from its own read, so a
+    /// payment between the page's read and the host's leaves the box asked for exactly that more.
+    #[test]
+    fn the_host_sets_a_new_deposit_from_its_own_read_and_the_amount_added() {
+        let (routes, wallet) = moving_box();
+        *wallet.lock().unwrap() = BoxNow { lightning: 30_000, channel: true, ..Default::default() };
+        let mut node = fake(AuthMode::Local, routes);
+        node.state.mainnet_only = true;
+        node.state.funding_cap_sats = Some(50_000);
+        let seen = node.seen.clone();
+        let (_app, ask) = ipc_of(node.state, tauri::test::mock_context(tauri::test::noop_assets()), tauri::generate_handler![super::fund_start]);
+        // The page read 25,000 before a payment came in: it sent 45,000 for 20,000 more.
+        ask("fund_start", serde_json::json!({"funding_amount_sats": 45_000, "add_sats": 20_000, "words_confirmed": true})).expect("a deposit");
+        assert_eq!(posted_targets(&seen), vec![50_000]);
+        // More than fits under the ceiling beside what the box holds: refused, nothing asked.
+        let refused = ask("fund_start", serde_json::json!({"funding_amount_sats": 50_000, "add_sats": 20_001, "words_confirmed": true})).expect_err("above the ceiling").to_string();
+        assert!(refused.contains("at most"), "{refused}");
+        assert_eq!(posted_targets(&seen).len(), 1);
+    }
+
+    /// The page asks a box to reach its own count plus what is added; the ceiling holds for what the
+    /// box holds in all, an anchor reserve included.
+    #[test]
+    fn a_deposit_beside_an_anchor_reserve_is_held_to_the_ceiling_by_everything_the_box_holds() {
+        let (routes, wallet) = moving_box();
+        // 45,000 on-chain, 25,000 of it kept as an anchor reserve: the box's own figure is 20,000.
+        *wallet.lock().unwrap() = BoxNow { confirmed: 45_000, reserve: 25_000, ..Default::default() };
+        let mut node = fake(AuthMode::Local, routes);
+        node.state.mainnet_only = true;
+        node.state.funding_cap_sats = Some(50_000);
+        let seen = node.seen.clone();
+        let (_app, ask) = ipc_of(node.state, tauri::test::mock_context(tauri::test::noop_assets()), tauri::generate_handler![super::fund_start]);
+        let refused = ask("fund_start", serde_json::json!({"funding_amount_sats": 50_000, "words_confirmed": true})).expect_err("30,000 more than 45,000 held").to_string();
+        assert!(refused.contains("at most"), "{refused}");
+        assert!(posted_targets(&seen).is_empty());
+        ask("fund_start", serde_json::json!({"funding_amount_sats": 25_000, "words_confirmed": true})).expect("5,000 more fits");
+        assert_eq!(posted_targets(&seen), vec![25_000]);
+    }
+
+    /// For a stop the host sets the number itself: nothing, whatever the page sent, and a stop hands
+    /// out no address. With no deposit under way, or one that cannot be read, nothing reaches the box.
+    #[test]
+    fn a_stop_is_set_by_the_host_at_nothing_and_hands_out_no_address() {
+        let end = |sats: u64| serde_json::json!({"funding_amount_sats": sats, "words_confirmed": true, "end": true});
+        // A box that holds `held` and whose deposit record counts `received` of 50,000; `state` and
+        // `balance`: the status those reads answer with.
+        let deposit = |held: u64, received: u64, state: u16, balance: u16| -> Routes {
+            let inner = box_holding(held);
+            Arc::new(move |m, p, b| match p {
+                "/onboarding/state" if state != 200 => (state, "{}".into()),
+                "/onboarding/state" => (200, serde_json::json!({"current_step": "funding", "tier": "full", "funding_address": "bc1qmadeup",
+                    "funding_amount_sats_required": 50_000, "funding_amount_sats_received": received}).to_string()),
+                "/payments/balance" if balance != 200 => (balance, "{}".into()),
+                _ => inner(m, p, b),
+            })
+        };
+        let posted = |seen: &Seen| -> Vec<u64> {
+            seen.lock().unwrap().iter().filter(|(m, t, ..)| m == "POST" && t.ends_with("/onboarding/start"))
+                .map(|(.., b)| serde_json::from_str::<serde_json::Value>(b).unwrap()["funding_amount_sats"].as_u64().unwrap()).collect()
+        };
+        // (ceiling, held, the box's count, what the page asked): the box is asked to reach nothing, whatever the page sent.
+        for (cap, held, received, page) in [
+            (Some(50_000), 20_000, 20_000, 50_000u64), (None, 20_000, 20_000, 900_000), (Some(50_000), 20_000, 12_000, 20_000),
+            (Some(50_000), 20_000, 30_000, 50_000), (Some(50_000), 70_000, 70_000, 0), (Some(50_000), 20_000, 0, 20_000),
+        ] {
+            let mut node = fake(AuthMode::Local, deposit(held, received, 200, 200));
+            node.state.mainnet_only = true;
+            node.state.funding_cap_sats = cap;
+            let seen = node.seen.clone();
+            let (_app, ask) = ipc_of(node.state, tauri::test::mock_context(tauri::test::noop_assets()), tauri::generate_handler![super::fund_start]);
+            let stopped = ask("fund_start", end(page)).expect("the stop");
+            assert_eq!(posted(&seen), vec![0], "held {held}, counted {received}, page {page}, cap {cap:?}");
+            assert!(stopped["funding_address"].is_null(), "a stop hands out no address: {stopped}");
+        }
+        // A box that names nobody, asked by a page for a stop at the ceiling: it counts nothing, so it is asked to reach nothing, and no address.
+        for mainnet in [true, false] {
+            let (answers, asked) = ask_the_host(funding_box(names_nobody()), mainnet, vec![("fund_start", end(50_000))]);
+            let stopped = answers[0].1.as_ref().expect("the stop");
+            assert!(stopped["funding_address"].is_null(), "mainnet {mainnet}: {stopped}");
+            assert!(asked.iter().any(|a| a == "POST /onboarding/start"), "{asked:?}");
+        }
+        // The box's own count (balance_msat, what its poll compares) is below the app's count, which holds a 25,000 anchor
+        // reserve and coins not confirmed yet: the stop still asks for nothing.
+        let inner = deposit(45_000, 30_000, 200, 200);
+        let reserve: Routes = Arc::new(move |m, p, b| if p == "/payments/balance" {
+            (200, serde_json::json!({"balance_msat": 20_000_500, "onchain_total_sats": 45_000, "anchor_reserve_sats": 25_000}).to_string())
+        } else { inner(m, p, b) });
+        let mut node = fake(AuthMode::Local, reserve);
+        node.state.mainnet_only = true;
+        node.state.funding_cap_sats = Some(50_000);
+        let seen = node.seen.clone();
+        let (_app, ask) = ipc_of(node.state, tauri::test::mock_context(tauri::test::noop_assets()), tauri::generate_handler![super::fund_start]);
+        ask("fund_start", end(50_000)).expect("the stop");
+        assert_eq!(posted(&seen), vec![0], "a stop asks for nothing");
+        // A record the box rewrote for a friend it joined, or a deposit it has already seen, is no deposit to stop.
+        for (step, tier) in [("connecting", "full"), ("channel_ready", "full"), ("funding-seen", "full"), ("funding", "light")] {
+            let inner = box_holding(20_000);
+            let routes: Routes = Arc::new(move |m, p, b| if p == "/onboarding/state" {
+                (200, serde_json::json!({"current_step": step, "tier": tier, "funding_address": "bc1qold",
+                    "funding_amount_sats_required": 50_000, "funding_amount_sats_received": 20_000}).to_string())
+            } else { inner(m, p, b) });
+            let mut node = fake(AuthMode::Local, routes);
+            node.state.mainnet_only = true;
+            node.state.funding_cap_sats = Some(50_000);
+            let seen = node.seen.clone();
+            let (_app, ask) = ipc_of(node.state, tauri::test::mock_context(tauri::test::noop_assets()), tauri::generate_handler![super::fund_start]);
+            let refused = ask("fund_start", end(20_000)).expect_err(step).to_string();
+            assert!(refused.contains("No deposit is under way"), "{step}/{tier}: {refused}");
+            assert!(posted(&seen).is_empty(), "{step}/{tier}: the box is not asked");
+        }
+        // No deposit under way, or a record that cannot be read: nothing reaches the box. A stop reads no balance.
+        for (routes, says) in [(deposit(20_000, 20_000, 404, 200), "No deposit is under way"), (deposit(20_000, 20_000, 500, 200), "not read")] {
+            let mut node = fake(AuthMode::Local, routes);
+            node.state.mainnet_only = true;
+            node.state.funding_cap_sats = Some(50_000);
+            let seen = node.seen.clone();
+            let (_app, ask) = ipc_of(node.state, tauri::test::mock_context(tauri::test::noop_assets()), tauri::generate_handler![super::fund_start]);
+            let refused = ask("fund_start", end(20_000)).expect_err(says).to_string();
+            assert!(refused.contains(says), "{refused}");
+            assert!(posted(&seen).is_empty(), "{says}: the box is not asked");
+        }
+        let mut node = fake(AuthMode::Local, deposit(20_000, 20_000, 200, 500));
+        node.state.mainnet_only = true;
+        node.state.funding_cap_sats = Some(50_000);
+        let seen = node.seen.clone();
+        let (_app, ask) = ipc_of(node.state, tauri::test::mock_context(tauri::test::noop_assets()), tauri::generate_handler![super::fund_start]);
+        ask("fund_start", end(20_000)).expect("a stop needs no balance");
+        assert_eq!(posted(&seen), vec![0]);
+    }
+
+    /// A box that is held to the names it lists, names nobody and has no channel cannot send.
+    /// No address, no deposit and no invoice is made or handed out, in any build, and the box
+    /// is not asked for one.
+    #[test]
+    fn no_address_and_no_invoice_from_a_box_that_names_no_channel_partner() {
+        for mainnet in [true, false] {
+            let (answers, address, asked) = ask_for_funding(funding_box(names_nobody()), mainnet);
+            for (cmd, answer) in &answers {
+                assert_eq!(answer.as_ref().err().map(|e| e.contains(NO_PARTNER)), Some(true), "{cmd} (mainnet {mainnet}): {answer:?}");
+            }
+            assert!(address.is_null(), "the deposit's address is kept back too: {address}");
+            for made in MAKES_MONEY_COME_IN {
+                assert!(!asked.iter().any(|a| a == made), "{made} was asked of the box (mainnet {mainnet}): {asked:?}");
+            }
+        }
+    }
+
+    /// One named partner is enough, also one the box is not switched on for (a direct
+    /// channel between two people, with no hub): everything is handed out as before.
+    #[test]
+    fn a_box_that_names_a_channel_partner_hands_out_an_address_and_an_invoice() {
+        for mainnet in [true, false] {
+            let one = (200, serde_json::json!({"enabled": false, "providers": [PARTNER_KEY], "selected_provider": null}).to_string());
+            let (answers, address, asked) = ask_for_funding(funding_box(one), mainnet);
+            for (cmd, answer) in &answers {
+                assert!(answer.is_ok(), "{cmd} (mainnet {mainnet}): {answer:?}");
+            }
+            assert_eq!(address, "bc1qmadeup");
+            assert!(asked.iter().any(|a| a == "GET /payments/funding-address") && asked.iter().any(|a| a == "POST /payments/invoice"), "{asked:?}");
+        }
+    }
+
+    /// A box that already has a channel is never told that it cannot send, whoever it names
+    /// and whatever it says of its list: the channel may be older than the list, or with a
+    /// key the list does not show. Everything is handed out, in every build.
+    #[test]
+    fn a_box_that_has_a_channel_is_never_read_as_naming_nobody() {
+        for mainnet in [true, false] {
+            for held in [Some(true), Some(false), None] {
+                let (answers, address, asked) = ask_for_funding(funding_box_with(names_nobody(), own_lightning(held), one_channel()), mainnet);
+                for (cmd, answer) in &answers {
+                    assert!(answer.is_ok(), "{cmd} (mainnet {mainnet}, held to its names {held:?}): {answer:?}");
+                }
+                assert_eq!(address, "bc1qmadeup", "mainnet {mainnet}, held to its names {held:?}");
+                assert!(asked.iter().any(|a| a == "POST /payments/invoice"), "{asked:?}");
+            }
+        }
+    }
+
+    /// Whether the names are the rule is the box's own word. A box that takes a channel with
+    /// anyone (a starter hub, or a test box set up that way) is not held to them: with test
+    /// money it gets its address and its invoice as before. The app for real bitcoin cannot
+    /// open a channel itself, so there such a box, with no channel, still cannot send yet.
+    #[test]
+    fn an_empty_list_is_nobody_only_where_the_box_says_it_is_held_to_its_names() {
+        let any_peer = || funding_box_with(names_nobody(), own_lightning(Some(false)), no_channels());
+        let (answers, address, asked) = ask_for_funding(any_peer(), false);
+        for (cmd, answer) in &answers {
+            assert!(answer.is_ok(), "{cmd}, test money, a box that takes a channel with anyone: {answer:?}");
+        }
+        assert_eq!(address, "bc1qmadeup");
+        assert!(asked.iter().any(|a| a == "GET /payments/funding-address") && asked.iter().any(|a| a == "POST /payments/invoice"), "{asked:?}");
+
+        let (answers, address, asked) = ask_for_funding(any_peer(), true);
+        for (cmd, answer) in &answers {
+            assert_eq!(answer.as_ref().err().map(|e| e.contains(NO_PARTNER)), Some(true), "{cmd}, real bitcoin: {answer:?}");
+        }
+        assert!(address.is_null());
+        assert!(!asked.iter().any(|a| MAKES_MONEY_COME_IN.contains(&a.as_str())), "{asked:?}");
+
+        // A box that does not say whether it is held to its names has not said "nobody".
+        let not_said = || funding_box_with(names_nobody(), own_lightning(None), no_channels());
+        let (answers, address, _) = ask_for_funding(not_said(), false);
+        for (cmd, answer) in &answers {
+            assert!(answer.is_ok(), "{cmd}, test money, a box that does not say: {answer:?}");
+        }
+        assert_eq!(address, "bc1qmadeup");
+        let (answers, address, asked) = ask_for_funding(not_said(), true);
+        for (cmd, answer) in &answers {
+            assert_eq!(answer.as_ref().err().map(|e| e.contains(PARTNER_NOT_SAID)), Some(true), "{cmd}, real bitcoin: {answer:?}");
+        }
+        assert!(address.is_null());
+        assert!(!asked.iter().any(|a| MAKES_MONEY_COME_IN.contains(&a.as_str())), "{asked:?}");
+    }
+
+    /// A box that does not say (an older box has no such read, or it answers something else):
+    /// the app for real bitcoin makes nothing and says so in a plain sentence; every other
+    /// build goes on as it did before the box was asked.
+    #[test]
+    fn a_box_that_does_not_say_stops_only_the_app_for_real_bitcoin() {
+        let silent = [
+            (404, r#"{"error":"route","code":404}"#.to_string()),
+            (403, r#"{"error":"token lacks required scope: wallet_read","code":"missing_scope","scope":"wallet_read"}"#.to_string()),
+            (500, "boom".to_string()),
+            (200, r#"{"enabled":true}"#.to_string()),
+            (200, "not json".to_string()),
+        ];
+        for said in silent {
+            let (answers, address, asked) = ask_for_funding(funding_box(said.clone()), true);
+            for (cmd, answer) in &answers {
+                assert_eq!(answer.as_ref().err().map(|e| e.contains(PARTNER_NOT_SAID)), Some(true), "{cmd} after {said:?}: {answer:?}");
+            }
+            assert!(address.is_null(), "{said:?}");
+            assert!(!asked.iter().any(|a| MAKES_MONEY_COME_IN.contains(&a.as_str())), "{said:?}: {asked:?}");
+
+            let (answers, address, _) = ask_for_funding(funding_box(said.clone()), false);
+            for (cmd, answer) in &answers {
+                assert!(answer.is_ok(), "{cmd} after {said:?}, test money: {answer:?}");
+            }
+            assert_eq!(address, "bc1qmadeup", "{said:?}");
+        }
+    }
+
+    /// An empty list is "nobody" only from a box that runs its own Lightning and has it up.
+    /// Another kind of wallet keeps its channels elsewhere and is not held to the list, and a
+    /// box whose Lightning is still starting has not read its list: neither is refused as
+    /// "nobody". Test money goes on as before; the app for real bitcoin waits for an answer.
+    #[test]
+    fn an_empty_list_is_nobody_only_from_a_box_whose_own_lightning_is_up() {
+        for box_status in [
+            serde_json::json!({"lightning_backend": "mock", "money_ready": true}),
+            serde_json::json!({"lightning_backend": "lnd"}),
+            serde_json::json!({"lightning_backend": "ldk", "money_ready": false, "channel_safety": {"hub_only": true}}),
+            serde_json::json!({}),
+        ] {
+            let (answers, address, _) = ask_for_funding(funding_box_with(names_nobody(), box_status.clone(), no_channels()), false);
+            for (cmd, answer) in &answers {
+                assert!(answer.is_ok(), "{cmd} at {box_status}, test money: {answer:?}");
+            }
+            assert_eq!(address, "bc1qmadeup", "{box_status}");
+            let (answers, address, asked) = ask_for_funding(funding_box_with(names_nobody(), box_status.clone(), no_channels()), true);
+            for (cmd, answer) in &answers {
+                assert_eq!(answer.as_ref().err().map(|e| e.contains(PARTNER_NOT_SAID)), Some(true), "{cmd} at {box_status}: {answer:?}");
+            }
+            assert!(address.is_null(), "{box_status}");
+            assert!(!asked.iter().any(|a| MAKES_MONEY_COME_IN.contains(&a.as_str())), "{box_status}: {asked:?}");
+        }
+    }
+
+    /// The starter request makes an invoice at the box, so it is held like every other way
+    /// for money to come in: a box that names nobody is not asked for one. A box that names
+    /// its hub is asked as before.
+    #[test]
+    fn the_starter_request_is_held_like_every_other_way_for_money_to_come_in() {
+        let (card, link) = offered(20_000_000);
+        let starter_box = |liquidity: (u16, String)| -> Routes {
+            let answer = serde_json::json!({"request": "bitsov://sponsor-request#AQ", "code": "123456", "sponsor": card.node_id,
+                "amount_msat": 20_000_000, "payment_hash": "ab".repeat(32), "expires_at": now_unix() + 300});
+            let mut box_status = own_lightning(Some(true));
+            box_status["node_id"] = OWN.into();
+            box_status["api_capabilities"] = serde_json::json!(["paid_send_caps_v1", "introduction_v1", "sponsor_kit_v1"]);
+            Arc::new(move |m, p, b| match p {
+                "/status" => (200, box_status.to_string()),
+                "/payments/liquidity" => liquidity.clone(),
+                "/payments/channels" => (200, "[]".to_string()),
+                "/sponsor/request" => (200, answer.to_string()),
+                _ => happy()(m, p, b),
+            })
+        };
+        let ask = |liquidity: (u16, String), mainnet: bool| {
+            let (mut answers, asked) = ask_the_host(starter_box(liquidity), mainnet, vec![("sponsor_request", serde_json::json!({"text": link, "words_confirmed": true}))]);
+            (answers.pop().unwrap().1, asked)
+        };
+        for mainnet in [true, false] {
+            let (answer, asked) = ask(names_nobody(), mainnet);
+            assert_eq!(answer.as_ref().err().map(|e| e.contains(NO_PARTNER)), Some(true), "mainnet {mainnet}: {answer:?}");
+            assert!(!asked.iter().any(|a| a == "POST /sponsor/request"), "the box was asked for a starter invoice (mainnet {mainnet}): {asked:?}");
+        }
+        let hub = (200, serde_json::json!({"enabled": true, "providers": [PARTNER_KEY], "selected_provider": PARTNER_KEY}).to_string());
+        let (answer, asked) = ask(hub, false);
+        assert_eq!(answer.as_ref().map(|ask| ask["code"].clone()).map_err(|e| e.clone()), Ok(serde_json::json!("123456")), "a box with a starter hub asks as before");
+        assert!(asked.iter().any(|a| a == "POST /sponsor/request"), "{asked:?}");
+    }
+
+    /// The wallet read carries what the box said, so the page can hold its own forms: the
+    /// number it names, whether one is a hub, and whether the box is held to those names at
+    /// all. A box that does not say leaves it out, and the wallet is read all the same.
+    #[tokio::test]
+    async fn the_wallet_read_says_who_the_box_may_have_a_channel_with() {
+        let wallet = |liquidity: (u16, String), box_status: serde_json::Value, channels: serde_json::Value| -> Routes {
+            Arc::new(move |m, p, b| match p {
+                "/status" => (200, box_status.to_string()),
+                "/payments/balance" => (200, serde_json::json!({"balance_msat": 0}).to_string()),
+                "/payments/channels" => (200, channels.to_string()),
+                "/payments/liquidity" => liquidity.clone(),
+                _ => happy()(m, p, b),
+            })
+        };
+        let read_as = |liquidity: (u16, String), box_status: serde_json::Value, channels: serde_json::Value, mainnet: bool| async move {
+            let mut node = fake(AuthMode::Local, wallet(liquidity, box_status, channels));
+            node.state.mainnet_only = mainnet;
+            let seen = node.seen.clone();
+            let said = serde_json::to_value(read_wallet(&node.state).await.unwrap()).unwrap();
+            let channel_reads = seen.lock().unwrap().iter().filter(|(_, target, ..)| target.ends_with("/payments/channels")).count();
+            assert_eq!(channel_reads, 1, "the channels are read once for one wallet read");
+            said
+        };
+        let read = |liquidity: (u16, String), box_status: serde_json::Value| read_as(liquidity, box_status, no_channels(), false);
+        let held = || own_lightning(Some(true));
+        let hub = serde_json::json!({"enabled": true, "providers": [PARTNER_KEY], "selected_provider": PARTNER_KEY}).to_string();
+        assert_eq!(read((200, hub), held()).await["channel_partners"], serde_json::json!({"named": 1, "hub": true}));
+        let direct = serde_json::json!({"enabled": false, "providers": [PARTNER_KEY]}).to_string();
+        assert_eq!(read((200, direct), held()).await["channel_partners"], serde_json::json!({"named": 1, "hub": false}));
+        assert_eq!(read(names_nobody(), held()).await["channel_partners"], serde_json::json!({"named": 0, "hub": false}));
+        let mock = serde_json::json!({"lightning_backend": "mock", "money_ready": true});
+        assert!(read(names_nobody(), mock).await.get("channel_partners").is_none(), "another kind of wallet is not held to a list");
+        // Not held to its names: it has a channel already (in every build), or it says it
+        // takes one with anyone (with test money).
+        let free = serde_json::json!({"named": 0, "hub": false, "beyond_names": true});
+        for mainnet in [true, false] {
+            assert_eq!(read_as(names_nobody(), held(), one_channel(), mainnet).await["channel_partners"], free, "a channel, mainnet {mainnet}");
+        }
+        assert_eq!(read_as(names_nobody(), own_lightning(Some(false)), no_channels(), false).await["channel_partners"], free);
+        assert_eq!(read_as(names_nobody(), own_lightning(Some(false)), no_channels(), true).await["channel_partners"], serde_json::json!({"named": 0, "hub": false}));
+        assert!(read(names_nobody(), own_lightning(None)).await.get("channel_partners").is_none(), "a box that does not say whether it is held to its names");
+        for silent in [(404, r#"{"error":"route","code":404}"#.to_string()), (500, "boom".to_string()), (200, "{}".to_string())] {
+            let said = read(silent.clone(), held()).await;
+            assert!(said.get("channel_partners").is_none(), "{silent:?}: {said}");
+            assert_eq!(said["balance_msat"], 0);
+        }
+    }
+
     #[test]
     fn call_budget_proposal_command_covers_one_reservation() {
         let (node, _dir, _g1) = call_budget_node(Some(10_000));
@@ -38383,19 +39873,22 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
 
     /// A grant whose total covers the call but whose budget for the callee does
     /// not: the request is sent, never opened over the same grant (that would
-    /// change nothing and Ring would ask the same approval again). Only a new
-    /// window lifts the contact's budget; the request names none.
+    /// change nothing and Ring would ask the same approval again). A new window
+    /// replaces the old one whole, so the request names every budget in it.
     #[tokio::test]
     async fn call_request_asks_again_when_the_contacts_budget_cannot_hold_the_call() {
         let (node, _dir, g1) = call_budget_node_as(Some(10_000), &["read", "receive", "spend"]);
         let mut capped = g1_grant(3600, 25_000_000, 25_000_000);
-        capped["per_recipient_msat"] = serde_json::json!({A: 100_000});
-        capped["used_by_recipient"] = serde_json::json!({A: 40_000});
+        capped["per_recipient_msat"] = serde_json::json!({A: 100_000, C: 500_000, D: 30_000});
+        capped["used_by_recipient"] = serde_json::json!({A: 40_000, C: 100_000, D: 30_000});
         *g1.grant.lock().unwrap() = capped.clone();
         let view = do_spend_request(&node.state, None, Some(A)).await.unwrap();
         assert_eq!(view.state, act::SpendState::Pending, "no window opened over the contact's short budget");
+        // The callee gets the call's most. What is left in all, and for each other friend, is as before;
+        // one with nothing left still has nothing (the box takes no zero).
         assert_eq!(node.posts(), vec![("/pair/elevation-request".into(), serde_json::json!({
-            "scopes": ["spend"], "budget": {"budget_msat": 3_621_000, "ttl_secs": 86_400},
+            "scopes": ["spend"], "budget": {"budget_msat": 25_000_000, "ttl_secs": 86_400,
+                "per_recipient_msat": {A: 3_621_000, C: 400_000, D: 1}},
         }))]);
         assert_eq!(*g1.grant.lock().unwrap(), capped);
 
@@ -38407,6 +39900,118 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         let view = do_spend_request(&node.state, None, Some(A)).await.unwrap();
         assert_eq!(view.state, act::SpendState::Open);
         assert!(node.posts().is_empty());
+    }
+
+    /// Contacts approved one by one (`recipients_only`): one without an approval that is live now pays
+    /// nothing, so the call asks for one and never opens over that grant.
+    #[tokio::test]
+    async fn call_request_asks_when_the_contact_has_no_live_approval_of_its_own() {
+        let now = now_unix() as i64;
+        for (row, ends) in [(None, None), (Some(9_000_000), Some(now - 5))] {
+            let (node, _dir, g1) = call_budget_node_as(Some(10_000), &["read", "receive", "spend"]);
+            let mut relation = g1_grant(3600, 25_000_000, 25_000_000);
+            relation["recipients_only"] = true.into();
+            relation["per_recipient_msat"] = serde_json::json!({C: 500_000, D: 700_000});
+            relation["recipient_expires_at"] = serde_json::json!({C: now + 3_000, D: now - 5});
+            if let (Some(row), Some(ends)) = (row, ends) {
+                relation["per_recipient_msat"][A] = row.into();
+                relation["recipient_expires_at"][A] = ends.into();
+            }
+            *g1.grant.lock().unwrap() = relation;
+            let view = do_spend_request(&node.state, None, Some(A)).await.unwrap();
+            assert_eq!(view.state, act::SpendState::Pending, "{row:?}");
+            assert_eq!(node.posts()[0].1["budget"]["per_recipient_msat"], serde_json::json!({A: 3_621_000, C: 500_000, D: 1}), "an approval that ended is not given back");
+        }
+    }
+
+    /// Inside a weekly budget the open window already counts whole against the day, so the day looks
+    /// used up. The box gives back what that window did not spend when a new one takes its place: the
+    /// request is made, names every budget, and is asked again the same way after the weekly approval.
+    #[tokio::test]
+    async fn a_lift_inside_a_weekly_budget_keeps_what_everybody_else_has_left() {
+        for late in [false, true] {
+            let calls = call_routes(Some(10_000));
+            let weekly = Arc::new(AtomicBool::new(!late));
+            let on = weekly.clone();
+            let now = now_unix() as i64;
+            let first: Routes = Arc::new(move |m, p, b| {
+                if p == format!("/pricing/peers/{A}/call") || p == "/payments/price/401" { return calls(m, p, b); }
+                let v = match p {
+                    "/status" => serde_json::json!({"lightning_backend": "mock", "api_capabilities": ["paid_send_caps_v1",
+                        "room_terminal_outcomes_v1", "spend_budget_grant_v1", "owner_device_approval_v1", weekly_budget::CAPABILITY]}),
+                    r if r == format!("/pricing/peers/{A}") => serde_json::json!({"peer_id": A, "prices": {"kind:404": 10_000}, "age_secs": 1, "stale": false}),
+                    "/pair/grant" => {
+                        let mut grant = g1_grant(3600, 2_500_000, 2_400_000);
+                        grant["per_recipient_msat"] = serde_json::json!({A: 100_000, C: 500_000});
+                        grant["used_by_recipient"] = serde_json::json!({A: 100_000});
+                        let allowance = serde_json::json!({"daily_msat": 2_500_000, "per_call_max_msat": 700_000, "until": now + 7 * 86_400,
+                            "set_by": "device:k1", "set_at": now - 60, "remaining_msat": 0, "weekly_msat": 17_500_000, "weekly_remaining_msat": 15_000_000});
+                        serde_json::json!({"grant": grant, "allowance": if on.load(Ordering::SeqCst) { allowance } else { serde_json::Value::Null }})
+                    }
+                    "/pair/elevation/ab12" if m == "DELETE" => serde_json::json!({"status": "cancelled"}),
+                    _ => return (0, String::new()),
+                };
+                (200, v.to_string())
+            });
+            let (node, _dir, _g1) = g1_node_with(&["read", "receive", "spend"], Some(first));
+            *node.state.call_limit_reported.lock().unwrap() = node.state.node_id.lock().unwrap().clone().map(|n| (n, 10));
+            do_spend_request(&node.state, None, Some(A)).await.unwrap();
+            if late {
+                weekly.store(true, Ordering::SeqCst);
+                node.seen.lock().unwrap().clear();
+                weekly_budget::open(&node.state).await.unwrap();
+            }
+            let (_, asked) = node.posts().into_iter().find(|(p, _)| p == "/pair/elevation-request").expect("asked");
+            assert_eq!(asked["budget"], serde_json::json!({"budget_msat": 2_400_000, "ttl_secs": 86_400, "per_call_max_msat": 700_000,
+                "per_recipient_msat": {A: 171_000, C: 500_000}}), "late {late}");
+        }
+    }
+
+    /// A weekly budget renewed while a window of the old one is open. The box closes that window with
+    /// the old approval and gives back what it did not spend, but only once a new one opens: until then
+    /// it counts whole, and the day looks used up. The new window is asked for with exactly what was left.
+    #[tokio::test]
+    async fn a_renewed_weekly_budget_opens_with_what_the_old_window_had_left() {
+        let renewed = Arc::new(AtomicBool::new(false));
+        let on = renewed.clone();
+        let now = now_unix() as i64;
+        let v = weekly_budget::tests::view(true);
+        let shown = v["approval_message"].as_str().unwrap().to_owned();
+        let op = weekly_budget::tests::OP;
+        let first: Routes = Arc::new(move |m, p, _| {
+            let done = on.load(Ordering::SeqCst);
+            let reply = match p {
+                "/status" => serde_json::json!({"lightning_backend": "mock", "api_capabilities": ["paid_send_caps_v1", "room_terminal_outcomes_v1",
+                    "spend_budget_grant_v1", "owner_device_approval_v1", weekly_budget::CAPABILITY, weekly_budget::SELF_CAPABILITY]}),
+                "/pair/device-keys" => weekly_budget::tests::keys(1, &["ab"], None),
+                "/pair/grant" => {
+                    let mut old = g1_grant(3600, 2_500_000, 2_100_000);
+                    old["client_id"] = "requester".into();
+                    old["per_recipient_msat"] = serde_json::json!({A: 100_000, C: 500_000});
+                    old["used_by_recipient"] = serde_json::json!({C: 200_000});
+                    let per = if done { 1_000_000 } else { 700_000 };
+                    serde_json::json!({"grant": if done { serde_json::Value::Null } else { old },
+                        "allowance": {"daily_msat": 2_500_000, "per_call_max_msat": per, "until": now + 7 * 86_400, "set_by": "device:k1",
+                            "set_at": now, "remaining_msat": 0, "weekly_msat": 17_500_000, "weekly_remaining_msat": 17_500_000}})
+                }
+                r if r == format!("/pair/approval/{op}") => weekly_budget::tests::view(true),
+                r if m == "POST" && r == format!("/pair/approval/{op}/approve") => { on.store(true, Ordering::SeqCst); weekly_budget::tests::view(true) }
+                "/pair/elevation/ab12" => serde_json::json!({"op_id": "ab12", "status": "pending"}),
+                _ => return (0, String::new()),
+            };
+            (200, reply.to_string())
+        });
+        let (node, _dir, _g1) = g1_node_with(&["read", "receive", "spend"], Some(first));
+        if let AuthMode::Paired(session) = &mut *node.state.auth.lock().unwrap() { session.client_id = "requester".into(); }
+        with_book(&node.state, true, |b| { b.set_ceiling(crate::mainnet_limits::DAY_MSAT); Ok(()) }).unwrap();
+        do_budget_status(&node.state).await.unwrap();
+        weekly_budget::self_approve_with(&node.state, "requester", "ab", op, &shown, |_, _| std::future::ready(Ok("3045".to_string()))).await.unwrap();
+        // The page reads the budget in between, and the old window is gone from it.
+        do_budget_status(&node.state).await.unwrap();
+        weekly_budget::open(&node.state).await.unwrap();
+        let (_, asked) = node.posts().into_iter().find(|(p, _)| p == "/pair/elevation-request").expect("asked");
+        assert_eq!(asked["budget"], serde_json::json!({"budget_msat": 2_100_000, "ttl_secs": 86_400, "per_call_max_msat": 1_000_000,
+            "per_recipient_msat": {A: 100_000, C: 300_000}}));
     }
 
     #[tokio::test]

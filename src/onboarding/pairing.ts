@@ -36,7 +36,7 @@ export type ConnectionError = {
   detail: string;
 };
 
-export type NetworkRefusal = 'none' | 'mainnet' | 'unknown' | 'other' | 'local_unavailable';
+export type NetworkRefusal = 'none' | 'mainnet' | 'unknown' | 'other' | 'local_unavailable' | 'not_mainnet';
 
 export type LiveStoreBackup = 'excluded' | 'not_yet' | 'failed';
 
@@ -49,6 +49,15 @@ export type NodeStatus = {
   unlock_state?: 'ready' | 'no-password' | 'not-enrolled' | 'pending-approval';
   pending_device?: { fingerprint: string | null; owner_action: string | null } | null;
   attempts_left?: number | null;
+  /** Since when the box has been locked, as its lock status says (unix seconds, its own clock); absent when it is not locked or did not say. */
+  locked_since?: number | null;
+  /** The box a saved link connects this app to (its id), also while that box does not answer. */
+  paired_box?: string | null;
+  /**
+   * When that box itself last answered the host in this run (unix seconds): a reply to a request,
+   * or its lock status. Absent while it has not answered. `ready` alone is not an answer.
+   */
+  box_answered_at?: number | null;
   remember_offer?: boolean;
   local_owner?: boolean;
   owner_warning?: string | null;
@@ -62,6 +71,10 @@ export type NodeStatus = {
   network_refusal?: NetworkRefusal;
   /** Debug build with the `regtest-test` feature: it also accepts regtest nodes. */
   regtest_test_build?: boolean;
+  /** The mainnet beta build: it uses real bitcoin and accepts only a mainnet box. */
+  mainnet_beta?: boolean;
+  /** This app runs no box on this computer: it only connects to one elsewhere. */
+  remote_only?: boolean;
   retry_after_secs?: number | null;
   /** Somebody has a box behind this app. Null while startup has not looked yet; absent from an older host. */
   returning?: boolean | null;
@@ -111,6 +124,24 @@ export type PairingView = {
   refused?: boolean;
 };
 
+/**
+ * What the host of an app that runs no box says while no link to a box is saved (the host's
+ * `REMOTE_ONLY_PAIR`). It is the first screen after install, not a failure: nothing was tried.
+ */
+export const CONNECT_BOX_FIRST = 'Connect this BitSov to your box on another computer to continue.';
+
+/** Host answer to a first link while a connection is live: nothing is saved. Read by its text; quitting alone changes nothing. */
+export const REPLACE_WHILE_CONNECTED = 'remote access is already active; quit BitSov before replacing its pairing link';
+
+/**
+ * The first link of a box that is not set up, given to an app that is connected to another box: the host's join
+ * path answers "unclaimed", and its path for a first link answers that a connection is live.
+ */
+export function firstLinkWhileConnected(error: unknown): boolean {
+  if (error && typeof error === 'object' && 'kind' in error) return error.kind === 'unclaimed';
+  return withoutErrorPrefix(String(error)) === REPLACE_WHILE_CONNECTED;
+}
+
 export type StepStatus = 'todo' | 'active' | 'done' | 'failed' | 'skipped' | 'blocked';
 export type Step = { id: 'node' | 'pair' | 'identity' | 'fund'; label: string; status: StepStatus };
 
@@ -131,7 +162,7 @@ export const INITIAL_PAIRING: PairingView = {
  */
 export function onboardingSteps(status: NodeStatus, pairing: PairingView, trustAck: boolean, phone = false): Step[] {
   const nodeUp = pairing.state !== 'starting' || status.ready;
-  const node: StepStatus = nodeUp ? 'done' : status.error ? 'failed' : 'active';
+  const node: StepStatus = nodeUp ? 'done' : status.error && status.error !== CONNECT_BOX_FIRST ? 'failed' : 'active';
 
   const pair: StepStatus = phone && (!pairing.remote || !nodeUp)
     ? 'active'

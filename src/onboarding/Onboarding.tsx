@@ -4,12 +4,13 @@ import { deviceWord, isMobilePlatform } from '../platform';
 import type { JoinInput, JoinView } from './AddDevice';
 import { BoxIllustration } from './BoxIllustration';
 import { LocalNodeSwitch } from './LocalNodeSwitch';
+import { mainnetBuild } from '../control/testMoney';
 import { LocalNodeSetup } from './LocalNodeSetup';
 import { DeviceApprovals } from './DeviceApprovals';
 import { SoftError } from '../control/SoftError';
 import { softenError } from '../control/userFacing';
 import { createEffect, createSignal, For, Match, onMount, Show, Switch } from 'solid-js';
-import { normalizePairingLink, onboardingDiagnostic, pairingProblem, withoutErrorPrefix, type PairingProblem, onboardingSteps, scopeWords, SECURE_STORAGE_KEPT, type NodeStatus, type PairingView } from './pairing';
+import { CONNECT_BOX_FIRST, firstLinkWhileConnected, normalizePairingLink, onboardingDiagnostic, pairingProblem, withoutErrorPrefix, type PairingProblem, onboardingSteps, scopeWords, SECURE_STORAGE_KEPT, type NodeStatus, type PairingView } from './pairing';
 import type { DeviceView } from '../control/types';
 import type { RemoteImportView, RemotePreviewView } from '../control/source';
 import { usePairingActivity } from '../pairingActivity';
@@ -142,7 +143,8 @@ export function Onboarding(props: {
   onTargetChange?: (target: NodeTarget) => void;
   device?: () => DeviceView | null;
   joinDevice?: (input: JoinInput) => Promise<JoinView>;
-  onForgetRemote?: () => Promise<void>;
+  /** `asked`: the person was asked first and said yes (an app that runs no box forgets nothing without it). */
+  onForgetRemote?: (asked?: boolean) => Promise<void>;
   onPreviewRemote?: (link: string) => Promise<RemotePreviewView>;
   onBusyChange?: (busy: boolean) => void;
   onImportRemote?: (link: string) => Promise<RemoteImportView>;
@@ -182,7 +184,16 @@ export function Onboarding(props: {
   );
   const localUnavailable = () => props.status().network_refusal === 'local_unavailable';
   // Nor is a new box here offered beside somebody's link that could not be read.
-  const noLocal = () => localUnavailable() || props.status().link_unreadable === true;
+  // An app that runs no box here (the mainnet beta, or the host says so) connects only to a box elsewhere: this Mac is never offered as one.
+  const runsNoBox = () => mainnetBuild() || props.status().remote_only === true;
+  const noLocal = () => runsNoBox() || localUnavailable() || props.status().link_unreadable === true;
+  // An app that runs no box on this computer: there is no "where", only the link to the box, and
+  // no other BitSov that could show it. The first link is made at the box.
+  const noBoxHere = () => !phone() && (runsNoBox() || props.status().error === CONNECT_BOX_FIRST);
+  // Such an app has a saved link when it has taken one up in this run (also one it cannot read or could not use),
+  // or when one was saved or removed just now. With none saved its host says only "connect to your box first".
+  const linkSaved = () => props.pairing().state !== 'starting' || props.status().link_unreadable === true || remoteChoiceEdited()
+    || (!!props.status().error && props.status().error !== CONNECT_BOX_FIRST);
   // This Mac is the default. A home box stays available under Advanced, so the first screen's choice is create or restore.
   // Folded only while This Mac is the choice: a home box already chosen (a pairing link, a saved box) stays in view and in one group.
   const foldHome = () => !phone() && !noLocal() && stage() === 'node' && target() === 'local';
@@ -205,6 +216,8 @@ export function Onboarding(props: {
   const [confirming, setConfirming] = createSignal(false);
   const [remoteRevision, setRemoteRevision] = createSignal(0);
   const [remoteChoiceEdited, setRemoteChoiceEdited] = createSignal(false);
+  // The saved link was removed in this window: the connection is live until the app is quit.
+  const [removedHere, setRemovedHere] = createSignal(false);
   const [importResult, setImportResult] = createSignal<RemoteImportView | null>(null);
   const [importError, setImportError] = createSignal<PairingProblem | null>(null);
   const busy = () => importing() || previewing() || scanning() || forgetting() || confirming();
@@ -279,7 +292,10 @@ export function Onboarding(props: {
       setSavedHostedBy(result.hosted_by ?? null);
       setImportResult(result);
     } catch (error) {
-      setImportError(pairingProblem(error));
+      // An app that runs no box, still connected to one: the first link of another box is taken at the next start,
+      // once the old connection is removed. The host's answers here name a phone, or quitting alone.
+      setImportError(runsNoBox() && firstLinkWhileConnected(error)
+        ? { text: t(removedHere() ? 'obQuitThenPaste' : 'obConnectedToAnother'), known: true } : pairingProblem(error));
     } finally { setImporting(false); }
   };
 
@@ -305,14 +321,15 @@ export function Onboarding(props: {
     document.getElementById(props.pairingInputId ?? 'remote-pairing-link')?.focus();
   };
 
-  const forgetRemote = async () => {
+  const forgetRemote = async (asked?: boolean) => {
     if (busy()) return;
     setPreview(null);
     setRemoteLink('');
     setForgetting(true);
     try {
-      await props.onForgetRemote!();
+      await (asked ? props.onForgetRemote!(true) : props.onForgetRemote!());
       setRemoteChoiceEdited(true);
+      setRemovedHere(true);
       setSavedHostedBy(undefined);
       setImportResult(null);
       setImportError(null);
@@ -352,17 +369,17 @@ export function Onboarding(props: {
               when={!props.pairing().bootstrap}
               fallback={<Show when={props.status().local_owner && !props.pairing().remote} fallback={<p class="lede">{t('obNoIdentity')}{' '}{props.pairing().remote ? t('obRestoreAtNode') : t('obRestoreOnMac')} {t('obCreateNotAvailable')}</p>}><p class="lede">{props.status().owner_no_touch_id ? t('obCreateIdentityBelowNoTouchId') : t('obCreateIdentityBelow')}</p></Show>}
             >
-              <p class="lede">{phone() ? t('obPhoneTrustLede') : t('obReadTrust')}</p>
+              <p class="lede">{phone() ? t('obPhoneTrustLede') : t(props.pairing().remote ? 'obReadTrustElsewhere' : 'obReadTrust')}</p>
             </Show>
           </header>
         }
       >
         <header class="ob-head" data-ob-head="node">
           <Show when={target() !== 'local'}><BoxIllustration /></Show>
-          <h1>{phone() ? t('obConnectDevice', device()) : props.status().local_setup_needed && target() === 'local' ? t('obSetUpMacTitle') : t('obWhereNode')}</h1>
+          <h1>{phone() ? t('obConnectDevice', device()) : noBoxHere() ? t('obConnectBoxTitle') : props.status().local_setup_needed && target() === 'local' ? t('obSetUpMacTitle') : t('obWhereNode')}</h1>
           <p class="lede">{phone()
             ? t('obDevicePayments', device())
-            : t('obPaymentsShort')}</p>
+            : noBoxHere() ? t('obConnectBoxLede') : t('obPaymentsShort')}</p>
         </header>
       </Show>
 
@@ -442,7 +459,8 @@ export function Onboarding(props: {
             </Show>
           </details>
         </Show>
-        <Show when={!foldHome() && !phone() && stage() === 'node'}>
+        {/* An app that runs no box has one way only: nothing to choose between, and no phone beside it. */}
+        <Show when={!foldHome() && !phone() && !noBoxHere() && stage() === 'node'}>
           <ChoiceDetails localAvailable={!noLocal()} />
         </Show>
 
@@ -457,9 +475,11 @@ export function Onboarding(props: {
         </p>
       </div>
 
-      {/* "Use this Mac instead" means nothing on a phone. */}
-      <Show when={!phone() && !noLocal() && props.onForgetRemote && (props.pairing().remote || target() !== 'local' || remoteChoiceEdited())}>
-        <LocalNodeSwitch onForget={forgetRemote} disabled={busy()} remoteRevision={remoteRevision()} />
+      {/* "Use this Mac instead" means nothing on a phone. An app that runs no box has no "instead": once a link is
+          saved it offers only to remove it, and asks first. Without that step a saved box that this app will not
+          use, or the wrong box, could not be changed for a new box: its first link is taken only at a start with none saved. */}
+      <Show when={!phone() && props.onForgetRemote && (runsNoBox() ? linkSaved() : !noLocal() && (props.pairing().remote || target() !== 'local' || remoteChoiceEdited()))}>
+        <LocalNodeSwitch remoteOnly={runsNoBox()} onForget={forgetRemote} disabled={busy()} remoteRevision={remoteRevision()} />
       </Show>
 
       <Show when={!phone() && !noLocal() && props.onSetupLocal && props.status().local_setup_needed && !props.pairing().remote && target() === 'local'}>
@@ -601,7 +621,7 @@ export function Onboarding(props: {
           <div class="panel pairing error" data-pairing="refused">
             <h2>{t('obRefusedTitle')}</h2>
             <p class="err-note" role="alert" data-refused-summary>{t('obRefusedLine')}</p>
-            <p class="hint">{props.onScanRemote ? t('obRefusedHow') : t('obRefusedHowPaste')}</p>
+            <p class="hint">{runsNoBox() ? t('obRefusedHowBox') : props.onScanRemote ? t('obRefusedHow') : t('obRefusedHowPaste')}</p>
             <button type="button" class="primary" data-pair-again disabled={busy()} onClick={() => void pairAgain()}>
               {scanning() ? t('obScanning') : props.onScanRemote ? t('obScanNewQr') : t('obPasteNewLink')}
             </button>
@@ -617,7 +637,7 @@ export function Onboarding(props: {
         <Match when={props.pairing().state === 'failed'}>
           <div class="panel pairing error" data-pairing="failed">
             <h2>{t('obPairingFailedTitle')}</h2>
-            <SoftError message={onboardingDiagnostic(props.pairing().reason ?? t('obPairingFailed'), t('obPairingLinkHelp'))} summary={t('obCouldNotPair')} detailNote={t('obNoFallback')} onReconnect={props.onRetry} />
+            <SoftError message={onboardingDiagnostic(props.pairing().reason ?? t('obPairingFailed'), t('obPairingLinkHelp'))} summary={t('obCouldNotPair')} detailNote={noBoxHere() ? undefined : t('obNoFallback')} onReconnect={props.onRetry} />
             <p class="hint" data-help-after-error><HelpLink /></p>
           </div>
         </Match>
@@ -660,7 +680,9 @@ export function Onboarding(props: {
       <Show when={target() !== 'local'}>
       <form class="panel pairing remote-form" data-remote-access onSubmit={importRemote}>
         <h2>{props.onScanRemote ? t('obScanPasteLink') : t('obPasteLink')}</h2>
-        <p class="hint">{t('obJoinFromOwner')}</p>
+        <Show when={noBoxHere()} fallback={<p class="hint">{t('obJoinFromOwner')}</p>}>
+          <p class="hint" data-link-from-box>{t('obLinkFromBox')}</p>
+        </Show>
         <p class="hint">{t('obAfterPowerCut')}</p>
         <Show when={props.onScanRemote}>
           <p class="hint">{t('obCameraPurpose')}</p>
@@ -709,7 +731,8 @@ export function Onboarding(props: {
             <button type="button" class="quiet" data-cancel-pairing-review disabled={busy()} onClick={() => editLink('')}>{t('obCloseReview')}</button>
           </Show>
         </div>
-        <p class="hint">{phone() ? t('obLinkSavedConnect', device()) : t('obLinkStored')}</p>
+        {/* An app that runs no box connects at once, or says after the link is taken that it must be opened again. */}
+        <Show when={!noBoxHere()}><p class="hint">{phone() ? t('obLinkSavedConnect', device()) : t('obLinkStored')}</p></Show>
         <Show when={importResult()}>
           {(result) => (
             <p class="ok-note" data-import-result>

@@ -72,7 +72,7 @@ it.each([false, true])('funding-address refusal joins the shared readiness notic
     node_overview: () => ({ money_ready: ready, node_id: own, status: 'ok', version: 'api v2', connected_peers: 0, e2ee_sessions: 0, pending_deliveries: 0, lightning_available: lastReady, block_height: null, uptime_secs: 1, lightning_backend: 'ldk', chain_backend: 'esplora', read_at: Date.now() }),
     peers_list: () => [], rooms_list: () => [],
     payments_overview: () => ({ balance_msat: 0, lightning_outbound_msat: 0, channels: [] }),
-    fund_state: () => { stateCalls++; return ({ current_step: 'connecting', tier: 'light', funding_address: null, funding_amount_sats_required: null, funding_amount_sats_received: 0, funding_evidence: null, funded: false }); },
+    fund_state: () => { stateCalls++; return ({ current_step: 'funding', tier: 'full', funding_address: null, funding_amount_sats_required: 10_000, funding_amount_sats_received: 0, funding_evidence: null, funded: false }); },
     spend_status: () => ({ state: 'locked', basis: null, open_until_ms: null, pending: null, window_ms: 600_000 }),
     'plugin:event|listen': () => 1,
     'plugin:event|unlisten': () => null,

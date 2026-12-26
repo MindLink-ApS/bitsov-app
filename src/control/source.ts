@@ -15,6 +15,7 @@ import { costBoxes, forgetCosts } from './messageCosts';
 import { listen } from '@tauri-apps/api/event';
 import type { NodeStatus, PairingView } from '../onboarding/pairing';
 import type {
+  ToldMost,
   OwnerContactApproval,
   OpList,
   OpView,
@@ -127,16 +128,25 @@ export interface Source {
   pairingStatus(): Promise<PairingView>;
   trustAcknowledge(nodeId: string, remote: boolean, legacy: boolean): Promise<boolean>;
   pairingRetry(): Promise<PairingView>;
-  /** `box`: the one forgotten, so that only what this device kept of it goes; without it, all of it does. */
-  remoteAccessForget(box?: string | null): Promise<void>;
+  /**
+   * `asked`: the person was asked first and said yes. An app that runs no box here forgets nothing without it.
+   * `box`: the one forgotten, so that only what this device kept of it goes; without it, all of it does.
+   */
+  remoteAccessForget(asked?: boolean, box?: string | null): Promise<void>;
   remoteAccessPreview(link: string): Promise<RemotePreviewView>;
   remoteAccessImport(link: string): Promise<RemoteImportView>;
   /** Remote only: replace the saved link with a reviewed, confirmed ticket for another node and attach immediately. */
   remoteAccessReplace(link: string): Promise<RemoteImportView>;
   identityRestore(mnemonic: string): Promise<RestoreOutcome>;
-  fundState(): Promise<FundState | null>;
-  fundStart(sats: number): Promise<FundState>;
-  fundingAddress(): Promise<FundingAddress>;
+  fundState(words?: boolean): Promise<FundState | null>;
+  /**
+   * `words`: set by `fundingSource` alone, in the mainnet beta: the box's 24 words are on paper. Its host refuses without it.
+   * `sats`: the balance the box is asked to reach; the box counts a deposit by its whole balance, and a new start
+   * takes the place of one under way. `end`: the person sends no more, and `sats` is what the box holds (zero when nothing).
+   */
+  /** `add`: what the person adds, so the host sets the number from its own read (the mainnet beta). */
+  fundStart(sats: number, words?: boolean, end?: boolean, add?: number): Promise<FundState>;
+  fundingAddress(words?: boolean): Promise<FundingAddress>;
   // control center (read / receive only)
   nodeOverview(): Promise<NodeOverview>;
   peers(): Promise<Peer[]>;
@@ -196,7 +206,7 @@ export interface Source {
   sponsorReconcile(introId: string): Promise<void>;
   sponsorCancel(introId: string): Promise<void>;
   /** K1 slice 2 (newcomer): ask for the offered gift. Nothing is sent. */
-  sponsorRequest(text: string): Promise<FundingAsk>;
+  sponsorRequest(text: string, words?: boolean): Promise<FundingAsk>;
   sponsorRequestStatus(paymentHash: string): Promise<FundingStatus>;
   firstContactRequest(peer: string, maxMsat: number, budgetMsat?: number): Promise<OwnerContactApproval | null>;
   /**
@@ -312,7 +322,7 @@ export interface Source {
   budgetPause(): Promise<BudgetView>;
   budgetResume(): Promise<BudgetView>;
   roomQuote(roomId: string): Promise<RoomQuote>;
-  invoiceCreate(amountMsat: number, note: string): Promise<InvoiceView>;
+  invoiceCreate(amountMsat: number, note: string, words?: boolean): Promise<InvoiceView>;
   invoiceAmount(bolt11: string): Promise<InvoiceAmount>;
   /** Read only: whether an invoice we issued was paid to this node. */
   invoiceStatus(bolt11: string): Promise<InvoiceStatus>;
@@ -345,7 +355,7 @@ export interface Source {
   /** Validate the admission for local teardown without releasing it. */
   closeCallAdmission(operationId: string, peer: string, callId: string): Promise<void>;
   /** One paid call signal (kinds 400-403) under the message budget rules; a node-routed offer carries the agreed minutes. */
-  callSignal(peer: string, kind: number, plaintext: string, maxMsat: number, minutes?: MinutesConsent, maxHangupMsat?: number): Promise<CallReceipt>;
+  callSignal(peer: string, kind: number, plaintext: string, maxMsat: number, minutes?: MinutesConsent, maxHangupMsat?: number, told?: ToldMost): Promise<CallReceipt>;
   /** An answer or a declined hangup to a ringing call as a free reply: zero cap, no grant; refused unless both nodes take free replies. */
   callFreeReply(peer: string, kind: number, plaintext: string): Promise<CallReceipt>;
   /** M6: one call's paid interval and reservation at the node; null once the node no longer lists it. Read-only. */
@@ -386,6 +396,8 @@ export type PaySettled = ({ ok: true; value: string } | { ok: false; error: Acti
   node_id?: string | null;
 };
 
+const wordsSaid = (words?: boolean) => (words ? { words_confirmed: true } : {});
+
 /** A box's id as the host writes it when it only names it (`node_id_fingerprint`). */
 const boxFingerprint = (id: string) => `${id.slice(0, 8)}…${id.slice(-8)}`;
 export const hostSource: Source = {
@@ -397,7 +409,10 @@ export const hostSource: Source = {
   pairingStatus: () => invoke<PairingView>('pairing_status'),
   trustAcknowledge: (node_id, remote, legacy) => invoke<boolean>('trust_acknowledge', { node_id, remote, legacy }),
   pairingRetry: () => invoke<PairingView>('pairing_retry'),
-  remoteAccessForget: async (box) => { await invoke<void>('remote_access_forget'); forgetCosts(box); },
+  remoteAccessForget: async (asked, box) => {
+    await (asked === true ? invoke<void>('remote_access_forget', { confirmed: true }) : invoke<void>('remote_access_forget'));
+    forgetCosts(box);
+  },
   remoteAccessPreview: (link) => invoke<RemotePreviewView>('remote_access_preview', { link }),
   remoteAccessImport: async (link) => {
     try { return await invoke<RemoteImportView>('remote_access_connect', { link }); }
@@ -426,9 +441,9 @@ export const hostSource: Source = {
   nodeRepairInitialized: (confirmed) => invoke<void>('node_repair_initialized', { confirmed }),
   nodeRepairPriceFloor: (confirmed) => invoke<void>('node_repair_price_floor', { confirmed }),
   identityRestore: (mnemonic) => invoke<RestoreOutcome>('identity_restore', { mnemonic }),
-  fundState: () => invoke<FundState | null>('fund_state'),
-  fundStart: (sats) => invoke<FundState>('fund_start', { funding_amount_sats: sats }),
-  fundingAddress: () => invoke<FundingAddress>('funding_address'),
+  fundState: (words) => invoke<FundState | null>('fund_state', words ? wordsSaid(words) : undefined),
+  fundStart: (sats, words, end, add) => invoke<FundState>('fund_start', { funding_amount_sats: sats, ...wordsSaid(words), ...(end ? { end: true } : {}), ...(add !== undefined ? { add_sats: add } : {}) }),
+  fundingAddress: (words) => invoke<FundingAddress>('funding_address', words ? wordsSaid(words) : undefined),
   nodeOverview: () => invoke<NodeOverview>('node_overview'),
   peers: () => invoke<Peer[]>('peers_list'),
   rooms: () => invoke<Room[]>('rooms_list'),
@@ -476,7 +491,7 @@ export const hostSource: Source = {
   sponsorOwnerApproval: (candidate, code) => invoke<SponsorOwnerApproval>('sponsor_owner_approval', { candidate, code }),
   sponsorReconcile: (introId) => invoke<void>('sponsor_reconcile', { intro_id: introId }),
   sponsorCancel: (introId) => invoke<void>('sponsor_cancel', { intro_id: introId }),
-  sponsorRequest: (text) => invoke<FundingAsk>('sponsor_request', { text }),
+  sponsorRequest: (text, words) => invoke<FundingAsk>('sponsor_request', { text, ...wordsSaid(words) }),
   sponsorRequestStatus: (paymentHash) => invoke<FundingStatus>('sponsor_request_status', { payment_hash: paymentHash }),
   firstContactRequest: (recipient, maxMsat, budgetMsat) => invoke<OwnerContactApproval | null>('first_contact_request', { recipient, max_msat: maxMsat, contact_budget_msat: budgetMsat ?? null }),
   firstContactStatus: (id, recipient, maxMsat) => invoke<OwnerContactApproval>('first_contact_status', { id, recipient: recipient ?? null, max_msat: maxMsat ?? null }),
@@ -534,7 +549,7 @@ export const hostSource: Source = {
   budgetPause: () => invoke<BudgetView>('budget_pause'),
   budgetResume: () => invoke<BudgetView>('budget_resume'),
   roomQuote: (roomId) => invoke<RoomQuote>('room_quote', { room_id: roomId }),
-  invoiceCreate: (amountMsat, note) => invoke<InvoiceView>('invoice_create', { amount_msat: amountMsat, note, expiry_secs: null }),
+  invoiceCreate: (amountMsat, note, words) => invoke<InvoiceView>('invoice_create', { amount_msat: amountMsat, note, expiry_secs: null, ...wordsSaid(words) }),
   invoiceAmount: (bolt11) => invoke<InvoiceAmount>('invoice_amount', { bolt11 }),
   invoiceStatus: (bolt11) => invoke<InvoiceStatus>('invoice_status', { bolt11 }),
   paymentRecords: (bolt11) => invoke<PaymentRecord[]>('payment_records', { bolt11 }),
@@ -560,7 +575,7 @@ export const hostSource: Source = {
   callQuote: (peer) => invoke<CallQuote>('call_quote', { peer }),
   closeCallAdmission: (operationId, peer, callId) => invoke<void>('op_close_call', { operation_id: operationId, peer, call_id: callId }),
   callFreeReply: (peer, kind, plaintext) => invoke<CallReceipt>('call_free_reply', { peer, kind, plaintext }),
-  callSignal: (peer, kind, plaintext, maxMsat, minutes, maxHangupMsat) => invoke<CallReceipt>('call_signal', { peer, kind, plaintext, max_msat: maxMsat, ...(minutes ? { minutes } : {}), ...(maxHangupMsat !== undefined ? { max_hangup_msat: maxHangupMsat } : {}) }),
+  callSignal: (peer, kind, plaintext, maxMsat, minutes, maxHangupMsat, told) => invoke<CallReceipt>('call_signal', { peer, kind, plaintext, max_msat: maxMsat, ...(told ? { told } : {}), ...(minutes ? { minutes } : {}), ...(maxHangupMsat !== undefined ? { max_hangup_msat: maxHangupMsat } : {}) }),
   callStatus: (peer, callId) => invoke<CallStatus | null>('call_status', { peer, call_id: callId }),
   callBlock: (peer, callId, seq) => invoke<CallReceipt>('call_block', { peer, call_id: callId, seq }),
   callHold: (peer, callId, confirmReservedMsat) => invoke<CallStatus>('call_hold', { peer, call_id: callId, ...(confirmReservedMsat === null ? {} : { confirm_reserved_msat: confirmReservedMsat }) }),

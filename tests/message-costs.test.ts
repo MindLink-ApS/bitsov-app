@@ -36,7 +36,7 @@ it('is deleted when the box is forgotten, and only then', async () => {
   expect(keptCost(BOX, 'a')).toBe(1005);
   vi.stubGlobal('__TAURI_INTERNALS__', { invoke: () => Promise.resolve() });
   rememberCost(OTHER, 'b', { amount_msat: 1000, fee_paid_msat: 7 });
-  await hostSource.remoteAccessForget(BOX.toUpperCase());
+  await hostSource.remoteAccessForget(undefined, BOX.toUpperCase());
   // Only the box that was forgotten: another box's are another box's.
   expect(keptCost(BOX, 'a')).toBeNull();
   expect(keptCost(OTHER, 'b')).toBe(1007);

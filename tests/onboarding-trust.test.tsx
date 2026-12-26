@@ -159,6 +159,9 @@ it('a Danish trust save failure shows the Danish message, not the raw error', as
 // that BitSov never shows or copies it.
 const KEYS_EN = 'Your keys stay in your box. BitSov shows a new recovery phrase only once, during setup, so you can write it down. A phrase you type to restore goes straight to your box. The app keeps no copy.';
 const KEYS_DA = 'Dine nøgler bliver i din boks. BitSov viser en ny gendannelsessætning kun én gang, under opsætningen, så du kan skrive den ned. En sætning, du skriver for at gendanne, går direkte til din boks. Appen gemmer ingen kopi.';
+// A box elsewhere takes no phrase from this app, so its page promises nothing about one typed here.
+const KEYS_EN_ELSEWHERE = 'Your keys stay in your box. BitSov shows a new recovery phrase only once, during setup, so you can write it down. The app keeps no copy.';
+const KEYS_DA_ELSEWHERE = 'Dine nøgler bliver i din boks. BitSov viser en ny gendannelsessætning kun én gang, under opsætningen, så du kan skrive den ned. Appen gemmer ingen kopi.';
 
 it.each([true, false])('the English G6 disclosure describes the one-time phrase display, not a never-shown promise (remote=%s)', async remote => {
   setLanguagePref('en');
@@ -167,7 +170,8 @@ it.each([true, false])('the English G6 disclosure describes the one-time phrase 
   const selector = `[data-gate="g6-${remote ? 'remote' : 'local'}-trust"]`;
   await vi.waitFor(() => expect(document.querySelector(selector)).not.toBeNull());
   const text = document.querySelector(selector)!.textContent!.replace(/\s+/g, ' ');
-  expect(text).toContain(KEYS_EN);
+  expect(text).toContain(remote ? KEYS_EN_ELSEWHERE : KEYS_EN);
+  expect(text.includes('A phrase you type to restore')).toBe(!remote);
   expect(text).not.toContain('never shows you your recovery phrase');
   expect(text).not.toContain('never copies it');
 });
@@ -195,7 +199,7 @@ it.each([true, false])('renders the G6 disclosure and its button in Danish (remo
     expect([...disclosure.querySelectorAll('code')]).toEqual([address.querySelector('code')]);
     for (const p of disclosure.querySelectorAll(':scope > p')) expect(p.textContent).not.toContain('127.0.0.1');
   }
-  expect(text).toContain(KEYS_DA);
+  expect(text).toContain(remote ? KEYS_DA_ELSEWHERE : KEYS_DA);
   expect(text).not.toContain('viser dig aldrig');
   for (const english of ['read this before you deposit', 'Your keys stay in your box', 'Only fund a node']) expect(text).not.toContain(english);
   const buttons = [...document.querySelectorAll('button')].map(b => b.textContent?.trim());
@@ -203,8 +207,9 @@ it.each([true, false])('renders the G6 disclosure and its button in Danish (remo
   expect(buttons).not.toContain('I understand — continue');
 });
 
+// The form for a recovery phrase exists only for a box on this computer: the host sends a phrase to no other box.
 it('a successful restore clears an earlier failed trust save', async () => {
-  const { state } = host();
+  const { state } = host(null, false);
   mount();
   await failTrustSave(state);
   await submitRestore();
@@ -215,7 +220,7 @@ it('a successful restore clears an earlier failed trust save', async () => {
 });
 
 it('a failed restore after a failed trust save shows only the restore error', async () => {
-  const { state } = host();
+  const { state } = host(null, false);
   mount();
   await failTrustSave(state);
   state.restoreFail = true;
@@ -275,7 +280,7 @@ it('a node id that is briefly missing on a poll is not a new trust boundary', as
 });
 
 it('a trust save that fails after a restore cleared the gate does not bring its error back', async () => {
-  const { state, invoke } = host();
+  const { state, invoke } = host(null, false);
   let fail!: (error: Error) => void;
   const pending = new Promise<boolean>((_, reject) => { fail = reject; });
   vi.stubGlobal('__TAURI_INTERNALS__', { invoke: (cmd: string, args?: Record<string, unknown>) =>

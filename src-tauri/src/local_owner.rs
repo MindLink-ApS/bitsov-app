@@ -1133,7 +1133,7 @@ pub fn hand_over(app: &AppHandle<impl tauri::Runtime>, state: &NodeState) -> boo
     true
 }
 async fn mark_live(state: &NodeState, expected: &str, start: u64) -> Result<(), String> {
-    let check = if state.signet_only {
+    let check = if state.network_restricted {
         let generation = *state.remote_connect_generation.borrow();
         let epoch = *state.network_auth_epoch.lock().unwrap();
         let token = state.token.lock().unwrap().clone().ok_or("the node is not authenticated yet")?;

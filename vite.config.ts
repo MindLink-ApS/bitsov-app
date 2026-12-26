@@ -262,10 +262,31 @@ export function devPort(env: Record<string, string | undefined>): number {
 }
 
 // The beta funding cap per box, in sats: a whole positive number, or "" (off,
-// the default). Only a mainnet beta build sets it; no packaging script does yet.
+// the default). A mainnet beta build must set it (mainnetBetaFlag). At most
+// fifteen digits: a longer number is one the page cannot read exactly, and the
+// host reads the same setting by the same rule (src-tauri/src/funding_cap.rs).
 export function betaFundingCapFlag(env: Record<string, string | undefined>): string {
   const value = (env.VITE_BETA_FUNDING_CAP_SATS ?? '').trim();
-  return /^[1-9]\d*$/.test(value) ? value : '';
+  return /^[1-9]\d{0,14}$/.test(value) ? value : '';
+}
+
+// The mainnet beta (real bitcoin): "1" only when the build process names
+// BITSOV_BUILD_NETWORK=mainnet, exactly. src-tauri/src/build_network.rs holds
+// the host half to the same flag, its own feature and the package's identifier.
+// Such a build stops when it carries the test-money limits or names no ceiling
+// for what may be put into a box.
+export function mainnetBetaFlag(env: Record<string, string | undefined>): '1' | '0' {
+  if (env.BITSOV_BUILD_NETWORK === 'bitcoin') {
+    throw new Error('BITSOV_BUILD_NETWORK=bitcoin is not a build. The mainnet beta names it BITSOV_BUILD_NETWORK=mainnet.');
+  }
+  if (env.BITSOV_BUILD_NETWORK !== 'mainnet') return '0';
+  if (betaSpendLimitsFlag(env) === '1') {
+    throw new Error('VITE_BETA_SPEND_LIMITS=1 is for test money. The mainnet beta has its own limits (src-tauri/src/mainnet_limits.rs).');
+  }
+  if (betaFundingCapFlag(env) === '') {
+    throw new Error('A mainnet beta build needs VITE_BETA_FUNDING_CAP_SATS: the most a box may hold, in whole sats.');
+  }
+  return '1';
 }
 
 // The flags a release build was made with, from the same functions as `define`,
@@ -314,6 +335,7 @@ export default defineConfig({
     'import.meta.env.VITE_KNOCK_IN_SEND': JSON.stringify(knockInSendFlag(process.env)),
     'import.meta.env.VITE_PASTE_ON_WELCOME': JSON.stringify(pasteOnWelcomeFlag(process.env)),
     'import.meta.env.VITE_BETA_FUNDING_CAP_SATS': JSON.stringify(betaFundingCapFlag(process.env)),
+    'import.meta.env.VITE_MAINNET_BETA': JSON.stringify(mainnetBetaFlag(process.env)),
     __APP_COMMIT__: JSON.stringify(appCommit(process.env)),
     __APP_VERSION__: JSON.stringify(appVersion(process.env)),
     __APP_RELEASED__: JSON.stringify(appReleased(process.env)),

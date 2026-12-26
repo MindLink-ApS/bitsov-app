@@ -156,11 +156,14 @@ pub(crate) fn self_prompt(view: &View) -> String {
 }
 
 /// What this app asks for (ownerApproval.ts `WEEKLY_BUDGET_TERMS_STANDARD`),
-/// the numbers its card states. A self approval signs nothing else.
+/// the numbers its card states. A self approval signs nothing else. A payment
+/// is at most 1,000 sats: the box holds a whole call as one, and an hour at 10
+/// a minute with routing is 906 and the offer. That is also what a box lets go
+/// in ten minutes.
 pub(crate) const STANDARD: Terms = Terms {
     weekly_msat: 17_500_000,
     daily_msat: 2_500_000,
-    per_call_max_msat: 700_000,
+    per_call_max_msat: 1_000_000,
     days: 7,
 };
 
@@ -332,7 +335,9 @@ where
     live()?;
     keep_box_terms(state, read);
     let BoxTermsRead::Read { bounds, .. } = read else { return Err(box_quiet()) };
-    let asked = asked(crate::budget::beta_spend_limits(), bounds.unwrap_or(grant::SpendBounds::DEFAULT));
+    let bounds = bounds.unwrap_or(grant::SpendBounds::DEFAULT);
+    let bounds = if state.mainnet_only { crate::mainnet_limits::narrow_bounds(bounds) } else { bounds };
+    let asked = asked(crate::budget::beta_spend_limits(), bounds);
     // The requester's own read, then again right before the prompt: any
     // change in between, and nothing is shown or signed.
     let first = owner_approval::status(state, op_id).await;
@@ -360,9 +365,13 @@ where
     if now_client.as_deref() != Some(client) {
         return Err(changed());
     }
+    // The box closes an open window with the budget it came from; the next one is asked for with
+    // what this one has left (`post_elevation_request`). Read last: a message may have gone meanwhile.
+    let open = if state.node_grant.lock().unwrap().is_some() { read_grant(state).await.ok().flatten() } else { None };
     // A Cancel during the prompt: the signature is dropped, never posted.
     live()?;
     let result = owner_approval::post_approve(state, &path, key_id, &signature).await?;
+    *state.renewed_window.lock().unwrap() = open;
     Ok(result)
 }
 
@@ -396,11 +405,15 @@ pub async fn weekly_figure(state: &NodeState) -> Result<Option<u64>, ActionError
 /// ordinary owner path) when the node has no such budget for this pairing, or
 /// it cannot take this for another reason. `Err` when the budget's rolling day
 /// or week is used ([`grant::weekly_short`]): no owner request is made then.
-pub(crate) async fn proposal(state: &NodeState, amount_msat: u64, minimum: Option<u64>, hold: Option<u64>) -> Result<Option<Value>, ActionError> {
+/// `unspent`: what is left of the live window this one replaces. The node
+/// counts that window whole while it is open, and gives this back when it goes.
+pub(crate) async fn proposal(state: &NodeState, amount_msat: u64, minimum: Option<u64>, hold: Option<u64>, unspent: u64) -> Result<Option<Value>, ActionError> {
     if !node_offers(state, CAPABILITY).await {
         return Ok(None);
     }
-    let Some(allowance) = read_allowance(state).await.ok().flatten() else { return Ok(None) };
+    let Some(mut allowance) = read_allowance(state).await.ok().flatten() else { return Ok(None) };
+    allowance.remaining_msat = allowance.remaining_msat.saturating_add(unspent).min(allowance.daily_msat);
+    allowance.weekly_remaining_msat = allowance.weekly_remaining_msat.map(|left| left.saturating_add(unspent));
     let now_s = (now_ms() / 1000) as i64;
     if let Some(short) = grant::weekly_short(amount_msat, minimum, hold, &allowance, now_s) {
         return Err(grant::weekly_short_error(short, &allowance));
@@ -430,7 +443,7 @@ pub async fn open(state: &NodeState) -> Result<act::SpendView, ActionError> {
     // Only the request withdrawn here hands on what it had to cover. Read
     // as it is cleared: a call or budget folded into it while the budget
     // was read or the request withdrawn is carried over too.
-    let (mut budget_want, mut need, mut hold) = (None, None, None);
+    let (mut budget_want, mut need, mut hold, mut contact) = (None, None, None, None);
     if let Some(p) = &pending {
         withdraw_at_node(state, &act::elevation_status_path(&p.op_id)?).await?;
         // Checked and cleared under the lock, with no await until the new
@@ -440,8 +453,8 @@ pub async fn open(state: &NodeState) -> Result<act::SpendView, ActionError> {
         if (gate.generation(), autopay) != fence || gate.pending() != Some(p) {
             return Err(fence_broken());
         }
-        let wants = *state.wants.lock().unwrap();
-        (budget_want, need, hold) = (wants.budget, wants.need, wants.hold);
+        let wants = state.wants.lock().unwrap().clone();
+        (budget_want, need, hold, contact) = (wants.budget, wants.need, wants.hold, wants.contact);
         gate.clear_pending();
         // A window already open while the budget waited: a pairing without
         // `spend` cannot open one itself, so asking again would only put a new
@@ -468,7 +481,7 @@ pub async fn open(state: &NodeState) -> Result<act::SpendView, ActionError> {
     // budget the withdrawn one asked for; a budget approval it was waiting
     // for goes with it, but only on that very request.
     let (asked, opened) = match need {
-        Some(need) => ask_covering(state, need, hold).await?,
+        Some(need) => ask_covering(state, need, hold, contact).await?,
         None => {
             let advance = spend_advance_for(state, Some(Want::Window)).await?;
             (advance.view, advance.opened)
@@ -519,7 +532,7 @@ fn save_withdrawn_gone(state: &NodeState) -> Result<(), ActionError> {
 }
 
 /// Also the window it opened at once, if it did.
-async fn ask_covering(state: &NodeState, need: u64, hold: Option<u64>) -> Result<(act::SpendView, Option<Opened>), ActionError> {
+async fn ask_covering(state: &NodeState, need: u64, hold: Option<u64>, contact: Option<(String, u64)>) -> Result<(act::SpendView, Option<Opened>), ActionError> {
     refuse_if_paused(state)?;
     let fence = approval_fence(state);
     let spend = matches!(&*state.auth.lock().unwrap(), AuthMode::Paired(s) if s.scopes.iter().any(|x| x == "spend"));
@@ -528,13 +541,14 @@ async fn ask_covering(state: &NodeState, need: u64, hold: Option<u64>) -> Result
         if approval_fence(state) != fence {
             return Err(fence_broken());
         }
-        if current.is_some_and(|g| g.live(now_ms()) && g.remaining_msat >= need && hold.is_none_or(|h| g.per_call_max_msat >= h)) {
+        if current.is_some_and(|g| g.live(now_ms()) && g.remaining_msat >= need && hold.is_none_or(|h| g.per_call_max_msat >= h)
+            && contact.as_ref().is_none_or(|(peer, need)| g.holds_call(peer, *need, now_ms()))) {
             let advance = spend_advance_for(state, Some(Want::Window)).await?;
             return Ok((advance.view, advance.opened));
         }
     }
-    *state.wants.lock().unwrap() = Wants { window: true, budget: None, need: Some(need), hold };
-    let request_id = post_elevation_request(state, Want::Window, None, Some(need), hold, fence.0).await?;
+    *state.wants.lock().unwrap() = Wants { window: true, budget: None, need: Some(need), hold, contact: contact.clone() };
+    let request_id = post_elevation_request(state, Want::Window, None, Some(need), hold, contact.as_ref().map(|(peer, msat)| (peer.as_str(), *msat)), fence.0).await?;
     save_spend_pending(state);
     Ok((act::SpendView { request_id, ..state.spend.lock().unwrap().view(now_ms()) }, None))
 }

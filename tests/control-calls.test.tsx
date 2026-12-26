@@ -3633,9 +3633,9 @@ describe('calls in the shell', () => {
   };
 
   it.each([
-    ['en', 'Answer', 'Decline', 'Declining is free and sends nothing. Their phone keeps ringing until the call times out.'],
-    ['da', 'Besvar', 'Afvis', 'Det er gratis at afvise, og intet bliver sendt. Det ringer hos den anden, til opkaldet udløber.'],
-  ] as const)('Decline is the free local Ignore, said honestly, and no button carries a price (%s)', async (lang, accept, decline, note) => {
+    ['en', 'Answer', 'Decline', 'Declining is free and sends nothing. Their phone keeps ringing until the call times out.', 'Robin pays for the call. It costs you at most 30 sats in all.'],
+    ['da', 'Besvar', 'Afvis', 'Det er gratis at afvise, og intet bliver sendt. Det ringer hos den anden, til opkaldet udløber.', 'Robin betaler opkaldet. Det koster dig højst 30 sats i alt.'],
+  ] as const)('Decline is the free local Ignore, said honestly, and no button carries a price (%s)', async (lang, accept, decline, note, says) => {
     const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
     const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
     const host = stubHost({ messages_list: () => [], call_quote: () => QUOTE });
@@ -3650,7 +3650,9 @@ describe('calls in the shell', () => {
     expect(answer.classList.contains('call-answer')).toBe(true);
     expect(mount.querySelector('[data-call-panel="incoming"] .call-actions button')).toBe(answer);
     expect($('[data-call-decline]')!.classList.contains('call-answer')).toBe(false);
-    expect(visible('[data-call-panel="incoming"]')).not.toMatch(/\bsats?\b/);
+    // One line outside Details: who pays the call, and the most answering costs.
+    expect(text('[data-call-answer-says]')).toBe(says);
+    expect(visible('[data-call-panel="incoming"]').match(/\bsats?\b/g)).toHaveLength(1);
     expect(text('[data-call-decline-note]')).toBe(note);
     // One way to say no: no second, differently priced button (Stop the sound only quiets the ring here).
     expect(mount.querySelectorAll('[data-call-panel="incoming"] .call-actions button:not([data-call-stop-sound])')).toHaveLength(2);
@@ -3673,9 +3675,9 @@ describe('calls in the shell', () => {
   const freeReceipt = (args?: Record<string, unknown>) => ({ message_id: 'r1', kind: args!.kind, amount_msat: 0, total_msat: 0, max_routing_fee_msat: 0, delivered: true, accepted: true, sent_at_ms: Date.now() });
 
   it.each([
-    ['en', 'Declining is free. They are told you declined.', 'Declined. They were told, and it cost nothing.'],
-    ['da', 'Det er gratis at afvise. Den anden får besked om, at du afviste.', 'Afvist. Den anden fik besked, og det kostede intet.'],
-  ] as const)('with free replies on both nodes, Decline posts the free declined hangup: zero cap, no grant, no spend request (%s)', async (lang, note, ended) => {
+    ['en', 'Declining is free. They are told you declined.', 'Declined. They were told, and it cost nothing.', 'Robin pays for the call. It costs you at most 24 sats in all.'],
+    ['da', 'Det er gratis at afvise. Den anden får besked om, at du afviste.', 'Afvist. Den anden fik besked, og det kostede intet.', 'Robin betaler opkaldet. Det koster dig højst 24 sats i alt.'],
+  ] as const)('with free replies on both nodes, Decline posts the free declined hangup: zero cap, no grant, no spend request (%s)', async (lang, note, ended, says) => {
     const host = stubHost({
       messages_list: () => [], call_quote: () => QUOTE, node_overview: FREE_NODE,
       peers_list: () => [{ node_id: A, addr: null, label: 'Robin', connected: true, fingerprint: null, free_replies: true }],
@@ -3685,6 +3687,8 @@ describe('calls in the shell', () => {
     setLanguagePref(lang);
     incoming(host);
     await vi.waitFor(() => expect(text('[data-call-decline-note]')).toBe(note));
+    // Never "free": the answer is, but his own hangup is not (and a reconnect).
+    await vi.waitFor(() => expect(text('[data-call-answer-says]')).toBe(says));
     expect(visible('[data-call-panel="incoming"]')).not.toMatch(/konsensus\s|--op\b|Terminal/);
     $<HTMLButtonElement>('[data-call-decline]')!.click();
     await vi.waitFor(() => expect(host.used('call_free_reply')).toHaveLength(1));
@@ -3693,6 +3697,46 @@ describe('calls in the shell', () => {
     expect(host.used('call_signal')).toHaveLength(0);
     expect(host.used('spend_request')).toHaveLength(0);
     expect(host.used('op_end_call')).toHaveLength(0);
+  });
+
+  it.each([
+    ['en', 'Robin pays for the call. Hanging up can cost you a little; the price cannot be read now.'],
+    ['da', 'Robin betaler opkaldet. At lægge på kan koste dig lidt; prisen kan ikke læses nu.'],
+  ] as const)('a free answer whose price cannot be read: the line still says that hanging up can cost (%s)', async (lang, says) => {
+    const host = stubHost({
+      messages_list: () => [], call_quote: () => { throw { code: 'node', message: 'x' }; }, node_overview: FREE_NODE,
+      peers_list: () => [{ node_id: A, addr: null, label: 'Robin', connected: true, fingerprint: null, free_replies: true }],
+      call_free_reply: freeReceipt,
+    });
+    await openShell();
+    setLanguagePref(lang);
+    incoming(host);
+    await vi.waitFor(() => expect(text('[data-call-answer-says]')).toBe(says));
+  });
+
+  it.each([
+    ['en', 'Hung up here, but they were not told: that would cost more than this card said. The call ends by itself at their side. Nothing was paid for it.'],
+    ['da', 'Lagt på her, men den anden fik ikke besked: det ville koste mere, end kortet sagde. Opkaldet slutter af sig selv hos dem. Intet blev betalt for det.'],
+  ] as const)('the host hears the most the card said with every paid signal, and a hangup beyond it still hangs up here (%s)', async (lang, ended) => {
+    const host = payHost({
+      messages_list: () => [],
+      call_signal: (args) => {
+        if (args!.kind === 403) throw { code: 'call_told_most', message: 'This would pass the most this call was said to cost. Nothing was sent or paid.' };
+        return { message_id: 'm', kind: args!.kind, amount_msat: 1000, total_msat: 6000, max_routing_fee_msat: 5000, delivered: true, accepted: true, sent_at_ms: Date.now() };
+      },
+    });
+    await openShell();
+    setLanguagePref(lang);
+    incoming(host);
+    await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-accept]')?.disabled).toBe(false));
+    $<HTMLButtonElement>('[data-call-accept]')!.click();
+    await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(1));
+    expect(host.used('call_signal')[0].args!.told).toEqual({ call_id: ID, max_msat: 30_000 });
+    await vi.waitFor(() => expect($('[data-call-hangup]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-call-hangup]')!.click();
+    await vi.waitFor(() => expect(host.used('call_signal')).toHaveLength(2));
+    expect(host.used('call_signal')[1].args!.told).toEqual({ call_id: ID, max_msat: 30_000 });
+    await vi.waitFor(() => expect(text('[data-call-ended]')).toBe(ended));
   });
 
   it.each([
@@ -3768,10 +3812,10 @@ describe('calls in the shell', () => {
     incoming(host);
     await vi.waitFor(() => expect($<HTMLButtonElement>('[data-call-accept]')!.disabled).toBe(false));
     expect(text('[data-call-answer-cost]')).toContain('at most 6 sats');
-    expect(text('[data-call-answer-cost]')).toBe('Answering costs you at most 6 sats. Hanging up costs at most 6 sats more. The caller pays for the call itself. Declining costs nothing. If the connection drops, trying to reconnect can add payments of at most 6 sats each, even if it fails.');
+    expect(text('[data-call-answer-cost]')).toBe('The caller pays for the call itself. Declining is free. You pay at most 6 sats each time for: answering, hanging up, and trying to reconnect once if the connection drops, even if it fails. That is at most 30 sats in all; often the first two are all.');
     try {
       setLanguagePref('da');
-      expect(text('[data-call-answer-cost]')).toBe('At svare koster dig højst 6 sats. At lægge på koster højst 6 sats mere. Den, der ringer, betaler selve opkaldet. Det er gratis at afvise. Hvis forbindelsen falder ud, kan forsøg på at forbinde igen medføre flere betalinger på højst 6 sats hver, også hvis det ikke lykkes.');
+      expect(text('[data-call-answer-cost]')).toBe('Den, der ringer, betaler selve opkaldet. Det er gratis at afvise. Du betaler højst 6 sats hver gang for: at svare, at lægge på og at forbinde igen én gang, hvis forbindelsen falder ud, også hvis det ikke lykkes. Det er højst 30 sats i alt; ofte er det kun de to første.');
     } finally { setLanguagePref('en'); }
     expect(host.used('call_signal')).toHaveLength(0);
   });

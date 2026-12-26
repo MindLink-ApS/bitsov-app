@@ -9,6 +9,8 @@ extern crate self as bitsov_app;
 pub mod act;
 pub mod format;
 pub mod budget;
+pub mod mainnet_limits;
+pub mod funding_cap;
 pub mod grant;
 pub mod introduction;
 pub mod invite_address;

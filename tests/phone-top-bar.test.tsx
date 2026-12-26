@@ -236,8 +236,8 @@ it('removes the connection only after a question that says where the money is', 
   expect($('[data-remove-box-yes]')).not.toBeNull();
   fails = false; $('[data-remove-box-yes]')!.click(); await settle();
   expect(forget).toHaveBeenCalledTimes(2);
-  // It says which box, so that only what is kept of that one goes.
-  expect(forget).toHaveBeenLastCalledWith(SAMPLE_OWN_ID);
+  // It says which box, so that only what is kept of that one goes, and that the person was asked.
+  expect(forget).toHaveBeenLastCalledWith(true, SAMPLE_OWN_ID);
   expect($('[data-sheet]')).toBeNull();
   expect($('[data-remove-box-done]')?.textContent).toContain('Your money is still on your box');
   expect($('[data-you-row="remove"]')).toBeNull();

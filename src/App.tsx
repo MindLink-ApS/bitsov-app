@@ -1,14 +1,16 @@
-import { TestMoneyMark } from './control/testMoney';
+import { mainnetBuild, setMainnetBuild, TestMoneyMark } from './control/testMoney';
 import { t } from './i18n';
 import { hostText } from './control/hostCopy';
 import { invoke } from '@tauri-apps/api/core';
 import { PhoneTrust } from './onboarding/PhoneTrust';
 import { PhoneOnboarding } from './onboarding/PhoneOnboarding';
-import { RegtestTestBuildNote } from './onboarding/RegtestTestBuildNote';
+import { MainnetBetaNote, RegtestTestBuildNote } from './onboarding/RegtestTestBuildNote';
 import { appPlatform, deviceWord, isMobilePlatform } from './platform';
 import { pollWatchBatch, statusWatchSamples, watchPoller, type WatchSamples, type WatchUpdates } from './control/watches';
 import type { AssistantId } from './control/assistants';
 import { createChatDrafts } from './control/chatDrafts';
+import { aDayOrMore, askedInVain, boxLastAnswered, boxLockedSince, boxSilentSince, noteBoxAnswered, noteBoxLocked, noteBoxUnlocked } from './control/boxWatch';
+import { macSaysOffline } from './control/macOnline';
 import { LockedNode, RememberUnlock } from './onboarding/LockedNode';
 import { unlockRemembered } from './onboarding/unlockMemory';
 import { RemoteOwnerCeremony } from './onboarding/RemoteOwnerCeremony';
@@ -32,12 +34,12 @@ import { qrSvg } from './qr';
 import { Onboarding, type NodeTarget } from './onboarding/Onboarding';
 import { BoxStarting, START_SLOW_MS } from './onboarding/BoxStarting';
 import { QuitButton } from './control/QuitButton';
-import { FIRST_RUN_PHONE_MESSAGE, INITIAL_PAIRING, type NodeStatus, type PairingView } from './onboarding/pairing';
+import { CONNECT_BOX_FIRST, FIRST_RUN_PHONE_MESSAGE, INITIAL_PAIRING, type NodeStatus, type PairingView } from './onboarding/pairing';
 import { amount as fmtAmount } from './control/format';
 import { ControlCenter } from './control/Shell';
 import { markLocalSetupCompleted } from './control/setupSession';
-import { fundingRefusal, markWordsSaved, type FundingGate } from './control/fundingGate';
-import { CapLines, WordsFirst } from './control/FundingGateNote';
+import { capNumber, fundingRefusal, hubRemembered, markWordsSaved, stoppedHere, type FundingGate } from './control/fundingGate';
+import { CapLines, NoPartner, WordsFirst } from './control/FundingGateNote';
 import { asActionError, INITIAL_PILL_STATUS, pillStatusAfter, type PillStatus } from './control/state';
 import { hostSource, inHost, sampleRequest, type SampleStart, type Source } from './control/source';
 import { sampleSource } from './control/sample';
@@ -252,6 +254,9 @@ function AppScreen() {
   // Once pairing has an outcome, the start spinner no longer describes the state.
   usePairingActivity(() => showRemember() || restoring() || repairing());
   const starting = () => pairing().state === 'starting' || pairing().state === 'pending';
+  // An app that runs no box, with no link saved yet: the first screen after install. Nothing was
+  // tried, so nothing failed and nothing is starting: the page asks for the link.
+  const connectFirst = createMemo(() => status().error === CONNECT_BOX_FIRST);
 
   let readWatchSamples: (() => WatchSamples) | null = null;
   const watchRevisions: Partial<Record<AssistantId, string>> = {};
@@ -272,7 +277,27 @@ function AppScreen() {
   });
   onCleanup(watches.close);
   const [lastSeen, setLastSeen] = createSignal<{ nodeId: string; at: number } | null>(null);
+  // The box this app is paired with, also while it does not answer or is locked.
+  const pairedBox = () => status().node_id ?? status().paired_box ?? null;
+  // When the box itself last answered, as the host saw it and this device wrote it down (boxWatch.ts).
+  const boxAnswered = () => boxLastAnswered(pairedBox());
+  // For "Last seen": that answer where there is one, else this run's own sight of the box as ready.
+  const lastAnswered = () => {
+    const answered = boxAnswered();
+    if (answered !== null) return answered;
+    const seen = lastSeen();
+    return seen && (!status().node_id || status().node_id === seen.nodeId) ? seen.at : null;
+  };
   const offline = () => boxOffline(status());
+  // How long this run has itself asked the box in vain without a break (boxWatch.ts); null while it answers or is locked.
+  const [askedInVainMs, setAskedInVainMs] = createSignal<number | null>(null);
+  let askedAt = Date.now();
+  const noteAsked = (read: NodeStatus) => {
+    const now = Date.now();
+    const sinceLastRead = now - askedAt;
+    askedAt = now;
+    setAskedInVainMs(prev => askedInVain(prev, boxOffline(read), macSaysOffline(), sinceLastRead));
+  };
   // Help says what these pages say: it reads this one answer, never a copy of the status.
   const boxNow = createMemo(() => boxPage({ status: status(), lastRead: lastRead(), held: setupHeld(), remote: pairing().remote }));
   // The host's positive fact that the box connected now is the one this app started itself:
@@ -283,9 +308,9 @@ function AppScreen() {
     && status().box_stopped !== true && !pairing().remote && lastRead()?.link_unreadable !== true;
   followHelpBox(boxNow, ownBoxConnected, () => status().node_id);
   onCleanup(() => followHelpBox(null));
-  const boxLastSeen = () => (!status().node_id || status().node_id === lastSeen()?.nodeId ? lastSeen()?.at ?? null : null);
   const offlineScreen = (level: () => 1 | 2 = () => 2) => <Show when={offline()}><OfflineNode remote={pairing().remote} level={level()}
-    lastSeen={boxLastSeen()}
+    lastSeen={lastAnswered()}
+    silentSince={boxSilentSince(boxAnswered(), askedInVainMs(), macSaysOffline())} deviceOffline={macSaysOffline()}
     retryAfterSecs={status().retry_after_secs} onRetry={retryPairing} /></Show>;
   let timer: number | undefined;
   // The connection card's facts: when the status read last reached the node, and its round trip (display only).
@@ -323,7 +348,16 @@ function AppScreen() {
         setStatus(next);
       });
       notePillStatus(next);
-      if (next.ready && !next.retry_after_secs && next.node_id) {
+      noteAsked(next);
+      // A locked box watches nothing and an off box answers nothing: the app keeps count itself (boxWatch.ts).
+      if (next.locked) noteBoxLocked(next.node_id ?? next.paired_box);
+      // Only what the host saw the box itself answer is written down, at the time the host gives.
+      // That the host still says "ready" is no answer: a computer that slept says it of a box that went off.
+      if (typeof next.box_answered_at === 'number' && Number.isSafeInteger(next.box_answered_at) && next.box_answered_at > 0) {
+        noteBoxAnswered(next.node_id ?? next.paired_box, next.box_answered_at * 1000);
+      }
+      if (next.ready && !next.locked && !next.retry_after_secs && next.node_id) {
+        noteBoxUnlocked(next.node_id);
         setLastSeen({ nodeId: next.node_id, at: Date.now() });
         setNodeAnswer({ at: Date.now(), ms: Math.round(performance.now() - started) });
       }
@@ -334,9 +368,35 @@ function AppScreen() {
       const failed: NodeStatus = { ready: false, node_id: null, error: String(e) };
       setStatus(failed);
       notePillStatus(failed);
+      noteAsked(failed);
     }
   };
+  // The mainnet beta says so once; a missed status read never takes the mark away.
+  const hostSaysMainnet = createMemo(() => status().mainnet_beta === true);
+  createEffect(() => { if (hostSaysMainnet()) setMainnetBuild(true); });
+  onCleanup(() => setMainnetBuild(false));
+  // An app that runs no box on this computer: a fact of the build, kept from the first read that
+  // says it. Every shell is given it, the open one too; one status read that leaves it out changes nothing.
+  const [runsNoBox, setRunsNoBox] = createSignal(false);
+  const hostSaysNoBox = createMemo(() => status().remote_only === true || status().mainnet_beta === true || status().regtest_test_build === true);
+  createEffect(() => { if (hostSaysNoBox()) setRunsNoBox(true); });
+  const remoteOnly = () => runsNoBox() || mainnetBuild();
   let alive = true;
+  // Set when this app has just set up a box elsewhere: its words were retyped here, so
+  // the record the funding gate reads is true for that box, and only for that one.
+  let pendingRemoteWords = false;
+  const markRemoteWords = () => {
+    if (!alive || !pendingRemoteWords) return;
+    const current = status();
+    if (!pairing().remote || source().mode !== 'node') { pendingRemoteWords = false; return; }
+    if (current.ready && !current.locked && !current.retry_after_secs && !pairing().bootstrap && current.node_id) {
+      pendingRemoteWords = false;
+      markWordsSaved(current.node_id);
+    }
+  };
+  // Another link is taken: words retyped for the box before it say nothing of the box of this one.
+  // Dropped before the link is sent, so no status read in between can mark the new box.
+  const importRemote = (link: string) => { pendingRemoteWords = false; return source().remoteAccessImport(link); };
   let pendingLocalSetupMark = false;
   const markCompletedLocalNode = () => {
     if (!alive || !pendingLocalSetupMark) return;
@@ -387,6 +447,7 @@ function AppScreen() {
       /* keep the last known pairing state; node_status carries host errors */
     }
     markCompletedLocalNode();
+    markRemoteWords();
     // This command reads /pair/device-keys remotely. Once setup is complete,
     // the shell owns its paced refresh; the status poll must not duplicate it.
     if (status().locked || shellOpen() || status().retry_after_secs) return;
@@ -465,7 +526,7 @@ function AppScreen() {
     preview={link => source().remoteAccessPreview(link)}
     connect={async link => { try { return await source().remoteAccessImport(link); } finally { await poll(); } }}
     retry={retryPairing}
-    forget={async () => { await source().remoteAccessForget(status().node_id); await poll(); }}
+    forget={async () => { await source().remoteAccessForget(undefined, status().node_id); await poll(); }}
     beginJoin={() => source().joinDevice({ action: 'start_second' })}
     join={input => source().joinDevice(input)}
     openSettings={() => invoke<void>('open_app_settings')}
@@ -507,9 +568,9 @@ function AppScreen() {
             onSetupIntent={setSetupIntent}
             device={device}
             joinDevice={input => source().joinDevice(input)}
-            onForgetRemote={() => source().remoteAccessForget(status().node_id)}
+            onForgetRemote={(asked) => source().remoteAccessForget(asked, status().node_id)}
             onPreviewRemote={(link) => source().remoteAccessPreview(link)}
-            onImportRemote={(link) => source().remoteAccessImport(link)}
+            onImportRemote={importRemote}
             onScanRemote={canScanPairingQr ? scanPairingLink : desktopScan ? scanPairingLinkWithCamera : undefined}
             mobile={onPhone}
             phone={onPhone}
@@ -522,9 +583,9 @@ function AppScreen() {
             when={showIdentityGate()}
             fallback={
               <Show
-                when={status().error && pairing().state !== 'failed' && !offline()}
+                when={status().error && !connectFirst() && pairing().state !== 'failed' && !offline()}
                 fallback={
-                  <Show when={waitingAfterSetup()} fallback={<Show when={starting() && !status().local_setup_needed && !networkRefused()}>
+                  <Show when={waitingAfterSetup()} fallback={<Show when={starting() && !connectFirst() && !status().local_setup_needed && !networkRefused()}>
                     <div class="state">
                       <DelayedSpinner />
                       {pairing().remote ? t('obConnectingNode') : t('obStartingNode')}
@@ -554,7 +615,9 @@ function AppScreen() {
                   source={source()}
                   nodeId={() => status().node_id}
                   remote={pairing().remote}
-                  canRestore={!pairing().bootstrap || (!pairing().remote && pairing().bootstrap === 'bootstrap')}
+                  // Only for a box on this computer: the host sends a phrase to no other box, and an app
+                  // that runs no box has nowhere to send one. The box's words are never typed here for nothing.
+                  canRestore={!pairing().remote && !remoteOnly() && (!pairing().bootstrap || pairing().bootstrap === 'bootstrap')}
                   bootstrap={!!pairing().bootstrap}
                   startIntent={setupIntent}
                   intentSettled={() => !pairing().remote && !pairing().bootstrap && !status().local_owner && !!status().node_id}
@@ -581,7 +644,7 @@ function AppScreen() {
                   />
                 </Show>
               }>
-                <RemoteOwnerCeremony phone={onPhone} onComplete={() => void poll()} />
+                <RemoteOwnerCeremony phone={onPhone} onComplete={() => { pendingRemoteWords = mainnetBuild(); void poll(); }} />
               </Show>
             </Show>
           </Show>
@@ -613,6 +676,9 @@ function AppScreen() {
     <Show when={status().regtest_test_build === true}>
       <RegtestTestBuildNote />
     </Show>
+    <Show when={mainnetBuild()}>
+      <MainnetBetaNote refused={status().network_refusal === 'not_mainnet'} />
+    </Show>
     <Show when={setupHeld()}>
       <div class="first-run phone-first-run" data-secure-setup-held>
         <div class="state error">
@@ -632,7 +698,9 @@ function AppScreen() {
     </Show>
     <Show when={networkRefused()}>
       <div class="panel" role="alert" data-network-refusal>
-        <p>{t(status().network_refusal === 'local_unavailable' ? 'obBetaLocalUnavailable'
+        <p>{t(mainnetBuild()
+          ? (status().network_refusal === 'not_mainnet' ? 'obMainnetBetaNeedsMainnet' : 'obMainnetBetaUnknown')
+          : status().network_refusal === 'local_unavailable' ? 'obBetaLocalUnavailable'
           : status().network_refusal === 'mainnet' ? (pairing().remote ? 'obBetaMainnet' : 'obBetaLocalConfig')
           : 'obBetaUnknown')}</p>
       </div>
@@ -659,7 +727,7 @@ function AppScreen() {
           selectedTarget="network" initialPairingLink={request().link} pairingInputId="incoming-pairing-link"
           onPreviewRemote={link => source().remoteAccessPreview(link)}
           onImportRemote={async link => {
-            const imported = await source().remoteAccessImport(link);
+            const imported = await importRemote(link);
             // Explicit paired-phone review owns replacement. Reopen its usual
             // enrollment/trust gates, including when replacing the same node.
             setPhoneDone(false); setPhoneSetup(false);
@@ -698,6 +766,8 @@ function AppScreen() {
       state={status().unlock_state}
       pending={status().pending_device}
       attemptsLeft={status().attempts_left}
+      hub={hubRemembered(status().node_id)}
+      lockedADay={aDayOrMore(boxLockedSince(pairedBox(), status().locked_since))}
       onCancel={async () => { await source().deviceKeyCancel(); await poll(); }}
       hostError={status().error}
       onUnlock={async () => { try { await source().nodeUnlock(); } finally { await poll(); } }}
@@ -709,18 +779,18 @@ function AppScreen() {
     <Show when={!phoneFlow() && !phoneTrustFlow() && (!onPhone || phoneSetup() !== null)}>
     <Show
       when={trustAck()}
-      fallback={<Show when={!storedChats()} fallback={<StoredChats lastSeen={boxLastSeen()} retryAfterSecs={status().retry_after_secs} onRetry={retryPairing} onChangeBox={() => setChangeNode(true)} />}>
-        <ControlCenter localApproval={pairing().state === 'fallback'} spendScoped={pairing().scopes.includes('spend')} remote={pairing().remote} localOwner={status().local_owner === true && !pairing().remote} phone={onPhone} retryAfterSecs={status().retry_after_secs} onReconnect={retryPairing} source={source()} active={false} ready={status().ready} boxStopped={status().box_stopped === true} boxStartedHere={status().box_started_here} boxEnd={status().box_end} onStartBox={startBoxAgain} error={status().error} pillStatus={pillStatus()} ownId={status().node_id} firstRun={firstRun} />
+      fallback={<Show when={!storedChats()} fallback={<StoredChats lastSeen={lastAnswered()} retryAfterSecs={status().retry_after_secs} onRetry={retryPairing} onChangeBox={() => setChangeNode(true)} />}>
+        <ControlCenter localApproval={pairing().state === 'fallback'} spendScoped={pairing().scopes.includes('spend')} remote={pairing().remote} remoteOnly={remoteOnly()} localOwner={status().local_owner === true && !pairing().remote} phone={onPhone} retryAfterSecs={status().retry_after_secs} onReconnect={retryPairing} source={source()} active={false} ready={status().ready} boxStopped={status().box_stopped === true} boxStartedHere={status().box_started_here} boxEnd={status().box_end} onStartBox={startBoxAgain} error={status().error} pillStatus={pillStatus()} ownId={status().node_id} firstRun={firstRun} />
       </Show>}
     >
       <ControlCenter
         localApproval={pairing().state === 'fallback'}
         spendScoped={pairing().scopes.includes('spend')}
-        remote={pairing().remote} localOwner={status().local_owner === true && !pairing().remote}
+        remote={pairing().remote} remoteOnly={remoteOnly()} localOwner={status().local_owner === true && !pairing().remote}
         phone={onPhone}
         hostedBy={pairing().hosted_by ?? null}
         offline={offlineScreen()}
-        lastSeen={boxLastSeen()}
+        lastSeen={lastAnswered()}
         retryAfterSecs={status().retry_after_secs}
         onReconnect={retryPairing}
         source={source()}
@@ -926,7 +996,8 @@ function IdentityGate(props: {
         <section class="panel disclosure" data-gate="g6-remote-trust">
           <h2>{t('obRemoteTrustTitle')}</h2>
           <p>{t('obRemoteTrustBody')}</p>
-          <p>{t('obTrustKeysStay')}</p>
+          <p>{t('obTrustKeysStayElsewhere')}</p>
+          <Show when={mainnetBuild()}><p data-words-not-channels>{t('wordsNotChannels')}</p></Show>
         </section>
       </Show>
       </Show>
@@ -1016,12 +1087,22 @@ function IdentityGate(props: {
  */
 export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked?: () => boolean; gate?: () => FundingGate }) {
   const wordsHeld = () => props.gate?.().words === false;
-  const capHeld = () => props.gate?.().full === true;
+  // The box names nobody it may have a channel with (or has not said): no new deposit and no address, only its line.
+  const partnerHeld = () => props.gate?.().partnerHeld === true;
   const [fund, setFund] = createSignal<FundState | null | undefined>(undefined);
+  // A deposit under way that itself fills the ceiling keeps its own panel: only other ways in are held.
+  const underWay = () => !!fund() && !fund()!.funded;
+  const capHeld = () => { const g = props.gate?.(); return g?.full === true && !(g.depositFull && underWay()); };
   const [address, setAddress] = createSignal<FundingAddress | null>(null);
   // Why the payments endpoint gave no address, so the owner is not left waiting.
   const [addressError, setAddressError] = createSignal<string | null>(null);
-  const [amount, setAmount] = createSignal(String(DEFAULT_FUNDING_SATS));
+  // The most a new deposit may ask for under the ceiling, in sats; null without a ceiling.
+  const roomSats = () => { const g = props.gate?.(); return g && g.capSats !== null && g.roomMsat !== null ? Math.floor(g.roomMsat / 1000) : null; };
+  // The field starts at what fits; once typed in, it is the person's own number.
+  const [typed, setTyped] = createSignal<string | null>(null);
+  const amount = () => typed() ?? String(Math.min(DEFAULT_FUNDING_SATS, roomSats() ?? DEFAULT_FUNDING_SATS));
+  // A typed amount above what is left is lowered, and said so before the deposit is started.
+  const lowered = () => { const room = roomSats(); const asked = Number(amount()); return room !== null && room > 0 && Number.isInteger(asked) && asked > room ? room : null; };
   const [busy, setBusy] = createSignal(false);
   // `summary` is the plain sentence for a host failure; the raw text stays behind Details.
   const [error, setError] = createSignal<{ message: string; summary?: 'obFundStateFailed' } | null>(null);
@@ -1029,6 +1110,8 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
   const [startError, setStartError] = createSignal<{ message: string; summary: 'obFundStartFailed' } | null>(null);
   // The funding guard's own refusal (words, cap, balance unread), read fresh at the box: shown as its plain line.
   const [refused, setRefused] = createSignal<string | null>(null);
+  // Why a deposit under way was not stopped: the guard's own line, or the host's failure.
+  const [stopFailed, setStopFailed] = createSignal<{ line: string } | { message: string } | null>(null);
   // A rejection as text: a string as it is, an error object by its message, never "[object Object]".
   const errorText = (e: unknown) => (typeof e === 'string' ? e : asActionError(e).message);
 
@@ -1048,8 +1131,10 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
   const read = async () => {
     const id = ++latest;
     try {
-      const state = await props.source.fundState();
+      const said = await props.source.fundState();
       if (stale(id)) return;
+      // A record that asks for nothing is no deposit: a stop asks the box for nothing (the host says so too).
+      const state = said && !said.funded && !((said.funding_amount_sats_required ?? 0) > 0) ? null : said;
       // Right after a successful start the node can still report "not started".
       // Keep the deposit for that one null; a later null confirms it.
       if (state === null && holdStarted && fund()) {
@@ -1067,7 +1152,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
       setError(null);
       // The onboarding record carries the address once started; fall back to the
       // payments endpoint if the node did not include one.
-      if (state && !state.funding_address && !address() && !props.moneyBlocked?.() && !wordsHeld() && !capHeld()) {
+      if (state && !state.funding_address && !address() && !props.moneyBlocked?.() && !wordsHeld() && !capHeld() && !partnerHeld() && !sendNoMore()) {
         try {
           const fallback = await props.source.fundingAddress();
           if (stale(id)) return;
@@ -1115,15 +1200,16 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
 
   const start = async (event: Event) => {
     event.preventDefault();
-    if (props.moneyBlocked?.() || wordsHeld() || capHeld()) return;
+    if (props.moneyBlocked?.() || wordsHeld() || capHeld() || partnerHeld()) return;
     // Trying again retires the previous start failure, including a bad amount.
     setStartError(null);
     setRefused(null);
-    const value = Number(amount());
-    if (!Number.isInteger(value) || value < 1 || value > 4_294_967_295) {
+    const asked = Number(amount());
+    if (!Number.isInteger(asked) || asked < 1 || asked > 4_294_967_295) {
       setError({ message: t('obWholeSats') });
       return;
     }
+    const value = lowered() ?? asked;
     setBusy(true);
     setError(null);
     try {
@@ -1148,6 +1234,30 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
     }
   };
 
+  // The person sends no more. The box is asked to reach only what it holds (`fundingSource` reads that), so the
+  // deposit waits for nothing and takes no room from the other ways in. One that asks for nothing is no deposit.
+  const stop = async () => {
+    if (busy()) return;
+    setBusy(true);
+    setStopFailed(null);
+    try {
+      const ended = await props.source.fundStart(0, undefined, true);
+      if (disposed) return;
+      // A status read that began before the stop must not put the old deposit back.
+      latest++;
+      holdStarted = false;
+      setFund(ended.funding_amount_sats_required ? ended : null);
+      await refresh(true);
+    } catch (e) {
+      latest++;
+      if (disposed) return;
+      const line = fundingRefusal(e);
+      setStopFailed(line ? { line } : { message: errorText(e) });
+    } finally {
+      if (!disposed) setBusy(false);
+    }
+  };
+
   // The interval above stops reading once the node reports funded, so a status
   // failure in that state must not promise an automatic retry. A null still
   // being confirmed after the start is the exception: that read does retry.
@@ -1157,7 +1267,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
     return t(summary === 'obFundStateFailed' && fund()?.funded && !confirmHeld ? 'obFundStateStopped' : summary);
   };
 
-  const depositAddress = () => fund()?.funding_address ?? address()?.address ?? null;
+  const depositAddress = () => (partnerHeld() ? null : fund()?.funding_address ?? address()?.address ?? null);
   const qr = createMemo(() => {
     const value = depositAddress();
     if (!value) return null;
@@ -1168,7 +1278,29 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
     }
   });
   const required = () => fund()?.funding_amount_sats_required ?? 0;
-  const received = () => fund()?.funding_amount_sats_received ?? 0;
+  // The box counts a deposit by its whole balance, and its record is a few seconds behind: with a ceiling the
+  // balance read is at hand, so what the box holds of the asked amount is said from the newer of the two.
+  // That is what the box counts or will once coins on their way confirm, never an anchor reserve it does not count.
+  const heldOfAsked = () => { const g = props.gate?.(); return g && g.capSats !== null && g.countedSats !== null && underWay() ? Math.min(required(), g.countedSats) : 0; };
+  const received = () => Math.max(fund()?.funding_amount_sats_received ?? 0, heldOfAsked());
+  // Beside the address of a deposit under way: an address takes any amount, so the most to send is said:
+  // what the box still waits for (less coins on their way), and never above what is left under the ceiling.
+  const mostToSend = () => {
+    const g = props.gate?.();
+    return g && g.capSats !== null && g.heldSats !== null && g.countedSats !== null && underWay()
+      ? Math.max(0, Math.min(required() - g.countedSats, g.capSats - g.heldSats)) : 0;
+  };
+  // The box's own record says it has what was asked: nothing more is awaited. The page's count is not asked, as it
+  // may hold an anchor reserve the box never counts; a stop is set at the box's own count, so it never makes it wait.
+  const nothingMore = () => underWay() && (fund()!.funding_amount_sats_received ?? 0) >= required();
+  // An address takes any amount. Under a ceiling it stands only beside a most to send above nothing.
+  const sendNoMore = () => {
+    if (!underWay()) return false;
+    const g = props.gate?.();
+    return !!g && g.capSats !== null && g.heldSats !== null && mostToSend() === 0;
+  };
+  // With a ceiling a deposit under way closes the other ways in, so it can be stopped. Without one it closes nothing.
+  const canStop = () => underWay() && props.gate?.().capSats != null && !nothingMore() && !props.moneyBlocked?.();
   const progress = () => (required() > 0 ? Math.min(100, (received() / required()) * 100) : 0);
 
   return (
@@ -1181,8 +1313,12 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
           when={fund()}
           fallback={
             <Show when={!capHeld()}>
+            <Show when={!partnerHeld()} fallback={<div class="panel"><NoPartner gate={props.gate!()} /></div>}>
             <form class="panel" onSubmit={start}>
               <h2>{t('obFundNode')}</h2>
+              <Show when={stoppedHere(props.gate?.().nodeId)}>
+                <p class="hint" role="status" data-fund-stopped-old>{t('fundStoppedOld')}</p>
+              </Show>
               <p class="hint">
                 {t('obChooseDeposit')}</p>
               <label for="amount">{t('obAmount')}</label>
@@ -1195,14 +1331,16 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
                   inputmode="numeric"
                   disabled={busy()}
                   value={amount()}
-                  onInput={(e) => setAmount(e.currentTarget.value)}
+                  onInput={(e) => setTyped(e.currentTarget.value)}
                 />
                 <span class="unit">sats</span>
               </div>
               <button type="submit" class="primary money" data-fund-start disabled={busy() || props.moneyBlocked?.()}>
                 {busy() ? t('obStarting') : t('obGetDepositAddress')}
               </button>
+              <Show when={lowered()}>{(room) => <p class="hint" role="status" data-fund-cap-clamp>{t('fundCapClamp', capNumber(room()))}</p>}</Show>
             </form>
+            </Show>
             </Show>
           }
         >
@@ -1225,6 +1363,12 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
               {/* One line for the address: shown, failed, refused, or still coming. At the ceiling the ceiling line
                   above says it; while the status cannot be read, that failure below says it. */}
               <Switch>
+                <Match when={partnerHeld()}>
+                  <NoPartner gate={props.gate!()} />
+                </Match>
+                <Match when={sendNoMore()}>
+                  <p class="hint" role="status" data-fund-send-nothing>{t('fundSendNothing')}</p>
+                </Match>
                 <Match when={depositAddress()}>
                   <Show when={qr()}>
                     <svg
@@ -1243,6 +1387,7 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
                     <p class="hint">
                       {t('obSendOnChain')}<Show when={address()?.network}>{` (${address()!.network})`}</Show>{t('obAddressValid')}</p>
                   </Show>
+                  <Show when={mostToSend()}>{(most) => <p class="hint" data-fund-cap-onchain>{t('fundCapOnchain', capNumber(most()))}</p>}</Show>
                 </Match>
                 <Match when={addressError()}>
                   <div data-deposit-error><SoftError message={addressError()!} summary={t('obNoDepositAddress')} /></div>
@@ -1265,9 +1410,20 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
                 <TestMoneyMark />
               </div>
               {/* Waiting for the deposit is true only with an address to send to, below the ceiling, and while the status reads. */}
-              <Show when={depositAddress() && !capHeld() && !error()}>
+              <Show when={depositAddress() && !capHeld() && !error() && !nothingMore() && !sendNoMore()}>
                 <p class="hint">
                   {t('obWaitingDeposit')}</p>
+              </Show>
+              <Show when={canStop()}>
+                <Show when={fund()!.coins_seen === true}>
+                  <p class="hint" role="status" data-fund-coins-seen>{t('fundCoinsSeen')}</p>
+                </Show>
+                <button type="button" class="quiet" data-fund-stop disabled={busy()} onClick={() => void stop()}>{t(fund()!.coins_seen === true ? 'fundEnd' : 'fundStop')}</button>
+                <Show when={stopFailed()}>{(why) => (
+                  <Show when={'line' in why()} fallback={<SoftError message={(why() as { message: string }).message} summary={t('fundStopFailed')} />}>
+                    <p class="hint" role="status" data-fund-stop-refused>{(why() as { line: string }).line}</p>
+                  </Show>
+                )}</Show>
               </Show>
             </div>
           </Show>

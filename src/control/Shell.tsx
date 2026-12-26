@@ -14,7 +14,7 @@ import { createPhoneLayout, createPhoneNavigationGuard, PhoneTabs, type PhoneTab
 import { MediaView } from './CallMedia';
 import { CallVideoStage } from './CallVideoStage';
 import { macSettingsButton, MicAccessNote } from './MicAccessNote';
-import { callFit, callHoldMsat, type CallHoldParts, callWaitText, currentCallLimit, directChannelTo, knownCallLimit, ringBlockedByContactBudget, ringBudgetShort, ringBudgetText, RingBudgetNote, ringVelocityShort, type ReportedBounds } from './ringBudget';
+import { CALL_CONTACT_DAY_MSAT, callFit, callHoldMsat, callHoldParts, type CallHoldParts, callWaitText, currentCallLimit, directChannelTo, knownCallLimit, ringBlockedByContactBudget, ringBudgetShort, ringBudgetText, RingBudgetNote, ringVelocityShort, type ReportedBounds } from './ringBudget';
 import { callContinuity, callReadiness, freeReplies, holdRenewal } from './callCapabilities';
 import { createMessageNotifications, NotificationSettings } from './messageNotifications';
 import { isTauri, invoke } from '@tauri-apps/api/core';
@@ -62,7 +62,7 @@ import { sendPromptReason } from './sendPrompt';
 import { passFits, passFor, refusalBlocks, type DoorPass, type DoorRefusal } from './doorPass';
 import { knockInSendEnabled } from './knockInSend';
 import { isTestNetworkNode } from './testNetwork';
-import { setMoneyNetwork, TestMoneyMark } from './testMoney';
+import { isTestMoney, mainnetBuild, mayBeRealMoney, setMoneyNetwork, TestMoneyMark } from './testMoney';
 import { macAwakeText, pauseHoursText, WeeklyBudgetCard, type WeeklyActions } from './WeeklyBudget';
 import { HubTrustInfo } from './HubTrust';
 import { CopyVersions, VersionRows } from './BuildVersions';
@@ -86,7 +86,7 @@ import { boxCause, boxCauseLine, causeNeedsReopen } from './boxCause';
 import { BoxEndButton, boxEndLine, restarting, startHelps, type BoxEnd } from './boxEnd';
 import { macSaysOffline } from './macOnline';
 import { QuitButton } from './QuitButton';
-import { capNumber, fundingGate, fundingSource, wordsSaved, WORDS_NOT_SAVED, type FundingGate } from './fundingGate';
+import { capNumber, fundingGate, fundingSource, hubHere, partnerLine, rememberHub, setWordsElsewhere, wordsSaved, WORDS_NOT_SAVED, type FundingGate } from './fundingGate';
 import { WordsFirst } from './FundingGateNote';
 import { batch, createComputed, createEffect, createMemo, createResource, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack, useContext } from 'solid-js';
 import { Dynamic, Portal } from 'solid-js/web';
@@ -122,7 +122,7 @@ import { artifactActivity, logActivity, loggedActivity, menuSpendNow, openPaymen
 import { INVOICE_PAYMENTS_TARGET, KEYSEND_PAYMENTS_TARGET, sendPrecheck } from './sendPrecheck';
 import { bookRemaining, doorQuoteProblem, doorQuoteReader, firstContactWanted, gatedPay, leftToUse, liveGrantLeft, type GrantInput, meetMessageCost, messageCostMsat, messageSendPath, sendsViaBudget } from './sendPath';
 import { mobileQrScannerAvailable, scanPairingLink } from '../pairingScanner';
-import { answerCost, callCost, callErrorLine, callPerPaymentMax, CALL_ANSWER, CALL_OFFER, createCallEngine, RECOVERY_CLOSING, type RingSetup, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
+import { answerCost, CALLEE_SIGNALS, calleeMost, callCost, callErrorLine, callPerPaymentMax, CALL_ANSWER, CALL_OFFER, createCallEngine, RECOVERY_CLOSING, type RingSetup, IDLE as CALL_IDLE, shownDropAt, shownPhase, isCallKind, signalCost, stunServer, type CallMedia, type CallView } from './call';
 import { CallReportCopy } from './CallReportCopy';
 import { createMeetingEngine, declineCost, inviteCost, joinCost, MAX_PARTICIPANTS, MEETING_IDLE, type LegState, type MeetingView, type ShownQuotes } from './meeting';
 import { nodeRoutedAudio, nodeRoutedVideo, sealedAudio } from './callFlags';
@@ -286,6 +286,8 @@ type Props = {
   /** This app runs its box on this Mac as the owner device (host `local_owner`). */
   localOwner?: boolean;
   remote?: boolean;
+  /** This app runs no box on this computer, only connects to one elsewhere: this Mac is never offered in its place. */
+  remoteOnly?: boolean;
   /** AuthMode::Local (rc7 fallback), independent of transport location. */
   localApproval?: boolean;
   spendScoped?: boolean;
@@ -442,6 +444,15 @@ export type Actions = {
    * sheet all wait on it: the phone cannot approve spending itself.
    */
   callGate?: () => string | null;
+  /**
+   * The box runs its own Lightning and has no channel at all, so nothing it sends can be paid.
+   * A message stops at the press, before any approval is asked.
+   */
+  sendNoChannel?: () => boolean;
+  /** Reads the wallet again, so `sendNoChannel` is the box's answer now and not a poll ago. */
+  walletAgain?: () => Promise<unknown>;
+  /** Opens the page that says what the box still lacks. The wallet is read again on the way. */
+  seeMissing?: () => void;
   reconcile: () => Promise<Outcome<string>>;
   pendingRevision: () => number;
   /** The owner's one approval for a daily total (B2). */
@@ -602,6 +613,18 @@ export type Actions = {
   ringAgainTaken?: () => void;
   /** Our node renews a call's hold as it goes on (`call_hold_renew_v1`): the first hold is not the whole call. */
   callHoldRenew?: () => boolean;
+  /** The most minutes one call may last in all, where the app knows it. */
+  callMostMinutes?: () => number | null;
+  /** Why no call to this contact can start as things are, or null. */
+  ringNever?: (peer: string, q: CallQuote | null) => string | null;
+  /** The live weekly budget's own per-payment limit is below this call: what it allows and what the call can take. Ring asks for a new one. */
+  weeklyShort?: (peer: string, q: CallQuote) => { allowsMsat: number; mostMsat: number } | null;
+  /** What this app's own daily limit for a contact still lets a call take; null without one. */
+  appLeftFor?: (peer: string) => number | null;
+  /** What this app may still pay in all, today and this week; null before it is known. */
+  appAllLeft?: () => number | null;
+  /** Budget, on this contact's limit, with what a call of `mostMsat` needs filled in; null when the limit cannot usefully go up. */
+  appLimitFor?: (peer: string, mostMsat: number) => (() => void) | null;
   callView?: () => CallView;
   /** Open the meeting planner with this contact picked. Pays nothing. */
   planMeeting: (peer: string) => void;
@@ -685,10 +708,13 @@ export function ControlCenter(props: Props) {
     setOverview((old) => old ? { ...old, money_ready: false, readiness: null } : old);
   });
   // A paired device or sample data has no record of the box's recovery-words check:
-  // only the device that ran the setup holds it (fundingGate.ts).
-  const wordsExempt = () => props.remote === true || props.source.mode === 'sample';
-  // Every funding call (address, deposit, starter ask, invoice) passes the words and beta-cap guards.
-  const source = fundingSource(() => readySource, () => ({ nodeId: ownId(), exempt: wordsExempt() }));
+  // only the device that ran the setup holds it (fundingGate.ts). Where the money may
+  // be real, a box elsewhere is held too, and the person says it themselves.
+  const wordsExempt = () => props.source.mode === 'sample' || (props.remote === true && isTestMoney());
+  createEffect(() => setWordsElsewhere(props.remote === true));
+  onCleanup(() => setWordsElsewhere(false));
+  // Every funding call (address, deposit, starter ask, invoice) passes the channel-partner, words and beta-cap guards.
+  const source = fundingSource(() => readySource, () => ({ nodeId: ownId(), exempt: wordsExempt(), wallet: walletKnown() && !errors.wallet ? wallet() : null }));
   // The owner's own public box name: a contact's self-chosen name may never pass for it (selfName.ts).
   // Read once each time the box comes up; a box without a front door simply has none.
   // A memo, so this runs when the link comes up, not on every live tick.
@@ -1375,6 +1401,13 @@ export function ControlCenter(props: Props) {
   // Only the newest wallet read counts: an older one that answers late, after a newer one found
   // the box getting ready, cannot put its figures back.
   let walletRevision = 0;
+  // No channel listed, and no outbound reported: both must say so. A wallet that lists none but
+  // reports outbound is not known to be empty.
+  const listsNoChannel = (w: WalletOverview | null): boolean =>
+    w !== null && Array.isArray(w.channels) && w.channels.length === 0 && w.lightning_outbound_msat === 0;
+  // The box whose last wallet answer was "no channel". Kept while a later read fails: a wallet
+  // that cannot be read after that answer is still no channel, until a read shows one.
+  const [noChannelBox, setNoChannelBox] = createSignal<string | null>(null);
   const loadWallet = () => {
     const revision = ++walletRevision;
     const current = () => revision === walletRevision;
@@ -1382,7 +1415,7 @@ export function ControlCenter(props: Props) {
     return attempt('wallet', () => source.wallet().catch((e: unknown) => {
       if (current() && asActionError(e).code === 'not_ready') setWallet(null);
       throw e;
-    }), value => { watchWalletAt = Date.now(); if (sameBox(box, ownId())) rememberUsable(value, box); setWallet(value); setWalletRead({ box: box || ownId(), at: Date.now() }); setWalletKnown(true); },
+    }), value => { watchWalletAt = Date.now(); if (sameBox(box, ownId())) { rememberUsable(value, box); rememberHub(box, value); } setWallet(value); setWalletRead({ box: box || ownId(), at: Date.now() }); setWalletKnown(true); setNoChannelBox(listsNoChannel(value) ? box ?? null : null); },
       () => setWalletKnown(false), current);
   };
   /** The figures belong to one box: when it is another box, or none, they go, and so does a read still under way. */
@@ -1401,7 +1434,8 @@ export function ControlCenter(props: Props) {
   // The connection was removed: the box still answers until the app is closed. Once it does not, nothing of it stays.
   const [boxRemoved, setBoxRemoved] = createSignal(false);
   createComputed(() => { if (boxRemoved() && !live()) dropWallet(); });
-  const removeBox = async () => { await source.remoteAccessForget(ownId()); setBoxRemoved(true); };
+  // `asked`: the person was asked first and said yes (an app that runs no box forgets nothing without it).
+  const removeBox = async (asked?: boolean) => { await source.remoteAccessForget(asked, ownId()); setBoxRemoved(true); };
   // A weekly budget open replaces the waiting request: a spending read that overlaps it can show the
   // replacement before the handoff names it, and a waiting message would take that for another request.
   let weeklyOpening = 0;
@@ -2277,17 +2311,28 @@ export function ControlCenter(props: Props) {
     return outcomes;
   };
   /**
-   * The box was read and has no channel at all, so a call's hold has nothing to sit on (the node
-   * holds a call on one active channel's outbound). Channels that exist but are not active yet
-   * (reconnecting after a restart) do not count, and an unknown read never blocks: Ring stays as it was.
+   * The box was read and has no channel at all, so nothing it sends can be paid. Channels that
+   * exist but are not active yet (reconnecting after a restart) do not count, and an unknown read
+   * never blocks.
    */
-  const callNoChannel = (): boolean => {
-    const w = wallet();
-    // Both must say so: no channel listed, and no outbound reported. A backend that lists none
-    // but reports outbound is not known to be empty.
-    return nodeRoutedAudio() && w !== null && walletKnown() && !errors.wallet && Array.isArray(w.channels) && w.channels.length === 0
-      && w.lightning_outbound_msat === 0;
+  const boxNoChannel = (): boolean => walletKnown() && !errors.wallet && listsNoChannel(wallet());
+  /** A call's hold has nothing to sit on then (the node holds a call on one active channel's outbound): Ring waits. */
+  const callNoChannel = (): boolean => nodeRoutedAudio() && boxNoChannel();
+  /**
+   * A message stops at the press then. Only where the box runs its own Lightning: another kind
+   * of wallet lists no channels at all and pays all the same, so its empty list says nothing.
+   * After the box said "no channel", a read that fails leaves that answer standing: the press
+   * still stops, and no approval is asked, until a read shows a channel.
+   */
+  const sendNoChannel = (): boolean => {
+    if (overview()?.lightning_backend !== 'ldk') return false;
+    if (boxNoChannel()) return true;
+    return (!walletKnown() || !!errors.wallet) && sameBox(noChannelBox(), ownId());
   };
+  // "No channel" is the wallet's last read, up to a poll old. A chat opened then asks the box again,
+  // so a first channel that came meanwhile is known before anything is typed.
+  createEffect(on(() => { const t = track(); return t && (t.kind === 'peer' || t.kind === 'room') ? trackKey(t) : null; },
+    (open) => { if (open && untrack(sendNoChannel)) void loadWallet(); }, { defer: true }));
   const callGate = (): string | null => {
     if (phonePairing()) {
       // `no_grant` is callReadiness's first check, so continuity and the minute limit cannot change it.
@@ -2330,6 +2375,8 @@ export function ControlCenter(props: Props) {
     if (!localSelfOffered()) return true;
     return deviceRead() && (device()?.state !== 'registered' || deviceKeys() !== null || approvalsError() !== null);
   };
+  /** The box takes invites only from the app on its own computer, and this app reaches the box over the link. */
+  const invitesOnTheBoxOnly = () => props.remote === true && overview()?.capabilities?.includes(OWNER_DEVICE_LOCAL_INVITES) === true;
   const weeklyBox = () => localSelf() && weeklyOffer(overview()?.capabilities, deviceKeys(), device()?.state === 'registered', now())?.self === true;
   const weeklyNeeded = () => {
     if (!localSelf() || roomCanSpend()) return false;
@@ -2449,6 +2496,11 @@ export function ControlCenter(props: Props) {
     if (node && minutes !== null) setSeenCallLimit({ node, minutes });
   });
   const callLimitMinutes = () => currentCallLimit(ownId(), overview(), seenCallLimit());
+  /** The most minutes one call may last in all, where the app knows it. */
+  const callMostMinutes = () => overview()?.max_renewed_call_minutes ?? null;
+  /** Whether a call goes on past its first hold by itself: not in the beta, nor where that hold is already all a call may last. */
+  const callRenews = () => !betaSpendLimitsEnabled() && holdRenewal(overview()?.capabilities)
+    && !(callMostMinutes() !== null && (callLimitMinutes() ?? 0) >= callMostMinutes()!);
   // One route reading for the call engine, the Ring gate and the note: true on a known direct channel, false routed, null unknown.
   const callDirect = (peer: string, q: CallQuote) => directChannelTo(peerById().get(peer.toLowerCase()), wallet()?.channels ?? null, q);
   /** The node grant as the call confirm shows it; null when unknown or stale. */
@@ -2466,6 +2518,61 @@ export function ControlCenter(props: Props) {
     spendUnavailable: spend()?.state === 'unavailable',
   }, (key) => tr(key as Parameters<typeof tr>[0]));
   /**
+   * Why no call to this contact can start as things are, or null: the box sets aside more minutes for
+   * one call than a call may last here, or an open budget approval has no budget for this contact at
+   * all (the host then asks for a first message; a call never opens one).
+   */
+  const ringNever = (peer: string, q: CallQuote | null): string | null => {
+    if (!nodeRoutedAudio()) return null;
+    const day = budget()?.max_daily_msat;
+    const takes = q ? callHoldParts(q, callLimitMinutes(), callDirect(peer, q))?.mostMsat : undefined;
+    if (day !== undefined && takes !== undefined && takes > day) return tr('callAboveDay', fmtAmount(takes, 'up'), fmtAmount(day, 'down'));
+    const week = q && weeklyShort(peer, q);
+    if (week && !canRenewFor(week.mostMsat)) return tr('callWeeklyTooSmall', fmtAmount(week.allowsMsat, 'down'), fmtAmount(week.mostMsat, 'up'));
+    const [limit, most, b] = [callLimitMinutes(), callMostMinutes(), budget()];
+    if (limit !== null && most !== null && limit > most) return tr('callBoxTooLong', String(limit), String(most));
+    const row = b?.rows.find((r) => !r.room && r.target.toLowerCase() === peer.toLowerCase());
+    return b && !b.paused && b.autopay.state === 'open' && row?.limit_msat == null ? tr('callNeedsMessageFirst', peerPlainName(peer)) : null;
+  };
+  const contactRow = (peer: string) => budget()?.rows.find((r) => !r.room && r.target.toLowerCase() === peer.toLowerCase());
+  const accountedOf = (row: BudgetRow) => row.accounted_msat ?? row.spent_msat + (row.unsettled_msat ?? 0);
+  /** What this app's own rolling-day limit for a contact still lets a call take; null without one. */
+  const appLeftFor = (peer: string): number | null => {
+    const row = contactRow(peer);
+    return row?.limit_msat == null ? null : Math.max(0, row.limit_msat - accountedOf(row));
+  };
+  /** What this app may still pay in all, today and this week, whoever it goes to; null before the budget is read. */
+  const appAllLeft = (): number | null => {
+    const b = budget();
+    if (!b) return null;
+    const day = b.ceiling_msat - (b.accounted_msat ?? b.spent_msat + b.unsettled_msat);
+    return Math.max(0, Math.min(day, b.week_msat === undefined ? Infinity : b.week_msat - (b.week_accounted_msat ?? 0)));
+  };
+  /** Budget opens on this contact with this figure in its field; nothing changes before Save. */
+  const [budgetEdit, setBudgetEdit] = createSignal<{ target: string; msat: number } | null>(null);
+  const appLimitFor = (peer: string, mostMsat: number): (() => void) | null => {
+    const [b, row] = [budget(), contactRow(peer)];
+    if (!b || row?.limit_msat == null) return null;
+    const needs = Math.ceil((accountedOf(row) + mostMsat) / 1000) * 1000;
+    const msat = Math.min(needs, CALL_CONTACT_DAY_MSAT, b.ceiling_msat, b.spend_bounds?.daily_max_msat ?? Infinity);
+    return msat > row.limit_msat ? () => { setBudgetEdit({ target: row.target, msat }); actions.openBudget?.(); } : null;
+  };
+  /**
+   * Inside a live weekly budget the box takes a whole call (its hold and its offer) as one payment,
+   * at most the figure that was signed. An approval the owner wrote beside it allows its own.
+   */
+  const weeklyShort = (peer: string, q: CallQuote): { allowsMsat: number; mostMsat: number } | null => {
+    const [allowsMsat, g] = [budget()?.box_budget?.per_call_max_msat, shownCallGrant()];
+    if (!nodeRoutedAudio() || allowsMsat === undefined || (g && g.per_call_max_msat > allowsMsat)) return null;
+    const mostMsat = callHoldParts(q, callLimitMinutes(), callDirect(peer, q))?.mostMsat ?? 0;
+    return mostMsat > allowsMsat ? { allowsMsat, mostMsat } : null;
+  };
+  /** A new weekly budget can be asked for here, and what this app asks for holds such a call. */
+  const canRenewFor = (mostMsat: number) => {
+    const offer = weeklyCard(actions)?.offer;
+    return !!offer && !offer.quiet && !offer.pausedUntilMs && (offer.asked?.per_call_max_msat ?? 0) >= mostMsat;
+  };
+  /**
    * Why Ring would be refused before anything is reserved, or null. Every way of placing
    * a call (the header's confirm, Call again, a missed call, a banner) goes through
    * `ringCall`, which asks this first: the call at the box's own limit does not fit what
@@ -2473,6 +2580,8 @@ export function ControlCenter(props: Props) {
    * spending window. The confirm shows the same words.
    */
   const ringRefusal = (peer: string, q: CallQuote): string | null => {
+    const never = ringNever(peer, q);
+    if (never !== null) return never;
     const grant = shownCallGrant();
     const limit = callLimitMinutes();
     const now = Date.now();
@@ -2514,6 +2623,14 @@ export function ControlCenter(props: Props) {
   /** The one place a call is placed by Ring. */
   const ringCall = (peer: string, media: CallMedia, q: CallQuote, startedFrom?: string) => {
     if (moneyBlocked() || ringRefusal(peer, q) !== null) return;
+    const week = weeklyShort(peer, q);
+    if (week) {
+      openCallApproval();
+      setCallApprovalPeer(peer);
+      setCallRenew(week);
+      rememberPress(peer, media);
+      return;
+    }
     if (contactShortFor(peer, q)) {
       const fit = callFit(q, callLimitMinutes(), shownCallGrant(), budget()?.spend_bounds, Date.now(), callDirect(peer, q));
       openCallApproval();
@@ -2566,6 +2683,8 @@ export function ControlCenter(props: Props) {
   const [callApprovalPeer, setCallApprovalPeer] = createSignal<string>();
   /** The true most of the call the approval is asked for (beta: a contact budget too small for it); null when none. */
   const [callApprovalMost, setCallApprovalMost] = createSignal<number | null>(null);
+  /** The approval is a new weekly budget: the live one's per-payment limit is below the call; null otherwise. */
+  const [callRenew, setCallRenew] = createSignal<{ allowsMsat: number; mostMsat: number } | null>(null);
   const [callBudgetRequest, setCallBudgetRequest] = createSignal<{ peer: string; opId: string } | null>(null);
   const callBudgetPending = () => {
     const request = callBudgetRequest();
@@ -2576,6 +2695,7 @@ export function ControlCenter(props: Props) {
     callApprovalRevision++;
     setCallApprovalPeer(undefined);
     setLiftAsked(null);
+    setCallRenew(null);
   };
   const [callApproving, setCallApproving] = createSignal(false);
   const [callBudgetSats, setCallBudgetSats] = createSignal<string | null>(null);
@@ -2637,6 +2757,10 @@ export function ControlCenter(props: Props) {
   createEffect(on(weeklyNeeded, (need, was) => {
     if (was && !need && callApproval() && callApprovalPeer()) closeCallApprovalToRing();
   }));
+  createEffect(() => {
+    const [renew, allows] = [callRenew(), budget()?.box_budget?.per_call_max_msat];
+    if (renew && allows !== undefined && allows >= renew.mostMsat) untrack(closeCallApprovalToRing);
+  });
   const showCallBudgetRequest = (amountMsat: number | null) => {
     callApprovalFrom = null;
     clearCallApprovalPeer();
@@ -2741,24 +2865,24 @@ export function ControlCenter(props: Props) {
     },
     grant: () => budget()?.node_grant ?? null,
     callLimitMinutes,
-    callMostMinutes: () => overview()?.max_renewed_call_minutes ?? null,
+    callMostMinutes,
     // A direct channel peer only when the node reported their Lightning key and the wallet lists an
     // active channel to it; otherwise unknown, and the pre-Ring check uses the routed hold.
     directChannel: (peer, q) => callDirect(peer, q),
     // Only by the exact names our node and the caller's node advertise; an older node lists neither.
     callContinuity: () => callContinuity(overview()?.capabilities),
     // The beta agrees no renewal before Ring: the call ends at its agreed time unless the owner presses to go on.
-    holdRenew: () => !betaSpendLimitsEnabled() && holdRenewal(overview()?.capabilities),
+    holdRenew: callRenews,
     freeReply: (peer) => freeReplies(overview()?.capabilities, peerById().get(peer.toLowerCase())),
     sendFree: async (peer, kind, plaintext) => {
       const none = noBoxNow(kind);
       return none ? { ok: false, error: none } : act(() => source.callFreeReply(peer, kind, plaintext));
     },
     quote: (peer) => act(() => source.callQuote(peer), { kind: 'peer', id: peer }),
-    signal: async (peer, kind, plaintext, maxMsat, minutes, maxHangupMsat) => {
+    signal: async (peer, kind, plaintext, maxMsat, minutes, maxHangupMsat, told) => {
       const none = noBoxNow(kind);
       if (none) return { ok: false, error: none };
-      const r = await act(() => source.callSignal(peer, kind, plaintext, maxMsat, minutes, maxHangupMsat));
+      const r = await act(() => source.callSignal(peer, kind, plaintext, maxMsat, minutes, maxHangupMsat, told));
       // Their box has not opened for a call from this one: said with their name, in the call's own words.
       if (!r.ok && r.error.code === 'call_not_admitted') return { ok: false, error: { ...r.error, message: tr('callNotOpened', peerPlainName(peer)) } };
       if (!r.ok && (needsApproval(r.error) || r.error.code === 'grant_ended' || r.error.code === 'spend_refused' || /token lacks.*spend|403/i.test(r.error.message))) setCallApproval(true);
@@ -3107,7 +3231,13 @@ export function ControlCenter(props: Props) {
     callDirect: (peer, q) => callDirect(peer, q),
     callContinuity: () => callContinuity(overview()?.capabilities),
     // The same answer the call engine goes by (`holdRenew`): no renewals in the beta, so its card never says them.
-    callHoldRenew: () => !betaSpendLimitsEnabled() && holdRenewal(overview()?.capabilities),
+    callHoldRenew: callRenews,
+    callMostMinutes,
+    ringNever,
+    weeklyShort,
+    appLeftFor,
+    appAllLeft,
+    appLimitFor,
     callGrant: shownCallGrant,
     callAsks: () => callAsks(),
     spendBounds: () => budget()?.spend_bounds ?? null,
@@ -3219,6 +3349,9 @@ export function ControlCenter(props: Props) {
     deviceApprovalRefused,
     sendGate,
     callGate,
+    sendNoChannel,
+    walletAgain: () => loadWallet(),
+    seeMissing: () => openWallet('receive'),
     approveContact: async (peer, perActMsat) => {
       clearContactApprovalError();
       const revision = contactApprovalRevision;
@@ -3813,7 +3946,8 @@ export function ControlCenter(props: Props) {
       onMeet={(way) => { setStartJob(way); setTrack({ kind: 'new' }); }}
       onAddContact={() => setTrack({ kind: 'discover' })}
       onReadCard={pasteOnWelcomeEnabled() && onTestNetworkNode() ? (link) => { setWelcomeLink(link); setTrack({ kind: 'discover' }); } : undefined}
-      onAddSats={() => openWallet('receive')} />;
+      onAddSats={() => openWallet('receive')} invitesOnTheBoxOnly={invitesOnTheBoxOnly()}
+      fundHeld={walletKnown() && !errors.wallet && fundGate().partnerHeld ? partnerLine(fundGate().partner) : null} />;
 
   // Desktop: the money notice floats over the message list (StreamFrame) when there is one, and
   // sits in the column otherwise (start view, welcome, loading).
@@ -3866,6 +4000,7 @@ export function ControlCenter(props: Props) {
     onScan={mobileQrScannerAvailable() ? scanPairingLink : cameraQrScannerAvailable() ? scanPairingLinkWithCamera : undefined}
     mobile={isMobilePlatform()}
     phone={isMobilePlatform()}
+    remoteOnly={props.remoteOnly}
   /> : undefined;
   const [streamFrames, setStreamFrames] = createSignal(0);
   const streamNote = { show: () => moneyBlocked() && !phoneShell(), note: moneyNotice, frame: (d: 1 | -1) => setStreamFrames((n) => n + d) };
@@ -4077,7 +4212,7 @@ export function ControlCenter(props: Props) {
                     ownId={ownId()}
                     remote={props.remote === true}
                     ownInvites={ownInvites()}
-                    invitesOnTheBoxOnly={props.remote === true && overview()?.capabilities?.includes(OWNER_DEVICE_LOCAL_INVITES) === true}
+                    invitesOnTheBoxOnly={invitesOnTheBoxOnly()}
                     connectedNow={connectedNow}
                     peersKnown={peersKnown()}
                     contacts={() => (peersLoaded() ? peerById() : null)}
@@ -4383,13 +4518,14 @@ export function ControlCenter(props: Props) {
           <Match when={tab() === 'change'}><div class="panel">{pairAnother()}</div></Match>
           <Match when={tab() === 'node' || tab() === 'technical'}>
             <Show when={phoneShell()}><TechnicalRows open={openPhoneSettings} /></Show>
-            <NodePanel connection={<ConnectionCard remote={props.remote === true} link={link()} live={live()} locked={props.nodeLocked} answer={props.nodeAnswer ?? null}
-              stun={stunSource()} lastCall={lastCall() && { connected: lastCall()!.connected, route: lastCall()!.route }} onCheck={props.onCheckNode} checking={props.checkingNode} />} deviceApprovals={phoneShell() ? undefined : ownerDevicePart()} ownMac={ownMac()} onForgetRemote={props.remote && !phoneShell() ? removeBox : undefined} pairAnother={phoneShell() ? undefined : pairAnother()} stuck={pill().stuck ? (props.boxStopped ? 'stopped' : props.remote ? 'remote' : 'local') : null} onQuit={() => source.appQuit()} boxEnd={props.boxEnd} onStartBox={startBox} overview={overview()} link={link()} peers={peers()} peersKnown={peersLoaded() && !errors.peers} now={now()} error={props.error ?? errors.overview ?? errors.peers} waiting={waiting.overview} onReconnect={async () => { await reconnect(); await loadOverview(); await loadPeers(); }} />
-            <Show when={phoneShell() && props.remote}><RemoveBox onRemove={removeBox} /></Show>
+            <NodePanel hub={hubHere(walletKnown() && !errors.wallet ? wallet() : null)} connection={<ConnectionCard remote={props.remote === true} link={link()} live={live()} locked={props.nodeLocked} answer={props.nodeAnswer ?? null}
+              stun={stunSource()} lastCall={lastCall() && { connected: lastCall()!.connected, route: lastCall()!.route }} onCheck={props.onCheckNode} checking={props.checkingNode} />} deviceApprovals={phoneShell() ? undefined : ownerDevicePart()} ownMac={ownMac()} remoteOnly={props.remoteOnly} onForgetRemote={props.remote && !phoneShell() ? removeBox : undefined} pairAnother={phoneShell() ? undefined : pairAnother()} stuck={pill().stuck ? (props.boxStopped ? 'stopped' : props.remote ? 'remote' : 'local') : null} onQuit={() => source.appQuit()} boxEnd={props.boxEnd} onStartBox={startBox} overview={overview()} link={link()} peers={peers()} peersKnown={peersLoaded() && !errors.peers} now={now()} error={props.error ?? errors.overview ?? errors.peers} waiting={waiting.overview} onReconnect={async () => { await reconnect(); await loadOverview(); await loadPeers(); }} />
+            <Show when={phoneShell() && props.remote}><RemoveBox onRemove={() => removeBox(true)} /></Show>
           </Match>
           <Match when={tab() === 'devices'}>
             {/* The host offers Add a device only to a remote node (add_device::supported checks remote mode). */}
-            <AddDevice api={input => afterDeviceChange(source.addDevice(input))} mobile={isMobilePlatform()} local={props.remote !== true} />
+            {/* The app for real bitcoin offers no second device: no phone can join such a box, and a second Mac is not proven here. */}
+            <Show when={!mainnetBuild()}><AddDevice api={input => afterDeviceChange(source.addDevice(input))} mobile={isMobilePlatform()} local={props.remote !== true} /></Show>
             <DeviceApprovals device={actions.device()} remote={props.remote === true} mobile={isMobilePlatform()} showRegistered
               joinDevice={input => afterDeviceChange(source.joinDevice(input))}
               onRegister={async () => setDevice(await source.deviceKeyRegister())}
@@ -4408,6 +4544,8 @@ export function ControlCenter(props: Props) {
               nameOf={(id, room) => (room ? rooms().find((r) => r.id.toLowerCase() === id)?.name ?? tr('caRoom') : nameOf(id))}
               actions={actions}
               pauseLine={ownMac()}
+              edit={budgetEdit()}
+              onEditTaken={() => setBudgetEdit(null)}
             />
           </Match>
           <Match when={tab() === 'frontdoor'}>
@@ -4457,7 +4595,7 @@ export function ControlCenter(props: Props) {
             <Show when={!actions.ownMacOff?.()}>
             <strong>{tr(canStillAnswer() || answerCallEnded() ? 'caApproveSpendingBeforeAnswering' : 'caApproveSpendingBeforeCalling')}</strong>
             {/* One reason: a placed call that waits on the weekly budget or its contact's budget says that alone. */}
-            <Show when={canStillAnswer() || answerCallEnded() || !(weeklyNeeded() || (callApprovalPeer() && callApprovalMost() !== null))}>
+            <Show when={canStillAnswer() || answerCallEnded() || !(weeklyNeeded() || callRenew() || (callApprovalPeer() && callApprovalMost() !== null))}>
               <p class="hint">{tr(answerCallEnded() ? 'caApproveAfterEndedCall' : 'caSpendingNeedsApprovalAfterApprovalPressCallOrAccept')}</p>
             </Show>
             {/* One approval sized for the call, with its true most: the contact's own budget cannot hold it. */}
@@ -4469,7 +4607,7 @@ export function ControlCenter(props: Props) {
               <p class="hint" data-call-pending-budget-hint>{tr('caPendingRequestMayNotCoverCall')}</p>
             </Show>
             {/* On a Mac's own box with no weekly budget yet the call is paid from one: its card, not a console request. */}
-            <Show when={weeklyNeeded() ? weeklyCard(actions) : null} fallback={<>
+            <Show when={weeklyNeeded() || callRenew() ? weeklyCard(actions) : null} fallback={<>
             <SpendBar spend={spend()} error={errors.spend ?? errors.spendPoll} now={now()} actions={{ ...actions, moneyBlocked: callApprovalBlocked, approve: approveCallSpending }} requestBudgetMsat={callBudgetMsat()} stays={tr(answerCallEnded() ? 'caApproveAfterEndedCall' : 'caNothingIsPaidUntilYouPressCallOrAccept')} />
             <Show when={!actions.ownMacOff?.() && !spend()?.pending && spend()?.state !== 'pending' && spend()?.state !== 'unavailable'}>
               <Show when={callBudgetSats() !== null}>
@@ -4482,7 +4620,7 @@ export function ControlCenter(props: Props) {
             </Show>
             </>}>
               {(w) => <div data-call-weekly>
-                <p class="hint" data-call-weekly-line>{tr('weeklyFirstCall')}</p>
+                <p class="hint" data-call-weekly-line>{callRenew() ? tr('callWeeklyRenewHere', fmtAmount(callRenew()!.allowsMsat, 'down'), fmtAmount(callRenew()!.mostMsat, 'up')) : tr('weeklyFirstCall')}</p>
                 <WeeklyBudgetCard offer={w().offer} actions={w().actions} now={now()} />
               </div>}
             </Show>
@@ -6020,7 +6158,20 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
     const r = callReadiness({ grant: props.actions.callGrant?.() ?? null, now: Date.now(), continuity: props.actions.callContinuity?.() === true, limitMinutes: props.actions.callLimitMinutes?.() ?? null });
     return nodeRoutedAudio() && !r.ready && r.reason === 'no_grant' ? props.actions.callAsks?.() ?? null : null;
   };
-  const cannotRing = () => asks()?.live === false;
+  /** Known now, so there is no Ring to press: the reason, said on the card. */
+  const never = () => props.actions.ringNever?.(props.peer, quote()) ?? null;
+  const weekShort = () => (priceReady() && quote() ? props.actions.weeklyShort?.(props.peer, quote()!) ?? null : null);
+  const cannotRing = () => asks()?.live === false || never() !== null;
+  /** The app's own limit for this contact ends the call before its time. */
+  const appShort = () => {
+    const [left, f] = [props.actions.appLeftFor?.(props.peer) ?? null, fit()];
+    return left !== null && f !== null && left < f.mostMsat ? left : null;
+  };
+  /** The app's own limit on everything it pays ends the call first: sooner than the contact's own. */
+  const allShort = () => {
+    const [left, f] = [props.actions.appAllLeft?.() ?? null, fit()];
+    return left !== null && f !== null && left < f.mostMsat && left < (appShort() ?? Infinity) ? left : null;
+  };
   // Offline: the phone icon still answers a press, with why and what to do, instead of doing nothing.
   const offlineOnly = () => props.offline === true && phoneGate() === null && !props.blocked && !props.actions.callActive();
   const [offlineSaid, setOfflineSaid] = createSignal(false);
@@ -6202,10 +6353,16 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
             <Show when={nodeRoutedAudio()}>
               <CallReadyLine asks={asks()} grant={props.actions.callGrant?.() ?? null} continuity={props.actions.callContinuity?.() === true} limitMinutes={props.actions.callLimitMinutes?.() ?? null} />
             </Show>
+            <Show when={priceReady() && never()}>{(w) => <p class="hint" role="status" data-call-never>{w()}</p>}</Show>
             <Show when={priceReady() && !cannotRing() && nodeRoutedAudio() && quote()?.block_msat != null ? quote() : null}>{(q) => <>
-              <MinutesConsent quote={q()} ringMsat={cost()} limitMinutes={props.actions.callLimitMinutes?.() ?? null} renews={props.actions.callHoldRenew?.() === true}
-                oneLine={betaSpendLimitsEnabled() ? fit() : null} more={stunLine} />
-              <Show when={contactShort() && !waits()}><p class="hint" role="note" data-call-contact-approve>{tr('callContactApproveFirst', props.name)}</p></Show>
+              <MinutesConsent quote={q()} ringMsat={cost()} limitMinutes={props.actions.callLimitMinutes?.() ?? null} renews={props.actions.callHoldRenew?.() === true} mostMinutes={props.actions.callMostMinutes?.() ?? null}
+                oneLine={betaSpendLimitsEnabled() || fit()?.minutes === props.actions.callMostMinutes?.() ? fit() : null} more={stunLine} />
+              <Show when={allShort() !== null}><p class="hint" role="note" data-call-app-left={allShort()!}>{tr('callAppLeftShort', fmtAmount(allShort()!, 'down'))}</p></Show>
+              <Show when={appShort() !== null && allShort() === null}><p class="hint" role="note" data-call-app-limit={appShort()!}>{tr('callAppLimitShort', props.name, fmtAmount(appShort()!, 'down'))}
+                <Show when={props.actions.appLimitFor?.(props.peer, fit()!.mostMsat)}>{(go) => <>{' '}<button type="button" class="link" data-call-app-limit-change onClick={() => go()()}>{tr('callAppLimitChange')}</button></>}</Show>
+              </p></Show>
+              <Show when={weekShort()}>{(w) => <p class="hint" role="note" data-call-weekly-renew>{tr('callWeeklyRenew', fmtAmount(w().allowsMsat, 'down'), fmtAmount(w().mostMsat, 'up'))}</p>}</Show>
+              <Show when={contactShort() && !waits() && !weekShort()}><p class="hint" role="note" data-call-contact-approve>{tr('callContactApproveFirst', props.name)}</p></Show>
             </>}</Show>
             <Show when={waits()} fallback={<Show when={velocity()}><p class="hint" role="status" data-call-velocity>{tr('caCallVelocityBeforeRing')}</p></Show>}>
               {(w) => <p class="hint" role="status" data-call-wait={w().why ?? ''}>{callWaitText(w(), props.name)}</p>}
@@ -6281,16 +6438,19 @@ function videoStatusLine(status: VideoStatus | null | undefined): string | null 
  * shows on its reservation once it rings, for the owner to confirm.
  */
 /** How long the hold lasts, read from the hold itself: the most held divided by one minute's ceiling (price and routing). */
-function holdLength(q: CallQuote): string {
+function holdLength(q: CallQuote, most: number | null = null): string {
   const minute = (q.block_msat ?? 0) + (q.block_max_routing_fee_msat ?? 0);
-  return callLength(minute > 0 ? Math.floor((q.reservation_max_msat ?? 0) / minute) : 0);
+  // Never past the most a call may last: that hold also has room for the closing hangup.
+  return callLength(minute > 0 ? Math.min(Math.floor((q.reservation_max_msat ?? 0) / minute), most ?? Infinity) : 0);
 }
 function callLength(minutes: number): string {
   if (minutes > 0 && minutes % 60 === 0) return minutes === 60 ? tr('callLimitHour') : tr('callLimitHours', String(minutes / 60));
   return tr('callLimitMinutes', String(minutes));
 }
 
-function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; limitMinutes?: number | null; renews?: boolean; oneLine?: { minutes: number; mostMsat: number; parts: CallHoldParts } | null; more?: () => JSX.Element }) {
+function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; limitMinutes?: number | null; mostMinutes?: number | null; renews?: boolean; oneLine?: { minutes: number; mostMsat: number; parts: CallHoldParts } | null; more?: () => JSX.Element }) {
+  /** The most a call may last here, where the host sized the hold to it; a hold for four hours is said as that. */
+  const most = () => ((props.quote.reservation_max_msat ?? 0) < 240 * ((props.quote.block_msat ?? 0) + (props.quote.block_max_routing_fee_msat ?? 0)) ? props.mostMinutes ?? null : null);
   // What a call takes on this box: its call limit's minutes (price and routing) plus the ring.
   // This is what the call's approval is sized to, said as "at most" before Ring.
   // The first hold on this box, one figure with "at most X for N minutes" (`callFit`'s most): the
@@ -6314,7 +6474,7 @@ function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; lim
         <p class="hint" data-call-reservation-max>{tr('uiCallReservationShort', fmtAmount(props.quote.reservation_max_msat!, 'up'))}</p>
         <details class="quiet-detail" data-call-reservation-detail>
           <summary>{tr('uiDetails')}</summary>
-          <p class="hint">{tr('uiCallReservationMax', fmtAmount(props.quote.reservation_max_msat!, 'up'))}</p>
+          <p class="hint">{tr('uiCallReservationMax', fmtAmount(props.quote.reservation_max_msat!, 'up'), most() ? tr('callHoldMostHere', callLength(most()!)) : tr('callHoldMostAny'))}</p>
           {more?.()}
         </details>
       </Show>
@@ -6350,7 +6510,7 @@ function MinutesConsent(props: { quote: CallQuote; ringMsat?: number | null; lim
             {/* Each minute's quoted routing allowance stays on the visible line: the minute price alone would understate a minute. */}
             {tr('callCostLine', (props.quote.block_max_routing_fee_msat ?? 0) > 0
               ? tr('callCostMinuteFee', fmtAmount(props.quote.block_msat!, 'up'), fmtAmount(props.quote.block_max_routing_fee_msat!, 'up'))
-              : tr('callCostMinute', fmtAmount(props.quote.block_msat!, 'up')), fmtAmount(w(), 'up'), fmtAmount(props.ringMsat!, 'up'), holdLength(props.quote))}
+              : tr('callCostMinute', fmtAmount(props.quote.block_msat!, 'up')), fmtAmount(w(), 'up'), fmtAmount(props.ringMsat!, 'up'), holdLength(props.quote, most()))}
           </p>
           {/* A box that renews the hold lets the call go on past its call limit, up to the most above:
               there the box's figure is only the first hold's, and says so. */}
@@ -6758,6 +6918,8 @@ export function CallPanel(props: {
   const v = () => props.view;
   /** The most answering costs, as the ringing card says it; null when it says no figure. */
   const answerCeiling = () => v().phase === 'incoming' && !props.freeReply && shown() ? answerCost(shown()!) : null;
+  /** What taking this call can cost in all, as the engine hands it to the host with the answer. */
+  const takeMost = () => calleeMost(shown(), props.freeReply === true);
   /** As above for a banner: the figure, `null` once the card is known to show none, `undefined` while it reads. */
   const bannerCeiling = (): number | null | undefined => {
     if (v().phase !== 'incoming') return undefined;
@@ -6858,6 +7020,13 @@ export function CallPanel(props: {
         </Show>
         <Show when={props.waiting && props.answerBlocked && v().phase === 'incoming'}><p class="hint">{tr('incomingWaiting')}</p></Show>
         <Show when={noPrice() && !props.freeReply && v().phase === 'incoming'}><p class="hint" role="status" data-call-answer-price>{tr('caCallAnswerNoPrice')}</p></Show>
+        {/* Who pays, and the most the whole call can cost the one who takes it, in one line outside Details. Never "free": a free
+            answer still leaves a hangup and a reconnect to pay. The host holds every paid signal of the call to this figure. */}
+        <Show when={v().phase === 'incoming' && !v().silenced}>
+          <Show when={takeMost()} fallback={<Show when={props.freeReply && noPrice()}><p class="hint" data-call-answer-says>{tr('callWhoPaysUnread', who())}</p></Show>}>
+            {(m) => <div><p class="hint" data-call-answer-says>{tr('callWhoPays', who(), fmtAmount(m(), 'up'))}</p><TestMoneyMark /></div>}
+          </Show>
+        </Show>
         {/* Decline is free: a free reply that tells them when both nodes take one, else the local ignore whose ring runs out by itself. */}
         <Show when={v().phase === 'incoming' && !v().silenced}>
           <p class="hint" data-call-decline-note>{tr(props.freeReply ? 'caCallDeclineToldNote' : 'caCallDeclineFreeNote')}</p>
@@ -6983,7 +7152,8 @@ export function CallPanel(props: {
             {(limit) => <p class="hint" data-call-budget-limit={limit().code}>
               {hostText(limit().message)}{' '}
               {limit().code === 'budget_exhausted' ? tr('caCallContactBudgetSettings')
-                : limit().code === 'ceiling_exhausted' ? tr('caCallTotalBudgetSettings')
+                // The app for real bitcoin has a fixed day and no control for it: the host's line says so, and when it opens.
+                : limit().code === 'ceiling_exhausted' ? (limit().opens_at_ms ? tr('caCallWeekLimitAgain') : mainnetBuild() ? '' : tr('caCallTotalBudgetSettings'))
                 // "Call again" only when the host said when the week opens (its message then names the time).
                 : limit().code === 'week_exhausted' ? (limit().opens_at_ms ? `${tr('caCallWeekLimitWait')} ${tr('caCallWeekLimitAgain')}` : tr('caCallWeekLimitWait'))
                 : limit().code === 'grant_exhausted' ? grantUsedHint(props.boxBudget) : ''}
@@ -7140,10 +7310,10 @@ export function CallPanel(props: {
               </div>
             </Show>
             {/* What answering can cost this owner, in words: the answer, their own hangup, and only a reconnect beyond that (each one signal, all-in).
-                Kept one tap away here: the ringing card itself carries no price. */}
+                The whole of it is kept one tap away here; the card itself says only the answer's own figure. */}
             {/* Who this is when they are not a contact: the start of their key, for a deliberate check. */}
             <Show when={!person().known ? v().peer : null}>{(peer) => <p class="hint" data-call-unknown-key>{tr('callUnknownContactKey', shortFingerprint(peer()))}</p>}</Show>
-            <Show when={answerCeiling()}>{(m) => <p class="hint" data-call-answer-cost>{tr('caCallAnswerCostNote', fmtAmount(m(), 'up'))}</p>}</Show>
+            <Show when={answerCeiling()}>{(m) => <p class="hint" data-call-answer-cost>{tr('caCallAnswerCostNote', fmtAmount(m(), 'up'), fmtAmount(m() * CALLEE_SIGNALS, 'up'))}</p>}</Show>
             {/* The minutes stay one tap away until the call is answered. */}
             <Show when={props.routed && v().outgoing && v().minutes && preLive() && !holdNeedsConfirm() ? v().minutes : null}>
               {(m) => <CallMinutesLine minutes={m()} ended={false} confirm={props.confirmMinutes} goOn={props.goOnMinutes} name={v().peer ? props.nameOf(v().peer!) : ''} boxBudget={props.boxBudget} />}
@@ -8637,6 +8807,20 @@ function Composer(props: {
   const pasteNote = () => pasteNoteIn() !== null && pasteNoteIn() === trackKey(props.track)
     && mode() === 'message' && modes().includes('file');
   createEffect(on(() => trackKey(props.track), () => setPasteNoteIn(null), { defer: true }));
+  /**
+   * The box has no channel, and every message is a payment (`costToSend`: at least the smallest
+   * one): the press on Send stops, and no approval is asked for a message that must fail. Where
+   * the app itself is fetching the first channel (its line stands below), the press is left as it was.
+   */
+  const noChannelStop = () => mode() === 'message' && props.actions.sendNoChannel?.() === true
+    && starterWaitLine(props.ownId) === null;
+  // Said in the chat where Send was pressed, for as long as it is true there.
+  const [noChannelIn, setNoChannelIn] = createSignal<string | null>(null);
+  const noChannelSaid = () => noChannelIn() !== null && noChannelIn() === trackKey(props.track) && noChannelStop();
+  createEffect(on(() => trackKey(props.track), () => setNoChannelIn(null), { defer: true }));
+  // The line answers one press. Once the stop has ended (a channel came), it is over: a box that
+  // later has no channel again says it at the next press, never by itself under what was sent.
+  createEffect(() => { if (!noChannelStop()) setNoChannelIn(null); });
   // A refusal is kept as it came, so its words follow what is known when they are shown.
   const [noteSaid, setNote] = createSignal<string | ActionError | null>(null);
   const note = (): string | null => {
@@ -9762,6 +9946,8 @@ function Composer(props: {
     if (refused) return refused;
     if (deviceWait()) return tr('uiWaitingForYourOtherDevice');
     if (ownerWait()) return tr('uiWaitingForContactApproval');
+    // The press stops at the box's missing channel: never the name of an approval it will not ask.
+    if (noChannelStop()) return tr('uiSend');
     if (needsTouch()) {
       return touchLabel();
     }
@@ -9794,6 +9980,7 @@ function Composer(props: {
     // A press that is refused says so first, never the Touch ID it will not ask.
     const refused = pressRefused();
     if (refused) return refused;
+    if (noChannelStop()) return tr('uiSend');
     if (props.budgetStale) return tr('uiSend');
     if (liveGrantRemaining() !== null) return tr('uiSend');
     if (!needsTouch() && !viaBudget() && spends() && windowClosed() && props.spend?.state !== 'pending' && props.spend?.state !== 'unavailable' && canContinue('grant')) {
@@ -10394,6 +10581,21 @@ function Composer(props: {
     // This box cannot pay a request yet: said before the press, and nothing is asked.
     if (payWay() === 'cannot') { setNote(cannotLine()); return; }
     if (props.moneyBlocked || (spends() && props.budgetStale) || busy() || contactWaiting()) return;
+    // No channel: the press ends here, before anything is approved or sent. The box is asked once
+    // more first, since the last read may be older than its first channel. Whatever it answers,
+    // this press goes no further, and it never ends without a word.
+    if (!pressed && noChannelStop()) {
+      const at = trackKey(props.track);
+      setBusy(true);
+      try { await props.actions.walletAgain?.(); } catch { /* the last answer stands */ } finally { setBusy(false); }
+      if (!alive || trackKey(props.track) !== at) return;
+      // Still no channel, or the box could not be asked and its last answer stands.
+      if (noChannelStop()) { setNote(null); setNoChannelIn(at); }
+      // A channel came meanwhile, and Send now says what the next press does (its price, or the
+      // approval it asks). This press saw neither, so nothing is sent on it, and that is said.
+      else setNote(tr('uiTheMessagePriceChangedSinceYouPressedNothing'));
+      return;
+    }
     if (mode() === 'message' && !readmitPrice() && doorLapsed(Math.max(Date.now(), props.now))) {
       // Their quote expired: read it again, quietly, before anything is approved
       // or paid. This press goes on only as the very operation it was pressed
@@ -11073,7 +11275,8 @@ function Composer(props: {
     ((mode() === 'file' || mode() === 'pay') && queue.blocked() !== null) ||
     // A first message its budget cannot hold stays off with Touch ID ahead too (`pressRefused`).
     pressRefused() !== null ||
-    (needsTouch() ? false : viaBudget()
+    // With no channel the press itself says why, so Send stays on for it.
+    (noChannelStop() || needsTouch() ? false : viaBudget()
       ? sendStopsAt(stand(), false) || ((stand().kind === 'first' || stand().kind === 'ok' || stand().kind === 'off') && !ready())
       : spends() && windowClosed()
       ? props.spend?.state === 'pending' || props.spend?.state === 'unavailable' || props.spend === null
@@ -11625,8 +11828,8 @@ function Composer(props: {
         </Match>
       </Switch>
 
-      {/* Above the capsule: the terms read before Send, which is the Touch ID tap. */}
-      <Show when={needsTouch() && !props.budgetStale}>
+      {/* Above the capsule: the terms read before Send, which is the Touch ID tap. Not where that press stops at the missing channel. */}
+      <Show when={needsTouch() && !props.budgetStale && !noChannelStop()}>
         <TouchApproval peer={target()} name={moneyWho()} priceMsat={shown().msat} actions={props.actions} door={doorWanted() ? doorQuote() : null} />
       </Show>
       <div class="composer-main signal-bar" data-composer-bar>
@@ -11828,6 +12031,12 @@ function Composer(props: {
       </Show>
       <Show when={payingHere()}>
         {(p) => <p class="hint" data-composer-paying role="status">{stillPaying() ? tr('payStillPaying') : <>{tr('payPayingUpTo', fmtAmount(p().msat, 'up'))}{' '}<TestMoneyMark /></>}</p>}
+      </Show>
+      <Show when={noChannelSaid()}>
+        <div class="err-note" role="status" data-message-no-channel>
+          <p>{tr('messageNoChannel')}</p>
+          <button type="button" class="link" data-message-no-channel-see onClick={() => props.actions.seeMissing?.()}>{tr('messageNoChannelSee')}</button>
+        </div>
       </Show>
       <Show when={note() && note() !== MONEY_NOT_READY}>
         {/* Red only for what went wrong; the weekly budget just approved is good news, said in the calm text colour. */}
@@ -12623,9 +12832,10 @@ function BudgetBar(props: {
                 fallback={
                   <p class="hint">
                     {tr('uiThisBudgetAlreadyEqualsYourAppAllIn')}{' '}
-                    <button type="button" class="link" data-budget-raise-total disabled={props.actions.moneyBlocked()} onClick={() => void props.actions.approveBudget(Math.min(props.budget.ceiling_msat * 2, props.budget.max_daily_msat), props.budget.preset)}>
+                    {/* Already the most this app allows: nothing to raise it to. */}
+                    <Show when={props.budget.max_daily_msat > props.budget.ceiling_msat}><button type="button" class="link" data-budget-raise-total disabled={props.actions.moneyBlocked()} onClick={() => void props.actions.approveBudget(Math.min(props.budget.ceiling_msat * 2, props.budget.max_daily_msat), props.budget.preset)}>
                       {tr('uiRaiseTheAppAllInLimitTo')} {fmtAmount(Math.min(props.budget.ceiling_msat * 2, props.budget.max_daily_msat), 'up')}
-                    </button>
+                    </button></Show>
                   </p>
                 }
               >
@@ -12662,7 +12872,7 @@ function BudgetBar(props: {
             <div class="approval budget-used" data-budget-used="total">
               <TestMoneyMark />
               <p>
-                <strong>{tr('uiYourAppAllInLimitIsUsedUp')}</strong> {fmtAmount(st().spent, 'up')} {tr('uiOf')} {fmtAmount(st().ceiling, 'down')} {tr('uiInTheLast24HoursRaisingItIs')} {budgetNote(props.budget)}
+                <strong>{tr('uiYourAppAllInLimitIsUsedUp')}</strong> {fmtAmount(st().spent, 'up')} {tr('uiOf')} {fmtAmount(st().ceiling, 'down')} {tr(st().raiseTo ? 'uiInTheLast24HoursRaisingItIs' : 'uiInTheLast24HoursFixed')} {budgetNote(props.budget)}
               </p>
               <Show when={st().raiseTo}>
                 {(to) => (
@@ -12723,11 +12933,21 @@ function BudgetPanel(props: {
   actions: Actions;
   /** Beside the pause button: what it stops, and what brings it back. */
   pauseLine?: boolean;
+  /** One contact's limit to open with this figure in its field; taken once. */
+  edit?: { target: string; msat: number } | null;
+  onEditTaken?: () => void;
 }) {
   const [editing, setEditing] = createSignal<string | null>(null);
   const [value, setValue, amountCleared] = createAmountDraft({ unit: () => 'sats', allowZero: true });
   const [note, setNote] = createSignal<string | null>(null);
   const pct = (spent: number, of: number) => `${Math.min(100, of > 0 ? (spent / of) * 100 : 0).toFixed(1)}%`;
+  let list: HTMLDivElement | undefined;
+  createEffect(() => {
+    const to = props.edit;
+    if (!to || !props.budget) return;
+    untrack(() => { setEditing(`peer:${to.target}`); setValue(amountText(to.msat, 'sats')); setNote(null); props.onEditTaken?.(); });
+    queueMicrotask(() => { const field = list?.querySelector<HTMLInputElement>('[data-budget-input]'); field?.scrollIntoView?.({ block: 'center' }); field?.focus(); });
+  });
   const save = async (row: BudgetRow) => {
     if (ambiguousThousands(value(), 'sats')) return setNote(tr('amountUseSpaces'));
     const msat = value().trim() === '0' ? 0 : parseAmount(value(), 'sats');
@@ -12755,7 +12975,7 @@ function BudgetPanel(props: {
     return tr('caApproveAnAppAllInLimitFromAnyConversation');
   };
   return (
-    <div class="panel" data-panel="budget">
+    <div class="panel" data-panel="budget" ref={list}>
       <h2>{tr('caAppPaymentBudget')}</h2>
       <Show when={props.actions.weeklyNeeded?.() ? weeklyCard(props.actions) : null}>
         {(w) => <div data-weekly-in-budget><WeeklyBudgetCard offer={w().offer} actions={w().actions} now={props.now} /></div>}
@@ -14609,7 +14829,7 @@ function DoorAddContact(props: { id: string }) {
 
 // ---- context panels ---------------------------------------------------------
 
-function NodePanel(props: { ownMac?: boolean; stuck?: 'remote' | 'local' | 'stopped' | null; boxEnd?: BoxEnd | null; onStartBox?: () => Promise<void>; onQuit?: () => Promise<void>; peersKnown?: boolean; connection?: JSX.Element; deviceApprovals?: JSX.Element; onForgetRemote?: () => Promise<void>; pairAnother?: JSX.Element; overview: NodeOverview | null; link: LinkState | null; peers: Peer[]; now: number; error?: string; waiting?: boolean; onReconnect: () => Promise<void> }) {
+function NodePanel(props: { remoteOnly?: boolean; ownMac?: boolean; /** False: this box has no hub, so nothing is said about one. */ hub?: boolean; stuck?: 'remote' | 'local' | 'stopped' | null; boxEnd?: BoxEnd | null; onStartBox?: () => Promise<void>; onQuit?: () => Promise<void>; peersKnown?: boolean; connection?: JSX.Element; deviceApprovals?: JSX.Element; onForgetRemote?: (asked?: boolean) => Promise<void>; pairAnother?: JSX.Element; overview: NodeOverview | null; link: LinkState | null; peers: Peer[]; now: number; error?: string; waiting?: boolean; onReconnect: () => Promise<void> }) {
   const fresh = () => freshness(props.overview?.read_at ?? null, props.now);
   const linkText = () =>
     props.link === 'open' ? tr('callLive') : props.link === 'connecting' ? tr('callConnecting') : props.link === 'closed' ? tr('caReconnecting') : tr('caWaiting');
@@ -14635,9 +14855,10 @@ function NodePanel(props: { ownMac?: boolean; stuck?: 'remote' | 'local' | 'stop
         }}
       </Show>
       {props.deviceApprovals}
-      <Show when={props.onForgetRemote}><LocalNodeSwitch onForget={() => props.onForgetRemote!()} /></Show>
+      <Show when={props.onForgetRemote}><LocalNodeSwitch remoteOnly={props.remoteOnly} onForget={(asked) => props.onForgetRemote!(asked)} /></Show>
       {props.pairAnother}
-      <HubTrustInfo level={3} ownMac={props.ownMac} />
+      {/* The hub is the starter provider of a test-network build: a build for real bitcoin names none, and a box that says it has no hub shows none. */}
+      <Show when={!mainnetBuild() && props.hub !== false}><HubTrustInfo level={3} ownMac={props.ownMac} /></Show>
       {props.connection}
       <ChainNotice overview={props.overview} />
       {/* Still getting ready: plain words instead of a spinner, and no figures from an older read. */}

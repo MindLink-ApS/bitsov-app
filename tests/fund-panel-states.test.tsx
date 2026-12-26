@@ -141,12 +141,15 @@ describe('deposit panel: one true line per state', () => {
     expect(shown(root)).toEqual(['stateFailed']);
   });
 
-  it('cap reached mid-way with an address: progress stays, the ceiling line replaces "send" and "waiting for your deposit"', async () => {
+  it('cap reached mid-way with an address: progress stays, the address gives way to "send nothing more", the ceiling line replaces "waiting for your deposit"', async () => {
     const { setGate } = mount({ fundState: async () => deposit({ funding_amount_sats_received: 4_000 }) });
     await flush();
     setGate(() => atCap);
     await flush();
-    expect(root.querySelector('code.address')?.textContent).toBe(ADDRESS);
+    // An address takes any amount: at the ceiling it is not shown.
+    expect(root.querySelector('code.address')).toBeNull();
+    expect(root.querySelector('svg.qr')).toBeNull();
+    expect(root.querySelector('[data-fund-send-nothing]')?.textContent).toBe('Send nothing more to this address.');
     expect(root.querySelector('.progress')).not.toBeNull();
     expect(LINES.sendHere(root)).toBe(false);
     expect(shown(root)).toEqual(['capReached']);

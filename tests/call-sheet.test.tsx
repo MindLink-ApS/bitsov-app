@@ -332,7 +332,7 @@ describe('the call sheet in the app', () => {
   it.each([
     ['en', 'Robin', 'Incoming audio call', 'Answer', 'Decline', 'Details', 'Stop the sound'],
     ['da', 'Robin', 'Indgående lydopkald', 'Besvar', 'Afvis', 'Detaljer', 'Stop lyden'],
-  ] as const)('incoming (%s): the person first, a big green Answer and a red Decline, no money on its face', async (lang, name, status, answer, decline, details, stopSound) => {
+  ] as const)('incoming (%s): the person first, a big green Answer and a red Decline, and one line of money: who pays, and the most it costs in all', async (lang, name, status, answer, decline, details, stopSound) => {
     const host = stubHost();
     await openShell();
     setLanguagePref(lang);
@@ -351,8 +351,12 @@ describe('the call sheet in the app', () => {
     expect(buttons.map((b) => b.textContent)).toEqual([answer, decline, stopSound]);
     expect(buttons[0].classList.contains('call-answer')).toBe(true);
     expect(buttons[1].classList.contains('danger')).toBe(true);
-    expect(visible(panel)).not.toMatch(MONEY_OR_SETUP);
-    // What answering costs is one tap away, under the one Details.
+    // One line says who pays and the most the call can cost here; nothing else on the face is about money or setup.
+    const says = $('[data-call-answer-says]')!.textContent!;
+    expect(says).toContain(name);
+    expect(says).toMatch(/\d+ sats (in all|i alt)\.$/);
+    expect(visible(panel).replace(says, '')).not.toMatch(MONEY_OR_SETUP);
+    // Each thing it can cost is one tap away, under the one Details.
     const cost = $('[data-call-answer-cost]')!;
     expect(cost.closest('details')!.open).toBe(false);
     expect(cost.closest('details')!.querySelector('summary')!.textContent).toBe(details);

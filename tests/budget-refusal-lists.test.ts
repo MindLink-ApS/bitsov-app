@@ -76,6 +76,14 @@ describe('the week refusal says when the week opens again', () => {
   it('without it, only the host’s line', () => {
     expect(asActionError({ code: 'week_exhausted', message }).message).toBe(message);
     expect(asActionError({ code: 'week_exhausted', message, opens_at_ms: -1 }).message).toBe(message);
-    expect(asActionError({ code: 'ceiling_exhausted', message: 'x', opens_at_ms: opens }).opens_at_ms).toBeUndefined();
+    expect(asActionError({ code: 'budget_exhausted', message: 'x', opens_at_ms: opens }).opens_at_ms).toBeUndefined();
+  });
+  it('the app’s own fixed day says when it has room again, the same way', () => {
+    const fixed = 'You have used 2 400 sats of the 2 500 sats this app pays in 24 hours, and this costs 600 sats. That limit is fixed in this app. Nothing was sent.';
+    setLanguage('en');
+    const e = asActionError({ code: 'ceiling_exhausted', message: fixed, opens_at_ms: opens });
+    expect(e.message).toBe(`${fixed} It opens again ${day(opens)} at ${clock(opens)}.`);
+    expect(e.opens_at_ms).toBe(opens);
+    expect(asActionError({ code: 'ceiling_exhausted', message: fixed }).message).toBe(fixed);
   });
 });

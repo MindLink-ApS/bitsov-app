@@ -1886,6 +1886,21 @@ describe('invisible payments in the composer and the context panel', () => {
     expect(host.used('budget_approve')[0].args).toEqual({ ceiling_msat: 1_000_000, preset: 'careful' });
   });
 
+  it.each([
+    ['en', 'Your app all-in limit is used up. 2 499 sats of 2 500 sats in the last 24 hours. That is the most this app pays in a day: room comes back as payments pass 24 hours.'],
+    ['da', 'Appens samlede limit er opbrugt. 2 499 sats af 2 500 sats i de sidste 24 timer. Det er det højeste, denne app betaler på et døgn: der bliver plads igen, når betalinger er over 24 timer gamle.'],
+  ] as const)('at the most the app pays in a day nothing can be raised, and the line says so instead of promising an approval (%s)', async (lang, says) => {
+    stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }], { spent_msat: 2_499_000, ceiling_msat: 2_500_000, max_daily_msat: 2_500_000,
+      autopay: { state: 'open', open_until_ms: Date.now() + DAY - 60_000, ceiling_msat: 2_500_000, basis: 'node_grant' } }));
+    await openShell(); setLanguagePref(lang);
+    type('[data-composer] textarea', 'hi');
+    await waitFor(() => expect($('[data-budget-used="total"]')).not.toBeNull());
+    expect($('[data-budget-used="total"] [data-budget-raise-total]')).toBeNull();
+    const line = text('[data-budget-used="total"] p').replace(/\s+/g, ' ').trim();
+    expect(line.startsWith(says)).toBe(true);
+    expect(line).not.toMatch(/new approval|ny godkendelse/);
+  });
+
   it.each(['en', 'da'] as const)('the used-up total offers an approval for a total and a window, not a daily amount (%s)', async (lang) => {
     stubHost(open([{ target: ROBIN, room: false, limit_msat: 50_000, spent_msat: 0 }], { spent_msat: 499_000 }));
     await openShell(); setLanguagePref(lang);

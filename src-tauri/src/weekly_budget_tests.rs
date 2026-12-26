@@ -2,14 +2,14 @@ use super::*;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
-const OP: &str = "12345678-1234-1234-1234-123456789abc";
+pub(crate) const OP: &str = "12345678-1234-1234-1234-123456789abc";
 
 /// A node `weekly_budget` view whose message is the node's bytes for its fields.
-fn view(self_approval: bool) -> Value {
+pub(crate) fn view(self_approval: bool) -> Value {
     let mut v = json!({
         "op_id": OP, "node": "fp", "client_id": "requester", "client_pubkey": "ABCDEF000000123456",
         "epoch": 2, "grant_op": null,
-        "request": {"kind": "weekly_budget", "terms": {"weekly_msat": 17_500_000, "daily_msat": 2_500_000, "per_call_max_msat": 700_000, "days": 7}},
+        "request": {"kind": "weekly_budget", "terms": {"weekly_msat": 17_500_000, "daily_msat": 2_500_000, "per_call_max_msat": 1_000_000, "days": 7}},
         "nonce": "ab".repeat(16), "expires_at": 1_790_000_300,
         "approval_message": "", "status": "pending",
         "owner_action": "Approve these exact terms on a different enrolled owner device",
@@ -31,7 +31,7 @@ fn expected(v: &Value) -> String {
 fn the_message_is_the_node_format_byte_for_byte() {
     assert_eq!(
         view(false)["approval_message"],
-        "bitsov-owner-approval-v1\nnode:fp\nkind:weekly_budget\nclient:requester\nclient_pubkey:ABCDEF000000123456\nepoch:2\ngrant_op:-\nrecipient:-\nmax_total_msat:17500000\nbudget_msat:17500000\nper_call_max_msat:700000\nwindow_secs:604800\nop_id:12345678-1234-1234-1234-123456789abc\nnonce:abababababababababababababababab\nexpires_at:1790000300\ndaily_msat:2500000"
+        "bitsov-owner-approval-v1\nnode:fp\nkind:weekly_budget\nclient:requester\nclient_pubkey:ABCDEF000000123456\nepoch:2\ngrant_op:-\nrecipient:-\nmax_total_msat:17500000\nbudget_msat:17500000\nper_call_max_msat:1000000\nwindow_secs:604800\nop_id:12345678-1234-1234-1234-123456789abc\nnonce:abababababababababababababababab\nexpires_at:1790000300\ndaily_msat:2500000"
     );
     assert_eq!(
         view(true)["approval_message"].as_str().unwrap(),
@@ -51,14 +51,14 @@ fn the_terms_and_prompt_come_only_from_the_node_fields() {
             "Let this app spend from a weekly budget",
             "Each day: up to 2\u{202f}500 sats",
             "In all: up to 17\u{202f}500 sats",
-            "Each payment: up to 700 sats",
+            "Each payment: up to 1\u{202f}000 sats",
             "Messages: up to 6 sats each",
             "For: 7 days",
         ]
     );
     assert_eq!(
         self_prompt(&v),
-        "Let this app spend from a weekly budget · Each day: up to 2\u{202f}500 sats · In all: up to 17\u{202f}500 sats · Each payment: up to 700 sats · Messages: up to 6 sats each · For: 7 days · On this Mac, the box’s only owner device"
+        "Let this app spend from a weekly budget · Each day: up to 2\u{202f}500 sats · In all: up to 17\u{202f}500 sats · Each payment: up to 1\u{202f}000 sats · Messages: up to 6 sats each · For: 7 days · On this Mac, the box’s only owner device"
     );
     let mut one = view(false);
     one["request"]["terms"]["days"] = json!(1);
@@ -127,7 +127,7 @@ fn a_self_approval_signs_only_the_terms_this_app_asked_for() {
     // The renderer and the host state the same numbers.
     let ts = include_str!("../../src/control/ownerApproval.ts");
     assert!(ts.contains(
-        "WEEKLY_BUDGET_TERMS_STANDARD = { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 700_000, days: 7 }"
+        "WEEKLY_BUDGET_TERMS_STANDARD = { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 1_000_000, days: 7 }"
     ));
     assert!(ts.contains(
         "WEEKLY_BUDGET_TERMS_BETA = { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 2_500_000, days: 7 }"
@@ -174,7 +174,7 @@ fn another_owner_device_approves_an_ordinary_request_but_never_a_self_approval()
     let shown = v["approval_message"].as_str().unwrap();
     assert_eq!(
         owner_approval::checked_approval(&v, "owner", shown).unwrap(),
-        "Let this app spend from a weekly budget · Each day: up to 2\u{202f}500 sats · In all: up to 17\u{202f}500 sats · Each payment: up to 700 sats · Messages: up to 6 sats each · For: 7 days · Requested by app abcdef…123456"
+        "Let this app spend from a weekly budget · Each day: up to 2\u{202f}500 sats · In all: up to 17\u{202f}500 sats · Each payment: up to 1\u{202f}000 sats · Messages: up to 6 sats each · For: 7 days · Requested by app abcdef…123456"
     );
     let s = view(true);
     assert_eq!(
@@ -628,6 +628,23 @@ fn a_used_day_or_week_is_said_as_such_never_sent_to_the_owner() {
     assert!(week.message.contains("in any 7 days") && week.message.ends_with("Nothing was sent or paid."), "{}", week.message);
 }
 
+/// A call of an hour, as a box holds it: 60 minutes at 10 + 5 sats and the closing hangup (906), and
+/// the offer (15). It fits every bound the weekly budget meets; one signed with 700 stays at 700.
+#[test]
+fn an_hours_call_fits_a_payment_of_the_weekly_budget_and_every_bound_beside_it() {
+    let (hold, all) = (906_000, 921_000);
+    let own = grant::SpendBounds::DEFAULT;
+    assert!(all <= STANDARD.per_call_max_msat);
+    assert!(STANDARD.per_call_max_msat <= own.max_msat_per_10_minutes, "the box's ten minutes");
+    assert!(STANDARD.per_call_max_msat <= own.per_payment_max_msat && STANDARD.per_call_max_msat <= STANDARD.daily_msat);
+    assert!(STANDARD.per_call_max_msat <= crate::mainnet_limits::PER_PAYMENT_MSAT);
+    let now = 1_000_000;
+    let of = |per| grant::Allowance { per_call_max_msat: per, ..allowance(2_500_000, Some(10_000_000), 7 * 86_400) };
+    let asks = |per| grant::proposal_within(2_500_000, Some(all), Some(hold), &of(per), now);
+    assert_eq!(asks(STANDARD.per_call_max_msat), Some(json!({"budget_msat": 2_500_000, "ttl_secs": 86_400, "per_call_max_msat": 1_000_000})));
+    assert_eq!(asks(700_000), None, "an earlier approval keeps its own number");
+}
+
 #[test]
 fn a_call_hold_above_the_per_payment_limit_takes_the_owner_path() {
     let now = 1_000_000;
@@ -677,7 +694,7 @@ fn the_weekly_figure_is_only_a_live_weekly_budget() {
 
 #[test]
 fn every_limit_this_app_asks_the_node_to_sign_is_within_the_node_bounds() {
-    assert_eq!(STANDARD, Terms { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 700_000, days: 7 });
+    assert_eq!(STANDARD, Terms { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 1_000_000, days: 7 });
     assert_eq!(asked(false, grant::SpendBounds::DEFAULT), STANDARD);
     assert_eq!(asked(true, grant::SpendBounds::DEFAULT), BETA);
     // The node's weekly-budget bounds, as compiled in here: a daily cap of at

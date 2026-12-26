@@ -1,7 +1,7 @@
 // Pure service-name checks against the compiled bridge; no native storage calls.
 let node = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 let service = "bitsov.node.\(node).seed-password"
-let profiles = ["", "tech.mindlink.bitsov.remotetest.", "tech.mindlink.bitsov.beta."]
+let profiles = ["", "tech.mindlink.bitsov.remotetest.", "tech.mindlink.bitsov.beta.", "tech.mindlink.bitsov.mainnetbeta."]
 var checks = 0
 
 for profile in profiles {
@@ -24,7 +24,8 @@ for profile in profiles {
     for nested in profiles.dropFirst() {
         precondition(passwordNode(nested + "tech.mindlink.bitsov.beta." + name) == nil)
         precondition(passwordNode(nested + "tech.mindlink.bitsov.remotetest." + name) == nil)
-        checks += 2
+        precondition(passwordNode(nested + "tech.mindlink.bitsov.mainnetbeta." + name) == nil)
+        checks += 3
     }
 }
 for unknown in [
@@ -32,6 +33,8 @@ for unknown in [
     "tech.mindlink.bitsov.beta.extra.", "tech.mindlink.bitsov.remotetest.extra.",
     "TECH.MINDLINK.BITSOV.BETA.", "TECH.MINDLINK.BITSOV.REMOTETEST.",
     "tech.mindlink.bitsov.beta", "tech.mindlink.bitsov.remotetest",
+    "tech.mindlink.bitsov.mainnetbeta.extra.", "TECH.MINDLINK.BITSOV.MAINNETBETA.",
+    "tech.mindlink.bitsov.mainnetbeta", "tech.mindlink.bitsov.mainnet.",
 ] {
     precondition(passwordNode(unknown + service) == nil)
     checks += 1

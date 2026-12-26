@@ -119,6 +119,9 @@ impl UnlockBinding {
 pub struct LockStatus {
     #[serde(default)]
     pub attempts_left: Option<u32>,
+    /// When the box started locked: unix seconds on its own clock.
+    #[serde(default)]
+    pub locked_since: Option<i64>,
     pub state: String,
     pub node_id: String,
     pub fingerprint: String,

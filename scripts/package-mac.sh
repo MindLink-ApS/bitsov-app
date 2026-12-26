@@ -5,7 +5,7 @@
 # No publishing. This script never opens, launches or executes the built app
 # or the bundled node. Notarization is opt-in; nothing here binds a port.
 #
-# Usage: scripts/package-mac.sh [--arch arm64|x86_64] [--dmg] [--beta [--release]|--remote-only] [--call-seal] [--use-existing-sidecar]
+# Usage: scripts/package-mac.sh [--arch arm64|x86_64] [--dmg] [--beta [--release]|--remote-only|--mainnet-beta] [--call-seal] [--use-existing-sidecar]
 #   --arch                  native host architecture; cross builds are refused
 #   --beta                  use the separate signet-only beta profile
 #   --release               the signet beta DMG for testers (with --beta --dmg):
@@ -15,6 +15,11 @@
 #                           (scripts/release-mac.py, docs/MAC_PACKAGE.md)
 #   --remote-only           use the existing signet-only remote test profile,
 #                           with no sidecar fetch or bundled node
+#   --mainnet-beta          REAL BITCOIN: the mainnet beta, which connects only
+#                           to a box elsewhere and has no node of its own.
+#                           Needs BITSOV_BUILD_NETWORK=mainnet and
+#                           VITE_BETA_FUNDING_CAP_SATS, both set by hand. Every
+#                           other mode refuses BITSOV_BUILD_NETWORK=mainnet.
 #   --dmg                   create a .dmg from the verified app: it opens
 #                           with the app, an arrow and an Applications link
 #   --call-seal             enable sealed call audio for a test build
@@ -34,6 +39,7 @@ WANT_DMG=0
 CALL_SEAL=0
 BETA=0
 REMOTE_ONLY=0
+MAINNET=0
 RELEASE=0
 ARCH=""
 TARGETED=0
@@ -50,13 +56,55 @@ while [ $# -gt 0 ]; do
     --call-seal) CALL_SEAL=1 ;;
     --beta) BETA=1 ;;
     --remote-only) REMOTE_ONLY=1 ;;
+    --mainnet-beta) MAINNET=1 ;;
     --use-existing-sidecar) USE_EXISTING=1 ;;
     --release) RELEASE=1 ;;
-    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
 done
+# Real bitcoin and test money never mix: the mainnet flag builds only the mainnet
+# beta, and the mainnet beta is built only with it. Checked before anything else.
+if [ "$MAINNET" = 1 ]; then
+  if [ "$BETA" = 1 ] || [ "$REMOTE_ONLY" = 1 ] || [ "$RELEASE" = 1 ] || [ "$USE_EXISTING" = 1 ] || [ "$CALL_SEAL" = 1 ]; then
+    echo "--mainnet-beta cannot be combined with --beta, --remote-only, --release, --call-seal or existing-sidecar mode." >&2
+    exit 2
+  fi
+  if [ "${BITSOV_BUILD_NETWORK:-}" != mainnet ]; then
+    echo "--mainnet-beta is for real bitcoin: set BITSOV_BUILD_NETWORK=mainnet by hand (it is '${BITSOV_BUILD_NETWORK:-not set}'). Nothing was built." >&2
+    exit 2
+  fi
+  if ! [[ "${VITE_BETA_FUNDING_CAP_SATS:-}" =~ ^[1-9][0-9]*$ ]]; then
+    echo "--mainnet-beta needs VITE_BETA_FUNDING_CAP_SATS: the most a box may hold, in whole sats. Nothing was built." >&2
+    exit 2
+  fi
+  for TEST_ONLY in VITE_BETA_SPEND_LIMITS VITE_STARTER_BALANCE VITE_STARTER_AUTO; do
+    if [ "${!TEST_ONLY:-0}" != 0 ]; then
+      echo "--mainnet-beta refuses $TEST_ONLY=${!TEST_ONLY}: it is for test money. Nothing was built." >&2
+      exit 2
+    fi
+  done
+  if [ -n "${BITSOV_STARTER_HUB_NODE_ID:-}${BITSOV_STARTER_HUB_ADDR:-}${BITSOV_STARTER_HUB_LN_PUBKEY:-}${BITSOV_STARTER_HUB_LN_ADDR:-}" ]; then
+    echo "--mainnet-beta refuses a starter hub: it is for test money. Nothing was built." >&2
+    exit 2
+  fi
+  node -e '
+    const c = require("./src-tauri/tauri.mainnet-beta.conf.json");
+    if (c.identifier !== "tech.mindlink.bitsov.mainnetbeta" ||
+        c.productName !== "BitSov Mainnet Beta" ||
+        !Array.isArray(c.bundle.externalBin) || c.bundle.externalBin.length !== 0) {
+      throw new Error("Mainnet beta packaging requires its own identifier, product and no external binaries");
+    }
+  '
+else
+  case "${BITSOV_BUILD_NETWORK:-}" in
+    mainnet|bitcoin)
+      [ "$BETA" != 1 ] || echo "--beta builds for signet only, not BITSOV_BUILD_NETWORK=$BITSOV_BUILD_NETWORK." >&2
+      echo "BITSOV_BUILD_NETWORK=$BITSOV_BUILD_NETWORK builds only with --mainnet-beta. Nothing was built." >&2
+      exit 2 ;;
+  esac
+fi
 # A release DMG: every input is named and real before anything is fetched or built.
 # Without --release nothing here applies, and the build is as before.
 if [ "$RELEASE" = 1 ]; then
@@ -157,6 +205,19 @@ fi
 if [ "$REMOTE_ONLY" = 1 ]; then
   APP="$BUNDLE_DIR/macos/BitSov Remote Test.app"
 fi
+if [ "$MAINNET" = 1 ]; then
+  APP="$BUNDLE_DIR/macos/BitSov Mainnet Beta.app"
+fi
+# An image with real bitcoin never carries the name of one for test money.
+DMG_NAME=BitSov
+if [ "$MAINNET" = 1 ]; then
+  DMG_NAME=BitSov_Mainnet_Beta
+fi
+# Neither of these two profiles has a node of its own.
+NO_NODE=0
+if [ "$REMOTE_ONLY" = 1 ] || [ "$MAINNET" = 1 ]; then
+  NO_NODE=1
+fi
 DMG_DIR="$BUNDLE_DIR/dmg"
 
 # Everything temporary is removed in one place, on any exit. The DMG is built,
@@ -234,8 +295,8 @@ if [ -n "$NOTARY_PROFILE" ] && [ "$SIGNING_IDENTITY" = - ]; then
   exit 2
 fi
 echo "== 1. sidecar =="
-if [ "$REMOTE_ONLY" = 1 ]; then
-  echo "→ remote-only profile: no sidecar"
+if [ "$NO_NODE" = 1 ]; then
+  echo "→ this profile has no node of its own: no sidecar"
 else
   if [ "$USE_EXISTING" = 1 ]; then
     if [ ! -x "$SIDECAR" ]; then
@@ -254,8 +315,8 @@ else
 fi
 
 echo "== 1b. MCP shim =="
-if [ "$REMOTE_ONLY" = 1 ]; then
-  echo "→ remote-only profile: no MCP shim"
+if [ "$NO_NODE" = 1 ]; then
+  echo "→ this profile has no node of its own: no MCP shim"
 else
   # Never bundle a stale or foreign shim: build it from this checkout every time.
   rm -f src-tauri/bin/bitsov-mcp-*
@@ -286,7 +347,7 @@ fi
 if [ -d "$DMG_DIR" ]; then
   for stale in "$DMG_DIR"/* "$DMG_DIR"/.[!.]*; do
     case "${stale##*/}" in
-      "BitSov_${STALE_VERSION}_${DMG_ARCH}.dmg"|"BitSov_${STALE_VERSION}_${DMG_ARCH}.dmg.manifest.txt") rm -rf "$stale" ;;
+      "${DMG_NAME}_${STALE_VERSION}_${DMG_ARCH}.dmg"|"${DMG_NAME}_${STALE_VERSION}_${DMG_ARCH}.dmg.manifest.txt") rm -rf "$stale" ;;
       BitSov_*.dmg|BitSov_*.dmg.manifest.txt) if [ -L "$stale" ] || [ ! -f "$stale" ]; then rm -rf "$stale"; fi ;;
       *) if [ -e "$stale" ] || [ -L "$stale" ]; then rm -rf "$stale"; fi ;;
     esac
@@ -315,12 +376,18 @@ fi
 if [ "$REMOTE_ONLY" = 1 ]; then
   BUILD_ARGS+=(--config src-tauri/tauri.remote-only.conf.json)
 fi
+if [ "$MAINNET" = 1 ]; then
+  BUILD_ARGS+=(--config src-tauri/tauri.mainnet-beta.conf.json)
+fi
 # A package that bundles the node sets it up in the app: recovery words on
 # screen and Touch ID approvals, no terminal step (docs/LOCAL_OWNER_CEREMONY.md).
-# The remote-only profile has no node of its own, so it does not need this.
+# The profiles without a node of their own do not need this.
 FEATURES=()
-if [ "$REMOTE_ONLY" != 1 ]; then
+if [ "$NO_NODE" != 1 ]; then
   FEATURES+=(local-owner-ceremony)
+fi
+if [ "$MAINNET" = 1 ]; then
+  FEATURES+=(mainnet-beta)
 fi
 if [ "$CALL_SEAL" = 1 ]; then
   FEATURES+=(call-seal)
@@ -340,7 +407,7 @@ if [ "$WANT_DMG" = 1 ]; then
   if [ "$RELEASE" = 1 ]; then
     VERSION="$BITSOV_APP_VERSION"
   fi
-  DMG_PATH="$DMG_DIR/BitSov_${VERSION}_${DMG_ARCH}.dmg"
+  DMG_PATH="$DMG_DIR/${DMG_NAME}_${VERSION}_${DMG_ARCH}.dmg"
   # Private to this run (mktemp -d is owner-only), on the same disk as the final name.
   STAGE="$(mktemp -d "$TARGET_DIR/dmg-stage.XXXXXX")"
   STAGED_DMG="$STAGE/$(basename "$DMG_PATH")"
@@ -350,6 +417,8 @@ echo "== 3. static checks =="
 CHECK_ARGS=(--arch "$ARCH" --app "$APP" --sidecar "$SIDECAR" --dist dist)
 if [ "$REMOTE_ONLY" = 1 ]; then
   CHECK_ARGS+=(--remote-only)
+elif [ "$MAINNET" = 1 ]; then
+  CHECK_ARGS+=(--mainnet-beta)
 else
   CHECK_ARGS+=(--shim "$SHIM")
 fi
@@ -387,7 +456,7 @@ else
 fi
 
 echo "== 5. inspection (informational) =="
-if [ "$REMOTE_ONLY" = 1 ]; then
+if [ "$NO_NODE" = 1 ]; then
   file "$APP/Contents/MacOS/bitsov-app"
   otool -L "$APP/Contents/MacOS/bitsov-app"
 else
