@@ -444,6 +444,8 @@ export type FundState = {
   funding_amount_sats_received: number;
   funding_evidence: string | null;
   funded: boolean;
+  /** The host saw the box's confirmed on-chain coins grow as this deposit would: a hint, never proof that it came. */
+  coins_seen?: boolean;
 };
 export type FundingAddress = { address: string; network: string | null; note: string | null };
 export type Balance = { balance_msat: number };

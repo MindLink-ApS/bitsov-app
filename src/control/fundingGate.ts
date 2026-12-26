@@ -135,6 +135,11 @@ export function openInvoiceMsat(now = Date.now()): number {
 // The box counts a deposit by its whole balance, and it is done when the box holds that much. Noted from the
 // box's own answer each time a guarded call reads or starts one, and with the balance while one is under way.
 const [deposits, setDeposits] = createSignal<Record<string, number>>({});
+// Boxes whose deposit this app stopped, for this run: the stopped address still takes coins, and the panel says so
+// until a new deposit is started.
+const [stops, setStops] = createSignal<Record<string, boolean>>({});
+/** This app stopped a deposit for this box, and no new one was started since. Reactive. */
+export const stoppedHere = (nodeId: string | null | undefined): boolean => stops()[norm(nodeId)] === true;
 // Counts the box's answers as they are kept: an answer asked for before a newer one was kept is left out.
 let depositNotes = 0;
 
@@ -345,6 +350,7 @@ export function fundingSource(
           const result = await Reflect.apply(get()[key] as (...a: unknown[]) => unknown, get(), args);
           // A start or a stop is the newest word. A read that was out while one was answered is older, and is not kept.
           if (key === 'fundStart' || (key === 'fundState' && asked === depositNotes)) noteDeposit(nodeId, result);
+          if (key === 'fundStart' && norm(nodeId)) setStops({ ...stops(), [norm(nodeId)]: args[2] === true });
           return result;
         };
         if (!fundingMethods.has(key)) return call();
@@ -368,7 +374,13 @@ export function fundingSource(
           if (key === 'invoiceCreate') args[0] = capInvoiceMsat(Number(args[0]), gate);
           // The box counts a deposit by its whole balance: what it counts once coins on their way confirm (never an
           // anchor reserve it does not count), plus what is added. The room is still read from all it holds.
-          if (key === 'fundStart') args[0] = Math.min((gate.countedSats ?? 0) + capDepositSats(Number(args[0]), gate), MOST_DEPOSIT_SATS);
+          // The host is told the amount itself, and sets the number from its own read: a payment between the two reads
+          // then changes nothing in what the box waits for.
+          if (key === 'fundStart') {
+            const add = capDepositSats(Number(args[0]), gate);
+            args[0] = Math.min((gate.countedSats ?? 0) + add, MOST_DEPOSIT_SATS);
+            args[3] = add;
+          }
         }
         return call();
       };

@@ -144,7 +144,8 @@ export interface Source {
    * `sats`: the balance the box is asked to reach; the box counts a deposit by its whole balance, and a new start
    * takes the place of one under way. `end`: the person sends no more, and `sats` is what the box holds (zero when nothing).
    */
-  fundStart(sats: number, words?: boolean, end?: boolean): Promise<FundState>;
+  /** `add`: what the person adds, so the host sets the number from its own read (the mainnet beta). */
+  fundStart(sats: number, words?: boolean, end?: boolean, add?: number): Promise<FundState>;
   fundingAddress(words?: boolean): Promise<FundingAddress>;
   // control center (read / receive only)
   nodeOverview(): Promise<NodeOverview>;
@@ -441,7 +442,7 @@ export const hostSource: Source = {
   nodeRepairPriceFloor: (confirmed) => invoke<void>('node_repair_price_floor', { confirmed }),
   identityRestore: (mnemonic) => invoke<RestoreOutcome>('identity_restore', { mnemonic }),
   fundState: (words) => invoke<FundState | null>('fund_state', words ? wordsSaid(words) : undefined),
-  fundStart: (sats, words, end) => invoke<FundState>('fund_start', { funding_amount_sats: sats, ...wordsSaid(words), ...(end ? { end: true } : {}) }),
+  fundStart: (sats, words, end, add) => invoke<FundState>('fund_start', { funding_amount_sats: sats, ...wordsSaid(words), ...(end ? { end: true } : {}), ...(add !== undefined ? { add_sats: add } : {}) }),
   fundingAddress: (words) => invoke<FundingAddress>('funding_address', words ? wordsSaid(words) : undefined),
   nodeOverview: () => invoke<NodeOverview>('node_overview'),
   peers: () => invoke<Peer[]>('peers_list'),

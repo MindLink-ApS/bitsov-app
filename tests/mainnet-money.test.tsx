@@ -466,7 +466,7 @@ it('with the ceiling in the build: a box that holds money is topped up by what f
     await vi.waitFor(() => expect($<HTMLInputElement>('#amount')?.value).toBe('20000'));
     $<HTMLFormElement>('form.panel')!.requestSubmit();
     // 20,000 more for a box that holds 30,000: the host is asked for the balance to reach, and told the words are on paper.
-    await vi.waitFor(() => expect(starts).toEqual([{ funding_amount_sats: 50_000, words_confirmed: true }]));
+    await vi.waitFor(() => expect(starts).toEqual([{ funding_amount_sats: 50_000, words_confirmed: true, add_sats: 20_000 }]));
     await vi.waitFor(() => expect($('[data-fund-stop]')).not.toBeNull());
     expect($('.funded')).toBeNull();
     expect($('[data-fund-cap-onchain]')?.textContent).toMatch(/^An address can take in more than the ceiling\. Send at most 20\D000 sats\.$/);

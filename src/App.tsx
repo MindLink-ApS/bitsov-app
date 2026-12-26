@@ -38,7 +38,7 @@ import { CONNECT_BOX_FIRST, FIRST_RUN_PHONE_MESSAGE, INITIAL_PAIRING, type NodeS
 import { amount as fmtAmount } from './control/format';
 import { ControlCenter } from './control/Shell';
 import { markLocalSetupCompleted } from './control/setupSession';
-import { capNumber, fundingRefusal, hubRemembered, markWordsSaved, type FundingGate } from './control/fundingGate';
+import { capNumber, fundingRefusal, hubRemembered, markWordsSaved, stoppedHere, type FundingGate } from './control/fundingGate';
 import { CapLines, NoPartner, WordsFirst } from './control/FundingGateNote';
 import { asActionError, INITIAL_PILL_STATUS, pillStatusAfter, type PillStatus } from './control/state';
 import { hostSource, inHost, sampleRequest, type SampleStart, type Source } from './control/source';
@@ -1316,6 +1316,9 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
             <Show when={!partnerHeld()} fallback={<div class="panel"><NoPartner gate={props.gate!()} /></div>}>
             <form class="panel" onSubmit={start}>
               <h2>{t('obFundNode')}</h2>
+              <Show when={stoppedHere(props.gate?.().nodeId)}>
+                <p class="hint" role="status" data-fund-stopped-old>{t('fundStoppedOld')}</p>
+              </Show>
               <p class="hint">
                 {t('obChooseDeposit')}</p>
               <label for="amount">{t('obAmount')}</label>
@@ -1412,7 +1415,10 @@ export function Fund(props: { source: Source; ready: () => boolean; moneyBlocked
                   {t('obWaitingDeposit')}</p>
               </Show>
               <Show when={canStop()}>
-                <button type="button" class="quiet" data-fund-stop disabled={busy()} onClick={() => void stop()}>{t('fundStop')}</button>
+                <Show when={fund()!.coins_seen === true}>
+                  <p class="hint" role="status" data-fund-coins-seen>{t('fundCoinsSeen')}</p>
+                </Show>
+                <button type="button" class="quiet" data-fund-stop disabled={busy()} onClick={() => void stop()}>{t(fund()!.coins_seen === true ? 'fundEnd' : 'fundStop')}</button>
                 <Show when={stopFailed()}>{(why) => (
                   <Show when={'line' in why()} fallback={<SoftError message={(why() as { message: string }).message} summary={t('fundStopFailed')} />}>
                     <p class="hint" role="status" data-fund-stop-refused>{(why() as { line: string }).line}</p>

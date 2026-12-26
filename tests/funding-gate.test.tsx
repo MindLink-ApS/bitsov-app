@@ -346,11 +346,13 @@ describe('beta funding cap', () => {
     await guarded.fundStart(4_294_967_295);
     await guarded.fundStart(5_000);
     // The box counts a deposit by its whole balance: 30,000 held and 20,000 more is 50,000 to reach.
-    expect(calls.fundStart).toEqual([[50_000], [50_000], [35_000]]);
+    expect(calls.fundStart.map((c) => c[0])).toEqual([50_000, 50_000, 35_000]);
+    // The host is told what is added, and sets the number from its own read.
+    expect(calls.fundStart.map((c) => c[3])).toEqual([20_000, 20_000, 5_000]);
     // Open invoices take their share here too.
     logActivity([{ id: 'i:open', at: Date.now(), kind: 'invoice', direction: 'in', msat: 8_000_000, who: null, status: 'waiting', bolt11: 'lnbc1open', expiresAt: Date.now() + 600_000 } as LoggedActivity]);
     await guarded.fundStart(50_000);
-    expect(calls.fundStart[3]).toEqual([42_000]);
+    expect(calls.fundStart[3][0]).toBe(42_000);
     resetActivityLog();
     // No ceiling in the build: the typed number, as before.
     const open = stubSource(wallet);
@@ -646,7 +648,7 @@ describe('beta funding cap', () => {
     const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000);
     expect(fundingGate(NODE, wallet, true, 50_000, 0).roomMsat).toBe(5_200_000);
     await guarded.fundStart(5_200);
-    expect(calls.fundStart).toEqual([[25_100]]);
+    expect(calls.fundStart.map((c) => c[0])).toEqual([25_100]);
   });
 
   it('Stop stays while the box itself has not counted the deposit, also when the page counts it all', async () => {
@@ -732,6 +734,51 @@ describe('beta funding cap', () => {
     await vi.waitFor(() => expect(host!.querySelector('#amount')).not.toBeNull());
     expect(addressShown()).toBe(false);
     expect(host!.querySelector('[data-fund-stop]')).toBeNull();
+  });
+
+  it('a start tells the host the amount itself, so the host sets the number from its own read', async () => {
+    markWordsSaved(NODE);
+    const { source, calls } = stubSource(walletOf(30_000, 10_000));
+    const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000);
+    await guarded.fundStart(45_000);
+    // 20,000 fit: the box is asked to reach 50,000, and the host is told the 20,000 added.
+    expect(calls.fundStart[0][0]).toBe(50_000);
+    expect(calls.fundStart[0][3]).toBe(20_000);
+  });
+
+  it('after a stop the form says the old address still takes coins, also when the panel is opened again; a new start clears it', async () => {
+    markWordsSaved(NODE);
+    const box = boxWithDeposits(walletOf(20_000));
+    const gate = () => fundingGate(NODE, walletOf(20_000), false, 50_000, 0);
+    const OLD_DA = 'Den gamle adresse tager stadig imod penge. Send ikke mere til den.';
+    host = document.createElement('div'); document.body.append(host);
+    dispose = render(() => <Fund source={box.guarded} ready={() => true} gate={gate} />, host);
+    await flush();
+    submitDeposit();
+    await vi.waitFor(() => expect(host!.querySelector('[data-fund-stop]')).not.toBeNull());
+    host!.querySelector<HTMLButtonElement>('[data-fund-stop]')!.click();
+    await vi.waitFor(() => expect(host!.querySelector('#amount')).not.toBeNull());
+    expect(host!.querySelector('[data-fund-stopped-old]')?.textContent).toBe(OLD_DA);
+    dispose(); host.remove();
+    host = document.createElement('div'); document.body.append(host);
+    dispose = render(() => <Fund source={box.guarded} ready={() => true} gate={gate} />, host);
+    await vi.waitFor(() => expect(host!.querySelector('#amount')).not.toBeNull());
+    expect(host!.querySelector('[data-fund-stopped-old]')?.textContent).toBe(OLD_DA);
+    submitDeposit();
+    await vi.waitFor(() => expect(host!.querySelector('[data-fund-stop]')).not.toBeNull());
+    expect(host!.querySelector('[data-fund-stopped-old]')).toBeNull();
+  });
+
+  it('when the host sees coins that may be this deposit, one line asks the person to end it; it never says the money is in', async () => {
+    markWordsSaved(NODE);
+    const wallet = walletOf(20_000, 20_000);
+    const fund = { ...funding(50_000, 20_000), coins_seen: true };
+    host = document.createElement('div'); document.body.append(host);
+    dispose = render(() => <Fund source={{ fundState: vi.fn(async () => fund), fundingAddress: vi.fn(), fundStart: vi.fn() } as unknown as Source}
+      ready={() => true} gate={() => fundingGate(NODE, wallet, false, 50_000, 0)} />, host);
+    await vi.waitFor(() => expect(host!.querySelector('[data-fund-coins-seen]')?.textContent).toBe('Ser dine penge ud til at være kommet? Tryk Afslut indbetaling.'));
+    expect(host!.querySelector('[data-fund-stop]')?.textContent).toBe('Afslut indbetaling');
+    expect(host!.querySelector('.funded')).toBeNull();
   });
 
   it('a deposit of which nothing was sent is stopped, and the form is back with the whole room', async () => {
