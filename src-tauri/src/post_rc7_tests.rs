@@ -179,8 +179,9 @@ async fn repair_runs_once_on_consent_and_failure_stays_pending() {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("mock-node");
         let args = dir.path().join("args");
+        let script = dir.path().join("mock-node.sh");
         std::fs::write(
-            &program,
+            &script,
             format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexit {}\n",
                 args.display(),
@@ -188,6 +189,9 @@ async fn repair_runs_once_on_consent_and_failure_stays_pending() {
             ),
         )
         .unwrap();
+        // Another process writes the program: while this one holds it open for writing, a child
+        // of a test beside this one can keep it busy, and Linux refuses to start it.
+        assert!(std::process::Command::new("cp").arg(&script).arg(&program).status().unwrap().success());
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
         let state = NodeState::default();
         let config = dir.path().join("a dir/konsensus.toml");
@@ -201,7 +205,7 @@ async fn repair_runs_once_on_consent_and_failure_stays_pending() {
             repair_initialized_files(&state, true),
             repair_initialized_files(&state, true),
         );
-        assert_eq!(first.is_ok(), succeed);
+        assert_eq!(first.is_ok(), succeed, "{first:?}");
         assert!(duplicate.is_err(), "in-flight repair cannot run twice");
         assert_eq!(
             std::fs::read_to_string(&args).unwrap(),
