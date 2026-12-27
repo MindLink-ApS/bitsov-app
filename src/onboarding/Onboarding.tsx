@@ -11,6 +11,7 @@ import { SoftError } from '../control/SoftError';
 import { softenError } from '../control/userFacing';
 import { createEffect, createSignal, For, Match, onMount, Show, Switch } from 'solid-js';
 import { CONNECT_BOX_FIRST, firstLinkWhileConnected, normalizePairingLink, onboardingDiagnostic, pairingProblem, withoutErrorPrefix, type PairingProblem, onboardingSteps, scopeWords, SECURE_STORAGE_KEPT, type NodeStatus, type PairingView } from './pairing';
+import { Portal } from 'solid-js/web';
 import type { DeviceView } from '../control/types';
 import type { RemoteImportView, RemotePreviewView } from '../control/source';
 import { usePairingActivity } from '../pairingActivity';
@@ -164,6 +165,8 @@ export function Onboarding(props: {
   confirmImport?: (view: RemotePreviewView) => Promise<boolean>;
   /** Kept as it is, but out of sight: another step has the page to itself. */
   hidden?: boolean;
+  /** Where the closed "Use a different box" row goes once this app is paired: below the step that is left. Without one it ends this section. */
+  changeBoxMount?: () => HTMLElement | undefined;
 }) {
   // Runtime, opt-in only. This changes presentation, never node authority.
   const testNodes = (() => {
@@ -206,6 +209,9 @@ export function Onboarding(props: {
   // so pairing is not announced as done here. Its check code stays, folded.
   const ownSetup = () => !!props.status().local_owner && !!props.pairing().bootstrap && !props.pairing().remote;
   const isEnrolled = () => props.device?.()?.state === 'registered';
+  // Paired with a box elsewhere that has its identity: one step is left, and it is not choosing a box.
+  // Where the box runs, "Use this Mac instead" and the pairing link wait together behind one closed row.
+  const settledRemote = () => !props.formOnly && props.pairing().remote && props.pairing().state === 'paired' && !props.pairing().bootstrap && stage() !== 'node';
   const [approvalsSkipped, setApprovalsSkipped] = createSignal(false);
   const [remoteLink, setRemoteLink] = createSignal('');
   const [previewing, setPreviewing] = createSignal(false);
@@ -336,53 +342,7 @@ export function Onboarding(props: {
     } finally { setForgetting(false); }
   };
 
-  return (
-    <section class="onboarding" hidden={props.hidden} aria-label={props.formOnly ? t('obPairAnother') : t('obFirstRun')} data-stage={stage()}>
-      <Show when={!props.formOnly}>
-      <ol class="steps stepper" aria-label={t('obSetupProgress')}>
-        <For each={steps()}>
-          {(step) => (
-            <li class={`step ${step.status}`} classList={{ joined: step.id === 'pair' && !phone() }} data-step={step.id} data-status={step.status}>
-              <span class="pip" aria-hidden="true" />
-              {/* Node and pair read as one stage: two pips, one label after both. */}
-              <span class="step-label" classList={{ 'sr-only': step.id === 'node' }}>
-                <Show when={step.id === 'pair'}><span class="sr-only">{t(STEP_LABEL.pair)}: </span></Show>
-                {t(step.id === 'pair' ? STEP_LABEL.node : step.id === 'node' ? 'obStartNode' : STEP_LABEL[step.id])}
-                <Show when={step.id === 'fund'}><span class="step-optional"> {t('obOptional')}</span></Show>
-              </span>
-              <Show when={STATUS_TEXT[step.status]}>
-                {/* Progress pips say now/done; waiting and failure are said in words. */}
-                <span class="step-status" classList={{ 'sr-only': !['failed', 'blocked', 'skipped'].includes(step.status) }}>{t(STATUS_TEXT[step.status]!)}</span>
-              </Show>
-            </li>
-          )}
-        </For>
-      </ol>
-
-      <Show
-        when={stage() === 'node'}
-        fallback={
-          <header class="ob-head" data-ob-head="trust">
-            {/* Named like its step: the stepper above says "Your identity". */}
-            <h1>{phone() && !props.pairing().bootstrap ? t('obPhoneAlmostDone') : t('obYourIdentity')}</h1>
-            <Show
-              when={!props.pairing().bootstrap}
-              fallback={<Show when={props.status().local_owner && !props.pairing().remote} fallback={<p class="lede">{t('obNoIdentity')}{' '}{props.pairing().remote ? t('obRestoreAtNode') : t('obRestoreOnMac')} {t('obCreateNotAvailable')}</p>}><p class="lede">{props.status().owner_no_touch_id ? t('obCreateIdentityBelowNoTouchId') : t('obCreateIdentityBelow')}</p></Show>}
-            >
-              <p class="lede">{phone() ? t('obPhoneTrustLede') : t(props.pairing().remote ? 'obReadTrustElsewhere' : 'obReadTrust')}</p>
-            </Show>
-          </header>
-        }
-      >
-        <header class="ob-head" data-ob-head="node">
-          <Show when={target() !== 'local'}><BoxIllustration /></Show>
-          <h1>{phone() ? t('obConnectDevice', device()) : noBoxHere() ? t('obConnectBoxTitle') : props.status().local_setup_needed && target() === 'local' ? t('obSetUpMacTitle') : t('obWhereNode')}</h1>
-          <p class="lede">{phone()
-            ? t('obDevicePayments', device())
-            : noBoxHere() ? t('obConnectBoxLede') : t('obPaymentsShort')}</p>
-        </header>
-      </Show>
-
+  const targetSection = () => <>
       {/* Both node locations are first-class choices; compact once the node is up. */}
       <div class="node-target-section" classList={{ compact: stage() !== 'node' }}>
         <h2 class="node-target-title" classList={{ 'sr-only': stage() === 'node' }}>{t('obNodeLocation')}</h2>
@@ -474,13 +434,156 @@ export function Onboarding(props: {
           </Show>
         </p>
       </div>
-
+  </>;
+  const localSwitch = () => <>
       {/* "Use this Mac instead" means nothing on a phone. An app that runs no box has no "instead": once a link is
           saved it offers only to remove it, and asks first. Without that step a saved box that this app will not
           use, or the wrong box, could not be changed for a new box: its first link is taken only at a start with none saved. */}
       <Show when={!phone() && props.onForgetRemote && (runsNoBox() ? linkSaved() : !noLocal() && (props.pairing().remote || target() !== 'local' || remoteChoiceEdited()))}>
         <LocalNodeSwitch remoteOnly={runsNoBox()} onForget={forgetRemote} disabled={busy()} remoteRevision={remoteRevision()} />
       </Show>
+  </>;
+  const remoteForm = () => <>
+      <Show when={target() !== 'local'}>
+      <form class="panel pairing remote-form" data-remote-access onSubmit={importRemote}>
+        <h2>{props.onScanRemote ? t('obScanPasteLink') : t('obPasteLink')}</h2>
+        <Show when={noBoxHere()} fallback={<p class="hint">{t('obJoinFromOwner')}</p>}>
+          <p class="hint" data-link-from-box>{t('obLinkFromBox')}</p>
+        </Show>
+        <p class="hint">{t('obAfterPowerCut')}</p>
+        <Show when={props.onScanRemote}>
+          <p class="hint">{t('obCameraPurpose')}</p>
+          <button
+            type="button"
+            classList={{ primary: scanLeads(), quiet: !scanLeads() }}
+            data-scan-pairing-qr
+            disabled={busy()}
+            onClick={() => void scanRemote()}
+          >
+            {scanning() ? t('obScanning') : t('obScanQr')}
+          </button>
+        </Show>
+        <label for={props.pairingInputId ?? 'remote-pairing-link'}>{t('obPairingLink')}</label>
+        <input
+          id={props.pairingInputId ?? 'remote-pairing-link'}
+          type="password"
+          autocomplete="off"
+          autocapitalize="none"
+          autocorrect="off"
+          spellcheck={false}
+          disabled={busy()}
+          value={remoteLink()}
+          onInput={(event) => editLink(event.currentTarget.value)}
+          placeholder="bitsov://pair/…"
+        />
+        <Show when={preview()}>{review => (
+          <div class="panel" data-pairing-preview role="status">
+            <Show when={phone() && review().view.first_run} fallback={<>
+            <p>{t('obPairEndpoint')}{' '}<bdi>{review().view.endpoint}</bdi></p>
+            <p>{t('obNodeFingerprint')}{' '}<bdi>{review().view.node_id_fingerprint}</bdi></p>
+            <Show when={review().view.hosted_by}>{label => <p>{t('obHostedBy')}{' '}<bdi>{label()}</bdi></p>}</Show>
+            <p>{t('obCompareDetails')}</p>
+            </>}>
+              <p role="status">{t('obFirstRunDevice', device())}</p>
+            </Show>
+          </div>
+        )}</Show>
+        <div class="form-actions">
+          <Show when={!(phone() && preview()?.view.first_run)}>
+          <button type="submit" classList={{ primary: !reviewWaits(), quiet: reviewWaits() }} disabled={busy()}>
+            {importing() ? t('obSaving') : previewing() ? t('obCheckingTicket') : preview() ? t('obUseRemote') : t('obReviewTicket')}
+          </button>
+          </Show>
+          <Show when={remoteLink() || preview() || importResult()}>
+            <button type="button" class="quiet" data-cancel-pairing-review disabled={busy()} onClick={() => editLink('')}>{t('obCloseReview')}</button>
+          </Show>
+        </div>
+        {/* An app that runs no box connects at once, or says after the link is taken that it must be opened again. */}
+        <Show when={!noBoxHere()}><p class="hint">{phone() ? t('obLinkSavedConnect', device()) : t('obLinkStored')}</p></Show>
+        <Show when={importResult()}>
+          {(result) => (
+            <p class="ok-note" data-import-result>
+              {t('obRemoteNode')}{' '}{result().endpoint}
+              <Show when={result().hosted_by}>
+                {(label) => <> {t('obHostedByParenthesis')}{' '}<bdi data-hosted-by>{label()}</bdi>)</>}
+              </Show>
+              {' '}{t('obSavedFingerprint')}{' '}{result().node_id_fingerprint}. {result().restart_required ? t('obRestartConnect') : t('obConnectingNode')}
+            </p>
+          )}
+        </Show>
+        <Show when={importError()}>
+          {(problem) => (
+            <Show when={!problem().known} fallback={
+              // The app's own format check: its message is the next step, shown as written.
+              <div class="soft-error" data-soft-error="pairing-format">
+                <p class="err-note" role="alert" data-soft-summary>{problem().text}</p>
+              </div>
+            }>
+              <PairingSoftError message={onboardingDiagnostic(problem().text, t('obPairingLinkHelp'))} />
+            </Show>
+          )}
+        </Show>
+      </form>
+      </Show>
+  </>;
+  // A pairing link in hand (opened, pasted, under review or refused) is never left inside a closed row.
+  const [changeOpen, setChangeOpen] = createSignal(false);
+  const linkInHand = () => remoteLink().length > 0 || preview() !== null || importResult() !== null || importError() !== null;
+  const changeBox = () => (
+    <details class="sheet-row change-box" data-change-box hidden={props.hidden} open={changeOpen() || linkInHand()} onToggle={(event) => setChangeOpen(event.currentTarget.open)}>
+      <summary>{t('obUseDifferentNode')}</summary>
+      <div class="onboarding change-box-body">{targetSection()}{localSwitch()}{remoteForm()}</div>
+    </details>
+  );
+
+  return (
+    <section class="onboarding" hidden={props.hidden} aria-label={props.formOnly ? t('obPairAnother') : t('obFirstRun')} data-stage={stage()}>
+      <Show when={!props.formOnly}>
+      <ol class="steps stepper" aria-label={t('obSetupProgress')}>
+        <For each={steps()}>
+          {(step) => (
+            <li class={`step ${step.status}`} classList={{ joined: step.id === 'pair' && !phone() }} data-step={step.id} data-status={step.status}>
+              <span class="pip" aria-hidden="true" />
+              {/* Node and pair read as one stage: two pips, one label after both. */}
+              <span class="step-label" classList={{ 'sr-only': step.id === 'node' }}>
+                <Show when={step.id === 'pair'}><span class="sr-only">{t(STEP_LABEL.pair)}: </span></Show>
+                {t(step.id === 'pair' ? STEP_LABEL.node : step.id === 'node' ? 'obStartNode' : STEP_LABEL[step.id])}
+                <Show when={step.id === 'fund'}><span class="step-optional"> {t('obOptional')}</span></Show>
+              </span>
+              <Show when={STATUS_TEXT[step.status]}>
+                {/* Progress pips say now/done; waiting and failure are said in words. */}
+                <span class="step-status" classList={{ 'sr-only': !['failed', 'blocked', 'skipped'].includes(step.status) }}>{t(STATUS_TEXT[step.status]!)}</span>
+              </Show>
+            </li>
+          )}
+        </For>
+      </ol>
+
+      <Show
+        when={stage() === 'node'}
+        fallback={
+          <header class="ob-head" data-ob-head="trust">
+            {/* Named like its step: the stepper above says "Your identity". */}
+            <h1>{(phone() && !props.pairing().bootstrap) || settledRemote() ? t('obPhoneAlmostDone') : t('obYourIdentity')}</h1>
+            <Show
+              when={!props.pairing().bootstrap}
+              fallback={<Show when={props.status().local_owner && !props.pairing().remote} fallback={<p class="lede">{t('obNoIdentity')}{' '}{props.pairing().remote ? t('obRestoreAtNode') : t('obRestoreOnMac')} {t('obCreateNotAvailable')}</p>}><p class="lede">{props.status().owner_no_touch_id ? t('obCreateIdentityBelowNoTouchId') : t('obCreateIdentityBelow')}</p></Show>}
+            >
+              <p class="lede">{phone() ? t('obPhoneTrustLede') : settledRemote() ? t('obTrustLede') : t(props.pairing().remote ? 'obReadTrustElsewhere' : 'obReadTrust')}</p>
+            </Show>
+          </header>
+        }
+      >
+        <header class="ob-head" data-ob-head="node">
+          <Show when={target() !== 'local'}><BoxIllustration /></Show>
+          <h1>{phone() ? t('obConnectDevice', device()) : noBoxHere() ? t('obConnectBoxTitle') : props.status().local_setup_needed && target() === 'local' ? t('obSetUpMacTitle') : t('obWhereNode')}</h1>
+          <p class="lede">{phone()
+            ? t('obDevicePayments', device())
+            : noBoxHere() ? t('obConnectBoxLede') : t('obPaymentsShort')}</p>
+        </header>
+      </Show>
+
+      <Show when={!settledRemote()}>{targetSection()}{localSwitch()}</Show>
 
       <Show when={!phone() && !noLocal() && props.onSetupLocal && props.status().local_setup_needed && !props.pairing().remote && target() === 'local'}>
         <LocalNodeSetup onConfirm={props.onSetupLocal!} onIntent={props.onSetupIntent} />
@@ -677,87 +780,9 @@ export function Onboarding(props: {
       </Show>
       </Show>
 
-      <Show when={target() !== 'local'}>
-      <form class="panel pairing remote-form" data-remote-access onSubmit={importRemote}>
-        <h2>{props.onScanRemote ? t('obScanPasteLink') : t('obPasteLink')}</h2>
-        <Show when={noBoxHere()} fallback={<p class="hint">{t('obJoinFromOwner')}</p>}>
-          <p class="hint" data-link-from-box>{t('obLinkFromBox')}</p>
-        </Show>
-        <p class="hint">{t('obAfterPowerCut')}</p>
-        <Show when={props.onScanRemote}>
-          <p class="hint">{t('obCameraPurpose')}</p>
-          <button
-            type="button"
-            classList={{ primary: scanLeads(), quiet: !scanLeads() }}
-            data-scan-pairing-qr
-            disabled={busy()}
-            onClick={() => void scanRemote()}
-          >
-            {scanning() ? t('obScanning') : t('obScanQr')}
-          </button>
-        </Show>
-        <label for={props.pairingInputId ?? 'remote-pairing-link'}>{t('obPairingLink')}</label>
-        <input
-          id={props.pairingInputId ?? 'remote-pairing-link'}
-          type="password"
-          autocomplete="off"
-          autocapitalize="none"
-          autocorrect="off"
-          spellcheck={false}
-          disabled={busy()}
-          value={remoteLink()}
-          onInput={(event) => editLink(event.currentTarget.value)}
-          placeholder="bitsov://pair/…"
-        />
-        <Show when={preview()}>{review => (
-          <div class="panel" data-pairing-preview role="status">
-            <Show when={phone() && review().view.first_run} fallback={<>
-            <p>{t('obPairEndpoint')}{' '}<bdi>{review().view.endpoint}</bdi></p>
-            <p>{t('obNodeFingerprint')}{' '}<bdi>{review().view.node_id_fingerprint}</bdi></p>
-            <Show when={review().view.hosted_by}>{label => <p>{t('obHostedBy')}{' '}<bdi>{label()}</bdi></p>}</Show>
-            <p>{t('obCompareDetails')}</p>
-            </>}>
-              <p role="status">{t('obFirstRunDevice', device())}</p>
-            </Show>
-          </div>
-        )}</Show>
-        <div class="form-actions">
-          <Show when={!(phone() && preview()?.view.first_run)}>
-          <button type="submit" classList={{ primary: !reviewWaits(), quiet: reviewWaits() }} disabled={busy()}>
-            {importing() ? t('obSaving') : previewing() ? t('obCheckingTicket') : preview() ? t('obUseRemote') : t('obReviewTicket')}
-          </button>
-          </Show>
-          <Show when={remoteLink() || preview() || importResult()}>
-            <button type="button" class="quiet" data-cancel-pairing-review disabled={busy()} onClick={() => editLink('')}>{t('obCloseReview')}</button>
-          </Show>
-        </div>
-        {/* An app that runs no box connects at once, or says after the link is taken that it must be opened again. */}
-        <Show when={!noBoxHere()}><p class="hint">{phone() ? t('obLinkSavedConnect', device()) : t('obLinkStored')}</p></Show>
-        <Show when={importResult()}>
-          {(result) => (
-            <p class="ok-note" data-import-result>
-              {t('obRemoteNode')}{' '}{result().endpoint}
-              <Show when={result().hosted_by}>
-                {(label) => <> {t('obHostedByParenthesis')}{' '}<bdi data-hosted-by>{label()}</bdi>)</>}
-              </Show>
-              {' '}{t('obSavedFingerprint')}{' '}{result().node_id_fingerprint}. {result().restart_required ? t('obRestartConnect') : t('obConnectingNode')}
-            </p>
-          )}
-        </Show>
-        <Show when={importError()}>
-          {(problem) => (
-            <Show when={!problem().known} fallback={
-              // The app's own format check: its message is the next step, shown as written.
-              <div class="soft-error" data-soft-error="pairing-format">
-                <p class="err-note" role="alert" data-soft-summary>{problem().text}</p>
-              </div>
-            }>
-              <PairingSoftError message={onboardingDiagnostic(problem().text, t('obPairingLinkHelp'))} />
-            </Show>
-          )}
-        </Show>
-      </form>
-      </Show>
+      <Show when={!settledRemote()} fallback={
+        <Show when={props.changeBoxMount?.()} fallback={changeBox()}>{(mount) => <Portal mount={mount()}>{changeBox()}</Portal>}</Show>
+      }>{remoteForm()}</Show>
     </section>
   );
 }

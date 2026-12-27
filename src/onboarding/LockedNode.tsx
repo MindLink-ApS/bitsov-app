@@ -9,6 +9,7 @@ import { hideLockedHubTrust, HubTrustInfo, lockedHubTrustHidden } from '../contr
 import { mainnetBuild } from '../control/testMoney';
 import { appleBiometry, appPlatform, deviceWords, isMobilePlatform, type AppPlatform } from '../platform';
 import { onboardingDiagnostic } from './pairing';
+import { unlockProblem } from './unlockProblem';
 import './lockedNode.css';
 
 /** Prefer the runtime platform; retain the legacy mobile prop for Android callers. */
@@ -47,8 +48,13 @@ export function LockedNode(props: {
   hub?: boolean;
   /** The box has been locked for a day or more, by the app's own count: said first, in so many words. */
   lockedADay?: boolean;
+  /** The host holds a typed password the box took: the box is opening, however this page's own call ended. */
+  accepted?: boolean;
+  /** Connect again to a box that took the unlock and has not come back by itself. */
+  onReconnect?: () => Promise<void>;
 }) {
   let hubRow!: HTMLDetailsElement;
+  let field: HTMLInputElement | undefined;
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [typing, setTyping] = createSignal(false);
@@ -70,14 +76,35 @@ export function LockedNode(props: {
   usePairingActivity(() => busy() || typing());
   const canType = () => !!props.typedUnlockSupported && !!props.onUnlockWithPassword;
   const typedFirst = () => canType() && !remembered();
+  // Which unlock the last failure came from: the typed password, or the one saved on this device.
+  const [saved, setSaved] = createSignal(false);
+  const said = () => error() || props.hostError || null;
+  /** The host's known sentences, as the one thing to do next; the rest is not guessed. */
+  const problem = () => {
+    const message = said();
+    return message ? unlockProblem(message, { saved: saved() && !!error(), canType: canType(), accepted: !!props.accepted, device: deviceLabel(props), biometric: biometricLabel(props) }) : null;
+  };
+  // The box took the unlock and is coming back: nothing more to type, and nothing failed.
+  const starting = () => !waiting() && (!!props.accepted || problem()?.kind === 'starting');
+  // Once the host says nothing is saved here, the saved path is not offered again.
+  const nothingSaved = () => props.state === 'no-password';
   const displayedError = () => {
-    const message = error() || props.hostError;
+    const known = problem();
+    if (known) return known.text;
+    const message = said();
     return message ? onboardingDiagnostic(message, t('obLockedOwnerHelp')) : message;
+  };
+  const reconnect = async () => {
+    if (busy() || !props.onReconnect) return;
+    setBusy(true);
+    try { await props.onReconnect(); setError(null); }
+    catch { /* the status read says what the box answers */ }
+    finally { setBusy(false); }
   };
   createEffect(() => { if (typedFirst() && props.state !== 'not-enrolled' && props.state !== 'pending-approval') setTyping(true); });
   const unlock = async () => {
     if (busy()) return;
-    setBusy(true); setError(null);
+    setBusy(true); setError(null); setSaved(true);
     const triesBefore = props.attemptsLeft;
     try {
       await props.onUnlock();
@@ -99,26 +126,26 @@ export function LockedNode(props: {
     // Read once and clear: the password stays in this component only for the call.
     const value = password();
     setPassword('');
-    if (!value) { setError(t('obTypeNodePassword')); return; }
-    setBusy(true); setError(null);
+    if (!value) { setError(t('obTypeNodePassword')); field?.focus(); return; }
+    setBusy(true); setError(null); setSaved(false);
     try { await props.onUnlockWithPassword(value); }
     catch (e) { setError(typeof e === 'string' ? e : t('obUnlockPasswordFailed')); }
-    finally { setBusy(false); }
+    // The field was emptied and switched off for the call: the next try starts in it, without a click.
+    finally { setBusy(false); queueMicrotask(() => field?.isConnected && field.focus()); }
   };
   const unlockWith = () => busy() ? t('obUnlocking') : t('obUnlockWith', biometricLabel(props));
   /** What went wrong sits right by the field or button it is about. */
-  const Problem = () => <>
+  const Problem = () => <Show when={!starting()}>
     <Show when={displayedError()}><p class="locked-error" role="alert">{displayedError()}</p></Show>
     <Show when={error() && props.attemptsLeft != null}>
       <p class="locked-error" data-unlock-attempts>{t('obAttemptsLeft', props.attemptsLeft!)}</p>
     </Show>
-  </>;
+  </Show>;
   const waiting = () => props.state === 'not-enrolled' || props.state === 'pending-approval';
   // The warning's one button does what this page's own unlock does: the password field where one is typed, else the device's check.
-  let passwordField: HTMLInputElement | undefined;
   const unlockFromWarning = () => {
     // The field is only there where a password can be typed. Elsewhere the press is the device's own check, every time.
-    if (canType() && (typedFirst() || typing())) { setError(null); setTyping(true); queueMicrotask(() => passwordField?.focus()); }
+    if (canType() && (typedFirst() || typing())) { setError(null); setTyping(true); queueMicrotask(() => field?.focus()); }
     else void unlock();
   };
   return <div class="locked-node"><div class="locked-column">
@@ -131,21 +158,26 @@ export function LockedNode(props: {
       </section>
     </Show>
     <section class="panel" data-node-locked data-unlock-state={props.state || 'ready'} aria-live="polite">
+      <Show when={!starting()} fallback={<>
+        {/* One calm line while the box comes back, and one way on if it does not. */}
+        <h2 class="locked-starting" role="status" data-unlock-starting><span class="spinner small" aria-hidden="true" />{t('obUnlockStarting')}</h2>
+        <Show when={props.onReconnect}>
+          <button type="button" class="link" data-unlock-reconnect disabled={busy()} onClick={() => void reconnect()}>{t('obTryAgain')}</button>
+        </Show>
+      </>}>
       <span class="target-badge honest" data-locked-badge>{t('obNodeLocked')}</span>
-      <h2>{t('obLockedAfterRestart')}</h2>
+      <h2>{props.state === 'not-enrolled' ? t('obNotOwnerYet', deviceLabel(props)) : t('obLockedAfterRestart')}</h2>
       <Show when={props.state === 'pending-approval' && props.pending}>
         {(pending) => <PendingApproval pending={pending()} mobile={props.mobile} platform={props.platform} onCancel={props.onCancel} />}
       </Show>
       <Show when={props.state === 'not-enrolled'}>
-        <p>{t('obNotOwnerYet', deviceLabel(props))}</p>
-        <p>{t('obLockedOwnerHelp')}<HelpLink /></p>
-        <details class="sheet-row">
+        {/* What to do, once. Why, and what comes after, wait behind the row. */}
+        <p data-not-owner-next>{t('obLockedOwnerHelp')}<HelpLink /></p>
+        <details class="sheet-row" data-not-owner-why>
           <summary>{t('obWhatDoesThisMean')}</summary>
           <p>{t('obLockedOwnerExplanation')}</p>
+          <p>{t('obOnceUnlockedSettings')}{' '}{isMobilePlatform(platformFor(props)) ? t('obSetupBiometrics') : t('obSetupTouchId')}{t('obFinishAtBox')}<HelpLink /></p>
         </details>
-        <p>{t('obOnceUnlockedSettings')}{' '}{isMobilePlatform(platformFor(props)) ? t('obSetupBiometrics') : t('obSetupTouchId')}{t('obFinishAtBox')}<HelpLink /></p>
-        <button type="button" class="soft" disabled>{isMobilePlatform(platformFor(props)) ? t('obSetupBiometrics') : t('obSetupTouchId')}</button>
-        <p class="hint">{t('obSetupWhenUnlocked')}</p>
       </Show>
       <Show when={!waiting()}>
         <Show when={!typedFirst()}>
@@ -159,8 +191,9 @@ export function LockedNode(props: {
             <form data-unlock-typed onSubmit={(event) => void unlockTyped(event)}>
               <label for="node-unlock-password">{t('obNodePassword')}</label>
               <input
-                ref={passwordField}
+                ref={field}
                 id="node-unlock-password"
+                aria-describedby="node-unlock-which"
                 type="password"
                 autocomplete="off"
                 autocapitalize="none"
@@ -171,14 +204,20 @@ export function LockedNode(props: {
                 value={password()}
                 onInput={(e) => setPassword(e.currentTarget.value)}
               />
+              {/* Which password: the box's own. People try the computer's, the setup code and the recovery phrase. */}
+              <p class="hint" id="node-unlock-which" data-unlock-which>{t('obUnlockWhich', deviceLabel(props))}</p>
               <Problem />
               <button type="submit" class="primary" disabled={busy()}>{busy() ? t('obUnlocking') : t('obUnlockPassword')}</button>
-              {/* Always here: an open form holds back the review of a pairing link that arrives meanwhile. */}
-              <button type="button" class="link" disabled={busy()} onClick={() => { setPassword(''); setTyping(false); setError(null); }}>{t('obCancel')}</button>
+              {/* An open form holds back the review of a pairing link that arrives meanwhile, so there is a way out
+                  of it. Where typing is the way in, the form is the screen and comes back by itself: there the
+                  way out shows once something is typed, and an untouched form has no button that does nothing. */}
+              <Show when={!typedFirst() || password().length > 0}>
+                <button type="button" class="link" data-unlock-type-close disabled={busy()} onClick={() => { setPassword(''); setTyping(false); setError(null); }}>{t('obCancel')}</button>
+              </Show>
             </form>
           </Show>
         </Show>
-        <Show when={typedFirst()}>
+        <Show when={typedFirst() && !nothingSaved()}>
           <p class="hint unlock-saved" data-unlock-saved-path>
             {t('obRememberedBefore', deviceLabel(props))}{' '}
             <button type="button" class="link" disabled={busy()} onClick={() => void unlock()}>{unlockWith()}</button>
@@ -192,14 +231,18 @@ export function LockedNode(props: {
         <details class="sheet-row" data-locked-why>
           <summary>{t('obWhatDoesThisMean')}</summary>
           <p>{t('obNodeRestarted')}</p>
-          <Show when={canType()}><p>{t('obPasswordMemory', deviceLabel(props), biometricLabel(props))}</p></Show>
+          <Show when={canType()}>
+            <p>{t('obPasswordMemory', deviceLabel(props), biometricLabel(props))}</p>
+            <p data-unlock-not-these>{t('obUnlockNotThese')}</p>
+          </Show>
         </details>
+      </Show>
       </Show>
     </section>
     {/* One closed row: whoever wants to know who carries the payments opens it. Hiding it closes the row.
         The hub is the starter provider of a test-network build: a build for real bitcoin names none, and a box that says it has no hub shows none. */}
     <Show when={!mainnetBuild() && props.hub !== false}>
-    <details ref={hubRow} class="sheet-row locked-hub" data-locked-hub onToggle={(event) => {
+    <details ref={hubRow} class="sheet-row locked-hub" data-locked-hub hidden={starting()} onToggle={(event) => {
       const row = event.currentTarget;
       if (row.open && !row.querySelector('[data-hub-trust]')) row.querySelector<HTMLButtonElement>('[data-hub-trust-toggle]')?.click();
     }}>

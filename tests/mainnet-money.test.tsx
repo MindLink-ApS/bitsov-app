@@ -559,18 +559,18 @@ it.each([
 // ---- the box's recovery words are never typed into this Mac ----
 
 it.each([
-  ['en', true, 'Read how your box is trusted. An identity you already have is restored at your box, never in this app.'],
-  ['da', true, 'Læs, hvordan tilliden omkring din boks fungerer. En identitet, du allerede har, gendannes på din boks, aldrig i denne app.'],
-  ['en', false, 'Read how your box is trusted. An identity you already have is restored at your box, never in this app.'],
-] as const)('the trust page of a box elsewhere has no form for the recovery words, and says where a restore is done (%s, real-money app: %s)', async (lang, beta, lede) => {
+  ['en', true, 'An identity you already have is restored at your box, never in this app.'],
+  ['da', true, 'En identitet, du allerede har, gendannes på din boks, aldrig i denne app.'],
+  ['en', false, 'An identity you already have is restored at your box, never in this app.'],
+] as const)('the trust page of a box elsewhere has no form for the recovery words, and says where a restore is done (%s, real-money app: %s)', async (lang, beta, where) => {
   setLanguagePref(lang);
   const { calls } = boxElsewhere({}, beta ? 'bitcoin' : 'signet', beta);
   dispose = render(() => <App />, host);
   await vi.waitFor(() => expect($('[data-trust-continue]')).not.toBeNull());
   expect($('[data-restore-open]')).toBeNull();
   expect($('#restore-phrase')).toBeNull();
-  expect($('[data-ob-head="trust"] .lede')?.textContent).toBe(lede);
   const trust = $('[data-gate="g6-remote-trust"]')!.textContent!;
+  expect(trust).toContain(where);
   expect(trust).not.toMatch(/phrase you type|type to restore|skriver for at gendanne/i);
   expect(trust).toContain(lang === 'da' ? 'Appen gemmer ingen kopi.' : 'The app keeps no copy.');
   expect(host.textContent).not.toMatch(/restore it now|gendanne den nu/i);

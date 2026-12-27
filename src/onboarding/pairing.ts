@@ -183,7 +183,9 @@ export function onboardingSteps(status: NodeStatus, pairing: PairingView, trustA
       ? (pairing.bootstrap === 'bootstrap' ? 'active' : 'blocked')
       : !status.ready
         ? 'todo'
-        : trustAck || (pairing.remote && !!status.node_id)
+        // The step is the trust text, also for a box elsewhere that came with its identity:
+        // until it is accepted this is where the owner is, and the progress line says so.
+        : trustAck
           ? 'done'
           : 'active';
 
@@ -197,7 +199,7 @@ export function onboardingSteps(status: NodeStatus, pairing: PairingView, trustA
   ];
 }
 
-const SCOPE_WORD = { read: 'obScopeRead', receive: 'obScopeReceive', spend: 'obScopeSpend', identity: 'obScopeIdentity' } as const;
+const SCOPE_WORD = { read: 'obScopeRead', receive: 'obScopeReceive', spend: 'obScopeSpend', identity: 'obScopeIdentity', wallet_read: 'obScopeWalletRead', messages_read: 'obScopeMessagesRead' } as const;
 
 /** Only the map's own keys: `in` would also match inherited names such as `constructor`. */
 const hasScopeWord = (scope: string): scope is keyof typeof SCOPE_WORD =>

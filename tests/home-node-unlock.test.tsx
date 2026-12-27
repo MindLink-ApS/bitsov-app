@@ -299,9 +299,24 @@ it('offers typed unlock on a capable Mac, clears a wrong password and shows the 
   expect(mount.textContent).not.toContain('phone');
 });
 
-it('can cancel the automatically opened no-password form', async () => {
+it('can cancel a password form that was opened by choice, and the field is empty when it opens again', async () => {
+  rememberedDevice();
+  const mount = document.createElement('div'); document.body.appendChild(mount);
+  dispose = render(() => <LockedNode typedUnlockSupported state="ready" onUnlock={async () => {}} onUnlockWithPassword={async () => {}} />, mount);
+  buttonNamed(mount, 'Type your box password instead')!.click();
+  typePassword(mount, 'clear on cancel');
+  buttonNamed(mount, 'Cancel')!.click();
+  expect(mount.querySelector('input[type="password"]')).toBeNull();
+  buttonNamed(mount, 'Type your box password instead')!.click();
+  expect(mount.querySelector<HTMLInputElement>('input')!.value).toBe('');
+});
+
+it('where typing is the way in, Cancel shows once something is typed and clears it', () => {
   const mount = document.createElement('div'); document.body.appendChild(mount);
   dispose = render(() => <LockedNode typedUnlockSupported state="no-password" onUnlock={async () => {}} onUnlockWithPassword={async () => {}} />, mount);
+  expect(mount.querySelector('#node-unlock-password')).not.toBeNull();
+  // An untouched form has no button that does nothing.
+  expect(buttonNamed(mount, 'Cancel')).toBeUndefined();
   typePassword(mount, 'clear on cancel');
   buttonNamed(mount, 'Cancel')!.click();
   expect(mount.querySelector('input[type="password"]')).toBeNull();
@@ -324,7 +339,11 @@ it('explains enrollment before unlock without offering a password bypass', () =>
   expect(mount.textContent).toContain('Open BitSov on a device that is already approved as an owner');
   expect(mount.textContent).toContain('ask whoever set up the box to unlock it');
   expect(mount.querySelector('summary')?.textContent).toBe('What does this mean?');
-  expect(buttonNamed(mount, 'Set up Touch ID approvals')?.disabled).toBe(true);
+  // One thing to do; what comes after waits behind the row, and no button that cannot be pressed.
+  expect(mount.querySelector('h2')?.textContent).toBe('This Mac is not an approved owner device yet.');
+  expect(mount.querySelector<HTMLDetailsElement>('[data-not-owner-why]')?.open).toBe(false);
+  expect(mount.querySelector('[data-not-owner-why]')?.textContent).toContain('Set up Touch ID approvals');
+  expect(mount.querySelector('[data-node-locked] button:not(.link)')).toBeNull();
   expect(buttonNamed(mount, 'Unlock with Touch ID')).toBeUndefined();
   expect(mount.querySelector('input')).toBeNull();
 });
