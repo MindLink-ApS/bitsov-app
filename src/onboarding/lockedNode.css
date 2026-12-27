@@ -15,6 +15,9 @@
 .locked-node > .locked-column > [data-node-locked] button:not(.link, .help-link), .remember-card > .primary { width: 100%; min-height: 48px; white-space: normal; }
 .locked-node > .locked-column > [data-node-locked] > .link, .locked-node form > .link { align-self: center; min-height: 44px; }
 .locked-node .locked-error, .remember-card .locked-error { margin: 0; color: var(--err); }
+.locked-node form [data-unlock-which] { margin-top: calc(-1 * var(--s-1, 4px)); }
+/* The box took the unlock: one line and one way on, in the middle of its card. */
+.locked-node [data-node-locked] > .locked-starting { display: flex; align-items: center; justify-content: center; gap: var(--s-2); padding: var(--s-4) 0 0; }
 @media (min-width: 700px) and (min-height: 700px) { .locked-node { padding-top: calc(var(--safe-area-top, 0px) + 9vh); } }
 
 /* On a phone these screens read like its own apps: the system face, 17 and 15 px, larger with Dynamic Type. */

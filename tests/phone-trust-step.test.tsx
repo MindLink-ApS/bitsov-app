@@ -38,6 +38,8 @@ it('a paired phone reads a plain Danish trust step, with no access scopes, appro
 it('the Mac keeps its own trust card and checklist', async () => {
   start('Macintosh');
   await vi.waitFor(() => expect(mount!.querySelector('[data-gate="g6-remote-trust"]')).not.toBeNull());
-  expect(mount!.querySelector('[data-gate="g6-remote-trust"] h2')?.textContent).toBe('Remote trust — read this before you deposit');
+  // The same risk in the same plain words as the phone; the Mac keeps its own button and its checklist.
+  expect(mount!.querySelector('[data-gate="g6-remote-trust"] h2')?.textContent).toBe('Do you trust the host of your box?');
+  expect(mount!.querySelector('[data-trust-continue]')?.textContent?.trim()).toBe('I understand — continue');
   expect(mount!.querySelector<HTMLElement>('.pairing-access')?.hidden).toBe(false);
 });
