@@ -166,7 +166,7 @@ export function onboardingSteps(status: NodeStatus, pairing: PairingView, trustA
   ];
 }
 
-const SCOPE_WORD = { read: 'obScopeRead', receive: 'obScopeReceive', spend: 'obScopeSpend', identity: 'obScopeIdentity' } as const;
+const SCOPE_WORD = { read: 'obScopeRead', wallet_read: 'obScopeWalletRead', messages_read: 'obScopeMessagesRead', receive: 'obScopeReceive', spend: 'obScopeSpend', identity: 'obScopeIdentity' } as const;
 
 /** Only the map's own keys: `in` would also match inherited names such as `constructor`. */
 const hasScopeWord = (scope: string): scope is keyof typeof SCOPE_WORD =>

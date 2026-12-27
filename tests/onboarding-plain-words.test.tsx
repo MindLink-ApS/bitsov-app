@@ -53,12 +53,16 @@ describe('scopeWords', () => {
     expect(scopeWords(['read', 'receive'])).toBe('read and receive');
     expect(scopeWords(['read'])).toBe('read');
     expect(scopeWords([])).toBe('');
+    expect(scopeWords(['read', 'wallet_read', 'messages_read', 'receive']))
+      .toBe('read, see your wallet, read your messages and receive');
   });
 
   it('says it in Danish', () => {
     setLanguagePref('da');
     expect(scopeWords(['read', 'receive', 'spend'])).toBe('læse, modtage og betale');
     expect(scopeWords(['read', 'receive', 'identity'])).toBe('læse, modtage og sætte din identitet op');
+    expect(scopeWords(['read', 'wallet_read', 'messages_read', 'receive', 'identity']))
+      .toBe('læse, se din tegnebog, læse dine beskeder, modtage og sætte din identitet op');
   });
 
   it('keeps a scope without a plain word as the node names it', () => {
