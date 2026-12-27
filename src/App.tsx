@@ -248,7 +248,9 @@ function AppScreen() {
   const [rememberOffer, setRememberOffer] = createSignal(false);
   const [rememberChoosing, setRememberChoosing] = createSignal(false);
   const [rememberSaved, setRememberSaved] = createSignal(false);
-  const showRemember = () => rememberOffer() || rememberChoosing() || rememberSaved();
+  // The question waits for the page it is about: over a box that is still locked or still
+  // opening it read as the answer to an unlock that had not finished. The host keeps the offer meanwhile.
+  const showRemember = () => (rememberOffer() && !status().locked) || rememberChoosing() || rememberSaved();
   // Once pairing has an outcome, the start spinner no longer describes the state.
   usePairingActivity(() => showRemember() || restoring() || repairing());
   const starting = () => pairing().state === 'starting' || pairing().state === 'pending';
@@ -430,6 +432,7 @@ function AppScreen() {
   // (for example across the box's restart after setup) keeps its state and
   // its polling, and continues when the box is back. A repair prompt is never hidden.
   const [changeNode, setChangeNode] = createSignal(false);
+  const [changeBoxSlot, setChangeBoxSlot] = createSignal<HTMLElement>();
   const answering = createMemo(() => !offline() && status().ready);
   createEffect(() => { if (answering()) setChangeNode(false); });
   // Somebody who has a box meets its start, never the setup. The setup returns only for what
@@ -515,6 +518,7 @@ function AppScreen() {
             phone={onPhone}
             onRegisterDevice={async () => setDevice(await source().deviceKeyRegister())}
             onCancelDevice={async () => setDevice(await source().deviceKeyCancel())}
+            changeBoxMount={changeBoxSlot}
           />
           </Show>
 
@@ -585,6 +589,8 @@ function AppScreen() {
               </Show>
             </Show>
           </Show>
+          {/* Below the step that is left: the closed row for choosing another box (Onboarding fills it). */}
+          <div class="change-box-slot" ref={setChangeBoxSlot} />
         </>}
       >
         <Show keyed when={status().initialization_repair?.startsWith('price_floor') ? 'price' : 'marker'}>{(kind) =>
@@ -698,6 +704,8 @@ function AppScreen() {
       state={status().unlock_state}
       pending={status().pending_device}
       attemptsLeft={status().attempts_left}
+      accepted={status().remember_offer === true}
+      onReconnect={retryPairing}
       onCancel={async () => { await source().deviceKeyCancel(); await poll(); }}
       hostError={status().error}
       onUnlock={async () => { try { await source().nodeUnlock(); } finally { await poll(); } }}
@@ -890,22 +898,29 @@ function IdentityGate(props: {
     return undefined;
   };
 
+  const technical = () => (
+    <details class="node-details">
+      <summary>{t('obTechnicalDetails')}</summary>
+      <div class="node-id" title={props.nodeId() ?? ''}>
+        {short(props.nodeId() ?? '')}
+      </div>
+    </details>
+  );
+
   return (
     <div class="state ready">
       <Show when={busy()}>
         <DelayedSpinner />
         <div>{t('obRestartingRestored')}</div>
       </Show>
-      <div class="running">
-        <div class="dot ok" />
-        <div>{t('obNodeRunning')}</div>
-      </div>
-      <details class="node-details">
-        <summary>{t('obTechnicalDetails')}</summary>
-        <div class="node-id" title={props.nodeId() ?? ''}>
-          {short(props.nodeId() ?? '')}
+      {/* A box elsewhere is already shown as paired above: its trust text comes next, the technical row last. */}
+      <Show when={!props.remote}>
+        <div class="running">
+          <div class="dot ok" />
+          <div>{t('obNodeRunning')}</div>
         </div>
-      </details>
+        {technical()}
+      </Show>
 
       <Show
         when={!(props.phone && props.remote)}
@@ -924,9 +939,13 @@ function IdentityGate(props: {
         }
       >
         <section class="panel disclosure" data-gate="g6-remote-trust">
-          <h2>{t('obRemoteTrustTitle')}</h2>
-          <p>{t('obRemoteTrustBody')}</p>
-          <p>{t('obTrustKeysStay')}</p>
+          {/* The risk, once and in plain words, as a phone reads it. How the recovery phrase is handled is one tap away. */}
+          <h2>{t('obPhoneTrustTitle')}</h2>
+          <p data-remote-trust-short>{t('obPhoneTrustLine')}</p>
+          <details class="node-details" data-remote-trust-more>
+            <summary>{t('obLocalTrustDetails')}</summary>
+            <p>{t('obTrustKeysStay')}</p>
+          </details>
         </section>
       </Show>
       </Show>
@@ -943,6 +962,10 @@ function IdentityGate(props: {
       }}>
         {props.phone ? t('obPhoneTrustContinue') : t('obTrustContinue')}
       </button>
+      </Show>
+      {/* Right under the button it is about, not below the restore link. */}
+      <Show when={trustError()}>
+        <SoftError message={trustError()!} summary={t('obTrustSaveRetry')} />
       </Show>
 
       <Show when={restored()}>
@@ -995,12 +1018,10 @@ function IdentityGate(props: {
       </Show>
       </Show>
 
-      <Show when={trustError()}>
-        <SoftError message={trustError()!} summary={t('obTrustSaveRetry')} />
-      </Show>
       <Show when={displayError()}>
         <SoftError message={displayError()!} summary={restoreSummary()} />
       </Show>
+      <Show when={props.remote}>{technical()}</Show>
     </div>
   );
 }

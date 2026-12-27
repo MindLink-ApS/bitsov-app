@@ -64,7 +64,9 @@ describe('onboarding steps', () => {
 
   it('only completes remote identity when the host has confirmed it', () => {
     const remote = { ...paired, remote: true };
-    expect(onboardingSteps(ready, remote, false).map((s) => s.status)).toEqual(['done', 'done', 'done', 'active']);
+    // The identity came with the box, but its trust text is still to be accepted: that is the step in progress.
+    expect(onboardingSteps(ready, remote, false).map((s) => s.status)).toEqual(['done', 'done', 'active', 'todo']);
+    expect(onboardingSteps(ready, remote, true).map((s) => s.status)).toEqual(['done', 'done', 'done', 'active']);
     expect(onboardingSteps({ ...ready, node_id: null }, remote, false)[2].status).toBe('active');
     expect(onboardingSteps(booting, remote, false)[2].status).toBe('todo');
     expect(onboardingSteps(ready, { ...remote, bootstrap: 'bootstrap' }, false)[2].status).toBe('active');

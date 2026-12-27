@@ -545,13 +545,13 @@ describe('app shell pairing wiring', () => {
       expect(panel.textContent).toContain("local proxy only accepts this app’s credential");
       expect(panel.textContent).not.toContain('Loopback authenticated');
       expect(panel.textContent).not.toContain('file-backed on this Mac');
-      expect(gate.textContent).toContain('keys live on the remote machine');
-      expect(gate.textContent).toContain('whoever can log in to that computer');
-      expect(gate.textContent).toContain('can spend what you deposit');
-      expect(gate.textContent).toContain('Only fund a node whose host you trust');
+      expect(gate.textContent).toContain('The keys are on the computer that runs your box');
+      expect(gate.textContent).toContain('Anyone who can log in to it can spend what you put in');
+      expect(gate.textContent).toContain('Only put money in if you trust whoever runs it');
       expect(mount.querySelector('[data-gate="g6-local-trust"]')).toBeNull();
-      expect(mount.querySelector('[data-step="identity"]')?.getAttribute('data-status')).toBe('done');
-      expect(mount.querySelector('[data-step="fund"]')?.getAttribute('data-status')).toBe('active');
+      // The trust text is this step: the progress line stays on it until it is accepted.
+      expect(mount.querySelector('[data-step="identity"]')?.getAttribute('data-status')).toBe('active');
+      expect(mount.querySelector('[data-step="fund"]')?.getAttribute('data-status')).toBe('todo');
       expect(mount.textContent).not.toContain('This app connects to the box on this Mac.');
     } else {
       expect(panel.textContent).toContain('Loopback authenticated. Ordinary pairing is file-backed on this Mac.');

@@ -773,6 +773,12 @@ html[data-theme='light'] .custody-note { color: #6b4c00; }
 
 /* onboarding steps: a real sequence, so it is numbered */
 .onboarding { display: flex; flex-direction: column; gap: var(--s-5); }
+/* Paired, with one step left: choosing another box is one closed row under that step. */
+.change-box-slot:empty { display: none; }
+.change-box { border-bottom: 1px solid var(--line); }
+.change-box > summary { color: var(--muted); }
+.change-box[open] { padding-bottom: var(--s-4); }
+.change-box-body { padding-top: var(--s-2); }
 /* Stepper: three stages; "pair" is a joined pip of "your node". */
 .stepper { list-style: none; margin: 0; padding: 0; display: flex; align-items: center; gap: var(--s-3); flex-wrap: wrap; }
 .stepper .step { display: flex; align-items: center; gap: var(--s-2); color: var(--faint); font-size: var(--t-sm); }

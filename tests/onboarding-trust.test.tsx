@@ -181,8 +181,13 @@ it.each([true, false])('renders the G6 disclosure and its button in Danish (remo
   const disclosure = document.querySelector(selector)!;
   const text = disclosure.textContent!.replace(/\s+/g, ' ');
   if (remote) {
-    expect(disclosure.querySelector('h2')!.textContent).toBe('Tillid til fjernnoden — læs dette, før du indsætter penge');
-    expect(text).toContain('Denne nodes nøgler ligger på fjernmaskinen. Alle med adgang — alle, der kan logge ind på den computer — kan bruge det, du indsætter. Indsæt kun penge på en node, hvis vært du stoler på.');
+    expect(disclosure.querySelector('h2')!.textContent).toBe('Stoler du på værten for din boks?');
+    // The risk is the one plain paragraph outside the closed row; the row holds only how the recovery phrase is handled.
+    expect(disclosure.querySelector('[data-remote-trust-short]')!.textContent).toBe('Nøglerne ligger på den computer, der kører din boks. Alle, der kan logge ind på den, kan bruge det, du sætter ind. Sæt kun penge ind, hvis du stoler på den, der driver den.');
+    const more = disclosure.querySelector<HTMLDetailsElement>('[data-remote-trust-more]')!;
+    expect(more.open).toBe(false);
+    expect(more.querySelector('summary')!.textContent).toBe('Detaljer');
+    expect(more.textContent).toContain('Dine nøgler bliver i din boks.');
   } else {
     expect(disclosure.querySelector('h2')!.textContent).toBe('Før du sætter penge ind');
     expect(text).toContain('Din boks kan kun nås, mens denne Mac er vågen, og BitSov er åben.');
