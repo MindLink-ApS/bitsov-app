@@ -11483,8 +11483,10 @@ async fn do_call_go_on(state: &NodeState, peer: &str, call_id: &str, minutes: u1
     }
 }
 
-/// Why a renewal was not made, for the owner's press to go on. Every one
-/// leaves the hold as it was, and nothing was paid.
+/// Why a renewal was not made, for the owner's press to go on. Every one leaves
+/// the hold as it was, and nothing was paid; the last two (`call_go_on_unknown`,
+/// `call_go_on_pending`) cannot say so: the hold may have grown, and the extra
+/// minutes are then paid as they are talked.
 fn renew_refusal(code: &'static str) -> ActionError {
     match code {
         "call_renew_unsupported" => ActionError::new(code, "Your box cannot make a call longer. The call ends at its agreed time. Nothing was paid."),
@@ -11493,8 +11495,8 @@ fn renew_refusal(code: &'static str) -> ActionError {
         "call_renew_spending_closed" => ActionError::new(code, "Spending from this device is closed or paused. The call ends at its agreed time. Nothing was paid."),
         "call_renew_not_live" => ActionError::new(code, "This call can no longer be made longer. Nothing was paid."),
         "call_total_cap" => ActionError::new(code, "Your box does not allow calls longer than this. The call ends at its agreed time. Nothing was paid."),
-        "call_go_on_unknown" => ActionError::new(code, "It is not known whether your box made the call longer. Until it says so, the call ends at its agreed time. Nothing was paid for it."),
-        "call_go_on_pending" => ActionError::new(code, "Your box said yes, but does not show the longer call yet. Until it does, the call ends at its agreed time. Nothing was paid for it."),
+        "call_go_on_unknown" => ActionError::new(code, "It is not known whether your box made the call longer. Until it says so, the call ends at its agreed time. If it did, you pay only for the extra minutes you talk."),
+        "call_go_on_pending" => ActionError::new(code, "Your box said yes, but does not show the longer call yet. Until it does, the call ends at its agreed time. You pay only for the extra minutes you talk."),
         _ => ActionError::new("call_renew_not_applied", "Your box did not make the call longer. The call ends at its agreed time. Nothing was paid."),
     }
 }
@@ -25356,6 +25358,22 @@ mod control_act_tests {
             do_call_block(&node.state, A, CALL_ID, 1).await.unwrap();
             assert_eq!(minutes_sent(&node), 2);
             assert_eq!(next.load(Ordering::SeqCst), 2);
+        }
+    }
+
+    /// A press whose answer is not known may have grown the hold, and those minutes are
+    /// paid when talked: only a renewal surely not made may say that nothing was paid.
+    #[test]
+    fn an_unknown_press_to_go_on_never_says_nothing_was_paid() {
+        for code in ["call_go_on_unknown", "call_go_on_pending"] {
+            let error = renew_refusal(code);
+            assert_eq!(error.code, code);
+            assert!(!error.message.to_lowercase().contains("nothing was paid"), "{code}: {}", error.message);
+            assert!(error.message.contains("you pay only for") || error.message.contains("You pay only for"), "{code}: {}", error.message);
+        }
+        for code in ["call_renew_unsupported", "call_renew_not_due", "call_renew_past_agreed", "call_renew_spending_closed",
+            "call_renew_not_live", "call_total_cap", "call_renew_not_applied"] {
+            assert!(renew_refusal(code).message.contains("Nothing was paid."), "{code}");
         }
     }
 
