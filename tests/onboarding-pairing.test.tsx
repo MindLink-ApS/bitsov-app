@@ -619,7 +619,7 @@ describe('pairing panel', () => {
     const panel = el.querySelector('[data-pairing="paired"]')!;
     expect(panel.querySelector('[data-device-badge="none"]')?.textContent).toBe('App paired');
     expect(panel.querySelector('[data-device-badge="registered"]')).toBeNull();
-    expect(panel.textContent).not.toContain('Touch ID Enrolled');
+    expect(panel.textContent).not.toContain('Touch ID is on');
     expect(panel.textContent).not.toContain('Secure Enclave');
     expect(panel.textContent).not.toContain('Touch ID approves every payment');
     expect(panel.textContent).toContain('Loopback authenticated. Ordinary pairing is file-backed on this Mac.');
@@ -627,7 +627,7 @@ describe('pairing panel', () => {
     expect(el.textContent).not.toContain('Touch ID on this Mac can approve a contact or budget.');
   });
 
-  it('claims Touch ID Enrolled and Secure Enclave only when device key is registered', () => {
+  it('says Touch ID is on only when device key is registered', () => {
     const enrolledDevice: DeviceView = {
       available: true,
       state: 'registered',
@@ -638,7 +638,7 @@ describe('pairing panel', () => {
     const el = show(paired, ready, () => {}, enrolledDevice);
     const panel = el.querySelector('[data-pairing="paired"]')!;
     expect(panel.querySelector('[data-device-badge="registered"]')?.textContent).toBe(
-      'Touch ID Enrolled · Secure Enclave',
+      'Touch ID is on',
     );
     expect(panel.textContent).toContain(
       'Loopback authenticated. Touch ID on this Mac can approve a contact or budget; it does not sign every payment.',
@@ -653,7 +653,7 @@ describe('pairing panel', () => {
     const panel = el.querySelector('[data-pairing="paired"]')!;
     expect(panel.querySelector('[data-device-badge="registered"]')).toBeNull();
     expect(panel.textContent).toContain('App paired');
-    expect(panel.textContent).not.toContain('Touch ID Enrolled');
+    expect(panel.textContent).not.toContain('Touch ID is on');
     expect(panel.textContent).not.toContain('Secure Enclave');
   });
 
