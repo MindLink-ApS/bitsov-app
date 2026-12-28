@@ -143,6 +143,7 @@ export const HOST_COPY_MONEY_DA: readonly (readonly [string, string])[] = [
   ['At least one room payment is unresolved. Do not retry the room send.', 'Mindst én betaling i rummet er uafklaret. Prøv ikke at sende til rummet igen.'],
   ['Payment evidence has no operation identity. Inspect the owner node.', 'Betalingsbeviset har intet handlings-id. Undersøg ejerens boks.'],
   ['The node exceeded its spending bound; inspect the owner node.', 'Boksen overskred sin forbrugsgrænse; undersøg ejerens boks.'],
+  ['Not sent - nothing was paid: your box never made this payment. Nothing was dispatched again.', 'Ikke sendt – intet blev betalt: din boks foretog aldrig denne betaling. Intet blev sendt af sted igen.'],
   ['Previous action accounted for. Nothing was dispatched again.', 'Den forrige handling er registreret. Intet blev sendt af sted igen.'],
   ['The payment record has no principal.', 'Betalingsposten har intet hovedbeløb.'],
   ['The node reports payment beyond the confirmed bound. Funds may already have moved; do not retry.', 'Boksen melder en betaling ud over den bekræftede grænse. Penge kan allerede være betalt; prøv ikke igen.'],
