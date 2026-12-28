@@ -7590,6 +7590,8 @@ export function paymentRefusalLine(e: ActionError): string {
   if (outboundKind(e) === 'price') return tr('payNothingPriceMoved');
   if (e.code === 'not_ready') return tr('payNothingBoxStarting');
   if (needsApproval(e)) return tr('payNothingApproveAgain');
+  // It may be paid from before, so only its own words.
+  if (e.reason === 'payment_records_unreadable') return e.message;
   return /nothing was paid|intet (blev|er) betalt/i.test(e.message) ? e.message : `${tr('payNothingPaid')} ${e.message}`;
 }
 
