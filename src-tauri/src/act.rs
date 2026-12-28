@@ -288,7 +288,7 @@ pub const READMISSION_CAPPED_RETRY: &str = "Not delivered - nothing new was paid
 /// node's reason identifies a route/fee ceiling (see [`not_dispatched_message`]).
 pub const NOT_DISPATCHED_MESSAGE: &str = "Not sent - nothing was paid.";
 /// The box pays for no message while it cannot read what it paid before; it reads again at the next one.
-const MESSAGE_RECORDS_UNREADABLE: &str = "Your box can't read its record of earlier payments, so it pays for no message right now. Try again shortly.";
+const MESSAGE_RECORDS_UNREADABLE: &str = "Not sent. Your box can't read its record of earlier payments, so it pays for no message now. Nothing was paid this time. Try again later. If it stays like this, get help with your box.";
 
 const NOT_DISPATCHED_FEE_LIMIT: &str = "Network fee would exceed your limit.";
 
@@ -301,7 +301,7 @@ pub fn not_dispatched_message(body: &str) -> String {
         return format!("{NOT_DISPATCHED_MESSAGE} {words}");
     }
     if parsed.as_ref().is_some_and(|v| v["reason"] == "payment_records_unreadable") {
-        return format!("{NOT_DISPATCHED_MESSAGE} {MESSAGE_RECORDS_UNREADABLE}");
+        return MESSAGE_RECORDS_UNREADABLE.to_string();
     }
     let reason = parsed
         .and_then(|v| {
@@ -2218,7 +2218,9 @@ mod tests {
     #[test]
     fn a_message_refused_for_unreadable_records_says_so_in_plain_words() {
         let said = not_dispatched_message(r#"{"code":"not_dispatched","reason":"payment_records_unreadable","error":"raw box text"}"#);
-        assert_eq!(said, format!("{NOT_DISPATCHED_MESSAGE} {MESSAGE_RECORDS_UNREADABLE}"));
+        assert_eq!(said, MESSAGE_RECORDS_UNREADABLE);
+        // A send that is tried again may be paid from before: only this try is unpaid.
+        assert!(!said.contains(NOT_DISPATCHED_MESSAGE) && said.contains("Nothing was paid this time."));
         assert!(!said.contains("raw box text"));
     }
 
