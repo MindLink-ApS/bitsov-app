@@ -287,6 +287,8 @@ pub const READMISSION_CAPPED_RETRY: &str = "Not delivered - nothing new was paid
 /// Neutral proven-non-dispatch copy. Fee-limit wording is added only when the
 /// node's reason identifies a route/fee ceiling (see [`not_dispatched_message`]).
 pub const NOT_DISPATCHED_MESSAGE: &str = "Not sent - nothing was paid.";
+/// The box pays for no message while it cannot read what it paid before; it reads again at the next one.
+const MESSAGE_RECORDS_UNREADABLE: &str = "Your box can't read its record of earlier payments, so it pays for no message right now. Try again shortly.";
 
 const NOT_DISPATCHED_FEE_LIMIT: &str = "Network fee would exceed your limit.";
 
@@ -297,6 +299,9 @@ pub fn not_dispatched_message(body: &str) -> String {
     let parsed = serde_json::from_str::<serde_json::Value>(body).ok();
     if let Some(words) = parsed.as_ref().and_then(|v| v.get("reason")?.as_str()).and_then(room_refusal_words) {
         return format!("{NOT_DISPATCHED_MESSAGE} {words}");
+    }
+    if parsed.as_ref().is_some_and(|v| v["reason"] == "payment_records_unreadable") {
+        return format!("{NOT_DISPATCHED_MESSAGE} {MESSAGE_RECORDS_UNREADABLE}");
     }
     let reason = parsed
         .and_then(|v| {
@@ -2209,6 +2214,13 @@ mod save_new_file_tests {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn a_message_refused_for_unreadable_records_says_so_in_plain_words() {
+        let said = not_dispatched_message(r#"{"code":"not_dispatched","reason":"payment_records_unreadable","error":"raw box text"}"#);
+        assert_eq!(said, format!("{NOT_DISPATCHED_MESSAGE} {MESSAGE_RECORDS_UNREADABLE}"));
+        assert!(!said.contains("raw box text"));
+    }
 
     #[test]
     fn an_invoice_is_paid_only_when_the_node_reports_an_incoming_settlement() {

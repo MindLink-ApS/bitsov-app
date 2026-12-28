@@ -43,6 +43,7 @@ export function directPath(localOwner: boolean): 'cannot' | 'window' {
 export const PAY_REFUSAL_REASONS = [
   'payment_invoice_invalid', 'payment_no_amount', 'payment_invoice_expired', 'payment_own_invoice',
   'payment_wrong_network', 'local_app_required', 'payment_unresolved', 'payment_already_made', 'payment_invoice_used',
+  'payment_records_unreadable',
   'payment_limit_per_payment', 'payment_limit_10_minutes', 'payment_limit_daily', 'payment_limit_weekly',
 ] as const;
 
