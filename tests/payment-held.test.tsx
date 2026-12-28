@@ -272,6 +272,12 @@ describe('an invoice the wallet tried before (payment_invoice_used)', () => {
     expect(hostText('This request was tried before and may already be paid. Ask the recipient if the money arrived. If not, ask for a new one. Nothing was sent now.')).toBe('Denne regning er forsøgt betalt før og kan være betalt. Spørg modtageren, om pengene kom frem. Hvis ikke, så bed om en ny. Intet blev sendt nu.');
   });
 
+  it('is never told as "Nothing was paid": an earlier try may have arrived', () => {
+    const used = { code: 'pay_refused' as const, reason: 'payment_invoice_used', message: 'This request was tried before and may already be paid.' };
+    expect(paymentRefusalLine(used)).toBe(used.message);
+    expect(paymentRefusalLine({ ...used, reason: 'payment_limit_daily', message: 'Over the limit.' })).not.toBe('Over the limit.');
+  });
+
   it('says that a request is being paid already, in Danish', () => {
     setLanguagePref('da');
     expect(hostText('This request is being paid already. Wait for the result. Nothing was paid again.')).toBe('Denne regning er allerede ved at blive betalt. Vent på resultatet. Intet blev betalt igen.');
