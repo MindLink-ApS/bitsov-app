@@ -8102,14 +8102,15 @@ async fn do_spend_reconcile(state: &NodeState) -> Result<String, ActionError> {
     }
     let replayed = match pending.direct.clone() {
         Some(direct) => replay_direct_payment(state, &journal, &mut pending, &direct).await?,
-        None => Replayed::AskHistory { never_sent: false, wait: false },
+        None => Replayed::AskHistory,
     };
-    let (never_sent, wait) = match &replayed { Replayed::AskHistory { never_sent, wait } => (*never_sent, *wait), Replayed::Receipt(_) => (false, false) };
+    let (unpaid, wait) = match &replayed { Replayed::ByInvoice { unpaid, wait, .. } => (*unpaid, *wait), _ => (None, false) };
     // Past this the first request can no longer arrive.
     let first_is_over = pending.dispatched_at.is_some_and(|at| unpaid_grace_elapsed(at, spend_journal::timestamp_ms(), state.spend_timeout));
     let rows: Vec<serde_json::Value> = match replayed {
         Replayed::Receipt(receipt) => vec![receipt],
-        Replayed::AskHistory { .. } => {
+        Replayed::ByInvoice { row, .. } => row.into_iter().collect(),
+        Replayed::AskHistory => {
             let path = match &pending.target {
                 Some(Target::Payment { .. }) => "/payments?limit=100".to_string(),
                 Some(Target::Message { peer, .. }) => control::messages_path(peer, None, Some(200))?,
@@ -8148,18 +8149,15 @@ async fn do_spend_reconcile(state: &NodeState) -> Result<String, ActionError> {
             journal.clear()?;
             Ok(format!("Previous action {status}. Nothing was dispatched again."))
         }
-        // The box has no payment under this request's own id, and the first try is too old
-        // to arrive still: decided and saved first, as every unpaid release is.
-        // A payment of this invoice that is on record without an end keeps the hold, whoever made it.
-        None if never_sent && matches!(&pending.target, Some(Target::Payment { hash }) if rows.iter().any(|row| row["payment_hash"].as_str() == Some(hash.as_str()))) =>
-            Err(spend_journal::unknown("No matching terminal record. Missing history does not prove failure.")),
-        None if never_sent && first_is_over => {
+        // The box has no payment of this invoice, and the first try is too old to arrive
+        // still: decided and saved first, as every unpaid release is.
+        None if unpaid.is_some() && first_is_over => {
             pending.unpaid_release = Some(spend_journal::UnpaidRelease { outcome: spend_journal::OperationState::Unpaid, restore: None });
             journal.save(&pending)?;
             finish_unpaid_release(state, &journal, &pending)?;
-            Ok(NEVER_SENT.into())
+            Ok(unpaid.unwrap_or(NOTHING_PAID).into())
         }
-        None if never_sent => Err(spend_journal::unknown(RECONCILE_WAIT)),
+        None if unpaid.is_some() => Err(spend_journal::unknown(RECONCILE_WAIT)),
         None => Err(spend_journal::unknown("No matching terminal record. Missing history does not prove failure.")),
     }
     }.await;
@@ -8280,10 +8278,35 @@ const NEVER_SENT: &str = "Not sent - nothing was paid: your box never made this 
 enum Replayed {
     /// Settled: the receipt, as a payment row.
     Receipt(serde_json::Value),
-    /// Refused: the payment history decides. `never_sent`: the refusal is one the box
-    /// gives only for a request id it holds no payment under. `wait`: a failure found there
-    /// may be an earlier try's, so it counts only once the first request can no longer arrive.
-    AskHistory { never_sent: bool, wait: bool },
+    /// Refused: the payment history decides.
+    AskHistory,
+    /// Refused without a payment hash: the box was asked about the invoice's own. `row`:
+    /// what it knows. `unpaid`: it knows of none, and refused this request as it does only
+    /// for an id it holds no payment under, in words for the person. `wait`: a failure in
+    /// `row` may be an earlier try's, so it counts only once the first request can no longer arrive.
+    ByInvoice { row: Option<serde_json::Value>, unpaid: Option<&'static str>, wait: bool },
+}
+
+/// A refused repeat that names no payment: the box's own answer about the invoice's hash,
+/// which also covers payments its wallet has forgotten.
+async fn replayed_by_invoice(state: &NodeState, pending: &mut spend_journal::Pending, hash: String, status: u16, refusal: &str) -> Result<Replayed, ActionError> {
+    let (code, body) = call_api(state, reqwest::Method::GET, &format!("/payments/{hash}"), None).await.map_err(spend_journal::unknown)?;
+    let record = act::payment_record_by_hash(&hash, code.as_u16(), &body);
+    let row = match record.state {
+        "none" => None,
+        "settled" | "failed" | "open" => Some(serde_json::json!({"payment_hash": hash, "status": record.state, "amount_msat": record.amount_msat,
+            "fee_paid_msat": record.fee_paid_msat, "direction": if record.direction == Some("sent") { "outgoing" } else { "incoming" }})),
+        _ => return Err(spend_journal::unknown("Your node did not answer about this payment. It is never paid twice under its request ID.")),
+    };
+    // Both answers are given only before the box writes a row for this id, or after it
+    // took that row back because nothing left (`direct.rs`); a payment it made keeps its row.
+    // Not `payment_unresolved`: this invoice is being paid now, and its end will be told.
+    let unpaid = if row.is_some() || act::may_hold_payment(refusal) { None }
+        else if status == 400 && act::not_dispatched_refusal(status, refusal) { Some(NEVER_SENT) }
+        else { act::paid_once_refusal(status, refusal).filter(|reason| *reason != "payment_unresolved").and_then(pay_once::refusal_words) };
+    // Not saved: the next check must know again that the box did not name it.
+    pending.target = Some(Target::Payment { hash });
+    Ok(Replayed::ByInvoice { row, unpaid, wait: !act::invoice_failed_reply(status, refusal) })
 }
 
 /// Ask the node about a direct payment by repeating its request under the
@@ -8322,21 +8345,12 @@ async fn replay_direct_payment(state: &NodeState, journal: &Journal, pending: &m
     let text = response.text().await
         .map_err(|_| spend_journal::unknown("Your node's answer about this payment was interrupted. It is never paid twice under its request ID."))?;
     if !status.is_success() {
-        // Not saved: the next check must know again that the box did not name it.
-        let mut wait = false;
-        if pending.target.is_none() && direct.path == "/payments/pay" {
+        if pending.target.is_some() { return Ok(Replayed::AskHistory); }
+        if direct.path == "/payments/pay" {
             if let Some(read) = direct.body["bolt11"].as_str().and_then(|invoice| act::invoice_amount(invoice).ok()) {
-                pending.target = Some(Target::Payment { hash: read.payment_hash });
-                wait = !act::invoice_failed_reply(status.as_u16(), &text);
+                return replayed_by_invoice(state, pending, read.payment_hash, status.as_u16(), &text).await;
             }
         }
-        // Both answers are given only before the box writes a row for this id, or after it
-        // took that row back because nothing left (`direct.rs`); a payment it made keeps its row.
-        // Not `payment_unresolved`: this invoice is being paid now, and its end will be told.
-        let never_sent = direct.path == "/payments/pay" && !act::may_hold_payment(&text)
-            && (act::paid_once_refusal(status.as_u16(), &text).is_some_and(|reason| reason != "payment_unresolved")
-                || (status == reqwest::StatusCode::BAD_REQUEST && act::not_dispatched_refusal(status.as_u16(), &text)));
-        if matches!(pending.target, Some(Target::Payment { .. })) { return Ok(Replayed::AskHistory { never_sent, wait }); }
         return Err(spend_journal::unknown(api_error(&direct.path, status, &text)));
     }
     let mut receipt: serde_json::Value = serde_json::from_str(&text).map_err(spend_journal::unknown)?;
@@ -20114,14 +20128,16 @@ mod control_act_tests {
     /// payment by the invoice's own hash, finds it failed, and nothing is locked.
     #[tokio::test]
     async fn a_payment_that_failed_at_once_is_ended_by_the_check() {
-        for (record, ends) in [("failed", true), ("settled", true), ("in_flight", false), ("none", false), ("failed, another invoice", false)] {
+        for (record, ends) in [("Failed", true), ("Settled", true), ("InFlight", false), ("Unknown", false), ("none", false), ("Failed, another invoice", false)] {
             let node = fake(AuthMode::Local, Arc::new(move |m, p, b| {
                 if p == "/status" { return (200, serde_json::json!({"api_capabilities": ["paid_send_caps_v1", "room_terminal_outcomes_v1", "direct_payment_operations_v1"]}).to_string()); }
                 if p == "/payments/pay" { return (502, r#"{"error":"invoice payment failed before settlement","code":502,"max_routing_fee_msat":5000}"#.into()); }
-                if p == "/payments?limit=100" {
-                    let hash = if record.contains("another") { "cd".repeat(32) } else { act::invoice_amount(act::TEST_INVOICE_1000).unwrap().payment_hash };
+                let own = test_invoice_hash();
+                if p == format!("/payments/{own}") {
+                    if record == "none" { return (502, serde_json::json!({"error": format!("payment not found: {own}"), "code": 502}).to_string()); }
+                    let hash = if record.contains("another") { "cd".repeat(32) } else { own };
                     let record = record.split(',').next().unwrap();
-                    return (200, if record == "none" { "[]".into() } else { serde_json::json!([{"payment_hash": hash, "amount_msat": 1000, "status": record, "direction": "outgoing", "fee_paid_msat": 0}]).to_string() });
+                    return (200, serde_json::json!({"payment_hash": hash, "amount_msat": 1000, "status": record, "direction": "Outgoing", "fee_paid_msat": 0}).to_string());
                 }
                 happy()(m, p, b)
             }));
@@ -20129,7 +20145,7 @@ mod control_act_tests {
             assert_eq!(do_payment_pay(&node.state, act::TEST_INVOICE_1000, 1000, 6000).await.unwrap_err().code, "spend_unknown", "{record}");
             let checked = do_spend_reconcile(&node.state).await;
             assert_eq!((checked.is_ok(), pending(&node).is_none()), (ends, ends), "{record}: {checked:?}");
-            assert_eq!(budget_now(&node.state).spent_msat, if record == "settled" { 1000 } else { 0 }, "{record}");
+            assert_eq!(budget_now(&node.state).spent_msat, if record == "Settled" { 1000 } else { 0 }, "{record}");
         }
     }
 
@@ -20146,6 +20162,9 @@ mod control_act_tests {
             ("used", refused("payment_invoice_used"), true),
             ("being paid", refused("payment_unresolved"), false),
             ("refused, yet on record as under way", (400, not_sent.to_string()), false),
+            ("already made, on record as under way", refused("payment_already_made"), false),
+            ("refused, no answer about the payment", (400, not_sent.to_string()), false),
+            ("refused, payments hidden", (400, not_sent.to_string()), false),
             // An earlier try at the invoice failed: no proof while this one may still arrive.
             ("refused, an earlier try on record as failed", (400, not_sent.to_string()), true),
             ("a gateway's 502, an earlier try on record as failed", (502, r#"{"error":"bad gateway","code":502}"#.into()), true),
@@ -20161,9 +20180,15 @@ mod control_act_tests {
                 if p == "/payments/pay" {
                     return if posts.fetch_add(1, Ordering::SeqCst) == 0 { (503, r#"{"error":"unavailable","code":503}"#.into()) } else { answer.clone() };
                 }
-                if p == "/payments?limit=100" {
-                    let under_way = serde_json::json!([{"payment_hash": act::invoice_amount(act::TEST_INVOICE_1000).unwrap().payment_hash, "amount_msat": 1000, "status": if name.contains("failed") { "failed" } else { "in_flight" }, "direction": "outgoing"}]);
-                    return (200, if name.contains("on record") { under_way.to_string() } else { "[]".into() });
+                // The page is full of newer payments: only the lookup by hash can tell.
+                if p == "/payments?limit=100" { return (200, "[]".into()); }
+                let own = test_invoice_hash();
+                if p == format!("/payments/{own}") {
+                    let row = |status: &str| (200, serde_json::json!({"payment_hash": own, "amount_msat": 1000, "status": status, "direction": "Outgoing"}).to_string());
+                    return if name.contains("failed") { row("Failed") } else if name.contains("on record") { row("InFlight") }
+                        else if name.contains("no answer") { (502, r#"{"error":"bad gateway","code":502}"#.into()) }
+                        else if name.contains("hidden") { (404, r#"{"error":"not found","code":404}"#.into()) }
+                        else { (502, serde_json::json!({"error": format!("lightning error: payment not found: {own}"), "code": 502}).to_string()) };
                 }
                 happy()(m, p, b)
             }));
@@ -20171,6 +20196,7 @@ mod control_act_tests {
             assert_eq!(do_payment_pay(&node.state, act::TEST_INVOICE_1000, 1000, 6000).await.unwrap_err().code, "spend_unknown", "{name}");
             // Too early: the first request may still be on its way.
             assert_eq!(do_spend_reconcile(&node.state).await.unwrap_err().code, "spend_unknown", "{name}: early");
+            assert_eq!(do_spend_reconcile(&node.state).await.unwrap_err().code, "spend_unknown", "{name}: early, again");
             assert!(pending(&node).is_some() && budget_now(&node.state).unsettled_msat > 0, "{name}: early");
             let mut old = pending(&node).unwrap();
             old.dispatched_at = Some(spend_journal::timestamp_ms().saturating_sub(node.state.spend_timeout.as_millis() as u64 + 181_000));
@@ -20180,7 +20206,13 @@ mod control_act_tests {
             let money = budget_now(&node.state);
             assert_eq!((money.unsettled_msat == 0, money.spent_msat), (ends, 0), "{name}");
             if ends && !name.contains("on record") {
-                assert_eq!(checked.unwrap(), NEVER_SENT, "{name}");
+                // Never "your box never made this payment" where the box says that it was, or may be, paid.
+                assert_eq!(checked.unwrap(), match name {
+                    "already made" => "This request was paid already. Nothing was paid again.",
+                    "used" => "This request was tried before. Ask for a new one. Nothing was paid.",
+                    "unreadable" => pay_once::refusal_words("payment_records_unreadable").unwrap(),
+                    _ => NEVER_SENT,
+                }, "{name}");
                 assert!(book(&node).is_empty(), "{name}");
             }
         }
