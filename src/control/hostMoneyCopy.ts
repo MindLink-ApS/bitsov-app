@@ -49,6 +49,7 @@ export const HOST_COPY_MONEY_DA: readonly (readonly [string, string])[] = [
   ["Only the app on your box's own Mac can pay this way. Nothing was paid.", 'Kun appen på din boks’ egen Mac kan betale på denne måde. Intet blev betalt.'],
   ['An earlier payment has no final result yet. Wait for it, then pay. Nothing was paid.', 'En tidligere betaling har endnu ikke et endeligt resultat. Vent på den, og betal så. Intet blev betalt.'],
   ['This request was paid already. Nothing was paid again.', 'Anmodningen er allerede betalt. Intet blev betalt igen.'],
+  ['This request is being paid already. Wait for the result. Nothing was paid again.', 'Denne regning er allerede ved at blive betalt. Vent på resultatet. Intet blev betalt igen.'],
   ['This request was tried before. Ask for a new one. Nothing was paid.', 'Denne regning er allerede forsøgt betalt. Bed om en ny. Intet blev betalt.'],
   ["Your box can't read its record of earlier payments, so this request may already be paid. Don't pay it anywhere else. Nothing was sent now.", 'Din boks kan ikke læse sin liste over tidligere betalinger, så denne regning kan allerede være betalt. Betal den ikke et andet sted. Intet blev sendt nu.'],
   ['This is more than one payment may cost on your box. Nothing was paid.', 'Det er mere, end én betaling må koste på din boks. Intet blev betalt.'],

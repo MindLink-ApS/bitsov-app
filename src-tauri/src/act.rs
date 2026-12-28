@@ -394,6 +394,9 @@ pub fn paid_once_refusal(status: u16, body: &str) -> Option<&'static str> {
         .into_iter().find(|reason| v["reason"] == *reason)
 }
 
+/// `payment_unresolved` there is about this very request, so other payments do not wait for it.
+pub const BEING_PAID: &str = "This request is being paid already. Wait for the result. Nothing was paid again.";
+
 /// The owner's words for that refusal: a direct payment is refused for this box's own disk.
 pub const DISK_LOW: &str = "Not sent - nothing was paid. Your box is low on disk space. Free up space, then try again.";
 /// A message is refused the same way for the recipient's disk, and the reply does not say whose.

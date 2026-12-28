@@ -272,6 +272,11 @@ describe('an invoice the wallet tried before (payment_invoice_used)', () => {
     expect(hostText('This request was tried before. Ask for a new one. Nothing was paid.')).toBe('Denne regning er allerede forsøgt betalt. Bed om en ny. Intet blev betalt.');
   });
 
+  it('says that a request is being paid already, in Danish', () => {
+    setLanguagePref('da');
+    expect(hostText('This request is being paid already. Wait for the result. Nothing was paid again.')).toBe('Denne regning er allerede ved at blive betalt. Vent på resultatet. Intet blev betalt igen.');
+  });
+
   it('says a request may already be paid when the box cannot read its earlier payments', () => {
     expect(PAY_REFUSAL_REASONS).toContain('payment_records_unreadable');
     setLanguagePref('da');

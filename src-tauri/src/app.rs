@@ -7663,7 +7663,7 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
     // refused the same way and never end. The id must be this very try's own.
     if path == "/payments/pay" && body["request_id"].is_string() {
         if let Some((reason, words)) = act::paid_once_refusal(status.as_u16(), &text)
-            .and_then(|reason| Some((reason, pay_once::refusal_words(reason)?))) {
+            .and_then(|reason| Some((reason, if reason == "payment_unresolved" { act::BEING_PAID } else { pay_once::refusal_words(reason)? }))) {
             unpaid_cleanup(state, &journal, &pending)?;
             let mut refused = ActionError::new("pay_refused", words);
             refused.reason = Some(reason.to_owned());
@@ -20055,7 +20055,8 @@ mod control_act_tests {
             spend_advance(&node.state, true).await.unwrap();
             let err = do_payment_pay(&node.state, act::TEST_INVOICE_1000, 1000, 6000).await.unwrap_err();
             assert_eq!((err.code, err.reason.as_deref()), ("pay_refused", Some(reason)));
-            assert_eq!(Some(err.message.as_str()), pay_once::refusal_words(reason), "{reason}: this app's words, never the box's");
+            let words = if reason == "payment_unresolved" { Some(act::BEING_PAID) } else { pay_once::refusal_words(reason) };
+            assert_eq!(Some(err.message.as_str()), words, "{reason}: this app's words, never the box's");
             assert!(pending(&node).is_none() && book(&node).is_empty(), "{reason}: nothing held");
             assert_eq!(node.posts().iter().filter(|(p, _)| p == "/payments/pay").count(), 1, "{reason}: never repeated by itself");
             // The next payment goes out.
