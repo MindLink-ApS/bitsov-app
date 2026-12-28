@@ -254,10 +254,11 @@ const EXPIRED: &str = "This request has expired. Ask for a new one. Nothing was 
 /// The box cannot read whether this request was paid before. It proves that this
 /// try sent nothing, never that the request is unpaid.
 pub(crate) const RECORDS_UNREADABLE: &str = "payment_records_unreadable";
-pub(crate) const RECORDS_UNREADABLE_WORDS: &str = "Your box can't read its record of earlier payments, so this request may already be paid. Don't pay it anywhere else. Nothing was sent now.";
+pub(crate) const RECORDS_UNREADABLE_WORDS: &str = "Your box can't read its record of earlier payments, so this request may already be paid. Don't pay it anywhere else. Ask the recipient if it arrived, and get help with your box. Nothing was sent now.";
 
 /// Plain words for each refusal the box gives when it is asked (and again at
-/// the signature, before it pays). Every one of them proves nothing was paid.
+/// the signature, before it pays). Every one of them proves
+/// that this try paid nothing; an earlier one may have.
 pub(crate) fn refusal_words(reason: &str) -> Option<&'static str> {
     Some(match reason {
         "payment_invoice_invalid" => "This is not a payment request your box can read. Nothing was paid.",
