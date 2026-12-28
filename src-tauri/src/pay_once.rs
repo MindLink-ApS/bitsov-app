@@ -251,6 +251,11 @@ pub(crate) fn checked(view: &Value, client: &str, op_id: &str, payment: &Payment
 
 const EXPIRED: &str = "This request has expired. Ask for a new one. Nothing was paid.";
 
+/// The box cannot read whether this request was paid before. It proves that this
+/// try sent nothing, never that the request is unpaid.
+pub(crate) const RECORDS_UNREADABLE: &str = "payment_records_unreadable";
+pub(crate) const RECORDS_UNREADABLE_WORDS: &str = "Your box can't read its record of earlier payments, so this request may already be paid. Don't pay it anywhere else. Nothing was sent now.";
+
 /// Plain words for each refusal the box gives when it is asked (and again at
 /// the signature, before it pays). Every one of them proves nothing was paid.
 pub(crate) fn refusal_words(reason: &str) -> Option<&'static str> {
@@ -264,7 +269,7 @@ pub(crate) fn refusal_words(reason: &str) -> Option<&'static str> {
         "payment_unresolved" => "An earlier payment has no final result yet. Wait for it, then pay. Nothing was paid.",
         "payment_already_made" => "This request was paid already. Nothing was paid again.",
         "payment_invoice_used" => "This request was tried before. Ask for a new one. Nothing was paid.",
-        "payment_records_unreadable" => "Your box can't read its record of earlier payments, so this request may already be paid. Don't pay it anywhere else. Nothing was paid again.",
+        RECORDS_UNREADABLE => RECORDS_UNREADABLE_WORDS,
         "payment_limit_per_payment" => "This is more than one payment may cost on your box. Nothing was paid.",
         "payment_limit_10_minutes" => "This is more than may leave your box within ten minutes. Try again later. Nothing was paid.",
         "payment_limit_daily" => "This is more than may leave your box in the last 24 hours. Messages and payments count together. Nothing was paid.",
@@ -674,7 +679,9 @@ async fn send(state: &NodeState, key_id: &str, ready: Ready<'_>) -> Result<act::
         Some((s, text)) => {
             let value: Value = serde_json::from_str(&text).unwrap_or_default();
             let reason = value["reason"].as_str().unwrap_or_default();
-            if (400..500).contains(&s) && refusal_words(reason).is_some() {
+            // Unreadable records are no proof by themselves: the box's record of the
+            // approval is asked first (below).
+            if (400..500).contains(&s) && reason != RECORDS_UNREADABLE && refusal_words(reason).is_some() {
                 // Checked again at the signature, before it paid: nothing left.
                 finish(state, &journal, &mut pending, Proven::Unpaid)?;
                 return Err(refusal(s, &text));
@@ -876,6 +883,7 @@ pub(crate) fn not_taken(
         return Some(kept);
     }
     let mut error = match *status {
+        409 if serde_json::from_str::<Value>(body).is_ok_and(|v| v["reason"] == RECORDS_UNREADABLE) => ActionError::new("pay_refused", RECORDS_UNREADABLE_WORDS),
         _ if ran_out => ActionError::new("pay_refused", RAN_OUT),
         409 if general.code == "approval_expired" => ActionError::new("pay_refused", RAN_OUT),
         404 => ActionError::new("pay_refused", RAN_OUT),
@@ -883,7 +891,11 @@ pub(crate) fn not_taken(
         401 | 403 => ActionError::new("pay_refused", NOT_THIS_DEVICE),
         _ => ActionError::new("pay_refused", CANT_NOW),
     };
-    error.reason = general.reason.or_else(|| Some(general.code.to_owned()));
+    error.reason = if error.message == RECORDS_UNREADABLE_WORDS {
+        Some(RECORDS_UNREADABLE.to_owned())
+    } else {
+        general.reason.or_else(|| Some(general.code.to_owned()))
+    };
     Some(error)
 }
 

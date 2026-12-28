@@ -638,7 +638,12 @@ async fn a_payment_the_box_could_not_make_is_refused_in_plain_words_before_any_t
         assert_eq!(err.code, "pay_refused", "{reason}");
         assert_eq!(err.reason.as_deref(), Some(reason));
         assert!(!err.message.contains("raw box text") && !err.message.contains('_'), "{}", err.message);
-        assert!(err.message.ends_with("Nothing was paid.") || err.message.ends_with("Nothing was paid again."), "{}", err.message);
+        if reason == "payment_records_unreadable" {
+            assert_eq!(err.message, RECORDS_UNREADABLE_WORDS);
+            assert!(err.message.contains("may already be paid") && err.message.contains("Don't pay it anywhere else"));
+        } else {
+            assert!(err.message.ends_with("Nothing was paid.") || err.message.ends_with("Nothing was paid again."), "{}", err.message);
+        }
         assert!(words.insert(err.message.clone()) || reason == "payment_invoice_expired", "{reason}");
         assert_eq!(seen.lock().unwrap().len(), 3);
     }
@@ -748,6 +753,7 @@ async fn a_box_refusal_of_the_approval_itself_ends_cleared_unless_the_approval_w
         ("revoked key", (403, json!({"error": "unknown key"})), (200, unused("pending")), "pay_refused", Some(NOT_THIS_DEVICE)),
         ("removed pairing", (401, json!({"error": "unauthorized"})), (401, json!({"error": "unauthorized"})), "pay_refused", Some(NOT_THIS_DEVICE)),
         ("not saved", (500, json!({"error": "x", "reason": "not_saved"})), (200, unused("pending")), "pay_refused", Some(CANT_NOW)),
+        ("records unreadable, approval unused", (409, json!({"error": "x", "reason": "payment_records_unreadable"})), (200, unused("pending")), "pay_refused", Some(RECORDS_UNREADABLE_WORDS)),
         ("wallet not ready", (503, json!({"error": "not ready"})), (200, unused("pending")), "pay_refused", Some(CANT_NOW)),
     ];
     for (case, refused, record, code, words) in cases {
@@ -777,6 +783,7 @@ async fn a_box_refusal_of_the_approval_itself_ends_cleared_unless_the_approval_w
         ("maybe saved, now used", (500, json!({"error": "x", "reason": "maybe_saved"})), (200, used.clone())),
         ("refused, yet the record says used", (409, json!({"error": "expired"})), (200, used.clone())),
         ("revoked key, yet the record says used", (403, json!({"error": "x"})), (200, used.clone())),
+        ("records unreadable, yet the record says used", (409, json!({"error": "x", "reason": "payment_records_unreadable"})), (200, used.clone())),
         ("a gateway, not the box", (502, json!({})), (200, unused("pending"))),
         ("a refusal, but the record unread", (429, json!({"error": "x"})), (500, json!({"error": "x"}))),
         ("pruned, but the record not proven gone", (404, json!({"error": "x"})), (500, json!({"error": "x"}))),
