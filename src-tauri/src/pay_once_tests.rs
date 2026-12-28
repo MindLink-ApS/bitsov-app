@@ -770,7 +770,13 @@ async fn a_box_refusal_of_the_approval_itself_ends_cleared_unless_the_approval_w
         if let Some(words) = words {
             assert_eq!(err.message, words, "{case}");
         }
-        assert!(err.message.contains("Nothing was paid") || code == "approval_key_cooldown", "{case}: {}", err.message);
+        if err.message == RECORDS_UNREADABLE_WORDS {
+            // It may be paid from before: it says only that nothing was sent now.
+            assert!(err.message.ends_with("Nothing was sent now.") && !err.message.contains("Nothing was paid"));
+            assert_eq!(err.reason.as_deref(), Some("payment_records_unreadable"));
+        } else {
+            assert!(err.message.contains("Nothing was paid") || code == "approval_key_cooldown", "{case}: {}", err.message);
+        }
         assert!(pending(&state).is_none(), "{case}: a clear way out, nothing left fencing");
         assert!(book(&state).is_empty(), "{case}: {:?}", book(&state));
         assert!(no_pending_spend(&state).is_ok(), "{case}");
