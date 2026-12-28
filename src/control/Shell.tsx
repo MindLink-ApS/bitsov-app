@@ -3618,7 +3618,7 @@ export function ControlCenter(props: Props) {
         // The box's key was replaced recently: the app's own words, with when paying opens again if the box says.
         if (!r.ok && r.error.code === 'approval_key_cooldown') r = { ok: false, error: { ...r.error, message: await keyChangedText(() => source.deviceKeys(), boxNowMs(box), actions.oneMac?.() === true) } };
         // An earlier payment with no final result holds this one back: what it was, and until when.
-        if (!r.ok && r.error.code === 'pay_refused' && r.error.reason === 'payment_unresolved' && box) r = { ok: false, error: { ...r.error, message: heldRefusalText(box, hash, r.error) } };
+        if (!r.ok && path === 'one_approval' && r.error.code === 'pay_refused' && r.error.reason === 'payment_unresolved' && box) r = { ok: false, error: { ...r.error, message: heldRefusalText(box, hash, r.error) } };
         // One of the box's limits: how much it is, when the box reports it.
         const limit = !r.ok && r.error.code === 'pay_refused' ? limitRefusalText(r.error.reason, budget()?.spend_bounds) : null;
         if (!r.ok && limit) r = { ok: false, error: { ...r.error, message: limit } };
@@ -3626,7 +3626,9 @@ export function ControlCenter(props: Props) {
         if (r.ok && typeof r.value.unknown_from_ms === 'number' && hash && box && attempt) noteAttemptFrom(box, hash, attempt, r.value.unknown_from_ms);
         // Proof about this attempt only: another window's try at the same request keeps its own mark.
         // On one approval, Touch ID that never signed also proves this attempt unpaid: nothing was saved or sent.
-        const unpaid = (code: string) => provenUnpaid(code) || (path === 'one_approval' && unsignedOnOneApproval(code));
+        // A window's `pay_refused` is the box's word that an earlier try at this request paid, or may have: this try
+        // is unpaid and holds nothing, but the request keeps its mark, so its card never offers to pay it again.
+        const unpaid = (code: string) => (provenUnpaid(code) && !(path === 'window' && code === 'pay_refused')) || (path === 'one_approval' && unsignedOnOneApproval(code));
         if (hash && box && attempt) endAttempt(box, hash, attempt, !r.ok && r.error.code === PAYMENT_UNKNOWN_FINAL ? 'unknown' : (r.ok ? r.value.status === 'failed' : unpaid(r.error.code)) ? 'not_paid' : 'open');
         void loadBudget();
         if (r.ok) {
@@ -7591,7 +7593,7 @@ export function paymentRefusalLine(e: ActionError): string {
   if (e.code === 'not_ready') return tr('payNothingBoxStarting');
   if (needsApproval(e)) return tr('payNothingApproveAgain');
   // It may be paid from before, so only its own words.
-  if (e.reason === 'payment_records_unreadable') return e.message;
+  if (e.reason === 'payment_records_unreadable' || e.reason === 'payment_invoice_used') return e.message;
   return /nothing was paid|intet (blev|er) betalt/i.test(e.message) ? e.message : `${tr('payNothingPaid')} ${e.message}`;
 }
 

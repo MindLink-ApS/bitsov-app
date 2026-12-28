@@ -215,6 +215,23 @@ describe('the request someone sent the owner', () => {
       expect($('[data-request-card] [data-spend-reconcile]')).not.toBeNull();
     });
 
+  it.each(['payment_already_made', 'payment_invoice_used', 'payment_unresolved', 'payment_records_unreadable'])('is not offered for payment again after the box refuses it as %s, also after a restart', async (reason) => {
+    const pay = vi.fn(async () => { throw { code: 'pay_refused', reason, message: 'Nothing was sent now.' }; });
+    const { source } = box(received(), new Map(), { pay: pay as never });
+    await open(source);
+    await vi.waitFor(() => expect($('[data-request-pay]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-request-pay]')!.click();
+    await vi.waitFor(() => expect($('[data-pay-confirm]')).not.toBeNull());
+    $<HTMLButtonElement>('[data-pay-confirm]')!.click();
+    await vi.waitFor(() => expect($('[data-request-unresolved]')).not.toBeNull());
+    expect(mount.textContent).toContain('Nothing was sent now.');
+    expect(pay).toHaveBeenCalledTimes(1);
+    expect($('[data-request-pay]')).toBeNull();
+    await open(source);
+    await vi.waitFor(() => expect($('[data-request-unresolved]')).not.toBeNull());
+    expect($('[data-request-pay]')).toBeNull();
+  });
+
   it('an unknown result keeps Pay away, also after a restart', async () => {
     const pay = vi.fn(async () => { throw { code: 'spend_unknown', message: 'Outcome unknown; another spend is blocked until reconciled. The node did not return a complete response.' }; });
     const { source } = box(received(), new Map(), { pay: pay as never });

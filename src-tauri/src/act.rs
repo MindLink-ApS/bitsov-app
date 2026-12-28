@@ -383,6 +383,27 @@ pub fn disk_low_refusal(status: u16, body: &str) -> bool {
     })
 }
 
+/// The box refuses to pay a request (`/payments/pay`) that it paid, tried or cannot
+/// look up (its `payments/once.rs`): its reason, or `None`. It answers so only for a
+/// request id it has no row for, before it writes one or asks the wallet, so this try
+/// is unpaid. An earlier one may well be paid. A reply that names a payment is not this one.
+pub fn paid_once_refusal(status: u16, body: &str) -> Option<&'static str> {
+    let v = serde_json::from_str::<serde_json::Value>(body).ok()?;
+    if status != 409 || ["state", "payment_hash", "operation_id", "settled_msat"].iter().any(|field| v.get(field).is_some()) { return None; }
+    ["payment_already_made", "payment_invoice_used", "payment_unresolved", "payment_records_unreadable"]
+        .into_iter().find(|reason| v["reason"] == *reason)
+}
+
+/// The box's own final word that this very request failed (`failure_text` in its
+/// `payments/direct.rs`): it reads it from the row of this request id, or has just seen it.
+pub fn invoice_failed_reply(status: u16, body: &str) -> bool {
+    status == 502 && !may_hold_payment(body) && serde_json::from_str::<serde_json::Value>(body).ok()
+        .is_some_and(|v| v["error"] == "invoice payment failed before settlement")
+}
+
+/// `payment_unresolved` there is about this very request, so other payments do not wait for it.
+pub const BEING_PAID: &str = "This request is being paid already. Wait for the result. Nothing was paid again.";
+
 /// The owner's words for that refusal: a direct payment is refused for this box's own disk.
 pub const DISK_LOW: &str = "Not sent - nothing was paid. Your box is low on disk space. Free up space, then try again.";
 /// A message is refused the same way for the recipient's disk, and the reply does not say whose.
