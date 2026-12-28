@@ -254,10 +254,11 @@ const EXPIRED: &str = "This request has expired. Ask for a new one. Nothing was 
 /// The box cannot read whether this request was paid before. It proves that this
 /// try sent nothing, never that the request is unpaid.
 pub(crate) const RECORDS_UNREADABLE: &str = "payment_records_unreadable";
-pub(crate) const RECORDS_UNREADABLE_WORDS: &str = "Your box can't read its record of earlier payments, so this request may already be paid. Don't pay it anywhere else. Nothing was sent now.";
+pub(crate) const RECORDS_UNREADABLE_WORDS: &str = "Your box can't read its record of earlier payments, so this request may already be paid. Don't pay it anywhere else. Ask the recipient if it arrived, and get help with your box. Nothing was sent now.";
 
 /// Plain words for each refusal the box gives when it is asked (and again at
-/// the signature, before it pays). Every one of them proves nothing was paid.
+/// the signature, before it pays). Every one of them proves
+/// that this try paid nothing; an earlier one may have.
 pub(crate) fn refusal_words(reason: &str) -> Option<&'static str> {
     Some(match reason {
         "payment_invoice_invalid" => "This is not a payment request your box can read. Nothing was paid.",
@@ -268,7 +269,7 @@ pub(crate) fn refusal_words(reason: &str) -> Option<&'static str> {
         "local_app_required" => "Only the app on your box's own Mac can pay this way. Nothing was paid.",
         "payment_unresolved" => "An earlier payment has no final result yet. Wait for it, then pay. Nothing was paid.",
         "payment_already_made" => "This request was paid already. Nothing was paid again.",
-        "payment_invoice_used" => "This request was tried before. Ask for a new one. Nothing was paid.",
+        "payment_invoice_used" => "This request was tried before and may already be paid. Ask the recipient if the money arrived. If not, ask for a new one. Nothing was sent now.",
         RECORDS_UNREADABLE => RECORDS_UNREADABLE_WORDS,
         "payment_limit_per_payment" => "This is more than one payment may cost on your box. Nothing was paid.",
         "payment_limit_10_minutes" => "This is more than may leave your box within ten minutes. Try again later. Nothing was paid.",

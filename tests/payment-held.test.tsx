@@ -5,7 +5,7 @@ import { PAY_REFUSAL_REASONS } from '../src/control/payOnce';
 import { provenUnpaid } from '../src/control/paymentOutcome';
 import { hostText } from '../src/control/hostCopy';
 import { RequestCard } from '../src/control/RequestCards';
-import { heldRefusalText } from '../src/control/Shell';
+import { heldRefusalText, paymentRefusalLine } from '../src/control/Shell';
 import { setLanguagePref } from '../src/i18n';
 
 // After a payment with an unknown result, the box pays no other request until it
@@ -269,14 +269,28 @@ describe('an invoice the wallet tried before (payment_invoice_used)', () => {
     expect(PAY_REFUSAL_REASONS).toContain('payment_invoice_used');
     expect(provenUnpaid('pay_refused')).toBe(true);
     setLanguagePref('da');
-    expect(hostText('This request was tried before. Ask for a new one. Nothing was paid.')).toBe('Denne regning er allerede forsøgt betalt. Bed om en ny. Intet blev betalt.');
+    expect(hostText('This request was tried before and may already be paid. Ask the recipient if the money arrived. If not, ask for a new one. Nothing was sent now.')).toBe('Denne regning er forsøgt betalt før og kan være betalt. Spørg modtageren, om pengene kom frem. Hvis ikke, så bed om en ny. Intet blev sendt nu.');
+  });
+
+  it('is never told as "Nothing was paid": an earlier try may have arrived', () => {
+    const used = { code: 'pay_refused' as const, reason: 'payment_invoice_used', message: 'This request was tried before and may already be paid.' };
+    expect(paymentRefusalLine(used)).toBe(used.message);
+    expect(paymentRefusalLine({ ...used, reason: 'payment_limit_daily', message: 'Over the limit.' })).not.toBe('Over the limit.');
+  });
+
+  it('says that a request is being paid already, in Danish', () => {
+    setLanguagePref('da');
+    expect(hostText('This request is being paid already. Wait for the result. Nothing was paid again.')).toBe('Denne regning er allerede ved at blive betalt. Vent på resultatet. Intet blev betalt igen.');
   });
 
   it('says a request may already be paid when the box cannot read its earlier payments', () => {
     expect(PAY_REFUSAL_REASONS).toContain('payment_records_unreadable');
     setLanguagePref('da');
-    expect(hostText("Your box can't read its record of earlier payments, so this request may already be paid. Don't pay it anywhere else. Nothing was sent now.")).toBe('Din boks kan ikke læse sin liste over tidligere betalinger, så denne regning kan allerede være betalt. Betal den ikke et andet sted. Intet blev sendt nu.');
-    expect(hostText("Not sent - nothing was paid. Your box can't read its record of earlier payments, so it pays for no message right now. Try again shortly.")).toBe('Ikke sendt – intet blev betalt. Din boks kan ikke læse sin liste over tidligere betalinger, så den betaler ikke for beskeder lige nu. Prøv igen om lidt.');
+    expect(hostText("Your box can't read its record of earlier payments, so this request may already be paid. Don't pay it anywhere else. Ask the recipient if it arrived, and get help with your box. Nothing was sent now.")).toBe('Din boks kan ikke læse sin liste over tidligere betalinger, så denne regning kan allerede være betalt. Betal den ikke et andet sted. Spørg modtageren, om den kom frem, og få hjælp til din boks. Intet blev sendt nu.');
+    expect(hostText("Not sent. Your box can't read its record of earlier payments, so it pays for no message now. Nothing was paid this time. Try again later. If it stays like this, get help with your box.")).toBe('Ikke sendt. Din boks kan ikke læse sin liste over tidligere betalinger, så den betaler ikke for beskeder nu. Denne gang blev intet betalt. Prøv igen senere. Bliver det ved, så få hjælp til din boks.');
+    // It may be paid from before: no line may put "Nothing was paid" in front of it.
+    const unreadable = { code: 'pay_refused' as const, reason: 'payment_records_unreadable', message: "Your box can't read its record of earlier payments, so this request may already be paid." };
+    expect(paymentRefusalLine(unreadable)).toBe(unreadable.message);
   });
 
   it('never ends or clears an older open attempt at the same request', () => {

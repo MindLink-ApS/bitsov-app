@@ -687,6 +687,10 @@ async fn a_payment_the_box_could_not_make_is_refused_in_plain_words_before_any_t
         if reason == "payment_records_unreadable" {
             assert_eq!(err.message, RECORDS_UNREADABLE_WORDS);
             assert!(err.message.contains("may already be paid") && err.message.contains("Don't pay it anywhere else"));
+        } else if reason == "payment_invoice_used" {
+            // The box gives it when an earlier payment ended without an answer: it may have arrived.
+            assert!(err.message.contains("may already be paid. Ask the recipient") && err.message.ends_with("Nothing was sent now."), "{}", err.message);
+            assert!(!err.message.contains("Nothing was paid"), "{}", err.message);
         } else {
             assert!(err.message.ends_with("Nothing was paid.") || err.message.ends_with("Nothing was paid again."), "{}", err.message);
         }
