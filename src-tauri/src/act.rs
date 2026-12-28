@@ -394,6 +394,13 @@ pub fn paid_once_refusal(status: u16, body: &str) -> Option<&'static str> {
         .into_iter().find(|reason| v["reason"] == *reason)
 }
 
+/// The box's own final word that this very request failed (`failure_text` in its
+/// `payments/direct.rs`): it reads it from the row of this request id, or has just seen it.
+pub fn invoice_failed_reply(status: u16, body: &str) -> bool {
+    status == 502 && !may_hold_payment(body) && serde_json::from_str::<serde_json::Value>(body).ok()
+        .is_some_and(|v| v["error"] == "invoice payment failed before settlement")
+}
+
 /// `payment_unresolved` there is about this very request, so other payments do not wait for it.
 pub const BEING_PAID: &str = "This request is being paid already. Wait for the result. Nothing was paid again.";
 

@@ -8102,9 +8102,11 @@ async fn do_spend_reconcile(state: &NodeState) -> Result<String, ActionError> {
     }
     let replayed = match pending.direct.clone() {
         Some(direct) => replay_direct_payment(state, &journal, &mut pending, &direct).await?,
-        None => Replayed::AskHistory { never_sent: false },
+        None => Replayed::AskHistory { never_sent: false, wait: false },
     };
-    let never_sent = matches!(replayed, Replayed::AskHistory { never_sent: true });
+    let (never_sent, wait) = match &replayed { Replayed::AskHistory { never_sent, wait } => (*never_sent, *wait), Replayed::Receipt(_) => (false, false) };
+    // Past this the first request can no longer arrive.
+    let first_is_over = pending.dispatched_at.is_some_and(|at| unpaid_grace_elapsed(at, spend_journal::timestamp_ms(), state.spend_timeout));
     let rows: Vec<serde_json::Value> = match replayed {
         Replayed::Receipt(receipt) => vec![receipt],
         Replayed::AskHistory { .. } => {
@@ -8120,6 +8122,8 @@ async fn do_spend_reconcile(state: &NodeState) -> Result<String, ActionError> {
         spend_journal::terminal(&pending, std::slice::from_ref(row)).map(|status| (status, row))
     });
     match terminal {
+        // It can be an earlier try's failure, with this one still on its way to the box.
+        Some(("failed", _)) if wait && !first_is_over => Err(spend_journal::unknown(RECONCILE_WAIT)),
         Some((status, row)) => {
             // Payment history is sufficient for direct principal, but message
             // history may omit admission. Never shrink a message reservation here.
@@ -8149,7 +8153,7 @@ async fn do_spend_reconcile(state: &NodeState) -> Result<String, ActionError> {
         // A payment of this invoice that is on record without an end keeps the hold, whoever made it.
         None if never_sent && matches!(&pending.target, Some(Target::Payment { hash }) if rows.iter().any(|row| row["payment_hash"].as_str() == Some(hash.as_str()))) =>
             Err(spend_journal::unknown("No matching terminal record. Missing history does not prove failure.")),
-        None if never_sent && pending.dispatched_at.is_some_and(|at| unpaid_grace_elapsed(at, spend_journal::timestamp_ms(), state.spend_timeout)) => {
+        None if never_sent && first_is_over => {
             pending.unpaid_release = Some(spend_journal::UnpaidRelease { outcome: spend_journal::OperationState::Unpaid, restore: None });
             journal.save(&pending)?;
             finish_unpaid_release(state, &journal, &pending)?;
@@ -8277,8 +8281,9 @@ enum Replayed {
     /// Settled: the receipt, as a payment row.
     Receipt(serde_json::Value),
     /// Refused: the payment history decides. `never_sent`: the refusal is one the box
-    /// gives only for a request id it holds no payment under.
-    AskHistory { never_sent: bool },
+    /// gives only for a request id it holds no payment under. `wait`: a failure found there
+    /// may be an earlier try's, so it counts only once the first request can no longer arrive.
+    AskHistory { never_sent: bool, wait: bool },
 }
 
 /// Ask the node about a direct payment by repeating its request under the
@@ -8317,10 +8322,12 @@ async fn replay_direct_payment(state: &NodeState, journal: &Journal, pending: &m
     let text = response.text().await
         .map_err(|_| spend_journal::unknown("Your node's answer about this payment was interrupted. It is never paid twice under its request ID."))?;
     if !status.is_success() {
+        // Not saved: the next check must know again that the box did not name it.
+        let mut wait = false;
         if pending.target.is_none() && direct.path == "/payments/pay" {
             if let Some(read) = direct.body["bolt11"].as_str().and_then(|invoice| act::invoice_amount(invoice).ok()) {
                 pending.target = Some(Target::Payment { hash: read.payment_hash });
-                journal.save(pending)?;
+                wait = !act::invoice_failed_reply(status.as_u16(), &text);
             }
         }
         // Both answers are given only before the box writes a row for this id, or after it
@@ -8329,7 +8336,7 @@ async fn replay_direct_payment(state: &NodeState, journal: &Journal, pending: &m
         let never_sent = direct.path == "/payments/pay" && !act::may_hold_payment(&text)
             && (act::paid_once_refusal(status.as_u16(), &text).is_some_and(|reason| reason != "payment_unresolved")
                 || (status == reqwest::StatusCode::BAD_REQUEST && act::not_dispatched_refusal(status.as_u16(), &text)));
-        if matches!(pending.target, Some(Target::Payment { .. })) { return Ok(Replayed::AskHistory { never_sent }); }
+        if matches!(pending.target, Some(Target::Payment { .. })) { return Ok(Replayed::AskHistory { never_sent, wait }); }
         return Err(spend_journal::unknown(api_error(&direct.path, status, &text)));
     }
     let mut receipt: serde_json::Value = serde_json::from_str(&text).map_err(spend_journal::unknown)?;
@@ -20107,12 +20114,13 @@ mod control_act_tests {
     /// payment by the invoice's own hash, finds it failed, and nothing is locked.
     #[tokio::test]
     async fn a_payment_that_failed_at_once_is_ended_by_the_check() {
-        for (record, ends) in [("failed", true), ("settled", true), ("in_flight", false), ("none", false)] {
+        for (record, ends) in [("failed", true), ("settled", true), ("in_flight", false), ("none", false), ("failed, another invoice", false)] {
             let node = fake(AuthMode::Local, Arc::new(move |m, p, b| {
                 if p == "/status" { return (200, serde_json::json!({"api_capabilities": ["paid_send_caps_v1", "room_terminal_outcomes_v1", "direct_payment_operations_v1"]}).to_string()); }
-                if p == "/payments/pay" { return (502, r#"{"error":"lightning error: invoice payment failed before settlement","code":502,"max_routing_fee_msat":5000}"#.into()); }
+                if p == "/payments/pay" { return (502, r#"{"error":"invoice payment failed before settlement","code":502,"max_routing_fee_msat":5000}"#.into()); }
                 if p == "/payments?limit=100" {
-                    let hash = act::invoice_amount(act::TEST_INVOICE_1000).unwrap().payment_hash;
+                    let hash = if record.contains("another") { "cd".repeat(32) } else { act::invoice_amount(act::TEST_INVOICE_1000).unwrap().payment_hash };
+                    let record = record.split(',').next().unwrap();
                     return (200, if record == "none" { "[]".into() } else { serde_json::json!([{"payment_hash": hash, "amount_msat": 1000, "status": record, "direction": "outgoing", "fee_paid_msat": 0}]).to_string() });
                 }
                 happy()(m, p, b)
@@ -20138,6 +20146,9 @@ mod control_act_tests {
             ("used", refused("payment_invoice_used"), true),
             ("being paid", refused("payment_unresolved"), false),
             ("refused, yet on record as under way", (400, not_sent.to_string()), false),
+            // An earlier try at the invoice failed: no proof while this one may still arrive.
+            ("refused, an earlier try on record as failed", (400, not_sent.to_string()), true),
+            ("a gateway's 502, an earlier try on record as failed", (502, r#"{"error":"bad gateway","code":502}"#.into()), true),
             ("unreadable", refused("payment_records_unreadable"), true),
             ("another reason", refused("something_else"), false),
             ("a plain 400", (400, r#"{"error":"bad request","code":400}"#.into()), false),
@@ -20151,7 +20162,7 @@ mod control_act_tests {
                     return if posts.fetch_add(1, Ordering::SeqCst) == 0 { (503, r#"{"error":"unavailable","code":503}"#.into()) } else { answer.clone() };
                 }
                 if p == "/payments?limit=100" {
-                    let under_way = serde_json::json!([{"payment_hash": act::invoice_amount(act::TEST_INVOICE_1000).unwrap().payment_hash, "amount_msat": 1000, "status": "in_flight", "direction": "outgoing"}]);
+                    let under_way = serde_json::json!([{"payment_hash": act::invoice_amount(act::TEST_INVOICE_1000).unwrap().payment_hash, "amount_msat": 1000, "status": if name.contains("failed") { "failed" } else { "in_flight" }, "direction": "outgoing"}]);
                     return (200, if name.contains("on record") { under_way.to_string() } else { "[]".into() });
                 }
                 happy()(m, p, b)
@@ -20165,8 +20176,13 @@ mod control_act_tests {
             old.dispatched_at = Some(spend_journal::timestamp_ms().saturating_sub(node.state.spend_timeout.as_millis() as u64 + 181_000));
             spend_journal(&node.state).unwrap().save(&old).unwrap();
             let checked = do_spend_reconcile(&node.state).await;
-            assert_eq!((checked.is_ok(), pending(&node).is_none(), book(&node).is_empty()), (ends, ends, ends), "{name}: {checked:?}");
-            if ends { assert_eq!(checked.unwrap(), NEVER_SENT, "{name}"); }
+            assert_eq!((checked.is_ok(), pending(&node).is_none()), (ends, ends), "{name}: {checked:?}");
+            let money = budget_now(&node.state);
+            assert_eq!((money.unsettled_msat == 0, money.spent_msat), (ends, 0), "{name}");
+            if ends && !name.contains("on record") {
+                assert_eq!(checked.unwrap(), NEVER_SENT, "{name}");
+                assert!(book(&node).is_empty(), "{name}");
+            }
         }
     }
 
