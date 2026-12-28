@@ -7659,6 +7659,17 @@ async fn money_post_with(state: &NodeState, auth: Auth, path: &str, mut body: se
         unpaid_cleanup(state, &journal, &pending)?;
         return Err(ActionError::new("not_dispatched", act::DISK_LOW));
     }
+    // The box refused this request before anything left: a check would repeat it, be
+    // refused the same way and never end. The id must be this very try's own.
+    if path == "/payments/pay" && body["request_id"].is_string() {
+        if let Some((reason, words)) = act::paid_once_refusal(status.as_u16(), &text)
+            .and_then(|reason| Some((reason, pay_once::refusal_words(reason)?))) {
+            unpaid_cleanup(state, &journal, &pending)?;
+            let mut refused = ActionError::new("pay_refused", words);
+            refused.reason = Some(reason.to_owned());
+            return Err(refused);
+        }
+    }
     // A call refusal proves unpaid only for a fresh attempt (new operation id or
     // none). An existing kind-400 operation can return call_id_used after ring
     // expiry while its earlier payment is unresolved; delivery retries also stay
@@ -20024,6 +20035,60 @@ mod control_act_tests {
         assert_eq!(node.posts().len(), 1, "never repeated by itself");
         full.store(false, Ordering::SeqCst);
         do_payment_keysend(&node.state, &pk, 5000, None, 10000).await.unwrap();
+    }
+
+    /// The box refuses a request it paid, tried or cannot look up, before anything leaves
+    /// (its `payments/once.rs`). That try is unpaid: it must not lock the next payment,
+    /// and a check could never end it, since the box refuses the same request again.
+    #[tokio::test]
+    async fn a_refused_request_never_locks_the_next_payment() {
+        for reason in ["payment_already_made", "payment_invoice_used", "payment_unresolved", "payment_records_unreadable"] {
+            let refusing = Arc::new(AtomicBool::new(true));
+            let seen = refusing.clone();
+            let node = fake(AuthMode::Local, Arc::new(move |m, p, b| {
+                if p == "/status" { return (200, serde_json::json!({"api_capabilities": ["paid_send_caps_v1", "room_terminal_outcomes_v1", "direct_payment_operations_v1"]}).to_string()); }
+                if p == "/payments/pay" && seen.load(Ordering::SeqCst) {
+                    return (409, serde_json::json!({"error": "raw box text", "code": 409, "reason": reason, "max_routing_fee_msat": 5000}).to_string());
+                }
+                happy()(m, p, b)
+            }));
+            spend_advance(&node.state, true).await.unwrap();
+            let err = do_payment_pay(&node.state, act::TEST_INVOICE_1000, 1000, 6000).await.unwrap_err();
+            assert_eq!((err.code, err.reason.as_deref()), ("pay_refused", Some(reason)));
+            assert_eq!(Some(err.message.as_str()), pay_once::refusal_words(reason), "{reason}: this app's words, never the box's");
+            assert!(pending(&node).is_none() && book(&node).is_empty(), "{reason}: nothing held");
+            assert_eq!(node.posts().iter().filter(|(p, _)| p == "/payments/pay").count(), 1, "{reason}: never repeated by itself");
+            // The next payment goes out.
+            refusing.store(false, Ordering::SeqCst);
+            do_payment_keysend(&node.state, &format!("03{}", "cd".repeat(32)), 5000, None, 10000).await.unwrap();
+        }
+    }
+
+    /// Only the box's own refusal is proof: anything near it keeps the lock.
+    #[tokio::test]
+    async fn near_a_refused_request_a_payment_stays_unknown() {
+        let whole = serde_json::json!({"error": "x", "code": 409, "reason": "payment_already_made", "max_routing_fee_msat": 5000});
+        let with = |key: &str, value: serde_json::Value| { let mut v = whole.clone(); v[key] = value; v.to_string() };
+        for (status, reply) in [
+            (400, whole.to_string()), (500, whole.to_string()), (502, whole.to_string()), (202, whole.to_string()),
+            (409, with("reason", "something_else".into())),
+            (409, with("reason", serde_json::Value::Null)),
+            (409, with("payment_hash", "ab".into())),
+            (409, with("operation_id", "pay:owner:1".into())),
+            (409, with("state", "paying".into())),
+            (409, with("settled_msat", 1000.into())),
+            (409, r#"{"error":"payment_already_made","code":409}"#.into()),
+        ] {
+            let body = reply.clone();
+            let node = fake(AuthMode::Local, Arc::new(move |m, p, b| {
+                if p == "/status" { return (200, serde_json::json!({"api_capabilities": ["paid_send_caps_v1", "room_terminal_outcomes_v1", "direct_payment_operations_v1"]}).to_string()); }
+                if p == "/payments/pay" { (status, body.clone()) } else { happy()(m, p, b) }
+            }));
+            spend_advance(&node.state, true).await.unwrap();
+            let err = do_payment_pay(&node.state, act::TEST_INVOICE_1000, 1000, 6000).await.unwrap_err();
+            assert_eq!(err.code, "spend_unknown", "{status} {reply}");
+            assert!(pending(&node).is_some() && budget_now(&node.state).unsettled_msat > 0, "{status} {reply}");
+        }
     }
 
     /// Only the exact refusal on a direct payment is proof. Anything near it keeps the lock.
