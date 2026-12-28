@@ -622,7 +622,7 @@ async fn a_payment_the_box_could_not_make_is_refused_in_plain_words_before_any_t
     let reasons = [
         (400, "payment_invoice_invalid"), (400, "payment_no_amount"), (400, "payment_invoice_expired"),
         (400, "payment_own_invoice"), (400, "payment_wrong_network"), (403, "local_app_required"),
-        (409, "payment_unresolved"), (409, "payment_already_made"), (409, "payment_invoice_used"), (409, "payment_limit_per_payment"),
+        (409, "payment_unresolved"), (409, "payment_already_made"), (409, "payment_invoice_used"), (409, "payment_records_unreadable"), (409, "payment_limit_per_payment"),
         (409, "payment_limit_10_minutes"), (409, "payment_limit_daily"), (409, "payment_limit_weekly"),
     ];
     let mut words = std::collections::HashSet::new();

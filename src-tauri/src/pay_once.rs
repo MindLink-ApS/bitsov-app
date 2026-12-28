@@ -264,6 +264,7 @@ pub(crate) fn refusal_words(reason: &str) -> Option<&'static str> {
         "payment_unresolved" => "An earlier payment has no final result yet. Wait for it, then pay. Nothing was paid.",
         "payment_already_made" => "This request was paid already. Nothing was paid again.",
         "payment_invoice_used" => "This request was tried before. Ask for a new one. Nothing was paid.",
+        "payment_records_unreadable" => "Your box can't read its record of earlier payments, so this request may already be paid. Don't pay it anywhere else. Nothing was paid again.",
         "payment_limit_per_payment" => "This is more than one payment may cost on your box. Nothing was paid.",
         "payment_limit_10_minutes" => "This is more than may leave your box within ten minutes. Try again later. Nothing was paid.",
         "payment_limit_daily" => "This is more than may leave your box in the last 24 hours. Messages and payments count together. Nothing was paid.",
