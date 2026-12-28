@@ -272,6 +272,13 @@ describe('an invoice the wallet tried before (payment_invoice_used)', () => {
     expect(hostText('This request was tried before. Ask for a new one. Nothing was paid.')).toBe('Denne regning er allerede forsøgt betalt. Bed om en ny. Intet blev betalt.');
   });
 
+  it('says a request may already be paid when the box cannot read its earlier payments', () => {
+    expect(PAY_REFUSAL_REASONS).toContain('payment_records_unreadable');
+    setLanguagePref('da');
+    expect(hostText("Your box can't read its record of earlier payments, so this request may already be paid. Don't pay it anywhere else. Nothing was sent now.")).toBe('Din boks kan ikke læse sin liste over tidligere betalinger, så denne regning kan allerede være betalt. Betal den ikke et andet sted. Intet blev sendt nu.');
+    expect(hostText("Not sent - nothing was paid. Your box can't read its record of earlier payments, so it pays for no message right now. Try again shortly.")).toBe('Ikke sendt – intet blev betalt. Din boks kan ikke læse sin liste over tidligere betalinger, så den betaler ikke for beskeder lige nu. Prøv igen om lidt.');
+  });
+
   it('never ends or clears an older open attempt at the same request', () => {
     startAttempt(BOX, HASH, 'old', { msat: 400_000, expiresAtMs: EXPIRES });
     const press = startAttempt(BOX, HASH, undefined, { msat: 400_000, expiresAtMs: EXPIRES });
