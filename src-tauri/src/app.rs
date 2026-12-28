@@ -20209,7 +20209,7 @@ mod control_act_tests {
                 // Never "your box never made this payment" where the box says that it was, or may be, paid.
                 assert_eq!(checked.unwrap(), match name {
                     "already made" => "This request was paid already. Nothing was paid again.",
-                    "used" => "This request was tried before. Ask for a new one. Nothing was paid.",
+                    "used" => "This request was tried before and may already be paid. Ask the recipient if the money arrived. If not, ask for a new one. Nothing was sent now.",
                     "unreadable" => pay_once::refusal_words("payment_records_unreadable").unwrap(),
                     _ => NEVER_SENT,
                 }, "{name}");

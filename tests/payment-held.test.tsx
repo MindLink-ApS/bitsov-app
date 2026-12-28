@@ -269,7 +269,7 @@ describe('an invoice the wallet tried before (payment_invoice_used)', () => {
     expect(PAY_REFUSAL_REASONS).toContain('payment_invoice_used');
     expect(provenUnpaid('pay_refused')).toBe(true);
     setLanguagePref('da');
-    expect(hostText('This request was tried before. Ask for a new one. Nothing was paid.')).toBe('Denne regning er allerede forsøgt betalt. Bed om en ny. Intet blev betalt.');
+    expect(hostText('This request was tried before and may already be paid. Ask the recipient if the money arrived. If not, ask for a new one. Nothing was sent now.')).toBe('Denne regning er forsøgt betalt før og kan være betalt. Spørg modtageren, om pengene kom frem. Hvis ikke, så bed om en ny. Intet blev sendt nu.');
   });
 
   it('says that a request is being paid already, in Danish', () => {
