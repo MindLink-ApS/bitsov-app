@@ -662,7 +662,7 @@ describe('the call sheet in the app', () => {
 
   // The host's words with no Danish never stand on a Danish card: the general line, the words under Details.
   const RAW = 'Your box has a mood today and will think about it.';
-  const GENERAL_DA = 'Det svar har appen ingen dansk tekst til endnu. Åbn Detaljer for at læse det.';
+  const GENERAL_DA = 'Det gik ikke – se Detaljer.';
   it('a call the box could not end, in Danish: its English refusal goes under Details', async () => {
     stubHost({ op_end_call: () => { throw { code: 'node', message: RAW }; } });
     await openShell(); setLanguagePref('da');

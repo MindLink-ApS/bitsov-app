@@ -5,6 +5,7 @@ import { amount } from './format';
 import type { LiveStoreBackup } from '../onboarding/pairing';
 import { currentHelpReport, helpStatusLine, refreshHelpMic } from './helpFacts';
 import { holdBehind } from './sheet';
+import { isTestMoney } from './testMoney';
 
 /**
  * Plain answers to the questions people ask whoever set up their box. No links
@@ -38,7 +39,7 @@ export const HELP_QUESTIONS: { title: CopyKey; body: CopyKey; id: string }[] = [
 /** The answers that stay on an own-Mac box: nothing about phones. */
 const OWN_MAC_SECTIONS = new Set(['new-box', 'cost']);
 /** Every key the Help page shows on an own-Mac box, under the same guard. */
-export const HELP_OWN_MAC_KEYS: CopyKey[] = ['helpLedeOwnMac', ...HELP_QUESTIONS.flatMap((q) => [q.title, q.body]), 'helpStillStuck'];
+export const HELP_OWN_MAC_KEYS: CopyKey[] = ['helpLedeOwnMac', ...HELP_QUESTIONS.flatMap((q) => [q.title, q.body]), 'helpQCallRealMoney', 'helpStillStuck'];
 /** Every key the Help page shows: the guard reads exactly these. */
 export const HELP_KEYS: CopyKey[] = ['helpTitle', 'helpLede', ...HELP_SECTIONS.flatMap((s) => [s.title, s.body]), 'helpSeeDevices', 'helpLostCap', 'helpQuitTitle', 'helpQuit', 'helpBackupKept', 'helpBackupNotKept'];
 
@@ -64,6 +65,10 @@ export function HelpPage(props: {
   copy?: (text: string) => Promise<void>; ownMac?: boolean;
 }) {
   const sections = () => (props.ownMac ? HELP_SECTIONS.filter((s) => OWN_MAC_SECTIONS.has(s.id)) : HELP_SECTIONS);
+  // The test-money answer only on a box that itself reports a test network: never on real money or an unknown one.
+  const questions = () => HELP_QUESTIONS.filter((q) => q.id !== 'test-money' || isTestMoney());
+  // The call answer says "test money" only there too; elsewhere the same answer says "money".
+  const bodyOf = (q: (typeof HELP_QUESTIONS)[number]): CopyKey => (q.id === 'call' && !isTestMoney() ? 'helpQCallRealMoney' : q.body);
   return (
     <section class="panel help-page" data-help-page data-help-own-mac={props.ownMac ? '' : undefined} aria-labelledby={props.headingId}>
       <h3 id={props.headingId}>{t('helpTitle')}</h3>
@@ -71,11 +76,11 @@ export function HelpPage(props: {
       <Show when={!props.ownMac}><HelpDetailsCard copy={props.copy} /></Show>
       <p class="hint">{t(props.ownMac ? 'helpLedeOwnMac' : 'helpLede')}</p>
       <Show when={props.ownMac}>
-        <For each={HELP_QUESTIONS}>
+        <For each={questions()}>
           {(q) => (
             <details class="help-section help-question" data-help-question={q.id}>
               <summary>{t(q.title)}</summary>
-              <p>{t(q.body)}</p>
+              <p>{t(bodyOf(q))}</p>
             </details>
           )}
         </For>

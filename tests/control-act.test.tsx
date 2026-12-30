@@ -826,7 +826,7 @@ describe('acting from the track', () => {
 
   it.each([
     ['en', 'Your node could not finish this. Check that your node is running, then look at the result before you try again.'],
-    ['da', 'Din node kunne ikke gøre det færdigt. Tjek at din node kører, og se resultatet, før du prøver igen.'],
+    ['da', 'Din boks kunne ikke gøre det færdigt; se resultatet, før du prøver igen.'],
   ] as const)('a failed send shows plain %s copy, with the raw host text only under Details', async (locale, summary) => {
     stubHost({ message_send: () => { throw new Error('unexpected message_send'); } }).spend.v = openView();
     setLanguagePref(locale);

@@ -23,8 +23,8 @@ function show(refusal: string, remote = true, extra: Record<string, unknown> = {
 it.each(['en', 'da'] as const)('renders each beta refusal in %s without a conversion action', async lang => {
   setLanguagePref(lang);
   const cases = [
-    ['mainnet', true, lang === 'en' ? 'This test version of BitSov works only with signet test nodes.' : 'Denne testversion af BitSov virker kun med signet-testnoder.'],
-    ['mainnet', false, lang === 'en' ? 'The node files in this test version are set up for Bitcoin mainnet.' : 'Nodefilerne i denne testversion er sat op til Bitcoin mainnet.'],
+    ['mainnet', true, lang === 'en' ? 'This test version of BitSov works only with signet test nodes.' : 'Denne version af BitSov kan ikke bruges med rigtige penge endnu, så den stoppede uden at ændre noget i din boks.'],
+    ['mainnet', false, lang === 'en' ? 'The node files in this test version are set up for Bitcoin mainnet.' : 'Denne version af BitSov kan ikke bruges med rigtige penge endnu, så den starter ikke din boks og ændrer intet.'],
     ['unknown', true, lang === 'en' ? 'BitSov could not confirm that this node uses signet' : 'BitSov kunne ikke bekræfte, at noden bruger signet'],
     ['other', true, lang === 'en' ? 'BitSov could not confirm that this node uses signet' : 'BitSov kunne ikke bekræfte, at noden bruger signet'],
     ['local_unavailable', false, lang === 'en' ? 'This test version cannot create a node on this computer yet.' : 'Denne testversion kan endnu ikke oprette en node på denne computer.'],

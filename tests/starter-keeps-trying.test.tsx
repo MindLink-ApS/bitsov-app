@@ -94,7 +94,7 @@ describe('the automatic starter request keeps trying for reasons that pass by th
     expect(b.asks).toHaveLength(1);
     expect(word()).toBe('not_invited');
     expect(starterWaitLine(NODE)).toEqual({
-      line: 'Dine startpenge er på vej (testpenge). Det tager som regel 5 til 15 minutter.',
+      line: 'Dine startpenge er på vej. Det tager som regel 5 til 15 minutter.',
       state: 'Startboksen kender ikke din boks endnu. Appen prøver igen af sig selv.',
     });
     expect(help()).toBe('not_invited');
@@ -435,8 +435,8 @@ describe('the lines where the person waits', () => {
   });
 
   it('the meeting page says the money is on its way with why, in place of "cannot pay yet"', () => {
-    const on = meetState(facts({ line: 'Dine startpenge er på vej (testpenge). Det tager som regel 5 til 15 minutter.', state: 'Startboksen har travlt lige nu. Appen prøver igen af sig selv.' }), 'Maja');
-    expect(on.next).toBe('Dine startpenge er på vej (testpenge). Det tager som regel 5 til 15 minutter.');
+    const on = meetState(facts({ line: 'Dine startpenge er på vej. Det tager som regel 5 til 15 minutter.', state: 'Startboksen har travlt lige nu. Appen prøver igen af sig selv.' }), 'Maja');
+    expect(on.next).toBe('Dine startpenge er på vej. Det tager som regel 5 til 15 minutter.');
     expect(on.also).toEqual(['Startboksen har travlt lige nu. Appen prøver igen af sig selv.']);
     expect(on.canWrite).toBe(false);
     expect(meetState(facts(null), 'Maja').next).toBe('Din boks kan ikke betale for en besked endnu.');
@@ -636,7 +636,7 @@ describe('the channel list: only money to send ends it, and only while it is the
     b.set(host({ state: 'opening', request_id: first }));
     setChannels('not_active');
     await minutes(10);
-    expect(starterWaitLine(NODE)).toEqual({ line: 'Dine startpenge er på vej (testpenge). Det tager som regel 5 til 15 minutter.', state: 'Startpengene bliver gjort klar i din boks.' });
+    expect(starterWaitLine(NODE)).toEqual({ line: 'Dine startpenge er på vej. Det tager som regel 5 til 15 minutter.', state: 'Startpengene bliver gjort klar i din boks.' });
     expect(b.asks).toHaveLength(1);
     // The open failed: the channel is gone and the hub ended the request.
     setChannels('none');
@@ -698,7 +698,7 @@ describe('the channel list: only money to send ends it, and only while it is the
     } else if (late) {
       expect(line).toEqual({ line: 'Startpengene er ikke kommet. Skriv til den, der inviterede dig.' });
     } else {
-      expect(line!.line).toBe('Dine startpenge er på vej (testpenge). Det tager som regel 5 til 15 minutter.');
+      expect(line!.line).toBe('Dine startpenge er på vej. Det tager som regel 5 til 15 minutter.');
       if (want === 'aabner') expect(line!.state).toBe('Startpengene bliver gjort klar i din boks.');
     }
     expect(help()).toBe(`${want}${late ? ' efter_30_min' : ''}`);
