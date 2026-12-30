@@ -380,7 +380,11 @@ describe('beta funding cap', () => {
     expect(calls.fundStart.map((c) => c[3])).toEqual([100_000]);
   });
 
-  it('room that shrank after the screen was drawn: the press says what fits now and starts nothing', async () => {
+  it.each([
+    ['en', 'Not started. There is room for at most 20,000 sats now.', 'Enter a whole number of sats.'],
+    ['da', 'Ikke startet. Der er nu plads til højst 20.000 sats.', 'Indtast et helt antal sats.'],
+  ] as const)('%s: room that shrank after the screen was drawn: the press says what fits now and starts nothing', async (lang, above, nothing) => {
+    setLanguagePref(lang);
     markWordsSaved(NODE);
     const { source, calls } = stubSource(walletOf(30_000, 0));
     const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000);
@@ -395,10 +399,10 @@ describe('beta funding cap', () => {
       host!.querySelector<HTMLFormElement>('form.panel')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     };
     press('50000');
-    await vi.waitFor(() => expect(host!.querySelector('[data-fund-refused]')?.textContent).toBe('Ikke startet. Der er nu plads til højst 20.000 sats.'));
+    await vi.waitFor(() => expect(host!.querySelector('[data-fund-refused]')?.textContent).toBe(above));
     expect(calls.fundStart ?? []).toEqual([]);
     press('0');
-    await vi.waitFor(() => expect(host!.textContent).toContain('Indtast et helt antal sats.'));
+    await vi.waitFor(() => expect(host!.textContent).toContain(nothing));
     expect(calls.fundStart ?? []).toEqual([]);
   });
 
