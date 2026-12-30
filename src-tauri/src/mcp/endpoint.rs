@@ -859,7 +859,7 @@ mod tests {
         let list = host.on_frame(&mut conn, br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#, 12, &Fake);
         let tools: Value = serde_json::from_slice(list.reply.as_ref().unwrap()).unwrap();
         assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 1, "only the approved topic");
-        let call = host.on_frame(&mut conn, br#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_node"}}"#, 13, &Fake);
+        let call = host.on_frame(&mut conn, br#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"bitsov_status"}}"#, 13, &Fake);
         let result: Value = serde_json::from_slice(call.reply.as_ref().unwrap()).unwrap();
         assert_eq!(result["result"]["isError"], false);
         assert_eq!(host.audit.len(), 1);
@@ -896,7 +896,7 @@ mod tests {
     }
 
     fn call_read_node(host: &mut Host, conn: &mut Conn, at: u64, source: &dyn ReadSource) -> Value {
-        let step = host.on_frame_from(conn, br#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"read_node"}}"#, at, source);
+        let step = host.on_frame_from(conn, br#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"bitsov_status"}}"#, at, source);
         serde_json::from_slice(step.reply.as_ref().unwrap()).unwrap()
     }
 
@@ -1260,7 +1260,7 @@ mod tests {
         let (id, secret) = paired(&mut host, &[Topic::Node]);
         let mut conn = ready(&mut host, &id, &secret);
         assert!(host.registry.revoke(&id));
-        let step = host.on_frame(&mut conn, br#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_node"}}"#, 20, &Fake);
+        let step = host.on_frame(&mut conn, br#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"bitsov_status"}}"#, 20, &Fake);
         assert_eq!(reply(&step)["error"], "client not authorised");
         assert!(step.close, "the connection is cut, not only the frame refused");
         assert_eq!(conn, Conn::Closed);
@@ -1272,7 +1272,7 @@ mod tests {
         let mut host = Host::default();
         let (id, secret) = paired(&mut host, &[Topic::Node]);
         let mut conn = ready(&mut host, &id, &secret);
-        let call = br#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"read_node"}}"#;
+        let call = br#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"bitsov_status"}}"#;
 
         // Handshake frames never leave the host.
         let mut fresh = Conn::Start;

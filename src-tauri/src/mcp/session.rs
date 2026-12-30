@@ -354,7 +354,7 @@ mod tests {
     #[test]
     fn an_unknown_client_is_refused_and_reads_nothing() {
         let (mut sessions, reads, mut audit) = (Sessions::default(), Fake::new(), Vec::new());
-        let r = reply(sessions.handle("stranger", &call(1, "read_node"), 0, &registry(), &reads, &mut audit));
+        let r = reply(sessions.handle("stranger", &call(1, "bitsov_status"), 0, &registry(), &reads, &mut audit));
         assert_eq!(r["error"]["code"], NOT_AUTHORISED);
         assert_eq!(r["id"], 1);
         assert!(reads.seen.borrow().is_empty());
@@ -369,11 +369,11 @@ mod tests {
     fn revoke_refuses_the_very_next_frame_of_a_live_session() {
         let (mut sessions, reads, mut audit) = (Sessions::default(), Fake::new(), Vec::new());
         let mut registry = registry();
-        let first = reply(sessions.handle("desk", &call(1, "read_prices"), 0, &registry, &reads, &mut audit));
+        let first = reply(sessions.handle("desk", &call(1, "bitsov_prices"), 0, &registry, &reads, &mut audit));
         assert_eq!(first["result"]["isError"], false);
         assert!(registry.revoke("desk"));
         assert!(!registry.revoke("desk"), "revoking twice changes nothing");
-        let next = reply(sessions.handle("desk", &call(2, "read_prices"), 1, &registry, &reads, &mut audit));
+        let next = reply(sessions.handle("desk", &call(2, "bitsov_prices"), 1, &registry, &reads, &mut audit));
         assert_eq!(next["error"]["code"], NOT_AUTHORISED);
         assert_eq!(*reads.seen.borrow(), vec![Topic::Prices]);
         assert_eq!(audit.iter().map(|row| row.outcome).collect::<Vec<_>>(), [Outcome::Read, Outcome::NotAuthorised]);
@@ -390,7 +390,7 @@ mod tests {
         assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 1);
         let refused = reply(sessions.handle("notes", &call(2, "read_balance"), 0, &registry, &reads, &mut audit));
         assert_eq!(refused["error"]["message"], "unknown tool");
-        let allowed = reply(sessions.handle("notes", &call(3, "read_node"), 0, &registry, &reads, &mut audit));
+        let allowed = reply(sessions.handle("notes", &call(3, "bitsov_status"), 0, &registry, &reads, &mut audit));
         assert_eq!(allowed["result"]["isError"], false);
         assert_eq!(*reads.seen.borrow(), vec![Topic::Node]);
         assert_eq!(audit.iter().map(|row| row.outcome).collect::<Vec<_>>(), [Outcome::Refused, Outcome::Read]);
@@ -401,22 +401,22 @@ mod tests {
         let (mut sessions, reads, mut audit) = (Sessions::default(), Fake::new(), Vec::new());
         let registry = registry();
         for i in 0..CALLS_PER_MINUTE as u64 {
-            let r = reply(sessions.handle("desk", &call(i, "read_node"), 1_000 + i, &registry, &reads, &mut audit));
+            let r = reply(sessions.handle("desk", &call(i, "bitsov_status"), 1_000 + i, &registry, &reads, &mut audit));
             assert_eq!(r["result"]["isError"], false, "call {i}");
         }
-        let over = reply(sessions.handle("desk", &call(99, "read_node"), 30_000, &registry, &reads, &mut audit));
+        let over = reply(sessions.handle("desk", &call(99, "bitsov_status"), 30_000, &registry, &reads, &mut audit));
         assert_eq!(over["error"]["code"], RATE_LIMITED);
         assert_eq!(reads.seen.borrow().len(), CALLS_PER_MINUTE, "a limited call reads nothing");
         // Another client has its own window.
-        let other = reply(sessions.handle("notes", &call(1, "read_node"), 30_000, &registry, &reads, &mut audit));
+        let other = reply(sessions.handle("notes", &call(1, "bitsov_status"), 30_000, &registry, &reads, &mut audit));
         assert_eq!(other["result"]["isError"], false);
         // Other methods are not limited.
         let ping = reply(sessions.handle("desk", br#"{"jsonrpc":"2.0","id":"p","method":"ping"}"#, 30_000, &registry, &reads, &mut audit));
         assert_eq!(ping["result"], json!({}));
         // Once the first call is a minute old, one more fits.
-        let later = reply(sessions.handle("desk", &call(100, "read_node"), 61_000, &registry, &reads, &mut audit));
+        let later = reply(sessions.handle("desk", &call(100, "bitsov_status"), 61_000, &registry, &reads, &mut audit));
         assert_eq!(later["result"]["isError"], false);
-        let again = reply(sessions.handle("desk", &call(101, "read_node"), 61_000, &registry, &reads, &mut audit));
+        let again = reply(sessions.handle("desk", &call(101, "bitsov_status"), 61_000, &registry, &reads, &mut audit));
         assert_eq!(again["error"]["code"], RATE_LIMITED);
     }
 
@@ -427,30 +427,30 @@ mod tests {
         let frames: Vec<(&str, Vec<u8>)> = vec![
             ("desk", br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.to_vec()),
             ("desk", br#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#.to_vec()),
-            ("desk", call(3, "read_node")),
+            ("desk", call(3, "bitsov_status")),
             ("desk", call(4, "pay")),
             ("desk", br#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"read_payments","arguments":{"since_ms":-1}}}"#.to_vec()),
-            ("desk", br#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"read_node"}}"#.to_vec()),
+            ("desk", br#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"bitsov_status"}}"#.to_vec()),
             ("desk", b"{not json".to_vec()),
-            ("stranger", call(6, "read_node")),
+            ("stranger", call(6, "bitsov_status")),
         ];
         for (client, frame) in &frames {
             sessions.handle(client, frame, 5, &registry, &reads, &mut audit);
         }
         reads.fail = true;
-        sessions.handle("desk", &call(7, "read_channels"), 6, &registry, &reads, &mut audit);
+        sessions.handle("desk", &call(7, "bitsov_contacts"), 6, &registry, &reads, &mut audit);
         registry.revoke("notes");
-        sessions.handle("notes", &call(8, "read_node"), 7, &registry, &reads, &mut audit);
+        sessions.handle("notes", &call(8, "bitsov_status"), 7, &registry, &reads, &mut audit);
 
         let outcomes: Vec<_> = audit.iter().map(|row| (row.client.as_str(), row.tool.as_str(), row.outcome)).collect();
         assert_eq!(outcomes, [
-            ("desk", "read_node", Outcome::Read),
+            ("desk", "bitsov_status", Outcome::Read),
             ("desk", "pay", Outcome::Refused),
             ("desk", "read_payments", Outcome::Refused),
-            ("desk", "read_node", Outcome::Refused), // a notification never runs a tool
-            ("stranger", "read_node", Outcome::NotAuthorised),
-            ("desk", "read_channels", Outcome::ReadFailed),
-            ("notes", "read_node", Outcome::NotAuthorised),
+            ("desk", "bitsov_status", Outcome::Refused), // a notification never runs a tool
+            ("stranger", "bitsov_status", Outcome::NotAuthorised),
+            ("desk", "bitsov_contacts", Outcome::ReadFailed),
+            ("notes", "bitsov_status", Outcome::NotAuthorised),
         ]);
         assert_eq!(audit[2].arguments, r#"{"since_ms":-1}"#);
         assert_eq!(audit[0].at_ms, 5);
@@ -475,9 +475,9 @@ mod tests {
         assert!(args.chars().all(|c| !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')), "{args:?}");
         assert!(args.contains("abc"), "{args:?}");
 
-        sessions.handle("desk", &call(2, "read_node"), 0, &registry(), &reads, &mut audit);
+        sessions.handle("desk", &call(2, "bitsov_status"), 0, &registry(), &reads, &mut audit);
         // The successful read's own row (found by tool and outcome, not position) holds nothing it read.
-        let read = audit.iter().find(|row| row.tool == "read_node" && row.outcome == Outcome::Read).expect("the read_node row");
+        let read = audit.iter().find(|row| row.tool == "bitsov_status" && row.outcome == Outcome::Read).expect("the status row");
         assert!(!format!("{read:?}").contains("ok"), "the read result is not logged");
     }
 

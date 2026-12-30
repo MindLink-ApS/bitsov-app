@@ -24,6 +24,18 @@ pub const MAX_CLIENT_NAME: usize = 64;
 /// The socket's file name inside the endpoint directory (macOS).
 pub const SOCKET_NAME: &str = "mcp.sock";
 
+/// The read tools, by their MCP names (`bitsov_<verb>`). The host serves
+/// them; the shim knows them only to refuse them with [`NOT_PAIRED`] before
+/// a client is paired. Read-only: no tool here sends, pays or writes.
+pub const READ_TOOLS: [&str; 4] = ["bitsov_status", "bitsov_contacts", "bitsov_prices", "bitsov_inbox_counts"];
+/// The one tool a shim offers before it is paired.
+pub const PAIR_TOOL: &str = "bitsov_pair";
+/// The refusal code for a read tool called before the client is paired.
+pub const NOT_PAIRED: &str = "not_paired";
+/// The version of every tool result's envelope (`{"v": 1, "as_of", "stale", ...}`).
+/// A changed meaning gets a new tool name, never a new meaning under this one.
+pub const RESULT_VERSION: u64 = 1;
+
 const SESSION_DOMAIN: &[u8] = b"bitsov-mcp-session-v1";
 const PAIR_DOMAIN: &[u8] = b"bitsov-mcp-pair-v1";
 
@@ -110,6 +122,18 @@ mod tests {
         assert_ne!(words, pair_code(&[3u8; 32], &[2u8; 32], "Desk"));
         assert_ne!(words, pair_code(&[1u8; 32], &[3u8; 32], "Desk"));
         assert_ne!(words, pair_code(&[1u8; 32], &[2u8; 32], "Desk2"));
+    }
+
+    #[test]
+    fn every_tool_is_named_bitsov_verb_and_none_sends() {
+        for name in READ_TOOLS.iter().chain([&PAIR_TOOL]) {
+            let verb = name.strip_prefix("bitsov_").expect("bitsov_<verb>");
+            assert!(!verb.is_empty() && verb.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'), "{name}");
+        }
+        for word in ["send", "pay", "call", "grant", "pair_device", "config", "channel", "keysend", "invoice"] {
+            assert!(READ_TOOLS.iter().all(|name| !name.contains(word)), "a read tool named {word}");
+        }
+        assert!(!READ_TOOLS.contains(&PAIR_TOOL));
     }
 
     #[test]
