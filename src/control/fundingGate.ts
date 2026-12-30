@@ -260,11 +260,15 @@ export function fundingGate(
   };
 }
 
-/** The amount a deposit may ask for, in sats: the typed one, or less under the cap. Zero means none. */
-export function capDepositSats(sats: number, gate: Pick<FundingGate, 'capSats' | 'roomMsat'>): number {
-  if (gate.capSats === null || gate.roomMsat === null) return sats;
+/**
+ * What a deposit of `sats` under the cap is refused with, or null when it fits. The amount is never changed here: the
+ * form lowers it to the room on the screen and says so before the press, and room that shrank since is said, not used.
+ */
+export function depositRefusal(sats: number, gate: Pick<FundingGate, 'capSats' | 'roomMsat'>): { code: string; message: string } | null {
+  if (gate.capSats === null || gate.roomMsat === null) return null;
+  if (!Number.isInteger(sats) || sats < 1) return { code: DEPOSIT_NO_AMOUNT, message: t('obWholeSats') };
   const room = Math.floor(gate.roomMsat / 1000);
-  return sats > 0 && sats <= room ? sats : Math.max(0, room);
+  return sats > room ? { code: DEPOSIT_ABOVE_ROOM, message: t('fundCapRoomNow', capNumber(room)) } : null;
 }
 
 /** The amount an invoice may ask for: the typed one, or less under the cap. Zero means none. */
@@ -282,6 +286,8 @@ export function capNumber(sats: number): string {
 export const WORDS_NOT_SAVED = 'words_not_saved';
 export const BETA_CAP_REACHED = 'beta_cap_reached';
 export const BETA_CAP_UNREAD = 'beta_cap_unread';
+export const DEPOSIT_NO_AMOUNT = 'deposit_no_amount';
+export const DEPOSIT_ABOVE_ROOM = 'deposit_above_room';
 export const NO_CHANNEL_PARTNER = 'no_channel_partner';
 export const CHANNEL_PARTNER_UNREAD = 'channel_partner_unread';
 
@@ -292,7 +298,7 @@ export const partnerLine = (partner: PartnerState): string => t(partner === 'non
 export function fundingRefusal(e: unknown): string | null {
   if (!e || typeof e !== 'object' || !('code' in e) || !('message' in e)) return null;
   const { code, message } = e as { code: unknown; message: unknown };
-  return [NO_CHANNEL_PARTNER, CHANNEL_PARTNER_UNREAD, WORDS_NOT_SAVED, BETA_CAP_REACHED, BETA_CAP_UNREAD].includes(code as string) && typeof message === 'string' ? message : null;
+  return [NO_CHANNEL_PARTNER, CHANNEL_PARTNER_UNREAD, WORDS_NOT_SAVED, BETA_CAP_REACHED, BETA_CAP_UNREAD, DEPOSIT_NO_AMOUNT, DEPOSIT_ABOVE_ROOM].includes(code as string) && typeof message === 'string' ? message : null;
 }
 
 /** Where each of them takes the person's word that the words are on paper: the mainnet beta's host refuses without it. */
@@ -309,9 +315,9 @@ const MOST_DEPOSIT_SATS = 4_294_967_295;
  * box may have a channel with is taken from the wallet the page last read
  * (`wallet` in the scope; the host asks the box itself before it makes
  * anything). The balance and a deposit under way are read fresh for each call
- * while a cap is on; an invoice amount and a deposit amount are lowered to what
- * is left under the cap. `fundStart(sats)` takes what the person wants to add
- * and asks the box for the balance to reach; `fundStart(0, words, true)` ends a
+ * while a cap is on; an invoice amount is lowered to what is left under the cap,
+ * and a deposit above it, or of nothing, is refused in words and never changed.
+ * `fundStart(sats)` takes what the person wants to add and asks the box for the balance to reach; `fundStart(0, words, true)` ends a
  * deposit under way by asking the box to reach nothing, and is never held for a channel
  * partner: it lets no more money in.
  */
@@ -377,7 +383,9 @@ export function fundingSource(
           // The host is told the amount itself, and sets the number from its own read: a payment between the two reads
           // then changes nothing in what the box waits for.
           if (key === 'fundStart') {
-            const add = capDepositSats(Number(args[0]), gate);
+            const add = Number(args[0]);
+            const refusal = depositRefusal(add, gate);
+            if (refusal) throw refusal;
             args[0] = Math.min((gate.countedSats ?? 0) + add, MOST_DEPOSIT_SATS);
             args[3] = add;
           }
