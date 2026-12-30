@@ -578,7 +578,9 @@ def run(r, fixture, capacities):
         def b_ab():
             return sum(ch['local_balance_msat'] for ch in r.get('b','/payments/channels') if ch['peer_pubkey'] not in via_c)
         inv=r.api('b','POST','/payments/invoice',{'amount_msat':5_000_000,'description':'A-B reply liquidity'},expect=200)[1]
-        r.api('a','POST','/payments/pay',{'bolt11':inv['bolt11'],'max_routing_fee_msat':1000},expect=200)
+        # An idempotency key is required; a payment still in flight answers 202.
+        status,_=r.api('a','POST','/payments/pay',{'bolt11':inv['bolt11'],'max_routing_fee_msat':1000,'request_id':'regtest-a-b-liquidity'})
+        s.need('A-B liquidity payment accepted',status in (200,202))
         s.need('A-B liquidity settled',r.wait_until(lambda: any(p['payment_hash']==inv['payment_hash'] and p['status']=='settled' for p in r.get('a','/payments')),60))
         s.need('B balance on the A-B channel above its reserve',r.wait_until(lambda: b_ab()>0,60),b_ab())
         k0=capacities(); sa,sb=seen('a'),seen('b')
