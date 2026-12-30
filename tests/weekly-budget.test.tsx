@@ -44,14 +44,14 @@ describe('weekly budget contract (renderer side)', () => {
       'Let this app spend from a weekly budget',
       'Each day: up to 2 500 sats',
       'In all: up to 17 500 sats',
-      'Each payment: up to 700 sats',
+      'Each payment: up to 1\u202f000 sats',
       'Messages: up to 6 sats each',
       'For: 7 days',
     ]);
     expect(approvalReason(v)).toBe(`${termLines(v).join(' · ')} · Requested by app ababab…ababab`);
     expect(approvalReason(weeklyView(true))).toBe(`${termLines(v).join(' · ')} · On this Mac, the box’s only owner device`);
     // What this app asks for: the owner's daily ceiling for a week, the node's per-payment default.
-    expect(WEEKLY_BUDGET_TERMS).toEqual({ weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 700_000, days: 7 });
+    expect(WEEKLY_BUDGET_TERMS).toEqual({ weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 1_000_000, days: 7 });
   });
 
   it('offers it only where the node takes it and an owner device can approve', () => {
@@ -132,7 +132,7 @@ describe('the weekly budget card', () => {
     const calls = show(true, {});
     expect(visible()).toContain(title);
     expect(visible()).toContain('2 500 sats');
-    expect(visible()).toContain('700 sats');
+    expect(visible()).toContain('1\u202f000 sats');
     expect(visible()).not.toMatch(CLI);
     expect($('[data-weekly-ask]')!.textContent).toBe(button);
     $('[data-weekly-ask]')!.click();

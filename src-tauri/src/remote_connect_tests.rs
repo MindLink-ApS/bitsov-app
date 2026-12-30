@@ -87,7 +87,11 @@ pub(super) fn proxy_api_base() -> String {
 }
 
 fn app_with_pins(pins: Arc<dyn bitsov_app::home_node::BoxPinStore>) -> tauri::App<tauri::test::MockRuntime> {
-    let mut state = NodeState::for_api(proxy_api_base());
+    app_at(proxy_api_base(), pins)
+}
+
+fn app_at(api_base: String, pins: Arc<dyn bitsov_app::home_node::BoxPinStore>) -> tauri::App<tauri::test::MockRuntime> {
+    let mut state = NodeState::for_api(api_base);
     state.remote_pins = pins;
     tauri::test::mock_builder().manage(state)
         .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap()
@@ -543,7 +547,7 @@ struct BoxControl {
     challenge_status: std::sync::atomic::AtomicU16,
     token_status: std::sync::atomic::AtomicU16,
     /// Serve as a box that rebooted locked: its pinned box static and proof,
-    /// and this (non-200) reply to the lock status request.
+    /// and this reply to the lock status request (200: the lock status itself).
     locked: std::sync::atomic::AtomicBool,
     lock_status: std::sync::atomic::AtomicU16,
     /// Hold each authentication reply this long, so other tunnels queue.
@@ -552,6 +556,8 @@ struct BoxControl {
 
 /// The box static a locked box presents, and the node's signature over it.
 const BOX_STATIC_SECRET: [u8; 32] = [45; 32];
+/// When the locked box says it started locked (unix seconds).
+const LOCKED_SINCE: i64 = 1_790_000_000;
 
 fn box_proof() -> (String, String) {
     let node = SigningKey::from_bytes(&[42; 32]);
@@ -657,6 +663,10 @@ async fn controlled_box_session(mut stream: tokio::net::TcpStream, node_id: Stri
                 control.token_requests.fetch_add(1, Ordering::SeqCst);
                 refusal(&control.token_status).unwrap_or((200,
                     serde_json::json!({"token":"fixture.token", "expires_at":now_unix()+600, "scopes":["read"]})))
+            } else if path == "/api/v1/node/lock" && control.lock_status.load(Ordering::SeqCst) == 200 {
+                // The lock status as a locked box sends it.
+                (200, serde_json::json!({"state":"locked", "node_id":node_id, "fingerprint":bitsov_app::home_node::identity_fingerprint(&node_id),
+                    "locked_since":LOCKED_SINCE, "attempts_left":20, "hosted_by":null}))
             } else if path == "/api/v1/node/lock" {
                 (control.lock_status.load(Ordering::SeqCst), serde_json::json!({"error":"unavailable"}))
             } else if path == "/api/v1/identity" {
@@ -976,6 +986,77 @@ async fn a_lock_status_error_is_not_a_refusal_of_the_pairing() {
     task.abort();
 }
 
+// A locked box watches nothing and can warn nobody. Its lock status says since when it is
+// locked, and the app's status carries that, so the page can count the time itself. Before
+// the box is locked there is nothing to say; the box this app is paired with is named throughout.
+#[tokio::test]
+// Teardown keeps the proxy guard held across stop_and_wait, as before.
+#[allow(clippy::await_holding_lock)]
+async fn the_status_says_since_when_the_box_has_been_locked() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, control, task) = connected_pinned_box(dir.path()).await;
+    let state = app.state::<NodeState>();
+    let said = |state: &NodeState| serde_json::to_value(state.status_snapshot()).unwrap();
+    let box_id = state.remote_descriptor.lock().unwrap().clone().unwrap().node_id().to_string();
+    assert_eq!(said(&state)["locked"], false);
+    assert!(said(&state).get("locked_since").is_none(), "{}", said(&state));
+    assert_eq!(said(&state)["paired_box"], box_id);
+    control.locked.store(true, Ordering::SeqCst);
+    control.lock_status.store(200, Ordering::SeqCst);
+    status_poll(&state).await;
+    let locked = said(&state);
+    assert_eq!(locked["locked"], true, "{locked}");
+    assert_eq!(locked["locked_since"], LOCKED_SINCE, "{locked}");
+    assert_eq!(locked["attempts_left"], 20);
+    assert_eq!(locked["paired_box"], box_id);
+    state.remote_proxy.lock().unwrap().take().unwrap().stop_and_wait().await;
+    task.abort();
+}
+
+// The page counts a silent day from when the box itself last answered. "Ready" is only what
+// the host remembers of an earlier answer (it asks a box that answers once a minute at most,
+// and not at all while the computer sleeps), so the status carries the time of the last real
+// answer: a read the box answered, or its lock status. A status read that asks nobody, and a
+// request the box did not answer with success, leave the time where it was.
+#[tokio::test]
+// Teardown keeps the proxy guard held across stop_and_wait, as before.
+#[allow(clippy::await_holding_lock)]
+async fn the_status_says_when_the_box_itself_last_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, control, task) = connected_pinned_box(dir.path()).await;
+    let state = app.state::<NodeState>();
+    let said = |state: &NodeState| serde_json::to_value(state.status_snapshot()).unwrap();
+    let box_id = state.remote_descriptor.lock().unwrap().clone().unwrap().node_id().to_string();
+    let recent = |at: &serde_json::Value| at.as_i64().is_some_and(|at| (now_unix() - at).abs() <= 30);
+    // Signing in was answered by the box.
+    assert!(recent(&said(&state)["box_answered_at"]), "{}", said(&state));
+    // Long ago, as after a night asleep: the host still remembers "ready", and no box is asked.
+    let long_ago = now_unix() - 3 * 86_400;
+    *state.box_answered.lock().unwrap() = Some((Some(box_id.clone()), long_ago));
+    assert_eq!(said(&state)["ready"], true);
+    assert_eq!(said(&state)["box_answered_at"], long_ago, "what the host remembers is not an answer");
+    // A request that comes back without success is not counted either.
+    assert!(get_json::<serde_json::Value>(&state, "/payments/balance").await.is_err());
+    assert_eq!(said(&state)["box_answered_at"], long_ago);
+    // An answer for another box is not this box's answer.
+    *state.box_answered.lock().unwrap() = Some((Some("another-box".into()), now_unix()));
+    assert!(said(&state).get("box_answered_at").is_none(), "{}", said(&state));
+    *state.box_answered.lock().unwrap() = Some((Some(box_id.clone()), long_ago));
+    // A read the box answers moves it to now.
+    fetch_node_id(&state).await.unwrap();
+    assert!(recent(&said(&state)["box_answered_at"]), "{}", said(&state));
+    // A locked box that says so is on: its lock status is an answer too.
+    *state.box_answered.lock().unwrap() = Some((Some(box_id), long_ago));
+    control.locked.store(true, Ordering::SeqCst);
+    control.lock_status.store(200, Ordering::SeqCst);
+    status_poll(&state).await;
+    let locked = said(&state);
+    assert_eq!(locked["locked"], true, "{locked}");
+    assert!(recent(&locked["box_answered_at"]), "{locked}");
+    state.remote_proxy.lock().unwrap().take().unwrap().stop_and_wait().await;
+    task.abort();
+}
+
 // Several tunnels (live feed, API polling) open at once against a box that
 // refuses this app. They queue behind the first handshake; once it is refused,
 // the queued ones answer 403 without dialing.
@@ -1041,5 +1122,47 @@ async fn a_queued_bootstrap_resumes_auth_left_unfinished_behind_a_proxy() {
     assert!(state.status_snapshot().ready, "the unfinished auth must complete");
     assert!(control.counts().1 > settled.1, "the token exchange must run again");
     state.remote_proxy.lock().unwrap().take().unwrap().stop_and_wait().await;
+    task.abort();
+}
+
+// Another BitSov on the same computer holds this app's loopback address, so this app's own
+// link to its box never came up. Whatever answers at that address is not the box: the status
+// poll signs in to nothing there, and the box, which was never asked, is not said to refuse.
+#[tokio::test]
+async fn another_app_at_the_loopback_address_never_speaks_for_the_box() {
+    // The other app: its own link listens here and knows no caller of ours.
+    let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_base = format!("http://127.0.0.1:{}/api/v1", other.local_addr().unwrap().port());
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let other_app = {
+        let asked = asked.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = other.accept().await.unwrap();
+                asked.fetch_add(1, Ordering::SeqCst);
+                let mut request = [0; 2048];
+                let _ = tokio::time::timeout(Duration::from_millis(500), stream.read(&mut request)).await;
+                remote_access::write_proxy_error(&mut stream, "403 Forbidden", "remote_proxy_unauthorized",
+                    "remote proxy accepts authenticated app traffic only").await;
+            }
+        })
+    };
+    let app = app_at(api_base, Arc::new(SavedBoxPins::default()));
+    let state = app.state::<NodeState>();
+    let dir = tempfile::tempdir().unwrap();
+    let (link, control, task) = controlled_box(|endpoint| ticket(endpoint, false)).await;
+    remote_access_connect_at(app.handle(), &state, dir.path(), &link).await.unwrap();
+    until("the attach has ended at the address that is taken", || state.pairing_snapshot().state == "failed").await;
+    drop(state.remote_recovery.lock().await);
+    assert!(state.remote_proxy.lock().unwrap().is_none(), "this app's own link never listened");
+    assert!(state.pairing_snapshot().reason.is_some_and(|reason| reason.contains("cannot bind remote loopback proxy")));
+    let box_asked = control.counts();
+    for _ in 0..3 { status_poll(&state).await; }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "nothing of ours is sent to the other app");
+    let view = state.pairing_snapshot();
+    assert!(!view.refused && !state.remote_retry.is_refused(), "the box was never asked, so it refused nothing: {:?}", view.reason);
+    assert_eq!(control.counts().1, box_asked.1, "no token request reached the box either");
+    other_app.abort();
     task.abort();
 }

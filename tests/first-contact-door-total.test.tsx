@@ -118,7 +118,8 @@ function freshMacHost(price: {
       } : null,
     } as unknown as BudgetView,
   };
-  if (price.nodeGrant) s.balance_msat = 20_000_000;
+  // A box that already pays has money it can send: one with no channel is stopped at Send before any approval.
+  if (price.nodeGrant || price.settledWithAutopay) s.balance_msat = 20_000_000;
   const replies: Record<string, (a?: Record<string, unknown>) => unknown> = {
     node_status: () => s.phase === 'fresh'
       ? { ready: false, node_id: null, error: null, local_setup_needed: true }

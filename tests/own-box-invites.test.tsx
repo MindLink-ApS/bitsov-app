@@ -191,32 +191,47 @@ const overTheLink = async (caps: () => Promise<void> = async () => {}) => {
   source.nodeOverview = async () => { await caps(); return overview(); };
   mount = document.createElement('div'); document.body.appendChild(mount);
   dispose = render(() => <ControlCenter source={source} active ready remote error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mount);
-  await vi.waitFor(() => expect($('[data-welcome-meet="paste"]')).not.toBeNull());
+  await vi.waitFor(() => expect($('[data-welcome-meet="added"]')).not.toBeNull());
   return source;
 };
 const ON_THE_BOX = 'Inviting someone and accepting an invite are done on the computer that runs your box.';
 
-it('over the link: "I have a code or link" on Welcome says where to accept it, and opens no page that cannot', async () => {
+it('over the link: once the box said it takes no code here, Welcome does not offer "I have a code or link"', async () => {
   await overTheLink();
-  // The capabilities are read before the press.
-  await new Promise((done) => setTimeout(done, 50));
-  $<HTMLButtonElement>('[data-welcome-meet="paste"]')!.click();
+  await vi.waitFor(() => expect($('[data-welcome-meet="paste"]')).toBeNull());
+  // The way that works from here stays, and its page says where an invitation is accepted.
+  expect($('[data-welcome-meet="added"]')).not.toBeNull();
+  $<HTMLButtonElement>('[data-welcome-meet="added"]')!.click();
   await vi.waitFor(() => expect(text('[data-invite-on-box]')).toBe(ON_THE_BOX));
-  expect($('[data-meet-page="choose"]')).not.toBeNull();
   expect($('[data-meet-paste]')).toBeNull();
-  // Read out where the reader was put.
-  await vi.waitFor(() => expect(document.activeElement).toBe($('[data-invite-on-box]')));
+});
+
+it('on the box’s own computer Welcome keeps "I have a code or link"', async () => {
+  const source = setup(OWN);
+  dispose?.(); mount.remove();
+  source.peers = async () => [] as never;
+  mount = document.createElement('div'); document.body.appendChild(mount);
+  dispose = render(() => <ControlCenter source={source} active ready error={null} ownId={SAMPLE_OWN_ID} firstRun={<span />} />, mount);
+  await vi.waitFor(() => expect($('[data-welcome-meet="paste"]')).not.toBeNull());
+  await new Promise((done) => setTimeout(done, 50));
+  expect($('[data-welcome-meet="paste"]')).not.toBeNull();
 });
 
 it('over the link: pressed before the box said what it takes, the page goes back once it is known', async () => {
   let answer: () => void = () => {};
   const known = new Promise<void>((done) => { answer = done; });
   await overTheLink(() => known);
+  // Not known yet: the button is still there, and a press is put right once the box has answered.
+  await vi.waitFor(() => expect($('[data-welcome-meet="paste"]')).not.toBeNull());
   $<HTMLButtonElement>('[data-welcome-meet="paste"]')!.click();
   await vi.waitFor(() => expect($('[data-meet-page]')).not.toBeNull());
   answer();
   await vi.waitFor(() => expect(text('[data-invite-on-box]')).toBe(ON_THE_BOX));
+  // The page that could not take a code is closed, and the choices are back.
+  expect($('[data-meet-page="choose"]')).not.toBeNull();
   expect($('[data-meet-paste]')).toBeNull();
+  // Read out where the reader was put: why the page closed is the line they land on.
+  await vi.waitFor(() => expect(document.activeElement).toBe($('[data-invite-on-box]')));
 });
 
 it('over the link: who sends their own request is told where the answer goes', async () => {

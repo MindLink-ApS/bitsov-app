@@ -48,8 +48,8 @@ describe('build flag VITE_BETA_SPEND_LIMITS', () => {
     expect(betaSpendLimitsFlag({ VITE_BETA_SPEND_LIMITS: 'yes' })).toBe('0');
   });
 
-  it('flag off: the weekly card asks for exactly what it asked before', () => {
-    expect(WEEKLY_BUDGET_TERMS_STANDARD).toEqual({ weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 700_000, days: 7 });
+  it('flag off: the weekly card asks for 1,000 a payment, so an hour’s call (906 and the offer) fits', () => {
+    expect(WEEKLY_BUDGET_TERMS_STANDARD).toEqual({ weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 1_000_000, days: 7 });
     expect(weeklyBudgetTerms({})).toEqual(WEEKLY_BUDGET_TERMS_STANDARD);
     expect(WEEKLY_BUDGET_TERMS).toEqual(WEEKLY_BUDGET_TERMS_STANDARD);
   });

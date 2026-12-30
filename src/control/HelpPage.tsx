@@ -1,3 +1,4 @@
+import { mainnetBuild } from './testMoney';
 import { createSignal, createUniqueId, For, onMount, Show } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import { t, type CopyKey } from '../i18n';
@@ -63,7 +64,8 @@ export function HelpPage(props: {
   headingId?: string; onDevices?: () => void; weeklyMsat?: number | null; localBox?: boolean; liveStoreBackup?: LiveStoreBackup | null;
   copy?: (text: string) => Promise<void>; ownMac?: boolean;
 }) {
-  const sections = () => (props.ownMac ? HELP_SECTIONS.filter((s) => OWN_MAC_SECTIONS.has(s.id)) : HELP_SECTIONS);
+  // No phone joins a box for real bitcoin: its app leaves the phone answers out, as an own-Mac box does.
+  const sections = () => (props.ownMac || mainnetBuild() ? HELP_SECTIONS.filter((s) => OWN_MAC_SECTIONS.has(s.id)) : HELP_SECTIONS);
   return (
     <section class="panel help-page" data-help-page data-help-own-mac={props.ownMac ? '' : undefined} aria-labelledby={props.headingId}>
       <h3 id={props.headingId}>{t('helpTitle')}</h3>

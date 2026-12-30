@@ -57,8 +57,8 @@ async fn renew(state: &NodeState, action: Renewal) -> Result<(), String> {
 
 async fn renewal_case(product: bool, legacy: bool, remote: bool, action: Renewal, reply: ReportReply) {
     let (state, _dir, _server, control) = established(product, legacy, remote).await;
-    // A `regtest-test` build restricts the product profile too.
-    let product = product && !crate::network_policy::REGTEST_TEST_BUILD;
+    // A `regtest-test` or `mainnet-beta` build restricts the product profile too.
+    let product = product && !crate::network_policy::REGTEST_TEST_BUILD && !crate::profile::MAINNET_BETA_BUILD;
     open_approvals(&state);
     let previous = state.token.lock().unwrap().clone();
     let epoch = *state.network_auth_epoch.lock().unwrap();
@@ -139,6 +139,51 @@ async fn failed_reports_retire_renewal_authority() {
             renewal_case(false, legacy, false, Renewal::Reauth, ReportReply { network: None, status, raw }).await;
         }
     }
+}
+
+/// A box elsewhere that gives no answer when its network is read again at a token renewal has
+/// not said another network. The session already confirmed for that pinned box stays: the page
+/// keeps its shell and its approvals, and the next renewal asks again.
+#[tokio::test]
+async fn a_box_elsewhere_that_does_not_answer_at_renewal_keeps_its_session() {
+    for status in [500, 502, 503, 429] {
+        let (state, _dir, _server, control) = established(false, false, true).await;
+        open_approvals(&state);
+        let previous = state.token.lock().unwrap().clone();
+        let epoch = *state.network_auth_epoch.lock().unwrap();
+        *control.reply.lock().unwrap() = Some(ReportReply { network: None, status, raw: None });
+        let result = refresh_paired(&state).await;
+        assert!(state.status_snapshot().ready, "{status}: the open shell stays: {result:?}");
+        assert_ne!(state.pairing_snapshot().state, "failed", "{status}");
+        assert_eq!(serde_json::to_value(state.status_snapshot()).unwrap()["network_refusal"], "none", "{status}: the box said no other network");
+        assert!(*state.token.lock().unwrap() == previous, "{status}: the earlier credential is kept, the unchecked one is not published");
+        assert!(matches!(*state.auth.lock().unwrap(), AuthMode::Paired(_)));
+        assert_eq!(*state.network_auth_epoch.lock().unwrap(), epoch);
+        assert!(state.node_grant.lock().unwrap().is_some(), "{status}: approvals stay");
+        assert_eq!(state.spend.lock().unwrap().view(now_ms()).state, act::SpendState::Open);
+        assert!(result.is_err_and(|error| error.contains("did not answer")), "{status}: the renewal itself is not done");
+        // The box answers again: the next renewal publishes a fresh credential.
+        *control.reply.lock().unwrap() = Some(ReportReply::network(Some("signet")));
+        refresh_paired(&state).await.unwrap();
+        assert!(*state.token.lock().unwrap() != previous, "{status}");
+        assert!(state.status_snapshot().ready);
+    }
+    // An answer that says another network, or one that cannot be read, still ends the session.
+    for (reply, refusal) in [(ReportReply::network(Some("bitcoin")), "mainnet"), (ReportReply::network(None), "unknown"),
+        (ReportReply { network: None, status: 200, raw: Some("unreadable".into()) }, "unknown"), (ReportReply { network: None, status: 401, raw: None }, "unknown")] {
+        let (state, _dir, _server, control) = established(false, false, true).await;
+        open_approvals(&state);
+        let epoch = *state.network_auth_epoch.lock().unwrap();
+        *control.reply.lock().unwrap() = Some(reply);
+        assert!(refresh_paired(&state).await.is_err());
+        assert_retired(&state, &control, epoch, refusal).await;
+    }
+    // A box on this computer is proven another way: its rule is unchanged.
+    let (state, _dir, _server, control) = established(false, false, false).await;
+    let epoch = *state.network_auth_epoch.lock().unwrap();
+    *control.reply.lock().unwrap() = Some(ReportReply { network: None, status: 500, raw: None });
+    assert!(refresh_paired(&state).await.is_err());
+    assert_retired(&state, &control, epoch, "unknown").await;
 }
 
 #[tokio::test]

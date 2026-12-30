@@ -1,6 +1,7 @@
 import { hostText } from '../control/hostCopy';
 import { t } from '../i18n';
 import { deviceWord } from '../platform';
+import { mainnetBuild } from '../control/testMoney';
 import { BoxIllustration } from './BoxIllustration';
 import { PairWords } from './PairWords';
 import { createSignal, For, onCleanup, Show } from 'solid-js';
@@ -134,6 +135,7 @@ export function RemoteOwnerCeremony(props: {
       <p>{t('obKeepRecoveryPrivate')}</p>
       <p data-phrase-brings-back>{t('obPhraseBringsBack')}</p>
       <p class="hint" data-never-restore-folder>{t('obNeverRestoreFolderNote')}</p>
+      <Show when={mainnetBuild()}><p data-words-not-channels><strong>{t('wordsNotChannels')}</strong></p></Show>
       <p class="recovery-phrase" style={{ 'user-select': 'none', 'overflow-wrap': 'anywhere' }}>{phrase()}</p>
       <button disabled={busy()} onClick={e => { if (e.detail > 1) return; setPhrase(''); setStep('backup'); }}>{t('obWroteItDown')}</button>
     </Show>

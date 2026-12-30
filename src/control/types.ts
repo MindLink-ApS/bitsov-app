@@ -189,7 +189,19 @@ export type WalletOverview = {
   closing_sats?: number | null;
   contested_sats?: number | null;
   channels: Channel[];
+  /**
+   * Who the box says it may have a channel with: how many it names, and whether one of them
+   * is a hub it is switched on for. Missing means the box did not say (an older box, or no
+   * answer): not known, never "nobody".
+   */
+  channel_partners?: ChannelPartners | null;
 };
+
+/**
+ * `beyond_names`: the box is not held to the names (it already has a channel, or it says that
+ * it takes a channel with anyone), so naming nobody is not "cannot send". Absent when false.
+ */
+export type ChannelPartners = { named: number; hub: boolean; beyond_names?: boolean };
 
 /** `node_overview` — `GET /status`, projected. */
 export type NodeReadiness = {
@@ -233,7 +245,7 @@ export type NodeOverview = {
   reported_custody_mode?: CustodyMode | null;
   /** The node's call limit (`[calls] max_call_minutes`, 1-240) a new call reserves against; absent from older nodes. */
   max_call_minutes?: number | null;
-  /** The most minutes one call may last in all, from this app's own box's settings; absent for any other box. */
+  /** The most minutes one call may last in all: from this app's own box's settings, or the app for real bitcoin's own 60; else absent. */
   max_renewed_call_minutes?: number | null;
   /** The starter hub's node id as the app's build configures it (the box's `starter.hub_node_id`); absent: none known. */
   starter_hub_node_id?: string | null;
@@ -432,6 +444,8 @@ export type FundState = {
   funding_amount_sats_received: number;
   funding_evidence: string | null;
   funded: boolean;
+  /** The host saw the box's confirmed on-chain coins grow as this deposit would: a hint, never proof that it came. */
+  coins_seen?: boolean;
 };
 export type FundingAddress = { address: string; network: string | null; note: string | null };
 export type Balance = { balance_msat: number };
@@ -456,7 +470,7 @@ export type ActionError = {
     | 'call_duration_cap' | 'call_closing_above_limit'
     // A press to go on that the box did not renew (nothing reserved or paid), or whose answer was lost.
     | 'call_renew_unsupported' | 'call_renew_not_due' | 'call_renew_past_agreed' | 'call_renew_spending_closed'
-    | 'call_renew_not_live' | 'call_renew_not_applied' | 'call_total_cap' | 'call_go_on_unknown' | 'call_go_on_pending'
+    | 'call_renew_not_live' | 'call_renew_not_applied' | 'call_total_cap' | 'call_go_on_unknown' | 'call_go_on_pending' | 'call_told_most'
     | 'call_id_used' | 'call_busy' | 'call_signal_in_flight' | 'call_signal_invalid' | 'call_not_live'
     | 'owner_only' | 'owner_contact_expired' | 'owner_contact_unavailable'
     | 'sponsor_owner_approval_required'
@@ -490,6 +504,8 @@ export type ActionError = {
     | 'readmission_quoted'
     // A request paid by one approval (pay_once.rs), and the box's shared limits: refused before paying.
     | 'pay_refused' | 'pay_once_unavailable' | 'grant_box_limit' | 'payment_unknown_final'
+    // The app's own limits for real bitcoin (src-tauri/src/mainnet_limits.rs): refused before anything is asked or sent.
+    | 'payment_limit_per_payment' | 'payment_limit_daily' | 'payment_limit_weekly'
     // Porch reads (src-tauri/src/porch.rs). Refused before paying:
     | 'porch_knock_first' | 'porch_unreachable' | 'porch_busy' | 'porch_own_node' | 'porch_path_invalid'
     | 'porch_not_found' | 'porch_quote_unavailable' | 'porch_quote_invalid' | 'porch_room'
@@ -720,6 +736,8 @@ export type BoxBudgetView = {
   day_left_msat: number;
   weekly_msat: number;
   week_left_msat: number;
+  /** The most one payment may be, as signed; a call's whole hold and its offer count as one. Absent on older hosts. */
+  per_call_max_msat?: number;
 };
 
 /** The box's spend bounds, msat. `max_msat_per_10_minutes` is the bound, not the room left. */
@@ -939,7 +957,11 @@ export type CallStatus = {
    */
   host_most_msat?: number | null;
   host_confirmed_msat?: number | null;
+  /** How long this call may last in all, as the host itself renews. */
+  host_most_minutes?: number | null;
 };
+/** What the ringing card said this call can cost in all; the host counts every paid signal of the call against it. */
+export type ToldMost = { call_id: string; max_msat: number };
 /** `call_signal`: one paid call signal. `total_msat` is a ceiling, not a settled amount. */
 export type CallReceipt = {
   operation_id?: string | null;

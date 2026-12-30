@@ -34,11 +34,11 @@ pub fn forget(box_key: &str) -> Result<(), String> {
 
 #[cfg(any(target_os = "macos", test))]
 fn forget_with(
-    profile: crate::profile::AppProfile,
+    profile: impl Into<crate::profile::Profile>,
     box_key: &str,
     delete: impl FnOnce(&str, &str) -> Result<i32, String>,
 ) -> Result<(), String> {
-    let name = profile.keychain_service(&format!(
+    let name = profile.into().keychain_service(&format!(
         "bitsov.node.{}.seed-password.wrapped-v1",
         escrow_id(box_key)?
     ));

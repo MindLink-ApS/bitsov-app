@@ -271,8 +271,8 @@ export function asActionError(e: unknown): ActionError {
     }
     if (msat(remaining_msat)) out.remaining_msat = remaining_msat;
     if (msat(required_msat)) out.required_msat = required_msat;
-    // The rolling week: when it has room again, in the person's words, when the host knows.
-    if (code === 'week_exhausted' && msat(opens_at_ms) && opens_at_ms > 0) {
+    // The rolling week, or the app's own fixed day: when it has room again, in the person's words, when the host knows.
+    if ((code === 'week_exhausted' || code === 'ceiling_exhausted') && msat(opens_at_ms) && opens_at_ms > 0) {
       out.opens_at_ms = opens_at_ms;
       // Joined from the host's line and the app's own: judged as that line was (`markJoined`).
       out.message = markJoined(out.message, `${out.message} ${tr('budgetWeekOpensAt', day(opens_at_ms), clock(opens_at_ms))}`);

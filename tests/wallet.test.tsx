@@ -1017,7 +1017,7 @@ describe('the Wallet page', () => {
     await vi.waitFor(() => expect($('[data-send-amount]')).not.toBeNull());
     type('[data-send-amount]', '1');
     type('[data-send-to]', 'tb1qsampledata0notarealaddress0donotsend');
-    await vi.waitFor(() => expect(text('[data-send-hint]')).toMatch(/on-chain is an owner action at your node/));
+    await vi.waitFor(() => expect(text('[data-send-hint]')).toBe('This app sends over Lightning only.'));
     expect($<HTMLButtonElement>('[data-send-review]')!.disabled).toBe(true);
     type('[data-send-to]', PAYEE);
     type('[data-send-memo]', 'thanks');
@@ -1259,7 +1259,7 @@ describe('the Wallet page', () => {
     expect(folded($('[data-wallet-spend-now]'))).toBe(false);
     expect(text('[data-wallet-channel-comes-back]')).toBe('When a channel closes, your share comes back to your wallet by itself; it can take time and a small fee.');
     expect(folded($('[data-wallet-channel-comes-back]'))).toBe(false);
-    expect(text('[data-wallet-onchain-more]').replace(/\s/g, ' ')).toBe('12 500 sats more are on the chain; move them into a channel to use them here.');
+    expect(text('[data-wallet-onchain-more]').replace(/\s/g, ' ')).toBe('12 500 sats stay put in the box.');
     expect(folded($('[data-wallet-onchain-more]'))).toBe(false);
     expect(text('[data-wallet-coins-come-back]')).toBe('Coins on the chain come back with your recovery phrase.');
     expect(folded($('[data-wallet-coins-come-back]'))).toBe(false);
@@ -1316,7 +1316,7 @@ describe('the Wallet page', () => {
     await openWallet();
     await vi.waitFor(() => expect($('[data-wallet-spend-now]')).not.toBeNull());
     expect(text('[data-wallet-spend-now]').replace(/\s/g, ' ')).toBe('Du kan bruge 4 210 sats nu fra dine kanaler.');
-    expect(text('[data-wallet-onchain-more]').replace(/\s/g, ' ')).toBe('12 500 sats mere ligger på kæden; flyt dem til en kanal for at bruge dem her.');
+    expect(text('[data-wallet-onchain-more]').replace(/\s/g, ' ')).toBe('12 500 sats bliver liggende i boksen.');
     expect(text('[data-wallet-coins-come-back]')).toBe('Mønter på kæden kommer tilbage med din gendannelsessætning.');
     expect(text('[data-wallet-channel-comes-back]')).toBe('Når en kanal lukkes, kommer din del selv tilbage til din tegnebog; det kan tage tid og et lille gebyr.');
     expect($('[data-wallet-categories] summary')!.textContent).toBe('Detaljer');

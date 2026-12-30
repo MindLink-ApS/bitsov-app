@@ -15,6 +15,10 @@ export function WelcomeHome(props: {
   /** VITE_PASTE_ON_WELCOME: read this profile link (opens Browse, reading it). */
   onReadCard?: (link: string) => void;
   onAddSats: () => void;
+  /** The box takes an invitation only on its own computer, and this app is not there: a code cannot be used here. */
+  invitesOnTheBoxOnly?: boolean;
+  /** The box names nobody it may have a channel with (or has not said): its one line, and money is not asked for. */
+  fundHeld?: string | null;
 }) {
   const id = createUniqueId();
   const [link, setLink] = createSignal('');
@@ -22,8 +26,9 @@ export function WelcomeHome(props: {
     : !props.overview.capabilities?.includes('front_door_v1') ? tr('caProfileCardsAreNotAvailableOnThisNodeYet')
     : tr('caOpenYourProfileToCreateOrShareYourCard');
   const canShare = () => props.overview?.capabilities?.includes('front_door_v1') === true;
-  const canFund = () => !!props.overview?.lightning_available && props.walletReady && !props.moneyBlocked;
+  const canFund = () => !!props.overview?.lightning_available && props.walletReady && !props.moneyBlocked && !props.fundHeld;
   const fundReason = () => props.moneyBlocked ? tr('caYourNodeSWalletIsNotReadyYet')
+    : props.fundHeld ? props.fundHeld
     : !props.overview || !props.walletReady ? tr('caWaitingForYourNodeSWallet')
     : !props.overview.lightning_available ? tr('caReceivingSatsIsNotAvailableOnThisNodeYet')
     : tr('caOpenYourWalletToReceiveBitcoin');
@@ -37,7 +42,9 @@ export function WelcomeHome(props: {
           <h2>{tr('meetStartTitle')}</h2>
           <div class="welcome-meet">
             <button type="button" class="primary soft" data-welcome-meet="added" onClick={() => props.onMeet('added')}>{tr('meetInviteFriend')}</button>
-            <button type="button" class="soft" data-welcome-meet="paste" onClick={() => props.onMeet('paste')}>{tr('meetHaveCode')}</button>
+            <Show when={!props.invitesOnTheBoxOnly}>
+              <button type="button" class="soft" data-welcome-meet="paste" onClick={() => props.onMeet('paste')}>{tr('meetHaveCode')}</button>
+            </Show>
           </div>
         </article>
         <article>

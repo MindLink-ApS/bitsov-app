@@ -16,6 +16,8 @@ export function PairAnotherNode(props: {
   onScan?: () => Promise<string>;
   mobile?: boolean;
   phone?: boolean;
+  /** An app that runs no box on this computer: its answers are worded for it. */
+  remoteOnly?: boolean;
 }) {
   const [open, setOpen] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
@@ -56,7 +58,7 @@ export function PairAnotherNode(props: {
       </Show>
     </>}>
       <Onboarding
-        status={() => ({ ready: false, node_id: null, error: null })}
+        status={() => ({ ready: false, node_id: null, error: null, remote_only: props.remoteOnly === true })}
         pairing={() => INITIAL_PAIRING}
         trustAck={() => false}
         onRetry={() => {}}

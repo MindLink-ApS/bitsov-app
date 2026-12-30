@@ -114,6 +114,17 @@ describe('the contact-budget line before Ring', () => {
     expect(note(null)).toBeNull();
   });
 
+  it('where each contact has an approval of its own, one without a live approval has nothing left', () => {
+    const B = 'b'.repeat(64);
+    const own = (envelopes: Record<string, number> | null, left?: Record<string, number>) => ({ ...grant(left ?? {}), envelopes });
+    expect(ringBudgetShort(own({ [B]: NOW + 9 }), A, QUOTE, LIMIT, NOW)).toEqual({ leftMsat: 0, holdMsat: HOLD });
+    expect(ringBudgetShort(own({}), A, QUOTE, LIMIT, NOW)).toEqual({ leftMsat: 0, holdMsat: HOLD });
+    expect(ringBudgetShort(own({ [A]: NOW }, { [A]: HOLD }), A, QUOTE, LIMIT, NOW), 'its approval has ended').toEqual({ leftMsat: 0, holdMsat: HOLD });
+    expect(ringBudgetShort(own({ [A]: NOW + 9 }, { [A]: HOLD }), A, QUOTE, LIMIT, NOW)).toBeNull();
+    // An ordinary approval pays any contact within its total: no entry there is no limit, never nothing left.
+    expect(ringBudgetShort(own(null), A, QUOTE, LIMIT, NOW)).toBeNull();
+  });
+
   it('is absent without a per-minute price on the quote', () => {
     expect(ringBudgetShort(grant({ [A]: 0 }), A, { ...QUOTE, block_msat: null }, LIMIT, NOW)).toBeNull();
     expect(ringBudgetShort(grant({ [A]: 0 }), A, null, LIMIT, NOW)).toBeNull();

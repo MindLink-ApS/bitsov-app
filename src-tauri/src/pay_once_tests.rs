@@ -617,6 +617,52 @@ async fn a_box_without_the_capability_is_never_asked_and_no_touch_id_is_shown() 
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
 
+/// The mainnet beta's day holds a payment on its own approval too: refused
+/// before the box is asked (none answers here) and before Touch ID.
+#[tokio::test]
+async fn the_mainnet_beta_keeps_its_own_day_before_the_box_is_asked() {
+    for mainnet in [true, false] {
+        let mut state = NodeState::for_api("http://127.0.0.1:9/api/v1");
+        state.mainnet_only = mainnet;
+        *state.token.lock().unwrap() = Some("test-pairing-token".into());
+        let _dir = with_journal(&state);
+        with_book(&state, true, |b| { b.reserve("earlier", "x", false, crate::mainnet_limits::DAY_MSAT, now_ms()); Ok(()) }).unwrap();
+        let err = approve_and_pay(&state, "requester", KEY, &payment(), no_prompt).await.unwrap_err();
+        assert_eq!(err.message.contains("sats in 24 hours. Nothing was sent or paid."), mainnet, "{}: {}", err.code, err.message);
+    }
+}
+
+/// Two presses at once, with room in the day for one: the second is paid while the first still waits
+/// at Touch ID. The first is counted again under the money lock, and never leaves.
+#[tokio::test]
+async fn two_payments_at_once_never_pass_the_mainnet_betas_day() {
+    let p = payment();
+    let most = p.amount_msat + p.max_fee_msat;
+    let mut replies = up_to_signature(&p);
+    replies.extend(up_to_signature(&p));
+    replies.push((approve(), 200, settled(&p)));
+    let (scripted_state, seen, server) = scripted(replies).await;
+    let mut state = NodeState::for_api(scripted_state.api_base.clone());
+    state.mainnet_only = true;
+    *state.token.lock().unwrap() = scripted_state.token.lock().unwrap().clone();
+    std::mem::swap(&mut *state.auth.lock().unwrap(), &mut *scripted_state.auth.lock().unwrap());
+    let state = Arc::new(state);
+    let _dir = with_journal(&state);
+    with_book(&state, true, |b| { b.reserve("earlier", "x", false, crate::mainnet_limits::DAY_MSAT - most, now_ms()); Ok(()) }).unwrap();
+    let (other, q) = (state.clone(), payment());
+    let err = approve_and_pay(&state, "requester", KEY, &p, move |_, _| async move {
+        approve_and_pay(&other, "requester", KEY, &q, |_, _| std::future::ready(Ok("3045".to_string()))).await.unwrap();
+        Ok("3045".to_string())
+    })
+    .await
+    .unwrap_err();
+    assert!(err.message.contains("sats in 24 hours. Nothing was sent or paid."), "{}: {}", err.code, err.message);
+    server.await.unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 9, "one approval reached the box");
+    assert_eq!(book(&state), vec![(1_012, true)], "one payment booked");
+    assert!(pending(&state).is_none(), "nothing left open");
+}
+
 #[tokio::test]
 async fn a_payment_the_box_could_not_make_is_refused_in_plain_words_before_any_touch_id() {
     let reasons = [

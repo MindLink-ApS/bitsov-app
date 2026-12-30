@@ -6,6 +6,7 @@ import { usePairingActivity } from '../pairingActivity';
 import { createEffect, createSignal, createUniqueId, onMount, Show } from 'solid-js';
 import { setUnlockRemembered, unlockRemembered } from './unlockMemory';
 import { hideLockedHubTrust, HubTrustInfo, lockedHubTrustHidden } from '../control/HubTrust';
+import { mainnetBuild } from '../control/testMoney';
 import { appleBiometry, appPlatform, deviceWords, isMobilePlatform, type AppPlatform } from '../platform';
 import { onboardingDiagnostic } from './pairing';
 import { unlockProblem } from './unlockProblem';
@@ -43,6 +44,10 @@ export function LockedNode(props: {
   pending?: { fingerprint: string | null; owner_action: string | null } | null;
   onCancel?: () => Promise<void>;
   attemptsLeft?: number | null;
+  /** False: this box has no hub, so nothing is said about one. */
+  hub?: boolean;
+  /** The box has been locked for a day or more, by the app's own count: said first, in so many words. */
+  lockedADay?: boolean;
   /** The host holds a typed password the box took: the box is opening, however this page's own call ended. */
   accepted?: boolean;
   /** Connect again to a box that took the unlock and has not come back by itself. */
@@ -137,7 +142,21 @@ export function LockedNode(props: {
     </Show>
   </Show>;
   const waiting = () => props.state === 'not-enrolled' || props.state === 'pending-approval';
+  // The warning's one button does what this page's own unlock does: the password field where one is typed, else the device's check.
+  const unlockFromWarning = () => {
+    // The field is only there where a password can be typed. Elsewhere the press is the device's own check, every time.
+    if (canType() && (typedFirst() || typing())) { setError(null); setTyping(true); queueMicrotask(() => field?.focus()); }
+    else void unlock();
+  };
   return <div class="locked-node"><div class="locked-column">
+    <Show when={props.lockedADay}>
+      <section class="panel" role="alert" data-box-locked-day>
+        <p>{t('obBoxLockedDay')}</p>
+        <Show when={!waiting()}>
+          <button type="button" class="primary" data-box-locked-unlock disabled={busy()} onClick={unlockFromWarning}>{t('obBoxLockedUnlock')}</button>
+        </Show>
+      </section>
+    </Show>
     <section class="panel" data-node-locked data-unlock-state={props.state || 'ready'} aria-live="polite">
       <Show when={!starting()} fallback={<>
         {/* One calm line while the box comes back, and one way on if it does not. */}
@@ -206,7 +225,8 @@ export function LockedNode(props: {
         </Show>
       </Show>
       <Show when={waiting() || !canType()}><Problem /></Show>
-      <p class="hint">{t('obLockedPaymentsFail')}</p>
+      {/* The warning above says the same thing once a day has passed: one fact, said once. */}
+      <Show when={!props.lockedADay}><p class="hint" data-locked-unwatched>{t('obLockedPaymentsFail')}</p></Show>
       <Show when={!waiting()}>
         <details class="sheet-row" data-locked-why>
           <summary>{t('obWhatDoesThisMean')}</summary>
@@ -219,7 +239,9 @@ export function LockedNode(props: {
       </Show>
       </Show>
     </section>
-    {/* One closed row: whoever wants to know who carries the payments opens it. Hiding it closes the row. */}
+    {/* One closed row: whoever wants to know who carries the payments opens it. Hiding it closes the row.
+        The hub is the starter provider of a test-network build: a build for real bitcoin names none, and a box that says it has no hub shows none. */}
+    <Show when={!mainnetBuild() && props.hub !== false}>
     <details ref={hubRow} class="sheet-row locked-hub" data-locked-hub hidden={starting()} onToggle={(event) => {
       const row = event.currentTarget;
       if (row.open && !row.querySelector('[data-hub-trust]')) row.querySelector<HTMLButtonElement>('[data-hub-trust-toggle]')?.click();
@@ -227,6 +249,7 @@ export function LockedNode(props: {
       <summary>{t('hubTitle')}</summary>
       <HubTrustInfo level={2} initiallyOpen={!lockedHubTrustHidden()} onHide={() => { hideLockedHubTrust(); hubRow.open = false; }} />
     </details>
+    </Show>
   </div></div>;
 }
 

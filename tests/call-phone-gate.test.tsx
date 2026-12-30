@@ -221,11 +221,13 @@ const NO_CHANNEL_EN = 'Your box can’t pay to answer calls yet: it has no open 
 const NO_CHANNEL_DA = 'Din boks kan ikke betale for at besvare opkald endnu: den har ingen åben kanal. Luk stopper ringningen her.';
 
 /** A box whose wallet reads with no channel and no outbound; `then` answers every later read. */
-function noChannel(s: Source, then?: () => Promise<never>) {
+/** A box whose wallet reads say "no channel". `then`: what a later read answers instead, once it answers anything. */
+function noChannel(s: Source, then?: () => Promise<never> | null) {
   const wallet = s.wallet.bind(s);
   let reads = 0;
   s.wallet = async () => {
-    if (reads++ > 0 && then) return then();
+    const later = reads++ > 0 && then ? then() : null;
+    if (later) return later;
     return { ...await wallet(), channels: [], lightning_outbound_msat: 0 };
   };
   return s;
@@ -260,9 +262,12 @@ it('node-routed, no channel but a free answer: nothing is paid, so Answer is not
 
 it('node-routed: an empty read followed by a failed one (not_ready after a restart) does not hold Answer on the old read', async () => {
   vi.stubEnv('VITE_CALL_MEDIA', 'node');
-  const s = noChannel(source(null), () => Promise.reject({ code: 'not_ready', message: 'starting' }));
+  // The box restarts after the reads that said "no channel" (an open chat with no channel asks again by itself).
+  let restarted = false;
+  const s = noChannel(source(null), () => (restarted ? Promise.reject({ code: 'not_ready', message: 'starting' }) : null));
   await ringMe(s, OWNER_MAC);
   await vi.waitFor(() => expect(answerLine()?.textContent).toBe(NO_CHANNEL_EN));
+  restarted = true;
   // The wallet tab, then its page: opening the page reads the wallet again.
   $<HTMLButtonElement>('[data-tab="wallet"]')!.click();
   await vi.waitFor(() => expect($('[data-open-wallet-page]')).not.toBeNull());

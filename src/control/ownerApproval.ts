@@ -95,11 +95,11 @@ export type WeeklyBudgetTerms = {
 };
 /**
  * What this app asks for: the owner's daily ceiling (2,500 sats) for a week,
- * 700 sats per payment (the node's default), so a 70-year-old makes one
- * choice: yes. Every number is stated in the request, so the signed numbers
+ * 1,000 sats per payment (an hour's call is held as one: 906 and the offer),
+ * so a 70-year-old makes one choice: yes. Every number is stated in the request, so the signed numbers
  * are the ones shown.
  */
-export const WEEKLY_BUDGET_TERMS_STANDARD = { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 700_000, days: 7 } as const;
+export const WEEKLY_BUDGET_TERMS_STANDARD = { weekly_msat: 17_500_000, daily_msat: 2_500_000, per_call_max_msat: 1_000_000, days: 7 } as const;
 /**
  * With VITE_BETA_SPEND_LIMITS, on a box that reports no bounds: the beta
  * figures (6,000 sats a payment, 12,500 a day, 25,000 a week) as far as such

@@ -1,3 +1,4 @@
+import { mainnetBuild } from '../control/testMoney';
 import { t } from '../i18n';
 import { HelpLink } from '../control/HelpPage';
 import { deviceWord, isMobilePlatform } from '../platform';
@@ -60,7 +61,8 @@ export function DeviceApprovals(props: {
             <p class="ok-note" data-device-approvals-on>
               {mobile() ? t('obBiometricsOn', device()) : t('obTouchIdOn')}
             </p>
-            <Show when={props.device?.owner_device_count === 1}>
+            {/* Advice to add a second owner device, or about a phone, is left out where neither can be done. */}
+            <Show when={props.device?.owner_device_count === 1 && !mainnetBuild()}>
               <p class="hint" role="status">{t('obOnlyOwnerDevice')}</p>
             </Show>
           </Match>

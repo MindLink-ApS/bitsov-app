@@ -15,6 +15,7 @@
 #              src-tauri/bin/bitsov-mcp-<triple>
 #   --dist     the frontend dist the release build embedded; default dist
 #   --remote-only  require the remote test identity and absence of any node
+#   --mainnet-beta require the mainnet beta identity and absence of any node
 # Exit 0 and "MAC BUNDLE CHECK: PASS", or exit 1 and "MAC BUNDLE CHECK: FAIL".
 # Missing or invalid --arch is an argument error (exit 2).
 # The check functions below are invoked indirectly, through chk.
@@ -32,6 +33,8 @@ APP_EXPLICIT=0
 DIST="dist"
 MIN_MACOS="11.0"
 REMOTE_ONLY=0
+NO_NODE_ID=tech.mindlink.bitsov.remotetest
+NO_NODE_NAME="BitSov Remote Test"
 while [ $# -gt 0 ]; do
   case "$1" in
     --arch)
@@ -45,6 +48,7 @@ while [ $# -gt 0 ]; do
     --shim) SHIM="$2"; shift 2 ;;
     --dist) DIST="$2"; shift 2 ;;
     --remote-only) REMOTE_ONLY=1; shift ;;
+    --mainnet-beta) REMOTE_ONLY=1; NO_NODE_ID=tech.mindlink.bitsov.mainnetbeta; NO_NODE_NAME="BitSov Mainnet Beta"; shift ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -111,12 +115,12 @@ native_executable() {
 no_sb_files() { [ -d "$APP" ] && [ -z "$(find "$APP" -name '*.sb' -print)" ]; }
 no_loose_page() { [ -d "$APP" ] && [ -z "$(find "$APP" -name 'assistant.html' -print)" ]; }
 remote_profile_ok() {
-  python3 - "$PLIST" <<'PY'
+  python3 - "$PLIST" "$NO_NODE_ID" "$NO_NODE_NAME" <<'PY'
 import plistlib, sys
 with open(sys.argv[1], "rb") as stream:
     data = plistlib.load(stream)
-sys.exit(0 if data.get("CFBundleIdentifier") == "tech.mindlink.bitsov.remotetest"
-         and data.get("CFBundleName") == "BitSov Remote Test" else 1)
+sys.exit(0 if data.get("CFBundleIdentifier") == sys.argv[2]
+         and data.get("CFBundleName") == sys.argv[3] else 1)
 PY
 }
 no_bundled_node() {

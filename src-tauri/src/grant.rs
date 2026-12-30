@@ -312,6 +312,35 @@ impl NodeGrant {
         Some(cap.saturating_sub(self.used_by_recipient.get(&key).copied().unwrap_or(0)))
     }
 
+    /// Whether this grant holds a call that takes `need` from `peer`'s budget
+    /// and from the whole grant. A contact without a budget of its own is
+    /// bounded by the total alone; on a relation grant one without a live
+    /// envelope can be paid nothing.
+    pub fn holds_call(&self, peer: &str, need: u64, now_ms: u64) -> bool {
+        self.remaining_msat >= need
+            && (!self.recipients_only || self.has_envelope(peer, now_ms))
+            && self.recipient_left(peer).is_none_or(|left| left >= need)
+    }
+
+    /// What a request for a new window names, so that the new one takes from
+    /// nobody: the node replaces this window whole, and a contact the request
+    /// does not name has no budget of its own left. Every budgeted contact
+    /// keeps what is left of theirs (the node takes no zero: 1 msat pays
+    /// nothing; so does an envelope that has ended), and a call's callee gets
+    /// `contact`.
+    pub fn kept_budgets(&self, contact: Option<(&str, u64)>, now_ms: u64) -> BTreeMap<String, u64> {
+        let mut kept: BTreeMap<String, u64> = self.per_recipient_msat.keys()
+            .map(|key| {
+                let left = self.recipient_left(key).filter(|_| !self.recipients_only || self.has_envelope(key, now_ms));
+                (key.to_ascii_lowercase(), left.unwrap_or(0).max(1))
+            }).collect();
+        // A callee without a budget of its own is bounded by the total alone, as before.
+        if let Some((peer, msat)) = contact.filter(|(peer, _)| self.recipients_only || self.recipient_left(peer).is_some()) {
+            kept.insert(peer.to_ascii_lowercase(), msat);
+        }
+        kept
+    }
+
     /// Refuse before any request what the node would refuse. `recipient` is the
     /// node id of a single-peer message or file; rooms and payments pass None
     /// (the node checks each member or payee itself).

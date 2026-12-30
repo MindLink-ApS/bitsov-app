@@ -29,8 +29,8 @@ function stubHost(address?: string, money?: { ready: boolean; starts: number }) 
     payments_overview: () => ({ balance_msat: 0, lightning_outbound_msat: 0, channels: [] }),
     fund_start: () => { if (money) money.starts++; return null; },
     fund_state: () => money ? null : ({
-      current_step: 'awaiting_funding', tier: 'full', funding_address: null,
-      funding_amount_sats_required: 0, funding_amount_sats_received: 0, funding_evidence: null, funded: false,
+      current_step: 'funding', tier: 'full', funding_address: null,
+      funding_amount_sats_required: 10_000, funding_amount_sats_received: 0, funding_evidence: null, funded: false,
     }),
     spend_status: () => ({ state: 'locked', basis: null, open_until_ms: null, pending: null, window_ms: 600_000 }),
     'plugin:event|listen': () => 1,

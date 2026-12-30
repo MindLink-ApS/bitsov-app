@@ -3,11 +3,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ControlCenter } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import { PairAnotherNode } from '../src/onboarding/PairAnotherNode';
+import { resetTestMoneyForTests, setMainnetBuild } from '../src/control/testMoney';
 import type { RemoteImportView, RemotePreviewView } from '../src/control/source';
 
 let dispose: (() => void) | undefined;
 let mount: HTMLElement;
-afterEach(() => { dispose?.(); dispose = undefined; mount?.remove(); });
+afterEach(() => { dispose?.(); dispose = undefined; mount?.remove(); resetTestMoneyForTests(); });
 
 function mountIn() {
   mount = document.createElement('div');
@@ -51,6 +52,18 @@ describe('Settings → Node: Pair another node', () => {
     const button = mount.querySelector('[data-panel="node"] [data-pair-another-open]');
     if (remote) expect(button?.textContent).toBe('Pair another box');
     else expect(button).toBeNull();
+  });
+
+  it('the app that runs no box: the first link of a new box is answered with the way on, never with a phone', async () => {
+    setMainnetBuild(true);
+    // The host's answer to a link of a box that is not set up, on the path that replaces a live connection.
+    const { replace } = setup(async () => { throw { kind: 'unclaimed', detail: "This box isn't set up yet. Finish setup on a Mac, then add this phone." }; });
+    await reviewAndChoose();
+    mount.querySelector<HTMLButtonElement>('[data-pair-another-confirm-yes]')!.click();
+    await vi.waitFor(() => expect(replace).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(mount.querySelector('[data-soft-summary]')?.textContent)
+      .toBe('This BitSov is connected to another box. Remove that connection, quit BitSov, and paste this link again.'));
+    expect(mount.querySelector('form')!.textContent).not.toMatch(/phone/i);
   });
 
   it('asks for confirmation naming the current node before anything is saved', async () => {

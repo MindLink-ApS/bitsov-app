@@ -80,6 +80,41 @@ The checker requires `--arch`, including when all paths are supplied. For the
 implicit ARM package, also pass
 `--app src-tauri/target/release/bundle/macos/BitSov.app`.
 
+### The mainnet beta (real bitcoin)
+
+```bash
+BITSOV_BUILD_NETWORK=mainnet VITE_BETA_FUNDING_CAP_SATS=<sats> \
+  bash scripts/package-mac.sh --mainnet-beta
+```
+
+`BitSov Mainnet Beta.app` (`tech.mindlink.bitsov.mainnetbeta`) connects only to a
+box on another computer, and only to one that reports mainnet. It has no node of
+its own, its own Keychain names, and an image named `BitSov_Mainnet_Beta_…`.
+
+- Real bitcoin and test money never mix. The network flag, the `mainnet-beta`
+  feature and the identifier must all say mainnet, or none of them may:
+  `src-tauri/src/build_network.rs` stops any other build, whichever script started
+  it. An unset flag is a refusal, not a default. Every other mode of this script
+  refuses `BITSOV_BUILD_NETWORK=mainnet`.
+- The test-money limits, a starter hub, call sealing, `--release`, `--beta` and
+  `--remote-only` are refused with it. There is no release path for it yet.
+- `VITE_BETA_FUNDING_CAP_SATS` is the most a box may hold as the app counts it.
+  The app then makes no more addresses or invoices. An address already given out
+  still takes any amount. A deposit is held to the ceiling by the page and by the
+  host, which reads the same build setting (`src-tauri/src/funding_cap.rs`): the
+  box is asked for the balance to reach, never above the ceiling, and a box at
+  its ceiling starts no new deposit. Invoices and addresses are held by the page.
+  The number has at most fifteen digits; with a longer one the build stops. A
+  release of the host stops too when its own compile does not see the setting:
+  the page and the host are compiled apart, and each reads it for itself.
+- The ceiling and the spend limits are this app's own. The box does not hold
+  them: another BitSov paired with the same box, or the box's own terminal, is
+  not held by them.
+- It listens on a loopback port of its own, never on the address a box listens
+  at, so it can be open beside another BitSov.
+- Its spend limits are three numbers at the top of `src-tauri/src/mainnet_limits.rs`
+  and nowhere else.
+
 ### Local Intel remote-only archive build
 
 The local preview uses the existing `tech.mindlink.bitsov.remotetest` identifier

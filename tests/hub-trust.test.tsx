@@ -6,6 +6,7 @@ import { HubChannelConfirm, HUB_TRUST_CARDS } from '../src/control/HubTrust';
 import { ControlCenter } from '../src/control/Shell';
 import { sampleSource, SAMPLE_OWN_ID } from '../src/control/sample';
 import { LockedNode } from '../src/onboarding/LockedNode';
+import { resetTestMoneyForTests, setMainnetBuild } from '../src/control/testMoney';
 
 const COPY = [
   "The hub is your Lightning service provider: it gives you a channel and routes your payments. It is one provider, not the centre, and you can add or switch to another.",
@@ -19,7 +20,7 @@ const COPY = [
 
 let dispose: (() => void) | undefined;
 let mount: HTMLElement;
-afterEach(() => { dispose?.(); dispose = undefined; mount?.remove(); vi.unstubAllGlobals(); });
+afterEach(() => { dispose?.(); dispose = undefined; mount?.remove(); vi.unstubAllGlobals(); resetTestMoneyForTests(); });
 
 function mountIn() {
   mount = document.createElement('div');
@@ -92,6 +93,17 @@ describe('hub trust disclosure', () => {
     toggle(mount).click();
     expectDisclosure(mount, 2);
   });
+});
+
+it('the locked page of the app for real bitcoin names no hub: its own line still says that channels are not watched', () => {
+  localStorage.clear();
+  setMainnetBuild(true);
+  dispose = render(() => <LockedNode onUnlock={async () => {}} />, mountIn());
+  expect(mount.querySelector('[data-node-locked]')).not.toBeNull();
+  expect(mount.querySelector('[data-hub-trust-info]')).toBeNull();
+  expect(mount.querySelector('[data-hub-trust]')).toBeNull();
+  expect(mount.textContent).not.toMatch(/hub/i);
+  expect(mount.textContent).toContain('While locked, payments to you fail and open channels are not watched. Unlock today.');
 });
 
 describe('first hub channel confirm step', () => {

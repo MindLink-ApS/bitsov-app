@@ -191,6 +191,10 @@ pub struct Book {
     /// (time, msat). Kept apart, so the ledger and its lookups stay one day.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub week_tally: Vec<(u64, u64)>,
+    /// The mainnet beta's limits (`mainnet_limits.rs`), set each time that
+    /// profile reads the book; None in every other profile. Never saved.
+    #[serde(skip)]
+    pub limits: Option<crate::mainnet_limits::Limits>,
 }
 
 /// One payment's outcome as the book records it, by its ledger id. Display
@@ -242,6 +246,7 @@ impl Book {
             accounted_payments: BTreeMap::new(),
             week_msat: beta.then_some(BETA_WEEK_MSAT),
             week_tally: Vec::new(),
+            limits: None,
         }
     }
 
@@ -273,6 +278,29 @@ impl Book {
             }
         }
         None
+    }
+
+    /// When the rolling 24 hours first have room for `max_msat` under `ceiling`: each settled
+    /// line leaves a day after it was counted; one whose outcome is unknown stays. None when no
+    /// amount of waiting makes room.
+    pub fn day_opens_at(&self, max_msat: u64, ceiling: u64, now_ms: u64) -> Option<u64> {
+        let mut leaving: Vec<(u64, u64)> = self.ledger.iter().filter(|e| e.settled && in_window(e, now_ms))
+            .map(|e| (e.at_ms.saturating_add(DAY_MS), e.msat))
+            .collect();
+        leaving.sort_unstable();
+        let mut spent = self.spent_total(now_ms);
+        for (at, msat) in leaving {
+            spent = spent.saturating_sub(msat);
+            if spent.saturating_add(max_msat) <= ceiling {
+                return Some(at);
+            }
+        }
+        None
+    }
+
+    /// The most this app's day may be set to in this profile.
+    pub fn max_daily_msat(&self) -> u64 {
+        self.limits.map_or(MAX_DAILY_MSAT, |l| l.day_msat)
     }
 
     fn map(&self, room: bool) -> &BTreeMap<String, u64> {
@@ -389,7 +417,16 @@ impl Book {
         }
     }
 
+    /// The time a payment is written with: never before the latest one here, so a
+    /// clock set back while paying frees no room once it is right again. A time
+    /// more than a week ahead is a clock gone wrong and is not followed.
+    fn not_before(&self, now_ms: u64) -> u64 {
+        self.ledger.iter().map(|e| e.at_ms).chain(self.week_tally.iter().map(|(at, _)| *at))
+            .filter(|at| *at <= now_ms.saturating_add(WEEK_MS)).fold(now_ms, u64::max)
+    }
+
     pub fn reserve(&mut self, id: &str, target: &str, room: bool, msat: u64, now_ms: u64) {
+        let now_ms = self.not_before(now_ms);
         // The journal-aware writer prunes after the edit, retaining current
         // and rollback accounting. Pruning here would erase rows it still needs.
         self.ledger.push(Entry { id: id.to_string(), at_ms: now_ms, target: target.to_string(), room, msat, settled: false, paid: None });
@@ -608,6 +645,7 @@ pub fn plan(book: &Book, ask: Ask<'_>) -> Result<Plan, ActionError> {
             "Too many unresolved sends to track another one. Check the pending results first.",
         ));
     }
+    crate::mainnet_limits::check_payment(book.limits, ask.max_msat)?;
     let who = if ask.room { "this room" } else { "this contact" };
     let known = book.limit(ask.target, ask.room);
     if let Some(limit) = known {
@@ -625,6 +663,20 @@ pub fn plan(book: &Book, ask: Ask<'_>) -> Result<Plan, ActionError> {
     let ceiling = ask.autopay.unwrap_or(book.ceiling_msat).min(book.ceiling_msat);
     let spent = book.spent_total(ask.now_ms);
     if spent.saturating_add(ask.max_msat) > ceiling {
+        // The profile's own fixed day: nothing in this app raises it. Say so, and when room
+        // comes back, instead of advice that cannot be followed.
+        if book.limits.is_some_and(|l| ceiling >= l.day_msat) {
+            return Err(ActionError {
+                opens_at_ms: book.day_opens_at(ask.max_msat, ceiling, ask.now_ms),
+                ..ActionError::new(
+                    "ceiling_exhausted",
+                    format!(
+                        "You have used {} of the {} this app pays in 24 hours, and this costs {}. That limit is fixed in this app. Nothing was sent.",
+                        crate::format::grouped_amount(spent), crate::format::grouped_amount(ceiling), crate::format::grouped_amount(ask.max_msat)
+                    ),
+                )
+            });
+        }
         return Err(ActionError::new(
             "ceiling_exhausted",
             format!(
@@ -723,6 +775,18 @@ fn read_book(path: &Path) -> std::io::Result<Vec<u8>> {
 }
 
 pub fn load(dir: &Path, node_id: &str) -> Result<Book, ActionError> {
+    load_in(dir, node_id, false)
+}
+
+/// As [`load`] for this profile: in the mainnet beta a new book starts at that
+/// profile's day, and every book is held to its limits (`mainnet_limits.rs`).
+pub fn load_in(dir: &Path, node_id: &str, mainnet: bool) -> Result<Book, ActionError> {
+    let mut book = read_or_new(dir, node_id, mainnet)?;
+    if mainnet { crate::mainnet_limits::narrow_book(&mut book); }
+    Ok(book)
+}
+
+fn read_or_new(dir: &Path, node_id: &str, mainnet: bool) -> Result<Book, ActionError> {
     let established = established_path(dir, node_id);
     match read_book(&book_path(dir, node_id)) {
         Ok(bytes) => {
@@ -740,7 +804,9 @@ pub fn load(dir: &Path, node_id: &str) -> Result<Book, ActionError> {
             if !crate::pairing::key::nothing_at(&established) {
                 return Err(unreadable("it is missing, but this app has saved one before"));
             }
-            Ok(Book::new(node_id))
+            let mut book = Book::new(node_id);
+            if mainnet { book.ceiling_msat = crate::mainnet_limits::DAY_MSAT; }
+            Ok(book)
         }
         Err(e) => Err(unreadable(e)),
     }
@@ -958,6 +1024,8 @@ pub struct BoxBudgetView {
     pub day_left_msat: u64,
     pub weekly_msat: u64,
     pub week_left_msat: u64,
+    /// The most one payment may be, as signed. A call's whole hold and its offer count as one.
+    pub per_call_max_msat: u64,
 }
 
 impl BoxBudgetView {
@@ -970,6 +1038,7 @@ impl BoxBudgetView {
             day_left_msat: allowance.remaining_msat.min(allowance.daily_msat),
             weekly_msat: allowance.weekly_msat?,
             week_left_msat: allowance.weekly_remaining_msat?,
+            per_call_max_msat: allowance.per_call_max_msat,
         })
     }
 }
@@ -1029,8 +1098,8 @@ pub fn view(book: &Book, autopay: AutopayView, waiting_for_owner: bool, now_ms: 
         unsettled_msat: rows.iter().map(|r| r.unsettled_msat).sum(),
         accounted_msat: book.spent_total(now_ms),
         fee_unknown: rows.iter().any(|r| r.fee_unknown),
-        rows, presets: PRESETS.to_vec(), window_ms: BUDGET_WINDOW_MS,
-        max_daily_msat: MAX_DAILY_MSAT, node_grant: None,
+        rows, presets: PRESETS.iter().copied().filter(|p| p.ceiling_msat <= book.max_daily_msat()).collect(), window_ms: BUDGET_WINDOW_MS,
+        max_daily_msat: book.max_daily_msat(), node_grant: None,
         ledger_full: book.full(),
         week_msat: book.week_msat,
         week_accounted_msat: book.week_msat.map(|_| book.spent_week(now_ms)),
@@ -1268,13 +1337,15 @@ mod tests {
             remaining_msat: 0, weekly_msat: Some(25_000_000), weekly_remaining_msat: Some(13_000_000),
         };
         assert_eq!(BoxBudgetView::of(&a, 1_500), Some(BoxBudgetView {
-            daily_msat: 12_500_000, day_left_msat: 0, weekly_msat: 25_000_000, week_left_msat: 13_000_000,
+            daily_msat: 12_500_000, day_left_msat: 0, weekly_msat: 25_000_000, week_left_msat: 13_000_000, per_call_max_msat: 6_000_000,
         }));
         assert_eq!(BoxBudgetView::of(&a, 2_000), None, "ended");
         assert_eq!(BoxBudgetView::of(&crate::grant::Allowance { weekly_msat: None, weekly_remaining_msat: None, ..a.clone() }, 1_500), None);
         // Never more left in the day than the day.
         let odd = BoxBudgetView::of(&crate::grant::Allowance { remaining_msat: 99_000_000, ..a }, 1_500).unwrap();
         assert_eq!(odd.day_left_msat, 12_500_000);
+        // The most one payment may be, as it was signed: a call holds as one.
+        assert_eq!(serde_json::to_value(&odd).unwrap()["per_call_max_msat"], 6_000_000);
         let shown = serde_json::to_value(view(&Book::new(ME), Autopay::default().view(1), false, 1)).unwrap();
         assert!(shown.get("box_budget").is_none());
     }
@@ -1418,6 +1489,28 @@ mod tests {
         assert_eq!(b.spent(ROBIN, false, T), 3000);
         b.prune(T);
         assert_eq!(b.ledger.len(), 1);
+    }
+
+    /// The clock is set back 25 hours, a payment is made, and it is set right again: the payment
+    /// counts a whole day from the latest time the book has seen, never from the earlier clock.
+    #[test]
+    fn a_clock_set_back_frees_no_room() {
+        let mut b = book_with_robin(5000);
+        b.week_msat = Some(9_000);
+        b.reserve("first", ROBIN, false, 3000, T);
+        b.settle("first", 3000, T);
+        let back = T - DAY_MS - DAY_MS / 24;
+        assert_eq!(b.spent_total(back), 3000, "a later line still counts under the earlier clock");
+        b.reserve("second", ROBIN, false, 2000, back);
+        b.settle("second", 2000, back);
+        assert_eq!((b.spent_total(T + 1), b.spent_week(T + 1)), (5000, 5000));
+        assert_eq!(b.spent_week(T + WEEK_MS - DAY_MS), 5000);
+        assert_eq!(b.spent_total(T + DAY_MS), 0);
+        // A clock that once ran far ahead does not hold every later payment for as long.
+        let mut far = book_with_robin(5000);
+        far.reserve("ahead", ROBIN, false, 1000, T + 400 * DAY_MS);
+        far.reserve("now", ROBIN, false, 1000, T);
+        assert_eq!(far.ledger[1].at_ms, T);
     }
 
     #[test]

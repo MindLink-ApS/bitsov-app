@@ -40,7 +40,10 @@ pub async fn probe(state: &NodeState) -> Result<bool, String> {
         state.home_locked.store(true, Ordering::SeqCst);
         *state.ready.lock().unwrap() = false;
         *state.home_attempts_left.lock().unwrap() = status.attempts_left;
+        *state.home_locked_since.lock().unwrap() = status.locked_since;
         *state.node_id.lock().unwrap() = Some(status.node_id);
+        // A locked box that says so is on, and it answered.
+        state.note_box_answered();
         *state.token.lock().unwrap() = None;
         *state.auth.lock().unwrap() = AuthMode::Unauthenticated;
         *state.error.lock().unwrap() = None;
@@ -81,6 +84,12 @@ pub async fn refresh(state: &NodeState) {
     // The node refused this app's pairing: polling must neither dial nor
     // repeat the token exchange until the owner acts.
     if hold_refused(state) {
+        return;
+    }
+    // Every request to the box goes through this app's own listener. While it is not up (its
+    // address was taken, or the attach is not done), whatever answers at that address is not
+    // the box: nothing signs in there, and its answer is never told as the box's.
+    if state.remote_proxy.lock().unwrap().is_none() {
         return;
     }
     // Nothing clears `ready` when a home node reboots into locked mode (proxied
