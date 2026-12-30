@@ -78,11 +78,15 @@ def fixture(op, **args):
     return value
 
 
-def lightning_section(infra, listen_port):
+def lightning_section(infra, listen_port, hubs=()):
     """The node's [lightning] and [chain] tables. The router is named as the
     node's hub: a lockable node (owner control, remote unlock) only opens
-    channels to configured hubs (HUB_ONLY_WHILE_LOCKABLE). Liquidity stays
-    disabled; the provider entry only puts the router on that allowlist."""
+    channels to configured hubs (HUB_ONLY_WHILE_LOCKABLE), and
+    hub_only_channels = false cannot relax that for a lockable start.
+    Liquidity stays disabled; the provider entries only put the router, and
+    any extra (node_id, address) hubs, on that allowlist."""
+    providers = ', '.join(f'{{ node_id = "{node}", address = "{addr}" }}'
+                          for node, addr in [(infra['router_id'], infra['router_addr']), *hubs])
     return f'''[lightning]
 backend = "ldk"
 network = "regtest"
@@ -90,11 +94,21 @@ esplora_url = "{infra['esplora']}"
 listening_address = "127.0.0.1:{listen_port}"
 [lightning.liquidity]
 enabled = false
-providers = [{{ node_id = "{infra['router_id']}", address = "{infra['router_addr']}" }}]
+providers = [{providers}]
 [chain]
 backend = "esplora"
 api_url = "{infra['chain_api']}"
 '''
+
+
+def allow_hubs(n, infra, hubs):
+    """Rewrite node n's [lightning] table with extra hubs on its allowlist."""
+    path = r.ROOTS[n] / 'konsensus.toml'
+    config = path.read_text()
+    begin, end = config.index('[lightning]'), config.index('[pricing]')
+    config = config[:begin] + lightning_section(infra, r.ports[n][2], hubs) + config[end:]
+    path.write_text(config)
+    r.evidence.write(f'config-{n}.toml', config)
 
 
 def configure(n, infra):
@@ -247,6 +261,12 @@ def main():
             r.SAVE_DIR.mkdir(mode=0o700, exist_ok=True)
             env = r.app_env({'BITSOV_DEV_SIDECAR':str(wrapper), 'BITSOV_DEV_DATA_DIR':str(r.ROOTS['a'])})
             local_config = r.tauri_config(root/'tauri.local.json', bundle_id)
+            # Step 15 opens a direct A-B channel for keysend. A is lockable, so
+            # it may only open to configured hubs: name B as A's second hub,
+            # before the app first starts A (B's Lightning id exists only once B runs).
+            b_ln = r.wait_until(lambda: r.get('b', '/status').get('lightning_node_pubkey'), 90, 1)
+            need(b_ln, 'node B lightning id')
+            allow_hubs('a', infra, [(b_ln, f"127.0.0.1:{r.ports['b'][2]}")])
             r.in_pty('app', ['scripts/dev-node-from-main.sh', '--no-watch', '--config',str(local_config)], app, env)
             need(r.wait_until(r.register_a, 600, .5), 'app starts node A')
             need(r.wait_until(lambda: r.ui('ping'), 120, 1), 'real window driver')

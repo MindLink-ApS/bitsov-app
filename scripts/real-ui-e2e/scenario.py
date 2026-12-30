@@ -63,8 +63,14 @@ def run(r, fixture, capacities):
     def settings(tab):
         # Settings is a modal (ui-calm redesign): open it, then pick the tab.
         if not r.ui_try('exists',selector='[data-settings-open="true"]'):
-            r.ui('click',selector='[aria-label="Open profile and settings"]',timeoutMs=20000)
+            r.ui('click',selector='[data-profile]',timeoutMs=20000)
+            r.ui('click',selector='[data-open-settings]',timeoutMs=20000)
         r.ui('click',selector=f'[data-tab="{tab}"]',timeoutMs=20000)
+
+    def english():
+        # The window follows the Mac's language (Danish on a Danish Mac), and the
+        # text= steps match the English copy: follow English for this window.
+        return r.ui('language',lang='en-US')=='en'
 
     def close_settings():
         if r.ui_try('exists',selector='[data-settings-open="true"]'):
@@ -72,9 +78,10 @@ def run(r, fixture, capacities):
 
     with r.Step(1, 'Real window, regtest pairing and stranger card') as s:
         s.need('real WKWebView driver attached', r.ui('ping'))
+        s.need('window follows English', english())
         s.need('paired', r.ui_try('wait', selector='[data-pairing="paired"]', timeoutMs=60000))
         s.snap('paired')
-        r.ui('click', text='I understand — continue to funding', role='button', timeoutMs=60000)
+        r.ui('click', text='I understand — continue', exact=True, role='button', timeoutMs=60000)
         r.ui('click', selector=track, timeoutMs=30000)
         s.snap('stranger-card')
         status, session = r.api('a','GET',f'/sessions/{b}')
@@ -307,8 +314,9 @@ def run(r, fixture, capacities):
         r.relaunch_app()
         s.need('app restarts node A',r.wait_until(r.register_a,600,.5))
         s.need('real window driver after restart',r.wait_until(lambda:r.ui('ping'),180,1))
+        s.need('window follows English after restart',english())
         s.need('paired after restart',r.ui_try('wait',selector='[data-pairing="paired"]',timeoutMs=90000))
-        r.ui_try('click',text='I understand — continue to funding',role='button',timeoutMs=5000)
+        r.ui_try('click',text='I understand — continue',exact=True,role='button',timeoutMs=5000)
         s.need('A money ready after restart',r.wait_until(lambda:r.get('a','/status').get('money_ready'),180))
         # money_ready precedes channel reestablishment with the router C.
         s.need('A-C channel usable again after restart',r.wait_until(lambda:any(ch['active'] for ch in r.get('a','/payments/channels')),180,1))

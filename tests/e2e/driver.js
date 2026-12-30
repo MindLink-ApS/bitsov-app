@@ -167,6 +167,17 @@ const ops = {
       })]));
   },
   async snapshot() { return snapshot(); },
+  // Follow a given system language, as if the OS changed it: the app's
+  // 'system' preference listens for languagechange. Nothing is stored, so the
+  // owner's saved language preference is never touched.
+  async language({ lang }) {
+    for (const [name, value] of [['language', lang], ['languages', [lang]]]) {
+      Object.defineProperty(navigator, name, { configurable: true, get: () => value });
+    }
+    window.dispatchEvent(new Event('languagechange'));
+    await sleep(100);
+    return document.documentElement.lang;
+  },
 };
 
 async function loop() {

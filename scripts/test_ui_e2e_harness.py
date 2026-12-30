@@ -912,5 +912,62 @@ class RealRegtestConfigTests(unittest.TestCase):
         self.assertEqual(lightning['liquidity']['providers'], [{'node_id': router, 'address': '127.0.0.1:40102'}])
         self.assertEqual(config['chain'], {'backend': 'esplora', 'api_url': 'http://127.0.0.1:40101'})
 
+    def test_extra_hubs_join_the_allowlist_after_the_router(self):
+        import tomllib
+        router, b = '02' + 'ab' * 32, '03' + 'cd' * 32
+        infra = {'esplora': 'http://127.0.0.1:40100', 'chain_api': 'http://127.0.0.1:40101',
+                 'router_id': router, 'router_addr': '127.0.0.1:40102'}
+        config = tomllib.loads(self.lightning_section()(infra, 40103, [(b, '127.0.0.1:40104')]))
+        self.assertIs(config['lightning']['liquidity']['enabled'], False)
+        self.assertEqual(config['lightning']['liquidity']['providers'],
+                         [{'node_id': router, 'address': '127.0.0.1:40102'},
+                          {'node_id': b, 'address': '127.0.0.1:40104'}])
+        self.assertNotIn('hub_only_channels', config['lightning'])
+
+
+class ScenarioCopyTests(unittest.TestCase):
+    """scenario.py clicks and waits on English words. When the copy changes,
+    say so here, not as fifteen timeouts in a real window (#715 renamed the
+    onboarding button on 3 Dec and nothing noticed)."""
+
+    def copy_strings(self):
+        import re
+        root = SCRIPTS.parent / 'src'
+        out = set()
+        for rel in ('appCopy.ts', 'controlCopy.ts', 'onboarding/onboardingCopy.ts', 'onboarding/phoneCopy.ts'):
+            text = (root / rel).read_text()
+            out.update(m.group(2) for m in re.finditer(r'(["\'])((?:(?!\1)[^\\\n]|\\.)*)\1', text))
+        return out
+
+    def literals(self):
+        tree = ast.parse((SCRIPTS / 'real-ui-e2e/scenario.py').read_text())
+        found = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                for kw in node.keywords:
+                    if kw.arg == 'text' and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                        found.append((node.lineno, kw.value.value))
+        return found
+
+    def test_every_text_the_scenario_looks_for_is_in_the_english_copy(self):
+        import re
+        copy = self.copy_strings()
+        patterns = [re.compile(re.sub(r'\\\{\d+\\\}', '.+?', re.escape(v))) for v in copy if '{' in v]
+        literals = self.literals()
+        self.assertGreater(len(literals), 3)
+        for line, text in literals:
+            hit = text in copy or any(p.fullmatch(text) for p in patterns) or any(text in v for v in copy)
+            self.assertTrue(hit, f'scenario.py:{line} looks for {text!r}, which no copy string has')
+
+    def test_the_scenario_never_selects_by_an_english_aria_label(self):
+        self.assertNotIn('[aria-label=', (SCRIPTS / 'real-ui-e2e/scenario.py').read_text())
+
+    def test_the_driver_follows_a_language_without_storing_one(self):
+        driver = (SCRIPTS.parent / 'tests/e2e/driver.js').read_text()
+        start = driver.index('async language(')
+        body = driver[start:driver.index('\n  },', start)]
+        self.assertIn("new Event('languagechange')", body)
+        self.assertNotIn('localStorage', body)
+
 
 if __name__ == '__main__': unittest.main()
