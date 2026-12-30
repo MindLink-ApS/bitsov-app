@@ -8,6 +8,7 @@ import { betaFundingCapFlag } from '../vite.config';
 import {
   assumeWordsSavedForTests, betaCapSats, wordsRecorded, capInvoiceMsat, fundingGate, fundingSource, heldSats, markWordsSaved, wordsSaved,
   BETA_CAP_REACHED, BETA_CAP_UNREAD, WORDS_NOT_SAVED, type FundingGate,
+  fundingRefusal,
 } from '../src/control/fundingGate';
 import type { Source } from '../src/control/source';
 import type { WalletOverview } from '../src/control/types';
@@ -342,22 +343,63 @@ describe('beta funding cap', () => {
     const wallet = walletOf(30_000, 10_000);
     const { source, calls } = stubSource(wallet);
     const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000);
-    await guarded.fundStart(50_000);
-    await guarded.fundStart(4_294_967_295);
+    await guarded.fundStart(20_000);
+    await expect(guarded.fundStart(4_294_967_295)).rejects.toMatchObject({ code: 'deposit_above_room' });
     await guarded.fundStart(5_000);
     // The box counts a deposit by its whole balance: 30,000 held and 20,000 more is 50,000 to reach.
-    expect(calls.fundStart.map((c) => c[0])).toEqual([50_000, 50_000, 35_000]);
+    expect(calls.fundStart.map((c) => c[0])).toEqual([50_000, 35_000]);
     // The host is told what is added, and sets the number from its own read.
-    expect(calls.fundStart.map((c) => c[3])).toEqual([20_000, 20_000, 5_000]);
+    expect(calls.fundStart.map((c) => c[3])).toEqual([20_000, 5_000]);
     // Open invoices take their share here too.
     logActivity([{ id: 'i:open', at: Date.now(), kind: 'invoice', direction: 'in', msat: 8_000_000, who: null, status: 'waiting', bolt11: 'lnbc1open', expiresAt: Date.now() + 600_000 } as LoggedActivity]);
-    await guarded.fundStart(50_000);
-    expect(calls.fundStart[3][0]).toBe(42_000);
+    await expect(guarded.fundStart(20_000)).rejects.toMatchObject({ code: 'deposit_above_room' });
+    await guarded.fundStart(12_000);
+    expect(calls.fundStart[2][0]).toBe(42_000);
     resetActivityLog();
     // No ceiling in the build: the typed number, as before.
     const open = stubSource(wallet);
     await fundingSource(() => open.source, () => ({ nodeId: NODE, exempt: false }), () => null).fundStart(900_000);
     expect(open.calls.fundStart).toEqual([[900_000]]);
+  });
+
+  it.each([
+    ['en', 'Not started. There is room for at most 100,000 sats now.', 'Enter a whole number of sats.'],
+    ['da', 'Ikke startet. Der er nu plads til højst 100.000 sats.', 'Indtast et helt antal sats.'],
+  ] as const)('%s: a deposit of 120,000 above the room, or of 0, is said and never changed', async (lang, above, nothing) => {
+    setLanguagePref(lang);
+    markWordsSaved(NODE);
+    const { source, calls } = stubSource(walletOf(0, 0));
+    const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 100_000);
+    const said = async (sats: number) => fundingRefusal(await guarded.fundStart(sats).then(() => null, (e: unknown) => e));
+    expect(await said(120_000)).toBe(above);
+    expect(await said(0)).toBe(nothing);
+    expect(await said(-5)).toBe(nothing);
+    expect(await said(1.5)).toBe(nothing);
+    expect(calls.fundStart ?? []).toEqual([]);
+    await guarded.fundStart(100_000);
+    expect(calls.fundStart.map((c) => c[3])).toEqual([100_000]);
+  });
+
+  it('room that shrank after the screen was drawn: the press says what fits now and starts nothing', async () => {
+    markWordsSaved(NODE);
+    const { source, calls } = stubSource(walletOf(30_000, 0));
+    const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000);
+    host = document.createElement('div'); document.body.append(host);
+    // The screen still counts an empty box; the box itself holds 30,000 by now.
+    dispose = render(() => <Fund source={guarded} ready={() => true} gate={() => fundingGate(NODE, walletOf(0, 0), false, 50_000, 0)} />, host);
+    await flush();
+    const press = (typed: string) => {
+      const field = host!.querySelector<HTMLInputElement>('#amount')!;
+      field.value = typed;
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      host!.querySelector<HTMLFormElement>('form.panel')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    };
+    press('50000');
+    await vi.waitFor(() => expect(host!.querySelector('[data-fund-refused]')?.textContent).toBe('Ikke startet. Der er nu plads til højst 20.000 sats.'));
+    expect(calls.fundStart ?? []).toEqual([]);
+    press('0');
+    await vi.waitFor(() => expect(host!.textContent).toContain('Indtast et helt antal sats.'));
+    expect(calls.fundStart ?? []).toEqual([]);
   });
 
   // A box as it answers about a deposit (read from the box's own handlers): a start writes the balance it is asked to
@@ -740,7 +782,7 @@ describe('beta funding cap', () => {
     markWordsSaved(NODE);
     const { source, calls } = stubSource(walletOf(30_000, 10_000));
     const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000);
-    await guarded.fundStart(45_000);
+    await guarded.fundStart(20_000);
     // 20,000 fit: the box is asked to reach 50,000, and the host is told the 20,000 added.
     expect(calls.fundStart[0][0]).toBe(50_000);
     expect(calls.fundStart[0][3]).toBe(20_000);
