@@ -7,8 +7,9 @@ import { Fund } from '../src/App';
 import { betaFundingCapFlag } from '../vite.config';
 import {
   assumeWordsSavedForTests, betaCapSats, wordsRecorded, capInvoiceMsat, fundingGate, fundingSource, heldSats, markWordsSaved, wordsSaved,
-  BETA_CAP_REACHED, BETA_CAP_UNREAD, WORDS_NOT_SAVED, type FundingGate,
+  BETA_CAP_REACHED, BETA_CAP_UNREAD, INVOICE_ABOVE_ROOM, INVOICE_NO_AMOUNT, WORDS_NOT_SAVED, fundingRefusal, type FundingGate,
 } from '../src/control/fundingGate';
+import { asActionError } from '../src/control/state';
 import type { Source } from '../src/control/source';
 import type { WalletOverview } from '../src/control/types';
 import { logActivity, resetActivityLog, type LoggedActivity } from '../src/control/wallet';
@@ -195,21 +196,76 @@ describe('beta funding cap', () => {
     expect(heldSats(wallet)).toBe(30_000);
     const { source, calls } = stubSource(wallet);
     const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000);
-    await guarded.invoiceCreate(45_000_000, 'big');
+    await expect(guarded.invoiceCreate(45_000_000, 'big')).rejects.toMatchObject({ code: INVOICE_ABOVE_ROOM });
+    await expect(guarded.invoiceCreate(20_000_001, 'one over')).rejects.toMatchObject({ code: INVOICE_ABOVE_ROOM });
+    await expect(guarded.invoiceCreate(0, 'open')).rejects.toMatchObject({ code: INVOICE_NO_AMOUNT });
+    await guarded.invoiceCreate(20_000_000, 'all');
     await guarded.invoiceCreate(5_000_000, 'small');
-    await guarded.invoiceCreate(0, 'open');
-    expect(calls.invoiceCreate).toEqual([[20_000_000, 'big'], [5_000_000, 'small'], [20_000_000, 'open']]);
+    expect(calls.invoiceCreate).toEqual([[20_000_000, 'all'], [5_000_000, 'small']]);
     expect(capInvoiceMsat(45_000_000, fundingGate(NODE, wallet, true, 50_000))).toBe(20_000_000);
     // Invoices this app made that are still open take their share of what is left.
     logActivity([{ id: 'i:open', at: Date.now(), kind: 'invoice', direction: 'in', msat: 8_000_000, who: null, status: 'waiting', bolt11: 'lnbc1open', expiresAt: Date.now() + 600_000 } as LoggedActivity,
       { id: 'i:old', at: Date.now() - 7_200_000, kind: 'invoice', direction: 'in', msat: 9_000_000, who: null, status: 'waiting', bolt11: 'lnbc1old', expiresAt: Date.now() - 3_600_000 } as LoggedActivity,
       { id: 'i:paid', at: Date.now(), kind: 'invoice', direction: 'in', msat: 7_000_000, who: null, status: 'paid', bolt11: 'lnbc1paid', expiresAt: Date.now() + 600_000 } as LoggedActivity]);
-    await guarded.invoiceCreate(45_000_000, 'after');
+    await expect(guarded.invoiceCreate(20_000_000, 'after')).rejects.toMatchObject({ code: INVOICE_ABOVE_ROOM });
+    await guarded.invoiceCreate(12_000_000, 'after');
     expect(calls.invoiceCreate[calls.invoiceCreate.length - 1]).toEqual([12_000_000, 'after']);
     resetActivityLog();
     mountReceive(fundingGate(NODE, wallet, false, 50_000), wallet);
     await flush();
     expect(host!.querySelector('[data-fund-cap]')!.textContent).toBe(CAP_DA);
+  });
+
+  const INVOICE_SAID = [
+    ['en', 'No invoice was made. There is room for at most 20,000 sats now.', 'Enter at least 1 sat.', 'The amount is lowered to at most 50,000 sats because of the ceiling.'],
+    ['da', 'Der blev ikke lavet en faktura. Der er nu plads til højst 20.000 sats.', 'Indtast mindst 1 sat.', 'Beløbet sættes ned til højst 50.000 sats på grund af loftet.'],
+  ] as const;
+
+  it.each(INVOICE_SAID)('%s: an invoice above the room, or of 0, is said and never changed', async (lang, above, nothing) => {
+    setLanguagePref(lang);
+    markWordsSaved(NODE);
+    const { source, calls } = stubSource(walletOf(30_000, 0));
+    const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000);
+    const said = async (msat: number) => fundingRefusal(await guarded.invoiceCreate(msat, '').then(() => null, (e: unknown) => e));
+    expect(await said(45_000_000)).toBe(above);
+    for (const none of [0, -5_000, 999, 1_500.5, NaN]) expect(await said(none)).toBe(nothing);
+    expect(calls.invoiceCreate ?? []).toEqual([]);
+    // Parts of a sat are an exact amount for an invoice, and pass as they are.
+    await guarded.invoiceCreate(1_500, 'exact');
+    expect(calls.invoiceCreate).toEqual([[1_500, 'exact']]);
+  });
+
+  it.each(INVOICE_SAID)('%s: Receive asks for the amount it said, and room that shrank since is said, not used', async (lang, above, _nothing, lowered) => {
+    setLanguagePref(lang);
+    markWordsSaved(NODE);
+    // The screen still counts an empty box.
+    const { invoice } = mountReceive(fundingGate(NODE, walletOf(0, 0), false, 50_000, 0), walletOf(30_000, 0));
+    await flush();
+    const press = async (typed: string) => {
+      const field = host!.querySelector<HTMLInputElement>('[data-receive-amount]')!;
+      field.value = typed;
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      await flush();
+      host!.querySelector<HTMLFormElement>('form.wallet-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await flush();
+    };
+    await press('0');
+    expect(host!.querySelector('[data-amount-invalid]')?.textContent).toBeTruthy();
+    expect(invoice).not.toHaveBeenCalled();
+    await press('60000');
+    expect(invoice.mock.calls).toEqual([[50_000_000, '']]);
+    expect(host!.querySelector('[data-receive-invoice]')).not.toBeNull();
+    // By now the box itself holds 30,000: its guard answers the same press.
+    const { source, calls } = stubSource(walletOf(30_000, 0));
+    const guarded = fundingSource(() => source, () => ({ nodeId: NODE, exempt: false }), () => 50_000);
+    invoice.mockImplementation((async (msat: number) => {
+      try { return { ok: true, value: await guarded.invoiceCreate(msat, '') }; } catch (e) { return { ok: false, error: asActionError(e) }; }
+    }) as never);
+    await press('60001');
+    await vi.waitFor(() => expect(host!.querySelector('[data-receive-error] [data-soft-summary]')?.textContent).toBe(above));
+    expect(host!.querySelector('[data-receive-invoice]')).toBeNull();
+    expect(host!.querySelector('[data-fund-cap-clamp]')?.textContent).toBe(lowered);
+    expect(calls.invoiceCreate ?? []).toEqual([]);
   });
 
   it('cap on: the on-chain address shows the line, and a calm note once the box is over', async () => {
@@ -450,7 +506,7 @@ describe('beta funding cap', () => {
     expect(fundingGate(NODE, wallet, true, 50_000, 0).roomMsat).toBe(40_000_000);
     await box.guarded.fundStart(25_000);
     expect(box.fundStart.mock.calls[0][0]).toBe(35_000);
-    await box.guarded.invoiceCreate(40_000_000, 'beside');
+    await box.guarded.invoiceCreate(15_000_000, 'beside');
     expect(box.calls.invoiceCreate).toEqual([[15_000_000, 'beside']]);
     expect(fundingGate(NODE, wallet, true, 50_000, 0)).toMatchObject({ roomMsat: 15_000_000, full: false, depositMsat: 25_000_000, depositFull: false });
     // What has arrived is in the balance; only the rest is on its way, and the room stays the same.
@@ -564,7 +620,7 @@ describe('beta funding cap', () => {
     await vi.waitFor(() => expect(host!.querySelector<HTMLInputElement>('#amount')?.value).toBe('30000'));
     expect(host!.querySelector('[data-fund-stop]')).toBeNull();
     expect(gate()).toMatchObject({ full: false, roomMsat: 30_000_000, depositMsat: 0 });
-    await box.guarded.invoiceCreate(40_000_000, 'the rest');
+    await box.guarded.invoiceCreate(30_000_000, 'the rest');
     expect(box.calls.invoiceCreate).toEqual([[30_000_000, 'the rest']]);
   });
 
@@ -841,12 +897,11 @@ describe('beta funding cap', () => {
 
   it('cap words: one ceiling word ("loftet"), no beta, no unproven money promise, no Mac', async () => {
     const { t } = await import('../src/i18n');
-    const keys = ['fundWordsNote', 'fundCapLine', 'fundCapReached', 'fundCapOver', 'fundCapClamp', 'fundCapLowered', 'fundCapOnchain'] as const;
+    const keys = ['fundWordsNote', 'fundCapLine', 'fundCapReached', 'fundCapOver', 'fundCapClamp', 'fundCapOnchain'] as const;
     setLanguagePref('da');
     const da = keys.map((k) => t(k, '1.000')).join(' ');
     expect(da).not.toMatch(/beta|grænse|stadig dine|Mac|Faktura/i);
     expect(t('fundCapClamp', '20.000')).toBe('Beløbet sættes ned til højst 20.000 sats på grund af loftet.');
-    expect(t('fundCapLowered', '20.000')).toBe('Sat ned til 20.000 sats på grund af loftet.');
     setLanguagePref('en');
     const en = keys.map((k) => t(k, '1,000')).join(' ');
     expect(en).not.toMatch(/beta|still yours|Mac|invoice asks/i);
