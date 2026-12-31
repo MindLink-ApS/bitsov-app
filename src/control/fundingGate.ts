@@ -1,5 +1,6 @@
 import { createSignal } from 'solid-js';
 import { language, t } from '../i18n';
+import { MIN_PAYMENT_MSAT } from './amountInput';
 import type { Source } from './source';
 import type { WalletOverview } from './types';
 import { mainnetBuild, mayBeRealMoney } from './testMoney';
@@ -267,11 +268,21 @@ export function capDepositSats(sats: number, gate: Pick<FundingGate, 'capSats' |
   return sats > 0 && sats <= room ? sats : Math.max(0, room);
 }
 
-/** The amount an invoice may ask for: the typed one, or less under the cap. Zero means none. */
+/** The amount a form shows before the press, for an invoice and for the QR beside an address: the typed one, or less under the cap. Zero means none. */
 export function capInvoiceMsat(msat: number, gate: Pick<FundingGate, 'capSats' | 'roomMsat'>): number {
   if (gate.capSats === null || gate.roomMsat === null) return msat;
   if (gate.roomMsat <= 0) return 0;
   return msat > 0 && msat <= gate.roomMsat ? msat : gate.roomMsat;
+}
+
+/**
+ * What an invoice of `msat` under the cap is refused with, or null when it fits. The amount is never changed here: a form
+ * that knows the room lowers it and says so before the press, and any other amount above the room is said, not lowered.
+ */
+export function invoiceRefusal(msat: number, gate: Pick<FundingGate, 'capSats' | 'roomMsat'>): { code: string; message: string } | null {
+  if (gate.capSats === null || gate.roomMsat === null) return null;
+  if (!Number.isInteger(msat) || msat < MIN_PAYMENT_MSAT) return { code: INVOICE_NO_AMOUNT, message: t('fundInvoiceNoAmount') };
+  return msat > gate.roomMsat ? { code: INVOICE_ABOVE_ROOM, message: t('fundInvoiceRoomNow', capNumber(Math.floor(gate.roomMsat / 1000))) } : null;
 }
 
 /** A whole number with the language's thousands mark: 50.000 in Danish, 50,000 in English. */
@@ -282,6 +293,8 @@ export function capNumber(sats: number): string {
 export const WORDS_NOT_SAVED = 'words_not_saved';
 export const BETA_CAP_REACHED = 'beta_cap_reached';
 export const BETA_CAP_UNREAD = 'beta_cap_unread';
+export const INVOICE_NO_AMOUNT = 'invoice_no_amount';
+export const INVOICE_ABOVE_ROOM = 'invoice_above_room';
 export const NO_CHANNEL_PARTNER = 'no_channel_partner';
 export const CHANNEL_PARTNER_UNREAD = 'channel_partner_unread';
 
@@ -292,7 +305,7 @@ export const partnerLine = (partner: PartnerState): string => t(partner === 'non
 export function fundingRefusal(e: unknown): string | null {
   if (!e || typeof e !== 'object' || !('code' in e) || !('message' in e)) return null;
   const { code, message } = e as { code: unknown; message: unknown };
-  return [NO_CHANNEL_PARTNER, CHANNEL_PARTNER_UNREAD, WORDS_NOT_SAVED, BETA_CAP_REACHED, BETA_CAP_UNREAD].includes(code as string) && typeof message === 'string' ? message : null;
+  return [NO_CHANNEL_PARTNER, CHANNEL_PARTNER_UNREAD, WORDS_NOT_SAVED, BETA_CAP_REACHED, BETA_CAP_UNREAD, INVOICE_NO_AMOUNT, INVOICE_ABOVE_ROOM].includes(code as string) && typeof message === 'string' ? message : null;
 }
 
 /** Where each of them takes the person's word that the words are on paper: the mainnet beta's host refuses without it. */
@@ -309,8 +322,9 @@ const MOST_DEPOSIT_SATS = 4_294_967_295;
  * box may have a channel with is taken from the wallet the page last read
  * (`wallet` in the scope; the host asks the box itself before it makes
  * anything). The balance and a deposit under way are read fresh for each call
- * while a cap is on; an invoice amount and a deposit amount are lowered to what
- * is left under the cap. `fundStart(sats)` takes what the person wants to add
+ * while a cap is on; a deposit amount is lowered to what is left under the cap,
+ * and an invoice above it, or of nothing, is refused in words and never changed.
+ * `fundStart(sats)` takes what the person wants to add
  * and asks the box for the balance to reach; `fundStart(0, words, true)` ends a
  * deposit under way by asking the box to reach nothing, and is never held for a channel
  * partner: it lets no more money in.
@@ -371,7 +385,10 @@ export function fundingSource(
           // No answer about the balance, or about a deposit beside which this would be made: no room is known.
           if (gate.heldSats === null || (deposit === undefined && key !== 'fundStart')) throw { code: BETA_CAP_UNREAD, message: t('fundCapUnread') };
           if (gate.full) throw { code: BETA_CAP_REACHED, message: t(gate.depositFull ? 'fundCapDeposit' : gate.openFull ? 'fundCapOpen' : 'fundCapReached') };
-          if (key === 'invoiceCreate') args[0] = capInvoiceMsat(Number(args[0]), gate);
+          if (key === 'invoiceCreate') {
+            const refusal = invoiceRefusal(Number(args[0]), gate);
+            if (refusal) throw refusal;
+          }
           // The box counts a deposit by its whole balance: what it counts once coins on their way confirm (never an
           // anchor reserve it does not count), plus what is added. The room is still read from all it holds.
           // The host is told the amount itself, and sets the number from its own read: a payment between the two reads

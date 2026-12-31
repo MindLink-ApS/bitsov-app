@@ -663,7 +663,8 @@ function ReceiveView(props: { moneyBlocked: boolean; wallet: WalletOverview | nu
     if (props.moneyBlocked || held() || noChannel() || busy() || m === null) return;
     setBusy(true);
     setError(null);
-    const r = await props.actions.invoice(m, note());
+    // What the line above said it is lowered to, and nothing else: room that shrank since is refused in words.
+    const r = await props.actions.invoice(capInvoiceMsat(m, props.gate), note());
     setBusy(false);
     if (r.ok) setInvoice(r.value as InvoiceView);
     else setError(r.error.message);

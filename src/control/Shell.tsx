@@ -86,7 +86,7 @@ import { boxCause, boxCauseLine, causeNeedsReopen } from './boxCause';
 import { BoxEndButton, boxEndLine, restarting, startHelps, type BoxEnd } from './boxEnd';
 import { macSaysOffline } from './macOnline';
 import { QuitButton } from './QuitButton';
-import { capNumber, fundingGate, fundingSource, hubHere, partnerLine, rememberHub, setWordsElsewhere, wordsSaved, WORDS_NOT_SAVED, type FundingGate } from './fundingGate';
+import { fundingGate, fundingSource, hubHere, partnerLine, rememberHub, setWordsElsewhere, wordsSaved, WORDS_NOT_SAVED, type FundingGate } from './fundingGate';
 import { WordsFirst } from './FundingGateNote';
 import { batch, createComputed, createEffect, createMemo, createResource, createSignal, createUniqueId, For, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack, useContext } from 'solid-js';
 import { Dynamic, Portal } from 'solid-js/web';
@@ -8833,8 +8833,6 @@ function Composer(props: {
     const now = reachNow();
     return now ? refusalLine(said, now, moneyWho()) : said.message;
   };
-  // A request the ceiling lowered: the sats it now asks for.
-  const [lowered, setLowered] = createSignal<number | null>(null);
   // A request refused for an unsaved recovery phrase: the same line, note and button as Receive.
   const [wordsHeld, setWordsHeld] = createSignal(false);
   const [weeklyHere, setWeeklyHere] = createSignal(false);
@@ -11104,16 +11102,11 @@ function Composer(props: {
       case 'pay':
         return;
       case 'request': {
-        const asked = amountMsat()!;
-        setLowered(null);
-        r = await props.actions.invoice(t, asked, memo());
+        r = await props.actions.invoice(t, amountMsat()!, memo());
         if (r.ok && unchanged()) {
           setAmount('');
           setMemo('');
           setCreated(r.value as InvoiceView);
-          // The ceiling lowered it: say so, once, plainly.
-          const made = (r.value as InvoiceView).amount_msat;
-          if (made < asked) setLowered(Math.floor(made / 1000));
         } else if (!r.ok && unchanged() && r.error.code === WORDS_NOT_SAVED) setWordsHeld(true);
         else if (!r.ok && unchanged()) setNote(r.error.message);
         break;
@@ -12080,9 +12073,6 @@ function Composer(props: {
       </Show>
       <Show when={wordsHeld() && !wordsSaved(props.ownId)}>
         <WordsFirst nodeId={props.ownId} />
-      </Show>
-      <Show when={mode() === 'request' && lowered()}>
-        {(sats) => <p class="hint" role="status" data-fund-cap-lowered>{tr('fundCapLowered', capNumber(sats()))}</p>}
       </Show>
       <Show when={props.noChannel ? starterWaitLine(props.ownId) : null}>
         {(w) => <p class="hint" role="status" data-starter-wait>{w().state ? `${w().line} ${w().state}` : w().line}</p>}

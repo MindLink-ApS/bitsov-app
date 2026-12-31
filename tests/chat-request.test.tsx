@@ -1363,16 +1363,20 @@ describe('a request in chat under the funding guards', () => {
     await vi.waitFor(() => expect(host.used('invoice_create')).toHaveLength(1));
   });
 
-  it('cap on: a lowered request says so in one plain line', async () => {
+  it('cap on: a request above the ceiling makes no invoice, says how much fits, and keeps the typed amount', async () => {
     vi.stubEnv('VITE_BETA_FUNDING_CAP_SATS', '50000');
     const host = stubHost();
     host.spend.v = openView();
     await openShell();
     request('60000');
-    await vi.waitFor(() => expect(host.used('invoice_create')).toHaveLength(1));
     // 1,000 sats held: 49,000 left under the ceiling.
+    await vi.waitFor(() => expect(text('[data-composer-note]')).toContain('No invoice was made. There is room for at most 49,000 sats now.'));
+    expect(host.used('invoice_create')).toHaveLength(0);
+    expect($<HTMLInputElement>('[data-request-amount]')!.value).toBe('60000');
+    // The amount it named is made as typed.
+    request('49000');
+    await vi.waitFor(() => expect(host.used('invoice_create')).toHaveLength(1));
     expect(host.used('invoice_create')[0].args!.amount_msat).toBe(49_000_000);
-    await vi.waitFor(() => expect(text('[data-fund-cap-lowered]')).toBe('Lowered to 49,000 sats because of the ceiling.'));
   });
 
   it('cap on: a request under what is left says nothing about the ceiling', async () => {
@@ -1384,7 +1388,7 @@ describe('a request in chat under the funding guards', () => {
     await vi.waitFor(() => expect(host.used('invoice_create')).toHaveLength(1));
     expect(host.used('invoice_create')[0].args!.amount_msat).toBe(21_000);
     await vi.waitFor(() => expect($('[data-send-in-chat]')).not.toBeNull());
-    expect($('[data-fund-cap-lowered]')).toBeNull();
+    expect(text('[data-composer-note]')).not.toContain('room for at most');
   });
 });
 
