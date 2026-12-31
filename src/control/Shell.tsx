@@ -6157,7 +6157,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
   const waits = () => { const f = fit(); return f && f.untilMs !== null ? f : null; };
   /** No grant can carry a call: what the press leads to, said on the card; one that can only fail has no Ring to press. */
   const asks = () => {
-    const r = callReadiness({ grant: props.actions.callGrant?.() ?? null, now: Date.now(), continuity: props.actions.callContinuity?.() === true, limitMinutes: props.actions.callLimitMinutes?.() ?? null });
+    const r = callReadiness({ grant: props.actions.callGrant?.() ?? null, now: Date.now(), continuity: props.actions.callContinuity?.() === true, limitMinutes: props.actions.callLimitMinutes?.() ?? null, mostMinutes: props.actions.callMostMinutes?.() ?? null });
     return nodeRoutedAudio() && !r.ready && r.reason === 'no_grant' ? props.actions.callAsks?.() ?? null : null;
   };
   /** Known now, so there is no Ring to press: the reason, said on the card. */
@@ -6353,7 +6353,7 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
             </p>
             <Show when={!priceReady() || fetching()}><p class="hint" role="status" data-call-fetching={fetching() ? '' : undefined}>{why() ?? tr('callFetchingPrice')}</p></Show>
             <Show when={nodeRoutedAudio()}>
-              <CallReadyLine asks={asks()} grant={props.actions.callGrant?.() ?? null} continuity={props.actions.callContinuity?.() === true} limitMinutes={props.actions.callLimitMinutes?.() ?? null} />
+              <CallReadyLine asks={asks()} grant={props.actions.callGrant?.() ?? null} continuity={props.actions.callContinuity?.() === true} limitMinutes={props.actions.callLimitMinutes?.() ?? null} mostMinutes={props.actions.callMostMinutes?.() ?? null} />
             </Show>
             <Show when={priceReady() && never()}>{(w) => <p class="hint" role="status" data-call-never>{w()}</p>}</Show>
             <Show when={priceReady() && !cannotRing() && nodeRoutedAudio() && quote()?.block_msat != null ? quote() : null}>{(q) => <>
@@ -6413,8 +6413,8 @@ function CallButtons(props: { peer: string; name: string; blocked: boolean; acti
 
 /** Not ready for calls without a live grant that can carry one (`callReadiness`); never ready from a capability alone.
  *  Ready says nothing: the card's Ring is the sign, so the line shows only when it has a reason to give. */
-function CallReadyLine(props: { asks: { words: string } | null; grant: NodeGrantSummary | null; continuity: boolean; limitMinutes: number | null }) {
-  const readiness = () => callReadiness({ grant: props.grant, now: Date.now(), continuity: props.continuity, limitMinutes: props.limitMinutes });
+function CallReadyLine(props: { asks: { words: string } | null; grant: NodeGrantSummary | null; continuity: boolean; limitMinutes: number | null; mostMinutes: number | null }) {
+  const readiness = () => callReadiness({ grant: props.grant, now: Date.now(), continuity: props.continuity, limitMinutes: props.limitMinutes, mostMinutes: props.mostMinutes });
   const text = () => {
     const r = readiness();
     if (r.ready) return null;

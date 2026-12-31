@@ -502,7 +502,7 @@ struct NodeState {
     /// Memory only, like `spend`.
     node_grant: Mutex<Option<NodeGrant>>,
     /// The window that was open when this device renewed the weekly budget: the
-    /// box closes it with the old one. Taken by the request for the next window.
+    /// box closes it with the old one. Kept until the request for the next window is made.
     renewed_window: Mutex<Option<NodeGrant>>,
     /// See [`count_told_signal`]. In memory: a call does not outlive the app.
     told_calls: Mutex<Vec<ToldCall>>,
@@ -9796,9 +9796,11 @@ async fn post_elevation_request(state: &NodeState, want: Want, budget_msat: Opti
     let spends = matches!(&*state.auth.lock().unwrap(), AuthMode::Paired(s) if s.scopes.iter().any(|x| x == "spend"));
     let live = if g1 && spends { read_grant(state).await?.filter(|g| g.live(now_ms())) } else { None };
     // None, right after the weekly budget was renewed: the window the box closed with the old one.
-    let renewed = state.renewed_window.lock().unwrap().take();
+    // Read, not taken: a request that never reaches the box, or that it refuses, leaves it for the next try.
+    if live.is_some() { *state.renewed_window.lock().unwrap() = None; }
+    let renewed = state.renewed_window.lock().unwrap().clone();
     let ours = matches!((&*state.auth.lock().unwrap(), &renewed), (AuthMode::Paired(s), Some(g)) if s.client_id == g.client_id);
-    let live = live.or(renewed.filter(|g| ours && g.live(now_ms())));
+    let live = live.or(renewed.clone().filter(|g| ours && g.live(now_ms())));
     let unspent = live.as_ref().map_or(0, |g| g.remaining_msat);
     // A G1 node shows the owner a budget to approve; the owner's
     // flags override it. Older nodes get the pre-G1 body.
@@ -9838,7 +9840,11 @@ async fn post_elevation_request(state: &NodeState, want: Want, budget_msat: Opti
             if named.is_null() { *named = msat.min(total).into(); }
         }
     }
-    dispatch_elevation_request(state, ask, budget_msat, generation).await
+    let asked = dispatch_elevation_request(state, ask, budget_msat, generation).await?;
+    // Asked: the next window has what this one left. A window closed by a renewal meanwhile stays.
+    let mut kept = state.renewed_window.lock().unwrap();
+    if *kept == renewed { *kept = None; }
+    Ok(asked)
 }
 
 /// POST one prepared elevation request and track it when the window's
@@ -14689,6 +14695,8 @@ fn call_most_msat(state: &NodeState, quote: &control::CallQuote) -> Option<u64> 
     let ceiling = quote.reservation_max_msat?;
     let offer = quote.offer_msat?.checked_add(quote.offer_max_routing_fee_msat)?;
     let minute = quote.block_msat?.checked_add(quote.block_max_routing_fee_msat)?;
+    // On mainnet the quote's ceiling is sixty minutes and the closing hangup: only its minutes count here.
+    let ceiling = if state.mainnet_only { ceiling.min(minute.checked_mul(u64::from(call_most_minutes(state)))?) } else { ceiling };
     let minutes = match own_call_limit(state) {
         Some(limit) => minute.checked_mul(limit)?.min(ceiling),
         None => ceiling,
@@ -14699,10 +14707,10 @@ fn call_most_msat(state: &NodeState, quote: &control::CallQuote) -> Option<u64> 
 
 /// A node-routed call lives only as long as the box approval. Refuse, before
 /// anything is sent or paid, a paid offer or answer whose freshly read grant
-/// ends before this node's call limit could (the most any node allows while
-/// that limit is not known yet).
+/// ends before this node's call limit could, or, while that limit is not known
+/// yet, before the most a call may last here (`call_most_minutes`).
 fn call_window_fits(state: &NodeState, grant_expires_at_ms: u64) -> Result<(), ActionError> {
-    let limit = own_call_limit(state).unwrap_or(CALL_LIMIT_MAX_MINUTES);
+    let limit = own_call_limit(state).unwrap_or(CALL_LIMIT_MAX_MINUTES).min(u64::from(call_most_minutes(state)));
     let needed = now_ms().saturating_add(limit * 60_000 + CALL_WINDOW_MARGIN_MS);
     if grant_expires_at_ms < needed {
         return Err(ActionError::new("call_window_short", CALL_WINDOW_SHORT));
@@ -34640,6 +34648,44 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert_eq!(ask["budget"], serde_json::json!({"budget_msat": 500_000, "per_call_max_msat": 500_000, "ttl_secs": 86_400}), "{ask}");
     }
 
+    /// The weekly budget was renewed over an open window: the box counts that window whole until the next
+    /// one opens. A request that fails before then leaves its leftover for the next try, which asks for the same.
+    #[tokio::test]
+    async fn a_failed_request_after_a_renewal_keeps_what_the_closed_window_left() {
+        let down = Arc::new(AtomicBool::new(true));
+        let failing = down.clone();
+        let routes: Routes = Arc::new(move |m: &str, p: &str, _: &str| {
+            let now = now_unix() as i64;
+            let v = match (m, p) {
+                ("GET", "/status") => serde_json::json!({"lightning_backend": "mock", "api_capabilities": ["paid_send_caps_v1",
+                    "room_terminal_outcomes_v1", "spend_budget_grant_v1", "owner_device_approval_v1", weekly_budget::CAPABILITY]}),
+                ("GET", "/pair/grant") => serde_json::json!({"grant": null, "allowance": {"daily_msat": 2_500_000, "per_call_max_msat": 1_000_000,
+                    "until": now + 7 * 86_400, "set_by": "device:k1", "set_at": now - 60, "remaining_msat": 0,
+                    "weekly_msat": 17_500_000, "weekly_remaining_msat": 15_000_000}}),
+                ("POST", "/pair/elevation-request") if failing.load(Ordering::SeqCst) => return (503, r#"{"error":"busy"}"#.into()),
+                ("POST", "/pair/elevation-request") => serde_json::json!({"op_id": "c501", "expires_at": now_unix() + 900, "owner_action": "none"}),
+                ("GET", "/pair/elevation/c501") => serde_json::json!({"op_id": "c501", "status": "pending"}),
+                _ => return (0, String::new()),
+            };
+            (200, v.to_string())
+        });
+        let (node, _dir, _g1) = g1_node_with(&["read", "receive"], Some(routes));
+        let client = match &*node.state.auth.lock().unwrap() { AuthMode::Paired(s) => s.client_id.clone(), _ => panic!("paired") };
+        *node.state.renewed_window.lock().unwrap() = Some(NodeGrant {
+            client_id: client, op_id: "0a01".into(), expires_at: now_unix() as i64 + 3_600, budget_msat: 2_500_000, remaining_msat: 2_000_000, ..Default::default()
+        });
+        let ask = || spend_advance_with_hold(&node.state, Some(Want::Window), None, Some(921_000), Some(906_000), None);
+        assert_ne!(ask().await.err().expect("the box is down").code, "box_day_used");
+        down.store(false, Ordering::SeqCst);
+        let view = ask().await.unwrap_or_else(|e| panic!("the retry was refused: {} {}", e.code, e.message)).view;
+        assert_eq!(view.request_id.as_deref(), Some("c501"));
+        let asked: Vec<_> = node.posts().into_iter().filter(|(p, _)| p == "/pair/elevation-request").map(|(_, b)| b["budget"].clone()).collect();
+        assert_eq!(asked.len(), 2);
+        assert_eq!(asked[0]["budget_msat"].as_u64(), Some(2_000_000));
+        assert_eq!(asked[0], asked[1], "the retry asks for the same");
+        assert!(node.state.renewed_window.lock().unwrap().is_none(), "used once");
+    }
+
     /// The request withdrawn for the weekly budget was asked to cover `first`
     /// (a call's minimum, or an explicit budget): the request that replaces it
     /// asks for that much, and the node opens it inside the budget.
@@ -36674,6 +36720,37 @@ fn bound_status_read_does_not_dispatch_after_deadline_during_final_validation() 
         assert_eq!(call_most_msat(&node.state, &cheap), Some(10 * 15_000 + 15_000 + 1_000));
         assert_eq!(call_most_msat(&node.state, &control::CallQuote { offer_msat: None, ..quote.clone() }), None);
         assert_eq!(call_most_msat(&node.state, &control::CallQuote { block_msat: None, ..quote }), None);
+    }
+
+    /// Mainnet: the quote's ceiling is sixty minutes and the closing hangup, so the most is the same
+    /// 921 sats while the limit is unknown, and for a box that says more than sixty.
+    #[tokio::test]
+    async fn a_mainnet_calls_true_most_counts_the_closing_hangup_once() {
+        let (mut node, _dir, _g1) = call_budget_node(Some(10_000));
+        node.state.mainnet_only = true;
+        let own = node.state.node_id.lock().unwrap().clone().unwrap();
+        let quote = read_call_quote_with_blocks(&node.state, A).await.unwrap();
+        assert_eq!(quote.reservation_max_msat, Some(906_000));
+        for (limit, most) in [(None, 921_000), (Some(61), 921_000), (Some(240), 921_000), (Some(60), 921_000), (Some(20), 321_000)] {
+            *node.state.call_limit_reported.lock().unwrap() = limit.map(|m| (own.clone(), m));
+            assert_eq!(call_most_msat(&node.state, &quote), Some(most), "{limit:?}");
+            assert_eq!(call_request_hold(&node.state, &quote), Some(most - 15_000), "{limit:?}: the hold and the offer are the most");
+        }
+    }
+
+    /// Mainnet: a call lasts at most sixty minutes, so an approval that outlasts that carries it while
+    /// the box's limit is unknown. A known shorter limit is still the one that counts.
+    #[test]
+    fn the_mainnet_call_window_needs_sixty_minutes_at_most() {
+        let mut node = fake(AuthMode::Unauthenticated, happy());
+        node.state.mainnet_only = true;
+        let own = node.state.node_id.lock().unwrap().clone().unwrap_or_default();
+        let minutes = |m: u64| now_ms() + m * 60_000;
+        for (limit, enough, short) in [(None, 62, 60), (Some(240), 62, 60), (Some(60), 62, 60), (Some(20), 22, 20)] {
+            *node.state.call_limit_seen.lock().unwrap() = limit.map(|m| (own.clone(), m));
+            assert!(call_window_fits(&node.state, minutes(enough)).is_ok(), "{limit:?}");
+            assert_eq!(call_window_fits(&node.state, minutes(short)).unwrap_err().code, "call_window_short", "{limit:?}");
+        }
     }
 
     /// The request a 20- and a 60-minute box sends for a call: exactly the most.

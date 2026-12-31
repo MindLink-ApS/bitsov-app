@@ -127,6 +127,15 @@ describe('ready for calls only with a live grant (A6)', () => {
   ] as const)('%s', (_name, g, continuity, expected) => {
     expect(callReadiness({ grant: g, now: NOW, continuity })).toEqual(expected);
   });
+  it.each([
+    ['61 minutes left carries an hour', 61, null, 60, { ready: true }],
+    ['60 minutes left does not', 60, null, 60, { ready: false, reason: 'window_short', minutesLeft: 60 }],
+    ['a box that says 240 is held to the hour', 61, 240, 60, { ready: true }],
+    ['a shorter known limit still counts', 21, 20, 60, { ready: true }],
+    ['the most a call may last is not known', 240, null, null, { ready: false, reason: 'window_short', minutesLeft: 240 }],
+  ] as const)('where a call may last an hour at most: %s', (_name, left, limitMinutes, mostMinutes, expected) => {
+    expect(callReadiness({ grant: grant(left), now: NOW, continuity: false, limitMinutes, mostMinutes })).toEqual(expected);
+  });
   it('a standing allowance advertised alone is no proof of a live allowance or of funds: not ready', () => {
     expect(standingAllowance(['standing_allowance_v1'])).toBe(true);
     expect(callReadiness({ grant: null, now: NOW, continuity: true })).toEqual({ ready: false, reason: 'no_grant' });

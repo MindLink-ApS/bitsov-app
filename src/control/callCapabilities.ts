@@ -41,16 +41,16 @@ export type CallReadiness = { ready: true } | { ready: false; reason: 'no_grant'
  * Ready for calls only with a live grant (unexpired, something left) that can
  * carry a call: its call payment limit is above zero (a relation grant's
  * per-contact envelopes are checked when calling), and on a node without
- * continuity it must also outlast the call limit (240 minutes while unknown),
+ * continuity it must also outlast the call limit (while unknown, the most a call may last: 240 minutes, or `mostMinutes`),
  * as the call window requires.
  */
-export function callReadiness(input: { grant: NodeGrantSummary | null | undefined; now: number; continuity: boolean; limitMinutes?: number | null }): CallReadiness {
+export function callReadiness(input: { grant: NodeGrantSummary | null | undefined; now: number; continuity: boolean; limitMinutes?: number | null; mostMinutes?: number | null }): CallReadiness {
   const { grant, now, continuity } = input;
   if (!grant || !Number.isFinite(grant.expires_at_ms) || grant.expires_at_ms <= now || !(grant.remaining_msat > 0)) return { ready: false, reason: 'no_grant' };
   const perPayment = callPerPaymentMax(grant);
   if (perPayment !== null && !(perPayment > 0)) return { ready: false, reason: 'call_limit' };
   if (!continuity) {
-    const left = windowEndsBeforeCall(grant, now, input.limitMinutes);
+    const left = windowEndsBeforeCall(grant, now, input.limitMinutes, input.mostMinutes);
     if (left !== null) return { ready: false, reason: 'window_short', minutesLeft: left };
   }
   return { ready: true };

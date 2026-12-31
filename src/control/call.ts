@@ -613,12 +613,14 @@ export const CALL_WINDOW_MARGIN_MS = 60_000;
 /**
  * A node-routed call lives only as long as the box approval: when it ends, the
  * box refuses the call's media and the call dies mid-way. The minutes left on
- * that approval when it would end before a call of `limitMinutes` could, or
+ * that approval when it would end before a call of `limitMinutes` could (never
+ * more than `mostMinutes`, the most a call may last where that is known), or
  * null when it covers the call (or no approval is known).
  */
-export function windowEndsBeforeCall(grant: NodeGrantSummary | null | undefined, now: number, limitMinutes?: number | null): number | null {
+export function windowEndsBeforeCall(grant: NodeGrantSummary | null | undefined, now: number, limitMinutes?: number | null, mostMinutes?: number | null): number | null {
   if (!grant || !Number.isFinite(grant.expires_at_ms)) return null;
-  const limit = limitMinutes && limitMinutes > 0 ? limitMinutes : ASSUMED_CALL_LIMIT_MINUTES;
+  const limit = Math.min(limitMinutes && limitMinutes > 0 ? limitMinutes : ASSUMED_CALL_LIMIT_MINUTES,
+    mostMinutes && mostMinutes > 0 ? mostMinutes : ASSUMED_CALL_LIMIT_MINUTES);
   const left = grant.expires_at_ms - now;
   return left < limit * 60_000 + CALL_WINDOW_MARGIN_MS ? Math.max(0, Math.ceil(left / 60_000)) : null;
 }
@@ -658,7 +660,7 @@ export function createCallEngine(deps: CallDeps) {
   const cutByExpiry = (callId: string | null) =>
     deps.callContinuity?.() !== true && callId !== null && grantEnds?.callId === callId && deps.now() >= grantEnds.at;
   /** The minutes left on the box approval when it would end before a call could; never on a node that keeps the call. */
-  const windowShort = () => deps.callContinuity?.() === true ? null : windowEndsBeforeCall(deps.grant?.(), deps.now(), deps.callLimitMinutes?.());
+  const windowShort = () => deps.callContinuity?.() === true ? null : windowEndsBeforeCall(deps.grant?.(), deps.now(), deps.callLimitMinutes?.(), deps.callMostMinutes?.());
   /** One free reply, bounded in time like a paid signal; a host call that never returns is unknown. */
   const sendFree = async (peer: string, kind: number, body: Omit<Signal, 'v' | 'call_id'>, targetId: string): Promise<Outcome<CallReceipt>> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
